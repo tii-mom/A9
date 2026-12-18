@@ -113,3 +113,26 @@ test('Telegram GRAM checkout stays closed by default and uses only the approved 
   assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM presale_inbound_txs').first()).n,1);
   assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM presale_payouts').first()).n,1);
 });
+
+test('newer degraded live heartbeat from another runner overrides an older healthy runner', async t=>{
+  const api=await isolatedCheckout(t);
+  const {env,DB}=api;
+  const web='https://a9.lat';
+  const client=privateClient({surface:'web',origin:web,request:api.transport(web)});
+  t.after(()=>client.clear());
+  await client.login(api.connect(web));
+  const prior=await DB.prepare("SELECT meta_json FROM runner_heartbeats WHERE runner_id='isolated'").first();
+  const meta=JSON.parse(prior.meta_json);
+  const nowSec=Math.floor(Date.now()/1000);
+  await DB.prepare("UPDATE runner_heartbeats SET last_seen_at=? WHERE runner_id='isolated'")
+    .bind(nowSec-10).run();
+  await DB.prepare('INSERT INTO runner_heartbeats(runner_id,role,network,last_seen_at,meta_json) VALUES(?,?,?,?,?)')
+    .bind('degraded-new','payout_daemon','mainnet',nowSec,JSON.stringify({...meta,status:'degraded'})).run();
+  await assert.rejects(client.post('/api/presale/intent',{
+    walletAddress:api.wallet,skuId:'chest_bronze',openMode:'INSTANT',
+  },'multi-runner-degraded-1'),error=>{
+    assert.equal(error.code,'PAYOUT_RUNNER_OFFLINE');
+    return true;
+  });
+  assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM presale_orders').first()).n,0);
+});

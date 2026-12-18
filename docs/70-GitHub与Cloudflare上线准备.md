@@ -1,18 +1,17 @@
 # GitHub 与 Cloudflare 上线准备（待授权清单）
 
-> 本轮只完成本地准备：建仓、提交、测试、预检、工具与文档。以下动作**均未执行**，逐项需业主明确授权后人工执行；任何一项授权都不自动蕴含下一项授权。
+> GitHub 推送已由业主明确授权并完成；Cloudflare 仅已完成只读盘点，没有修改、导出、清理或部署。后续资金与生产动作仍逐项授权，任何一项授权都不自动蕴含下一项授权。公网只读盘点摘要见 `docs/75-Cloudflare只读盘点-20261218.md`。
 
 ## 1. GitHub（`https://github.com/tii-mom/A9`）
 
-- 目标仓库当前为空（public、0 分支，需推送前再次核对）。
-- 推送前检查：`node operations/secret-scan.mjs --git`、`git status` 干净、`git log --oneline` 只含本仓库本地提交（不含 A9mini 历史）、`output/candidate-manifest.json` 已生成。
-- 推送方式（获授权后）：`git remote add origin <repo>`（若未配置）→ `git push -u origin main`（只推当前 HEAD；**不强推、不覆盖远端已有历史**；不合并任何其他分支）。
-- 推后复验：在仓库外全新克隆 → 按根 `README.md` 安装工具链并跑 `npm run verify:long`；确认克隆可独立构建、双端与后端可启动/测试，不依赖 `~/Desktop/A9mini`。
+- 目标仓库已非空；`main` 与 `codex/a9-v175-release-readiness` 已推送到 `tii-mom/A9`。本地 `main` 分支可能仍是旧快照，推送与核对必须以 `git rev-parse HEAD`、`git rev-parse origin/main` 为准，不能误切旧本地 main 后推送。
+- 每次发布前仍需检查：`node operations/secret-scan.mjs --git --history`、工作树干净、提交只含本仓库历史、`output/candidate-manifest.json` 与当前 HEAD 一致；只推核定提交，不强推、不覆盖远端历史。
+- 推后复验：在仓库外全新克隆远端 main，安装锁定依赖并运行适用验证；2026-12-18 已对 `2da21dc` 完成远端克隆复验，完整长期验证另见 `docs/50`。
 - 仓库内容不含：私钥/助记词/Token/真实配置、审计报告原文（只保留公开结论与哈希说明）、旧 a9-mini-app/a9-official-web 历史、旧部署包/地址、测试网环境与临时产物。
 
-## 2. 旧 A9 Cloudflare 资源盘点与备份（需先授权）
+## 2. 旧 A9 Cloudflare 资源盘点与备份
 
-本环境无 Cloudflare 凭据，以下为**待实时盘点**的清单模板（不得用旧数量当现状）：
+已使用现有 Wrangler OAuth 完成一次只读盘点：39 个名称含 a9 的 D1、10 个 A9/绑定 a9.lat 的 Pages、35 个 A9 Worker、1 个 A9 相关 KV、2 个 A9 Queue；当前 `a9.lat/www.a9.lat` 仍指向旧 Worker，`app.a9.lat` 仍指向旧 Pages，`api.a9.lat` 仍是旧 Worker 且返回 503，`test.a9.lat` 仍在线。该清单只用于盘点，不是删除清单。备份与清理仍需单独授权：
 
 - D1：列出所有名称/ID/大小/最后写入时间，区分 A9 专属与共享/非 A9；逐库导出：`node operations/backup.mjs --remote-plan --database <name>` 给出的命令（`wrangler d1 export --remote`）、记录可用的 Time Travel 书签、导出文件 SHA-256 存入仓库外受控目录。
 - Worker：`wrangler deployments list` / `wrangler secret list`（只看名称）等只读命令，列出 A9 相关路由与绑定（D1/KV/Queue/Durable Object/Cron/域名）。
@@ -29,7 +28,7 @@
 ## 4. 新生产环境建设（需授权 + 密钥注入由持有人完成）
 
 1. 新建 D1（名称/区域由业主定，写入私有 `backend/wrangler.production.toml`，不要直接改仓库模板）；在本地用 `node backend/db/init-local.mjs --prepare` 生成首迁移 `backend/db/release/0001_a9_v175_bootstrap.sql`（只写首迁移，不执行远端变更）；本地验证用 `node backend/db/init-local.mjs --out output/new.sqlite`（目标文件必须不存在）；再用 `backend/db` 与测试验证空库/重复初始化/升级/还原。
-2. 新建 Worker（`api.a9.lat` 自定义域）、Pages（`a9.lat`/`www.a9.lat`/`app.a9.lat`）、队列、Cron（`*/1 * * * *`）与告警通道。
+2. 新建独立生产 D1 和 Worker（绑定 `api.a9.lat` 自定义域），以及承载公共只读包/交易候选的 Pages 自定义域。当前新 Worker 的业务“队列”存于 D1，不依赖 Cloudflare Queue、KV、R2 或 Durable Object，也不应照旧环境额外创建；Cron 只需已声明的 `*/1 * * * *` 和告警通道。
 3. 密钥注入（在 Cloudflare 控制台/wrangler secret 中手工注入，绝不入库）：Telegram Bot Token、Webhook Secret、管理员会话/操作员 allowlist 相关配置、TonCenter/行情数据源 Key（如有）、D1 绑定等；核对 `A9_REQUIRE_LATEST_MIGRATION=1`、共享限流 `A9_SHARED_RATE_LIMIT_D1=1`。
 4. 保持 7 个业务开关为 `"0"`、`liveFundsEnabled=false`、`A9_REQUIRE_RUNNER_HEARTBEAT=1`、`A9_PILOT_MODE=allowlist` 或 `public`（按业主决定，但名单默认空/受控）。
 5. 部署后核对：HTTPS 证书、`/api/config` 返回预期只读态、CORS、`ton_proof` 允许域、限流、日志/告警、Cron 运行、备份任务；先做只读验收。

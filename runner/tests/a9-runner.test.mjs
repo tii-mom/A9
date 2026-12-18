@@ -39,9 +39,16 @@ test('status uses injected exec and reports loaded state', async () => {
   const fakeExec = (cmd, args) => { calls.push([cmd, ...args]); return { status: 0, stdout: 'gui/501/lat.a9.runner = { state = running }' }; };
   const st = await runnerStatus({ exec: fakeExec, uid: 501 });
   assert.equal(st.loaded, true);
+  assert.equal(st.probes[0].status, 0);
+  assert.deepEqual(st.configCheck, {
+    requested: false, performed: false, ok: null,
+    note: '未执行；可另加 --check-config 做离线配置检查',
+  });
   assert.equal(calls[0][0], 'launchctl');
+  assert.equal(calls.length, 1);
   const missing = await runnerStatus({ exec: () => ({ status: 113, stderr: 'Could not find service' }), uid: 501 });
   assert.equal(missing.loaded, false);
+  assert.equal(missing.configCheck.performed, false);
 });
 
 test('recover plan reads snapshot from a local ledger database', async () => {

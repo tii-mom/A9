@@ -3,9 +3,12 @@
 // 只读源库；快照写入全新目录（已存在则拒绝覆盖）。
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openReadOnly } from './lib/db.mjs';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..');
+export const DEFAULT_REMOTE_BACKUP_DIR = '~/A9-release-evidence/d1-backups/<timestamp>';
 
 export function sha256(buf) { return createHash('sha256').update(buf).digest('hex'); }
 
@@ -62,18 +65,37 @@ export async function backup({ dbPath, outDir }) {
   }
 }
 
+function safeTarget(value, label) {
+  const text = String(value ?? '').trim();
+  if (!text || /\s|["'`;|&$()]/.test(text)) throw new Error(`INVALID_${label}`);
+  return text;
+}
+
+function assertOutsideRepository(outDir) {
+  if (outDir === '~' || outDir.startsWith('~/')) return;
+  const path = relative(REPO_ROOT, resolve(outDir));
+  if (!path.startsWith('..') && path !== '..') throw new Error('REMOTE_BACKUP_OUT_INSIDE_REPOSITORY');
+}
+
 /** Remote D1 backup plan only: actually exporting requires explicit owner authorization. */
-export function remoteBackupPlan({ database, env = 'production' } = {}) {
+export function remoteBackupPlan({ database, env = '', outDir = DEFAULT_REMOTE_BACKUP_DIR } = {}) {
+  const db = safeTarget(database, 'DATABASE');
+  const environment = String(env ?? '').trim();
+  const out = safeTarget(outDir, 'OUT_DIR');
+  if (environment) safeTarget(environment, 'ENV');
+  assertOutsideRepository(out);
+  const envArg = environment ? ` --env ${environment}` : '';
+  const file = (name) => `${out}/${name}`;
   return {
     authorized: false,
     note: '远端 D1 导出属于外部操作，必须由业主单独授权后人工执行；本工具只生成命令，不会调用 wrangler 或网络。',
     steps: [
-      `mkdir -p backups/<timestamp>`,
-      `npx wrangler d1 export ${database} --env ${env} --remote --output backups/<timestamp>/d1.sql`,
-      `npx wrangler d1 time-travel info ${database} --env ${env}  # 记录书签（若可用）`,
-      `shasum -a 256 backups/<timestamp>/d1.sql > backups/<timestamp>/d1.sql.sha256`,
-      `sqlite3 backups/<timestamp>/d1.sqlite < backups/<timestamp>/d1.sql  # 还原到隔离库校验结构与账目`,
-      `node operations/reconcile.mjs --db backups/<timestamp>/d1.sqlite`,
+      `mkdir -p ${out}`,
+      `npx wrangler d1 export ${db}${envArg} --remote --output ${file('d1.sql')}`,
+      `npx wrangler d1 time-travel info ${db}${envArg}  # 记录书签（若可用）`,
+      `shasum -a 256 ${file('d1.sql')} > ${file('d1.sql.sha256')}`,
+      `sqlite3 ${file('d1.sqlite')} < ${file('d1.sql')}  # 还原到隔离库校验结构与账目`,
+      `node operations/reconcile.mjs --db ${file('d1.sqlite')}`,
     ],
   };
 }
@@ -81,12 +103,16 @@ export function remoteBackupPlan({ database, env = 'production' } = {}) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const arg = (name) => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : null; };
   if (process.argv.includes('--remote-plan')) {
-    console.log(JSON.stringify(remoteBackupPlan({ database: arg('--database') || '<D1_DATABASE_NAME>' }), null, 2));
+    console.log(JSON.stringify(remoteBackupPlan({
+      database: arg('--database') || '<D1_DATABASE_NAME>',
+      env: arg('--env') || '',
+      outDir: arg('--out') || DEFAULT_REMOTE_BACKUP_DIR,
+    }), null, 2));
     process.exit(0);
   }
   const dbPath = arg('--db');
   const outDir = arg('--out');
-  if (!dbPath || !outDir) { console.error('usage: node operations/backup.mjs --db <sqlite> --out <new backup dir> | --remote-plan --database <name>'); process.exit(2); }
+  if (!dbPath || !outDir) { console.error('usage: node operations/backup.mjs --db <sqlite> --out <new backup dir> | --remote-plan --database <name> [--env <env>] [--out <external dir>]'); process.exit(2); }
   const meta = await backup({ dbPath, outDir });
   console.log(JSON.stringify(meta, null, 2));
 }

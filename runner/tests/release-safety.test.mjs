@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, writeFile, rm, chmod, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildPlist, applyInstall, checkRunner } from '../a9-runner.mjs';
+import { buildPlist, applyInstall, checkRunner, runnerStatus } from '../a9-runner.mjs';
 import { readRunnerEnv } from '../launch-env.mjs';
 
 test('startup uses explicit argument vectors, dry by default, live only on specific installation', () => {
@@ -46,9 +46,34 @@ test('temporary plist install does not start a service or execute the environmen
   };
   const checked = await checkRunner({ ...options, live: true, exec: offline });
   assert.deepEqual(checked, { ok: true, live: true, network: 'mainnet', healthPort: 9001, protocolVersion: 'v17.5' });
+  const calls = [];
+  const statusExec = (command, args, opts) => {
+    calls.push(command);
+    if (command === 'launchctl') return { status: 113, stderr: 'Could not find service' };
+    return offline(command, args, opts);
+  };
+  const status = await runnerStatus({
+    envFile, live: true, checkConfig: true, uid: 501, exec: statusExec,
+  });
+  assert.equal(status.loaded, false);
+  assert.equal(status.configCheck.requested, true);
+  assert.equal(status.configCheck.performed, true);
+  assert.deepEqual(status.configCheck, {
+    requested: true, performed: true,
+    ok: true, live: true, network: 'mainnet', healthPort: 9001, protocolVersion: 'v17.5',
+  });
+  assert.deepEqual(calls, ['launchctl', 'acton']);
   await assert.rejects(checkRunner({ ...options, live: true, exec: () => ({ status: 1 }) }), /Acton 1.1.0/);
   await chmod(envFile, 0o644);
   await assert.rejects(checkRunner(options), /mode 600/);
+  const failedStatus = await runnerStatus({
+    envFile, live: true, checkConfig: true, uid: 501, exec: statusExec,
+  });
+  assert.equal(failedStatus.loaded, false);
+  assert.equal(failedStatus.configCheck.requested, true);
+  assert.equal(failedStatus.configCheck.performed, true);
+  assert.equal(failedStatus.configCheck.ok, false);
+  assert.match(failedStatus.configCheck.error, /mode 600/);
   await symlink(envFile, join(dir, 'link'));
   await assert.rejects(checkRunner({ envFile: join(dir, 'link') }), /ELOOP/);
 });

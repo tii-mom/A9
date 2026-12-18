@@ -11,7 +11,7 @@ node runner/a9-runner.mjs recover --db <隔离还原的账本>
 node --test --test-concurrency=1 runner/tests/*.test.mjs
 ```
 
-安装和启停默认只打印计划。`status` 只查询本机进程，`check` 只检查持有人事先准备的配置。`recover` 读取数据库时请提供本地副本。自动化测试只在临时目录检查 plist、模拟 Acton 版本、配置权限和恢复行为，不启动 LaunchAgent。
+安装和启停默认只打印计划。`status` 默认只查询本机 launchd 进程；加 `--check-config` 才同时执行离线配置检查。`check` 只检查持有人事先准备的配置，不访问节点、不联网、不签名。`recover` 读取数据库时请提供本地副本。自动化测试只在临时目录检查 plist、模拟 Acton 版本、配置权限和恢复行为，不启动 LaunchAgent。
 
 ## 启动条件
 
@@ -29,7 +29,7 @@ node --test --test-concurrency=1 runner/tests/*.test.mjs
 |---|---|
 | `install` | 先检查配置，再向 `~/Library/LaunchAgents/lat.a9.runner.plist` 写入新文件。拒绝覆盖。配置下次登录自动启动，当前会话不启动 |
 | `start` | 比对 plist 和配置，只执行一次 bootstrap，由 RunAtLoad 启动 |
-| `status` | 查询当前用户 launchd。另查 `http://127.0.0.1:<A9_DAEMON_HEALTH_PORT>/health` 的 ready、executeLive 和账本中最近 120 秒心跳 |
+| `status` | 查询当前用户 launchd；默认不读配置文件、不访问网络。加 `--check-config`（实盘再配 `--live`）时额外检查配置、文件权限与 Acton 版本；不查询健康端口或 D1 心跳 |
 | `stop` | 从当前会话卸载进程，保留 plist。下次登录仍将启动 |
 | `uninstall` | 先停机，仅在已确认服务未加载且 plist 内容一致时删除本程序的 plist，保留凭据和日志 |
 | `restart` | 仅用于已加载的服务，先核实在途交易和租约，避免打断出账 |

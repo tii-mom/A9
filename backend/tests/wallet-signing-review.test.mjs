@@ -106,6 +106,35 @@ test('claim targets the ticket derived from the verified wallet and selected rou
   await assert.rejects(reviewWalletTransaction(context), /SIGNING_TRANSACTION_MISMATCH/);
 });
 
+test('legacy claim intent ignores queryId and rotates only after the ticket state changes', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const now = Math.floor(Date.now() / 1000);
+  const owner = '0:' + '1'.repeat(64);
+  const ticketAddress = '0:' + '4'.repeat(64);
+  const wallet = { walletKey: owner, walletAddress: owner, accountId: owner, network: '-3' };
+  const ticketState = {
+    roundId: 2, ticketAddress, pending: false, exited: false, amountRaw: '1000000000000',
+    principalDone: false, rewardClaimedRaw: '0', immediateClaimed: false, lockedClaimedRaw: '0',
+  };
+  const review = queryId => {
+    const transaction = buildV15ClaimTx(ticketAddress, BigInt(queryId), { network: 'testnet' });
+    transaction.validUntil = now + 60;
+    return reviewWalletTransaction({
+      db, env: { A9_NETWORK: 'testnet' }, wallet, nowSec: now,
+      userReader: async () => ({ ticketsAvailable: true, tickets: [{ ...ticketState }] }),
+      body: { action: 'claim', roundId: 2, instantDiscount: false, queryId: String(queryId), transaction },
+    });
+  };
+
+  const first = await review(7);
+  await assert.rejects(review(8), /SIGNING_ORDER_RECHECK_REQUIRED/);
+  Object.assign(ticketState, { principalDone: true, rewardClaimedRaw: '123', immediateClaimed: true,
+    lockedClaimedRaw: '1000000000000' });
+  const later = await review(9);
+  assert.notEqual(later.intentId, first.intentId);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM wallet_payment_intents').first()).n, 2);
+});
+
 test('claim and early exit fail closed when the fresh ticket cannot accept a new action', async () => {
   const now = Math.floor(Date.now() / 1000);
   const walletAddress = '0:' + '1'.repeat(64);

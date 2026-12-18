@@ -243,7 +243,10 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
       ? { roundId, ticket: ticket.ticketAddress, claimableTotalRaw: ticket.claimableTotalRaw,
           rewardClaimedRaw: ticket.rewardClaimedRaw }
       : action === 'claim'
-        ? { roundId, ticket: ticket.ticketAddress, queryId: queryText }
+        ? { roundId, ticket: ticket.ticketAddress,
+            amountRaw: ticket.amountRaw ?? null, principalDone: ticket.principalDone ?? null,
+            rewardClaimedRaw: ticket.rewardClaimedRaw ?? null,
+            immediateClaimed: ticket.immediateClaimed ?? null, lockedClaimedRaw: ticket.lockedClaimedRaw ?? null }
         : { roundId, ticket: ticket.ticketAddress, amountRaw: ticket.amountRaw, principalDone: ticket.principalDone };
     if (e1) await checkV175Ticket({ ticket, network, owner, rc, round, roundId, stateStore, action, nowSec });
     if (action === 'early_exit') {

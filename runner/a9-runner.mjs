@@ -68,10 +68,30 @@ export function shouldApply(argv) {
   return argv.includes('--apply') && process.env.A9_RUNNER_APPLY === 'YES';
 }
 
-export async function runnerStatus({ exec = spawnSync, uid } = {}) {
+export async function runnerStatus({
+  exec = spawnSync, uid, checkConfig = false, envFile = DEFAULT_ENV_FILE, live = false,
+} = {}) {
   const results = launchctlCommands('status', { uid }).map(c => runCommand(c, { exec }));
   const loaded = results.some(r => r.status === 0);
-  return { loaded, probes: results.map(r => ({ cmd: r.cmd, args: r.args, status: r.status, firstLine: (r.stdout || r.stderr).split('\n')[0] })) };
+  const status = {
+    loaded,
+    probes: results.map(r => ({ cmd: r.cmd, args: r.args, status: r.status, firstLine: (r.stdout || r.stderr).split('\n')[0] })),
+    configCheck: {
+      requested: Boolean(checkConfig), performed: false, ok: null,
+      note: checkConfig ? '' : '未执行；可另加 --check-config 做离线配置检查',
+    },
+  };
+  if (checkConfig) {
+    try {
+      const checked = await checkRunner({ envFile, live, exec });
+      status.configCheck = { requested: true, performed: true, ...checked };
+    } catch (error) {
+      status.configCheck = {
+        requested: true, performed: true, ok: false, live, error: error?.message || String(error),
+      };
+    }
+  }
+  return status;
 }
 
 export async function checkRunner({ envFile = DEFAULT_ENV_FILE, live = false, exec } = {}) {
@@ -146,8 +166,11 @@ async function main(argv) {
     console.log(JSON.stringify(await applyInstall({ live }), null, 2)); return;
   }
   if (action === 'status') {
-    const st = await runnerStatus({ uid: arg('--uid') ?? undefined });
-    console.log(JSON.stringify(st, null, 2)); return;
+    const checkConfig = argv.includes('--check-config');
+    const st = await runnerStatus({ uid: arg('--uid') ?? undefined, checkConfig, live });
+    console.log(JSON.stringify(st, null, 2));
+    if (checkConfig && st.configCheck?.ok !== true) process.exitCode = 1;
+    return;
   }
   if (['start', 'stop', 'restart'].includes(action)) {
     const cmds = launchctlCommands(action);
@@ -172,7 +195,7 @@ async function main(argv) {
     console.log(JSON.stringify({ removed: DEFAULT_PLIST })); return;
   }
   if (action === 'recover') { console.log(JSON.stringify(await recoverPlan({ dbPath: arg('--db') }), null, 2)); return; }
-  console.error('usage: node runner/a9-runner.mjs <status|check|start|stop|restart|install|uninstall|recover> [--live] [--plan|--apply] [--db file]');
+  console.error('usage: node runner/a9-runner.mjs <status|check|start|stop|restart|install|uninstall|recover> [--live] [--check-config] [--plan|--apply] [--db file]');
   process.exitCode = 2;
 }
 

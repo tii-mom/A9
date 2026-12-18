@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { cp, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,7 @@ import { makeCheckoutQuote } from '../../backend/src/presale-checkout-quote.mjs'
 import { preflight } from '../preflight.mjs';
 import { validateConfig } from '../lib/config.mjs';
 import { verifyArtifacts } from '../lib/contracts.mjs';
-import { backup } from '../backup.mjs';
+import { backup, remoteBackupPlan } from '../backup.mjs';
 import { restore } from '../restore.mjs';
 import { reconcile } from '../reconcile.mjs';
 import { evaluateMonitor, dedupeAlerts, runMonitor } from '../monitor.mjs';
@@ -89,6 +90,32 @@ test('backup + restore roundtrip, tamper detection and no-overwrite', async () =
   // Tamper snapshot -> sha mismatch
   await writeFile(join(backupDir, 'snapshot.sqlite'), 'corrupted');
   await assert.rejects(() => restore({ backupDir, toPath: join(dir, 'restored2.sqlite') }), /BACKUP_SHA256_MISMATCH/);
+});
+
+test('remote D1 backup plan stays outside the repository and keeps environment selection optional', () => {
+  const defaultPlan = remoteBackupPlan({ database: 'a9-old' });
+  const defaultText = defaultPlan.steps.join('\n');
+  assert.equal(defaultPlan.authorized, false);
+  assert.match(defaultText, /~\/A9-release-evidence\/d1-backups\/<timestamp>/);
+  assert.doesNotMatch(defaultText, /--env/);
+  assert.equal(defaultPlan.steps.some(s => s.startsWith('mkdir -p backups/')), false);
+
+  const custom = remoteBackupPlan({
+    database: 'a9-old', env: 'staging', outDir: '/tmp/a9-release-evidence/run-1',
+  });
+  const customText = custom.steps.join('\n');
+  assert.match(customText, /--env staging --remote/);
+  assert.match(customText, /\/tmp\/a9-release-evidence\/run-1\/d1\.sql/);
+  assert.throws(() => remoteBackupPlan({
+    database: 'a9-old', outDir: join(REPO, 'backups', 'run-1'),
+  }), /REMOTE_BACKUP_OUT_INSIDE_REPOSITORY/);
+
+  const cli = spawnSync(process.execPath, [
+    'operations/backup.mjs', '--remote-plan', '--database', 'a9-old', '--env', 'staging',
+  ], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /--env staging --remote/);
+  assert.doesNotMatch(cli.stdout, /--env production/);
 });
 
 function minimalDb() {
@@ -230,6 +257,40 @@ test('emergency runbooks are plans only and cover key incidents', () => {
   assert.equal(getRunbook('unknown'), null);
   const deposit = getRunbook('deposit-stuck');
   assert.ok(deposit.steps.join(' ').includes('RetryDepositAck') && deposit.steps.join(' ').includes('0.05'));
+  const pauseNew = getRunbook('pause-new-orders');
+  const pauseNewText = [...pauseNew.steps, ...pauseNew.commands].join('\n');
+  for (const key of ['A9_WEB_CHECKOUT_APPROVED', 'A9_TELEGRAM_GRAM_CHECKOUT_APPROVED']) {
+    assert.ok(pauseNewText.includes(key), `pause-new-orders missing ${key}`);
+  }
+  assert.match(pauseNew.steps[1], /A9_PRESALE_OPEN.*A9_WEB_CHECKOUT_APPROVED 与 A9_TELEGRAM_GRAM_CHECKOUT_APPROVED 均置为 "0"/);
+  assert.match(pauseNewText, /wrangler\.production\.toml/);
+  assert.match(pauseNewText, /--config wrangler\.production\.toml/);
+  assert.doesNotMatch(pauseNewText, /backend\/wrangler\.toml/);
+
+  const pauseAll = getRunbook('pause-all');
+  const pauseAllText = [...pauseAll.steps, ...pauseAll.commands].join('\n');
+  for (const key of [
+    'A9_PRESALE_OPEN', 'A9_CHEST_OPEN_ENABLED', 'A9_BROADCAST_ENABLED',
+    'A9_CARD_MARKET_ENABLED', 'A9_CARD_FUSE_ENABLED', 'A9_CARD_OFFICIAL_CAP_ENABLED',
+    'A9_CARD_STAKE_ENABLED', 'A9_WEB_CHECKOUT_APPROVED', 'A9_TELEGRAM_GRAM_CHECKOUT_APPROVED',
+  ]) {
+    assert.ok(pauseAllText.includes(key), `pause-all missing ${key}`);
+  }
+  assert.match(pauseAll.steps[1], /7 个业务开关.*全部置 "0".*A9_WEB_CHECKOUT_APPROVED 与 A9_TELEGRAM_GRAM_CHECKOUT_APPROVED 置 "0"/);
+  assert.match(pauseAllText, /runner\/a9-runner\.mjs stop --apply --live/);
+  assert.match(pauseAllText, /--config wrangler\.production\.toml/);
+  assert.doesNotMatch(pauseAllText, /backend\/wrangler\.toml/);
+  assert.ok(
+    pauseAll.commands.findIndex(c => c.includes('wrangler deploy'))
+      < pauseAll.commands.findIndex(c => c.includes('a9-runner.mjs stop')),
+    'close new orders before stopping the runner',
+  );
+
+  for (const action of ['pause-new-orders', 'pause-all', 'resume']) {
+    const deployCommands = getRunbook(action).commands.filter(c => c.includes('wrangler deploy'));
+    assert.ok(deployCommands.length > 0);
+    for (const command of deployCommands) assert.match(command, /--config wrangler\.production\.toml/);
+  }
 });
 
 test('launch budget computes minimum GRAM and full launch sequence', async () => {

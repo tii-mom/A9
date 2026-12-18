@@ -2380,7 +2380,7 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
 
   // Insert one healthy mainnet live heartbeat -> passes
   await dbHb.prepare('INSERT INTO runner_heartbeats (runner_id, role, network, last_seen_at, meta_json) VALUES (?, ?, ?, ?, ?)')
-    .bind('good_live', 'payout_daemon', 'mainnet', nowHb - 5, JSON.stringify(stockHeartbeat(HOT, 'mainnet', nowHb - 5))).run();
+    .bind('good_live', 'payout_daemon', 'mainnet', nowHb - 1, JSON.stringify(stockHeartbeat(HOT, 'mainnet', nowHb - 1))).run();
   const okHb = await routerHb({ method: 'POST', pathname: '/api/presale/intent', headers: hdrsHb, body: { skuId: 'chest_bronze', openMode: 'BOOST' }, nowSec: nowHb });
   assert.equal(okHb.status, 200);
 

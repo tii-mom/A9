@@ -369,7 +369,9 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
     // A newer failed probe from a different live runner must override an older green one.
     if (!check.ok && check.reason !== 'STATUS_NOT_OK') continue;
     const inv = flow && meta?.inventory?.[flow];
-    let stop = null;
+    let stop = check.reason === 'STATUS_NOT_OK'
+      ? { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'payout runner reported a non-ok status' }
+      : null;
     if (inv?.ok === false) {
       const low = ['LOW_GRAM_GAS', 'LOW_A9_INVENTORY', 'LOW_INVENTORY', 'A9_BELOW_MIN_THRESHOLD', 'GRAM_BELOW_MIN_THRESHOLD'].includes(inv.reason);
       stop = low ? { ok: false, code: 'HOT_WALLET_LOW_INVENTORY', reason: '热钱包库存或手续费暂不足，请稍后再试' } : unavailable;
@@ -582,7 +584,9 @@ export function createApiRouter({
       if (!(webChannel || miniChannel)) return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放支付', 403);
       await auth.wallet();
       if (!checkoutStateFresh(stateStore, nowSec)) return err('CHECKOUT_STATE_STALE', '配置快照已过期，暂停新增交易', 503);
-      if (await hasUnresolvedReceipts(dbHandle)) return err('RECONCILIATION_REQUIRED', '账目待核对，暂停新增交易', 503);
+      if (await hasUnresolvedReceipts(dbHandle, String(env.A9_NETWORK || '').trim().toLowerCase())) {
+        return err('RECONCILIATION_REQUIRED', '账目待核对，暂停新增交易', 503);
+      }
       if (pathname === '/api/wallet/signing-review' && body.action === 'presale') {
         const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec,
           { flow:'presale', minGramNano:BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000') });

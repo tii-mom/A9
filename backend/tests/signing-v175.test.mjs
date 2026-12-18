@@ -10,7 +10,7 @@ import { V175_CODE } from '../src/v175/constants.mjs';
 import { parseBoc } from '../src/ton-cell.mjs';
 import { makeCheckoutQuote } from '../src/presale-checkout-quote.mjs';
 import { CHEST_MALL_CATALOG } from '../src/chest-engine.mjs';
-import { checkoutStateFresh } from '../src/v175/checkout.mjs';
+import { checkoutStateFresh, hasUnresolvedReceipts } from '../src/v175/checkout.mjs';
 
 const [owner, rc, master, hot] = ['1','2','3','4'].map(c => '0:' + c.repeat(64));
 const protocolVersion = 'v17.5';
@@ -41,6 +41,107 @@ test('new checkout API requires a fresh verified protocol snapshot', () => {
     [{ dataAvailable: true }, now],
   ]) assert.equal(checkoutStateFresh(store(ps), at), false);
   assert.equal(checkoutStateFresh(null, now), false);
+});
+
+test('checkout ledger gate rejects CONFIRM and REFUND rows linked to the wrong order status', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const owner = '0:' + '1'.repeat(64);
+  const hash = 'a'.repeat(64);
+  await db.prepare(`INSERT INTO presale_orders
+    (order_id,wallet_address,wallet_key,ton_nano,a9_amount_raw,memo,status,inbound_tx_hash,created_at,updated_at,expires_at)
+    VALUES('ledger-order',?,?,'1000000000','1500000000000','buy:ledger-order','PENDING_PAYMENT',?,1,1,9999999999)`)
+    .bind(owner, owner, hash).run();
+  await db.prepare(`INSERT INTO presale_inbound_txs
+    (tx_hash,order_id,sender,value_nano,memo,decision,created_at)
+    VALUES(?,'ledger-order',?,'1000000000','buy:ledger-order','CONFIRM',1)`)
+    .bind(hash, owner).run();
+
+  assert.equal(await hasUnresolvedReceipts(db, 'testnet'), true);
+  for (const status of ['PENDING_TON','EXPIRED','CANCELLED','PAYMENT_EXCEPTION','REFUND_PENDING']) {
+    await db.prepare('UPDATE presale_orders SET status = ? WHERE order_id = ?').bind(status, 'ledger-order').run();
+    assert.equal(await hasUnresolvedReceipts(db, 'testnet'), true, `CONFIRM must reject order status ${status}`);
+  }
+  for (const status of ['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT','PAYOUT_FAILED','COMPLETED','PAID_A9']) {
+    await db.prepare('UPDATE presale_orders SET status = ? WHERE order_id = ?').bind(status, 'ledger-order').run();
+    assert.equal(await hasUnresolvedReceipts(db, 'testnet'), false, `CONFIRM must accept order status ${status}`);
+  }
+
+  await db.prepare(`INSERT INTO presale_payouts
+    (payout_id,order_id,inbound_tx_hash,kind,recipient,amount,query_id,status,attempts,ambiguous,created_at,updated_at)
+    VALUES('refund-ledger','ledger-order',?,'REFUND',?,'1000000000','1','PENDING',0,0,1,1)`)
+    .bind(hash, owner).run();
+  await db.prepare("UPDATE presale_inbound_txs SET decision='REFUND' WHERE tx_hash=?").bind(hash).run();
+  for (const status of ['PENDING_PAYMENT','PENDING_TON','PAYMENT_CONFIRMED','PAYOUT_SENT','COMPLETED','CANCELLED','EXPIRED','PAID_A9']) {
+    await db.prepare('UPDATE presale_orders SET status = ? WHERE order_id = ?').bind(status, 'ledger-order').run();
+    assert.equal(await hasUnresolvedReceipts(db, 'testnet'), true, `REFUND must reject order status ${status}`);
+  }
+  for (const status of ['REFUND_PENDING','REFUND_SENT','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE']) {
+    await db.prepare('UPDATE presale_orders SET status = ? WHERE order_id = ?').bind(status, 'ledger-order').run();
+    assert.equal(await hasUnresolvedReceipts(db, 'testnet'), true, `unverified REFUND payout or quote must block ${status}`);
+  }
+});
+
+test('checkout ledger gate allows a finalized zero-due refund without a payout but blocks positive due', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const owner = '0:' + '1'.repeat(64);
+  const make = (orderId, principalNano, status = 'REFUNDED_FREE') => {
+    const order = {
+      orderId, walletKey: owner, skuId: 'chest_bronze', openMode: 'INSTANT',
+      a9AmountRaw: '1000000000000', memo: 'buy:' + orderId, createdAt: 1, expiresAt: 9999999999,
+      tonNano: principalNano,
+    };
+    const quote = makeCheckoutQuote(order, {
+      network: 'testnet', jettonMasterAddress: master, hotWalletAddress: hot,
+      deliveryFeeNano: 0n, refundFeeNano: 30_000_000n, userFaultFeeNano: null,
+    });
+    return { ...order, status, quote };
+  };
+  const insertOrder = async (row, hash) => {
+    await db.prepare(`INSERT INTO presale_orders
+      (order_id,wallet_address,wallet_key,sku_id,ton_nano,a9_amount_raw,memo,status,inbound_tx_hash,
+       checkout_quote_json,created_at,updated_at,expires_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,1,1,9999999999)`)
+      .bind(row.orderId, owner, owner, row.skuId, row.tonNano, row.a9AmountRaw, row.memo, row.status, hash, row.quote).run();
+    await db.prepare(`INSERT INTO presale_inbound_txs
+      (tx_hash,order_id,sender,value_nano,memo,decision,created_at)
+      VALUES(?,?,?,?,?,'REFUND',1)`)
+      .bind(hash, row.orderId, owner, JSON.parse(row.quote).payTonNano, row.memo).run();
+  };
+
+  await insertOrder(make('zero-refund', '10000000'), 'b'.repeat(64));
+  assert.equal(await hasUnresolvedReceipts(db, 'testnet'), false);
+  await db.prepare(`INSERT INTO presale_payouts
+    (payout_id,order_id,inbound_tx_hash,kind,recipient,amount,query_id,status,tx_hash,attempts,ambiguous,created_at,updated_at)
+    VALUES('unexpected-zero-refund','zero-refund',?,'REFUND',?,'1','1','PENDING',null,0,0,1,1)`)
+    .bind('b'.repeat(64), owner).run();
+  assert.equal(await hasUnresolvedReceipts(db, 'testnet'), true);
+  await db.prepare("DELETE FROM presale_payouts WHERE payout_id='unexpected-zero-refund'").run();
+  assert.equal(await hasUnresolvedReceipts(db, 'testnet'), false);
+
+  await insertOrder(make('positive-refund', '40000000', 'REFUNDED'), 'c'.repeat(64));
+  assert.equal(await hasUnresolvedReceipts(db, 'testnet'), true);
+  await db.prepare(`INSERT INTO presale_payouts
+    (payout_id,order_id,inbound_tx_hash,kind,recipient,amount,query_id,status,tx_hash,attempts,ambiguous,created_at,updated_at)
+    VALUES('verified-positive-refund','positive-refund',?,'REFUND',?,'10000000','1','CONFIRMED',?,0,0,1,1)`)
+    .bind('c'.repeat(64), owner, 'd'.repeat(64)).run();
+  await db.prepare('UPDATE presale_orders SET payout_tx_hash=? WHERE order_id=?')
+    .bind('d'.repeat(64), 'positive-refund').run();
+  assert.equal(await hasUnresolvedReceipts(db, 'testnet'), false);
+  for (const [column, bad, good] of [
+    ['amount', '99999999', '10000000'],
+    ['recipient', '0:' + '9'.repeat(64), owner],
+    ['order_id', 'wrong-order', 'positive-refund'],
+    ['ambiguous', 1, 0],
+  ]) {
+    await db.prepare(`UPDATE presale_payouts SET ${column}=? WHERE payout_id='verified-positive-refund'`)
+      .bind(bad).run();
+    assert.equal(await hasUnresolvedReceipts(db, 'testnet'), true, `wrong refund ${column} must block`);
+    await db.prepare(`UPDATE presale_payouts SET ${column}=? WHERE payout_id='verified-positive-refund'`)
+      .bind(good).run();
+  }
+  await db.prepare('UPDATE presale_orders SET payout_tx_hash=? WHERE order_id=?')
+    .bind('e'.repeat(64), 'positive-refund').run();
+  assert.equal(await hasUnresolvedReceipts(db, 'testnet'), true);
 });
 
 test('v17.5 ticket payloads contain exactly the opcode and uint64 query ID, with no discount bit', () => {

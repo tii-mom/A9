@@ -82,3 +82,12 @@ test('production manifest binds reviewed private Wrangler and rejects all role/c
     assert.equal((await check(w.replace(controller, friendly))).ok, false);
   }
 });
+
+test('operator emergency guidance only targets the private production Wrangler', async () => {
+  const source = await readFile(join(root, 'operations/emergency.mjs'), 'utf8');
+  assert.doesNotMatch(source, /backend\/wrangler\.toml/);
+  assert.doesNotMatch(source, /wrangler\.toml production/);
+  const deployLines = source.split('\n').filter(line => line.includes('npx wrangler deploy'));
+  assert.ok(deployLines.length >= 3);
+  for (const line of deployLines) assert.match(line, /--config wrangler\.production\.toml/);
+});
