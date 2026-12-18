@@ -1,8 +1,138 @@
-import { normalizeTonAddress } from './ton-address.mjs';
+import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
+import { CHEST_MALL_CATALOG, CHEST_REFUND_GAS_NANO } from './chest-engine.mjs';
+import { readCheckoutQuote } from './presale-checkout-quote.mjs';
+import { pinnedWalletAddress, pinnedTicketAddress } from './v175/address.mjs';
+import { V175_CODE } from './v175/constants.mjs';
+import { decodeTicket } from './v174-ticket.mjs';
+import { evaluateV174TicketView } from './v174-chain-reader.mjs';
 import {
   buildA9FusionFeeTx, buildDualA9MarketTransferTx, buildV15StakeTx,
-  buildV15ClaimTx, buildV17EarlyExitTx,
+  buildV15ClaimTx, buildV175ClaimTx, buildV17EarlyExitTx, buildV15PresaleTx,
 } from './vendor/v15-tx.js';
+
+function basechain(value, network) {
+  if (typeof value !== 'string' || value !== value.trim()) return null;
+  const addr = parseTonAddress(value);
+  if (addr?.workchain !== 0 || (network === 'mainnet' && addr.testOnly)) return null;
+  return normalizeTonAddress(value);
+}
+
+function assertMessages(input, expected, network, exactAddress = false) {
+  if (input.messages.length !== expected.messages.length || expected.messages.some((canonical, index) => {
+    const message = input.messages[index];
+    return !message || Object.keys(message).some(key => !['address', 'amount', 'payload'].includes(key))
+      || !basechain(message.address, network)
+      || (exactAddress ? message.address !== canonical.address
+        : normalizeTonAddress(message.address) !== normalizeTonAddress(canonical.address))
+      || message.amount !== canonical.amount || message.payload !== canonical.payload;
+  })) throw new Error('SIGNING_TRANSACTION_MISMATCH');
+}
+
+async function digestInput(input) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(input)));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) {
+  if (env.A9_NETWORK !== 'mainnet' || env.A9_PROTOCOL_VERSION !== 'v17.5' ||
+      env.A9_PRESALE_OPEN !== '1' || env.A9_WEB_CHECKOUT_APPROVED !== '1') throw new Error('SIGNING_ACTION_DISABLED');
+  const ref = body.refId;
+  if (typeof ref !== 'string' || !/^[0-9a-f]{32}$/.test(ref) || body.queryId !== '0' ||
+      Object.keys(body).some(k => !['action','refId','transaction','queryId'].includes(k))) throw new Error('INVALID_SIGNING_REQUEST');
+  const owner = basechain(wallet.walletAddress, network);
+  const hot = basechain(env.A9_PRESALE_HOT_WALLET_ADDRESS, network);
+  const master = basechain(env.A9_JETTON_MASTER_ADDRESS, network);
+  if (!owner || !hot || !master || new Set([owner, hot, master]).size !== 3 ||
+      wallet.network !== '-239' || wallet.walletKey !== owner || wallet.accountId !== owner ||
+      wallet.purpose !== 'cookie') throw new Error('SIGNING_STATE_UNAVAILABLE');
+
+  const row = await db.prepare('SELECT * FROM presale_orders WHERE order_id = ? AND wallet_key = ?').bind(ref, owner).first();
+  if (!row || row.status !== 'PENDING_PAYMENT' || row.inbound_tx_hash !== null || row.payout_tx_hash !== null ||
+      row.wallet_key !== owner || basechain(row.wallet_address, network) !== owner ||
+      row.memo !== 'buy:' + ref || row.open_mode !== 'INSTANT' || row.refund_ton_nano !== '0' ||
+      !Number.isSafeInteger(row.created_at) || row.created_at <= 0 || row.created_at > nowSec ||
+      !Object.hasOwn(CHEST_MALL_CATALOG, row.sku_id) ||
+      (env.A9_BRONZE_LAUNCH_ONLY === '1' && row.sku_id !== 'chest_bronze')) throw new Error('SIGNING_INTENT_INVALID');
+  if (!Number.isSafeInteger(row.expires_at) || row.expires_at > 0xffffffff || row.expires_at <= nowSec + 30 ||
+      input.validUntil > row.expires_at - 30) throw new Error('SIGNING_INTENT_EXPIRED');
+
+  const quote = readCheckoutQuote({
+    orderId: ref, walletKey: owner, skuId: row.sku_id, openMode: row.open_mode, a9AmountRaw: row.a9_amount_raw,
+    memo: row.memo, createdAt: row.created_at, expiresAt: row.expires_at, tonNano: row.ton_nano,
+    checkoutQuoteJson: row.checkout_quote_json,
+  });
+  const sku = CHEST_MALL_CATALOG[row.sku_id];
+  if (!quote || quote.version !== 2 || quote.chestRewardVersion !== sku.chestRewardVersion ||
+      quote.expiresAt !== row.expires_at || quote.network !== network ||
+      basechain(quote.payTo, network) !== hot || basechain(quote.jettonMasterAddress, network) !== master ||
+      quote.principalNano !== sku.priceNano || quote.baseA9Raw !== sku.baseA9Raw || quote.payTonNano !== sku.totalPayNano ||
+      quote.deliveryFeeNano !== sku.deliveryFeeNano || quote.refundFeeNano !== CHEST_REFUND_GAS_NANO ||
+      quote.deliveryFeeNano !== (env.A9_PRESALE_DELIVERY_FEE_NANO || sku.deliveryFeeNano) ||
+      quote.refundFeeNano !== (env.A9_PRESALE_REFUND_FEE_NANO || CHEST_REFUND_GAS_NANO) ||
+      quote.userFaultFeeNano !== (env.A9_PRESALE_USER_FAULT_FEE_NANO || null)) throw new Error('SIGNING_INTENT_INVALID');
+  const expected = buildV15PresaleTx({ payTo: quote.payTo, tonNano: quote.payTonNano, memo: quote.memo,
+    expiresAt: quote.expiresAt, nowSec, network });
+  assertMessages(input, expected, network, true);
+
+  // One durable preparation per order, including across tabs and retries.
+  // Recheck all payment data and any newly observed receipt inside the same D1 statement.
+  const intentId = 'web17-pay:' + ref;
+  const hash = await digestInput(input);
+  const saved = await db.prepare(`INSERT INTO wallet_payment_intents
+    (intent_id, wallet_key, network, action, target_address, amount, payload_hash, expires_at, created_at, status)
+    SELECT ?, ?, ?, 'presale', ?, ?, ?, ?, ?, 'VERIFIED'
+    FROM presale_orders o
+    WHERE order_id=? AND wallet_key=? AND wallet_address=? AND sku_id=? AND open_mode='INSTANT'
+      AND ton_nano=? AND a9_amount_raw=? AND memo=? AND created_at=? AND expires_at=? AND checkout_quote_json=?
+      AND status='PENDING_PAYMENT' AND inbound_tx_hash IS NULL AND payout_tx_hash IS NULL AND refund_ton_nano='0'
+      AND ? > unixepoch('now') AND expires_at > unixepoch('now') + 30
+      AND NOT EXISTS (SELECT 1 FROM presale_payouts WHERE order_id=o.order_id)
+      AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)
+    ON CONFLICT(intent_id) DO NOTHING`)
+    .bind(intentId, owner, wallet.network, hot, quote.payTonNano, hash, input.validUntil, nowSec,
+      ref, owner, row.wallet_address, row.sku_id, row.ton_nano, row.a9_amount_raw, row.memo, row.created_at,
+      row.expires_at, row.checkout_quote_json, input.validUntil).run();
+  if (Number(saved?.meta?.changes ?? saved?.changes ?? 0) !== 1) throw new Error('SIGNING_ORDER_RECHECK_REQUIRED');
+  return { intentId, expiresAt: input.validUntil };
+}
+
+function verifiedRound(stateStore, rc, roundId, nowSec) {
+  const ps = stateStore?.getProtocolState?.();
+  const entry = stateStore?.getRound?.(roundId);
+  const round = entry?.round;
+  if (!rc || !ps?.dataAvailable || ps.codeVerified !== true || ps.codeHash !== V175_CODE.roundController ||
+      ps.protocolVersion !== 'v17.5' || normalizeTonAddress(ps.controller) !== rc ||
+      !Number.isSafeInteger(ps.currentRoundId) || ps.currentRoundId < roundId ||
+      !Number.isSafeInteger(ps.syncedAt) || ps.syncedAt > nowSec * 1000 + 5000 || nowSec * 1000 - ps.syncedAt > 60000 ||
+      !round || entry.roundId !== roundId || entry.protocolVersion !== 'v17.5' || normalizeTonAddress(entry.controller) !== rc ||
+      !Number.isSafeInteger(round.pendingDeposits) || round.pendingDeposits < 0 || round.pendingDeposits > 0xffffffff ||
+      stateStore.isRoundCountFresh?.(entry) !== true || stateStore.isRoundReadDegraded?.(entry) === true) {
+    throw new Error('SIGNING_STATE_UNAVAILABLE');
+  }
+  return round;
+}
+
+async function checkV175Ticket({ ticket, network, owner, rc, round, roundId, stateStore, action, nowSec }) {
+  const derived = await pinnedTicketAddress({ rc, owner, roundId });
+  if (ticket.protocolVersion !== 'v17.5' || ticket.roundId !== roundId || ticket.owner !== owner || ticket.rc !== rc ||
+      basechain(ticket.ticketAddress, network) !== derived || ticket.ticketAddressRaw !== derived ||
+      typeof ticket.principalDone !== 'boolean') throw new Error('SIGNING_INTENT_INVALID');
+  const tuple = [rc, owner, roundId, ticket.amountRaw, ticket.earlyAmountRaw, ticket.lateAmountRaw,
+    ticket.principalDone, ticket.rewardClaimedRaw, ticket.exited, ticket.pending];
+  let view;
+  try {
+    const decoded = decodeTicket(tuple);
+    const timing = stateStore.getTiming();
+    if (!timing?.stakeDurationSeconds || (action === 'early_exit' &&
+        (ticket.principalDone || BigInt(round.earlyStakeRaw) < decoded.earlyAmountRaw ||
+         BigInt(round.totalStakeRaw) - BigInt(round.earlyStakeRaw) < decoded.lateAmountRaw))) throw new Error();
+    view = evaluateV174TicketView({ protocolVersion: 'v17.5', decoded, tuple, ticketAddress: derived, round, timing,
+      nowSec, controller: rc, network });
+  } catch { throw new Error('SIGNING_STATE_UNAVAILABLE'); }
+  if (action === 'claim' ? (!view.canClaim || round.pendingDeposits !== 0) : !view.canEarlyExit) {
+    throw new Error('SIGNING_INTENT_INVALID');
+  }
+}
 
 function checkStakeWindow(stateStore, roundId, nowSec, validUntil) {
   const round = stateStore?.getRound?.(roundId)?.round;
@@ -21,18 +151,27 @@ function checkStakeWindow(stateStore, roundId, nowSec, validUntil) {
 
 // Reconstruct the messages using server-owned orders and freshly read chain data.
 export async function reviewWalletTransaction({ db, env, stateStore, userReader, wallet, body, nowSec }) {
-  const action = String(body?.action || '');
+  // The API's channel and availability gates match exact action names.
+  // Do not coerce arrays or other client data into an action after those gates.
+  if (typeof body?.action !== 'string') throw new Error('INVALID_SIGNING_REQUEST');
+  const action = body.action;
   const input = body?.transaction;
   const queryText = String(body?.queryId ?? '');
-  if (!db || !userReader) throw new Error('SIGNING_STATE_UNAVAILABLE');
+  if (!db || (action !== 'presale' && !userReader)) throw new Error('SIGNING_STATE_UNAVAILABLE');
   if (!/^\d{1,20}$/.test(queryText) || BigInt(queryText) > 0xffffffffffffffffn) throw new Error('INVALID_SIGNING_REQUEST');
-  if (!input || !Number.isSafeInteger(input.validUntil) || input.validUntil <= nowSec || input.validUntil > nowSec + 300
+  if (!input || !Number.isSafeInteger(nowSec) || nowSec <= 0 || !Number.isSafeInteger(input.validUntil) || input.validUntil <= nowSec || input.validUntil > nowSec + 300
       || !Array.isArray(input.messages) || Object.keys(input).some((key) => !['validUntil', 'messages'].includes(key))) {
     throw new Error('INVALID_SIGNING_REQUEST');
   }
   const queryId = BigInt(queryText);
   const network = String(env.A9_NETWORK || '').toLowerCase();
   if (!['mainnet', 'testnet'].includes(network) || !normalizeTonAddress(wallet.walletAddress)) throw new Error('SIGNING_STATE_UNAVAILABLE');
+  if (action === 'presale') return reviewPresale({ db, env, wallet, body, nowSec, network, input });
+  const e1 = env.A9_PROTOCOL_VERSION === 'v17.5';
+  const owner = basechain(wallet.walletAddress, network);
+  const rc = basechain(env.A9_ROUND_CONTROLLER_ADDRESS, network);
+  if (e1 && (!owner || owner !== wallet.walletKey || wallet.network !== (network === 'mainnet' ? '-239' : '-3') ||
+      typeof body.queryId !== 'string' || queryText !== queryId.toString())) throw new Error('INVALID_SIGNING_REQUEST');
   const refId = String(body?.refId || '');
   let row, expected, guard = '', guardArgs = [], expiry = nowSec + 300, roundId = Number(body?.roundId || 0);
   if (action === 'card_fuse' || action === 'official_cap') {
@@ -61,22 +200,32 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
     if (!row || row.wallet_key !== wallet.walletKey || row.status !== 'PENDING' || row.signing_prepared_at == null
         || !/^qsi_[a-f0-9]+$/.test(refId) || BigInt(`0x${refId.slice(4)}`) !== queryId) throw new Error('SIGNING_INTENT_INVALID');
     roundId = Number(row.round_id);
+    if (e1 && (body.roundId !== roundId || row.stake_tx_hash != null || row.card_verified !== 0 ||
+        basechain(row.wallet_address, network) !== owner || !/^[1-9]\d{0,19}$/.test(row.total_face_raw) ||
+        BigInt(row.total_face_raw) < 100_000_000_000n || BigInt(row.total_face_raw) > 0xffffffffffffffffn)) {
+      throw new Error('SIGNING_INTENT_INVALID');
+    }
     checkStakeWindow(stateStore, roundId, nowSec, input.validUntil);
     expiry = Number(row.expires_at);
     guard = ` AND EXISTS (SELECT 1 FROM quest_card_stake_intents WHERE intent_id = ? AND user_id = ? AND wallet_key = ?
-      AND status = 'PENDING' AND signing_prepared_at IS NOT NULL AND round_id = ? AND total_face_raw = ? AND expires_at = ?)`;
+      AND status = 'PENDING' AND signing_prepared_at IS NOT NULL AND round_id = ? AND total_face_raw = ? AND expires_at = ?
+      ${e1 ? 'AND signing_prepared_at = ? AND wallet_address = ? AND stake_tx_hash IS NULL AND card_verified = 0' : ''})`;
     guardArgs = [refId, wallet.accountId, wallet.walletKey, roundId, row.total_face_raw, expiry];
+    if (e1) guardArgs.push(row.signing_prepared_at, row.wallet_address);
   } else if (!['claim', 'early_exit'].includes(action)) {
     throw new Error('INVALID_SIGNING_REQUEST');
   }
   if (!Number.isSafeInteger(expiry) || expiry <= nowSec || input.validUntil > expiry - (row ? 30 : 0)) throw new Error('SIGNING_INTENT_EXPIRED');
   if (['claim', 'early_exit'].includes(action) && (!Number.isInteger(roundId) || roundId < 1 || roundId > 0xffffffff)) throw new Error('INVALID_SIGNING_REQUEST');
   if (action === 'claim') {
-    if (typeof body.instantDiscount !== 'boolean') throw new Error('INVALID_SIGNING_REQUEST');
+    if (!(e1 && body.instantDiscount === undefined) && typeof body.instantDiscount !== 'boolean') throw new Error('INVALID_SIGNING_REQUEST');
     if (body.instantDiscount) throw new Error('SIGNING_ACTION_DISABLED');
   }
   const portfolio = await userReader(wallet.walletAddress, { roundIds: roundId ? [roundId] : [], fresh: true });
   if (!portfolio) throw new Error('SIGNING_STATE_UNAVAILABLE');
+  const roundAction = ['claim', 'early_exit', 'stake'].includes(action);
+  if (e1 && roundAction && (portfolio.protocolVersion !== 'v17.5' || body.roundId !== roundId)) throw new Error('SIGNING_STATE_UNAVAILABLE');
+  const round = e1 && roundAction ? verifiedRound(stateStore, rc, roundId, nowSec) : null;
   if (action === 'stake') checkStakeWindow(stateStore, roundId, nowSec, input.validUntil);
   if (['claim', 'early_exit'].includes(action)) {
     if (!portfolio.ticketsAvailable) throw new Error('SIGNING_STATE_UNAVAILABLE');
@@ -84,28 +233,35 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
     if (!ticket?.ticketAddress) throw new Error('SIGNING_INTENT_INVALID');
     if (typeof ticket.pending !== 'boolean' || typeof ticket.exited !== 'boolean') throw new Error('SIGNING_STATE_UNAVAILABLE');
     if (ticket.pending || ticket.exited) throw new Error('SIGNING_INTENT_INVALID');
+    if (e1) await checkV175Ticket({ ticket, network, owner, rc, round, roundId, stateStore, action, nowSec });
     if (action === 'early_exit') {
       checkStakeWindow(stateStore, roundId, nowSec, input.validUntil);
-      expected = buildV17EarlyExitTx(ticket.ticketAddress, queryId, { network });
+      expected = buildV17EarlyExitTx(ticket.ticketAddress, queryId, { network, nowSec, stakeCloseAt: round?.stakeCloseAt });
     } else {
-      expected = buildV15ClaimTx(ticket.ticketAddress, queryId, { network });
+      expected = e1 ? buildV175ClaimTx(ticket.ticketAddress, queryId, { network, nowSec })
+        : buildV15ClaimTx(ticket.ticketAddress, queryId, { network });
     }
   } else {
     if (!portfolio.balanceAvailable || !normalizeTonAddress(portfolio.jettonWallet)) throw new Error('SIGNING_STATE_UNAVAILABLE');
     const shared = { userJettonWallet: portfolio.jettonWallet, userAddress: wallet.walletAddress, queryId, network, expiresAt: expiry };
-    if (action === 'stake') expected = buildV15StakeTx({ ...shared, roundController: env.A9_ROUND_CONTROLLER_ADDRESS, amountA9Raw: row.total_face_raw, roundId });
+    if (action === 'stake') {
+      if (e1) {
+        const jettonMaster = basechain(env.A9_JETTON_MASTER_ADDRESS, network);
+        if (!jettonMaster || !/^(0|[1-9]\d{0,19})$/.test(portfolio.a9BalanceRaw) ||
+            BigInt(portfolio.a9BalanceRaw) < BigInt(row.total_face_raw) || [jettonMaster, rc].includes(owner) ||
+            basechain(portfolio.jettonWallet, network) !== await pinnedWalletAddress({ owner, jettonMaster })) {
+          throw new Error('SIGNING_INTENT_INVALID');
+        }
+      }
+      expected = buildV15StakeTx({ ...shared, roundController: env.A9_ROUND_CONTROLLER_ADDRESS, amountA9Raw: row.total_face_raw,
+        roundId, nowSec, stakeCloseAt: round?.stakeCloseAt, protocolVersion: e1 ? 'v17.5' : 'v17' });
+    }
     else if (action === 'card_market') expected = buildDualA9MarketTransferTx({ ...shared, sellerAddress: row.seller_wallet_address,
       sellerA9Raw: row.seller_net_a9_raw, teamWallet: row.team_fee_wallet_address, teamFeeA9Raw: row.team_fee_a9_raw, memo: row.order_memo });
     else expected = buildA9FusionFeeTx({ ...shared, teamWallet: row.recipient, fusionFeeA9Raw: row.amount_raw, memo: row.memo });
   }
-  if (input.messages.length !== expected.messages.length || input.messages.some((message, index) => {
-    const canonical = expected.messages[index];
-    return !message || Object.keys(message).some((key) => !['address', 'amount', 'payload'].includes(key))
-      || normalizeTonAddress(message.address) !== normalizeTonAddress(canonical.address)
-      || message.amount !== canonical.amount || message.payload !== canonical.payload;
-  })) throw new Error('SIGNING_TRANSACTION_MISMATCH');
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(input)));
-  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  assertMessages(input, expected, network);
+  const hash = await digestInput(input);
   const intentId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
   const saved = await db.prepare(`INSERT INTO wallet_payment_intents(intent_id,wallet_key,network,action,target_address,amount,payload_hash,expires_at,created_at,status)
     SELECT ?,?,?,?,?,?,?,?,?,'VERIFIED' WHERE ? > unixepoch('now')${guard}`).bind(intentId, wallet.walletKey, wallet.network, action,

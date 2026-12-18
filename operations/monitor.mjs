@@ -11,14 +11,28 @@ import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from '../bac
 import { assessInventory, refundCoverage } from '../backend/src/operator-overview.mjs';
 import { reconcile } from './reconcile.mjs';
 
-const gwei = (v) => BigInt(v);
+function unsigned(value) {
+  if (typeof value !== 'string' && !Number.isSafeInteger(value)) return null;
+  if (!/^(0|[1-9]\d{0,38})$/.test(String(value))) return null;
+  const n = BigInt(value);
+  return n < (1n << 128n) ? n : null;
+}
 
-export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) {
+function payoutSignals(chain) {
+  return ['failedPayouts', 'pendingTeamReleaseRaw', 'pendingBurnRaw'].map(field => unsigned(chain?.[field]));
+}
+
+export function evaluateMonitor(input) {
+  return inspectMonitor(input).alerts;
+}
+
+function inspectMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) {
   const alerts = [];
   const push = (key, severity, title, detail) => alerts.push({ key, severity, title, detail });
   const alertsCfg = cfg.alerts || {};
   const nowSec = Math.floor(nowMs / 1000);
-  let obligations = db ? null : { pendingOrderA9Raw: '0', inFlightOrderA9Raw: '0' };
+  let obligations = null;
+  let obligationsComplete = false;
 
   // 1. Runner heartbeat (any runner row older than max stale blocks new risk upstream).
   if (db) {
@@ -40,6 +54,8 @@ export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) 
       }
       const pending = report.summary?.obligations;
       obligations = pending;
+      obligationsComplete = report.ok && ['pendingOrderA9Raw','inFlightOrderA9Raw','pendingRefundNano','inFlightRefundNano']
+        .every(k => unsigned(pending?.[k]) !== null);
       if (pending && (BigInt(pending.pendingOrderA9Raw) > 0n || BigInt(pending.pendingRefundNano) > 0n || BigInt(pending.inFlightOrderA9Raw) > 0n || BigInt(pending.inFlightRefundNano) > 0n)) {
         push('obligations:info', 'info', '待履约与在途', `待出账订单 A9 ${pending.pendingOrderA9Raw} raw；待退 GRAM ${pending.pendingRefundNano} nano；在途 GRAM ${pending.inFlightRefundNano} nano`);
       }
@@ -55,10 +71,15 @@ export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) 
     } else if (inventory.status === 'UNKNOWN') {
       push('inventory:unknown', 'critical', '库存待核验', '余额或待履约记录不完整，暂停新单');
     }
-    const a9 = inventory.availableA9Raw === null ? null : gwei(inventory.availableA9Raw);
-    if (a9 !== null) {
-      if (a9 < gwei(inv.hardStopA9Raw || '0')) push('inventory:hardstop', 'critical', '库存低于硬停线', `扣除待履约与在途后 A9 库存 ${a9} raw < ${inv.hardStopA9Raw}：立即停止新增付费箱订单`);
-      else if (a9 < gwei(inv.lowInventoryA9Raw || '0')) push('inventory:low', 'warn', '库存偏低', `扣除待履约与在途后 A9 库存 ${a9} raw < ${inv.lowInventoryA9Raw}：从 treasury 补库存`);
+    // Even without the ledger, a gross balance below the hard stop is unsafe.
+    // A gross balance above the stop can never prove recovery.
+    const a9 = inventory.availableA9Raw === null ? unsigned(inventory.hotWalletA9Raw) : BigInt(inventory.availableA9Raw);
+    const hardStop = unsigned(inv.hardStopA9Raw);
+    const low = unsigned(inv.lowInventoryA9Raw);
+    if (a9 !== null && hardStop !== null && low !== null) {
+      const basis = inventory.availableA9Raw === null ? '未扣待履约与在途的' : '扣除待履约与在途后';
+      if (a9 < hardStop) push('inventory:hardstop', 'critical', '库存低于硬停线', `${basis} A9 库存 ${a9} raw < ${inv.hardStopA9Raw}：立即停止新增付费箱订单`);
+      else if (a9 < low) push('inventory:low', 'warn', '库存偏低', `${basis} A9 库存 ${a9} raw < ${inv.lowInventoryA9Raw}：从 treasury 补库存`);
     }
     for (const [role, gram] of Object.entries(inventory.issue ? {} : chainState.roleBalancesGram || {})) {
       const threshold = cfg.roles?.[role]?.alertBelowGram ?? 0;
@@ -87,8 +108,10 @@ export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) 
     if (!inventory.issue && Number(chainState.pendingTicketConfirms || 0) > 0) {
       push('chain:ticketConfirmPending', 'warn', '存在未确认票据操作', `pendingTicketConfirms=${chainState.pendingTicketConfirms}：用 RetryTicketConfirm 重试（queryId 取 getter）`);
     }
-    if (!inventory.issue && (Number(chainState.failedPayouts || 0) > 0 || (gwei(chainState.pendingTeamReleaseRaw || '0') > 0n) || (gwei(chainState.pendingBurnRaw || '0') > 0n))) {
-      push('chain:failedPayouts', 'warn', '链上失败出账/滞留待重试', `failedPayouts=${chainState.failedPayouts || 0}, pendingTeamReleaseRaw=${chainState.pendingTeamReleaseRaw || 0}, pendingBurnRaw=${chainState.pendingBurnRaw || 0}`);
+    const signals = payoutSignals(chainState);
+    if (!inventory.issue && signals.some(n => n > 0n)) {
+      const [failed, team, burn] = signals.map(n => n ?? '待核验');
+      push('chain:failedPayouts', 'warn', '链上失败出账/滞留待重试', `failedPayouts=${failed}, pendingTeamReleaseRaw=${team}, pendingBurnRaw=${burn}`);
     }
   }
 
@@ -101,7 +124,7 @@ export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) 
   } else {
     push('backup:missing', 'warn', '未发现备份', '未提供最近备份时间：请按 operations 手册执行备份');
   }
-  return alerts;
+  return { alerts, obligationsComplete };
 }
 
 export function dedupeAlerts({ alerts, state = {}, nowMs, cooldownSec = 3600, canResolve = () => true }) {
@@ -162,7 +185,7 @@ export async function runMonitor({ configPath, dbPath, chainStatePath, backupPat
       lastBackupAtMs = Date.parse(meta.createdAt);
     } catch { lastBackupAtMs = null; }
   }
-  let alerts;
+  let alerts, obligationsComplete;
   try {
     if (dbPath) {
       try {
@@ -173,7 +196,7 @@ export async function runMonitor({ configPath, dbPath, chainStatePath, backupPat
         db = null;
       }
     }
-    alerts = evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs });
+    ({ alerts, obligationsComplete } = inspectMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }));
     if (dbPath && !db) alerts.push({ key: 'db:offline', severity: 'critical', title: '数据库不可用', detail: '无法核验对账和心跳，暂停新单' });
     if (chainStatePath && !chainState) alerts.push({ key: 'chain:stale', severity: 'critical', title: '快照读取失败', detail: '无法核验库存与链上状态，暂停新单' });
   } finally { db?.close(); }
@@ -186,12 +209,12 @@ export async function runMonitor({ configPath, dbPath, chainStatePath, backupPat
   const canResolve = key => {
     if (key.startsWith('backup:')) return Number.isFinite(lastBackupAtMs);
     if (key.startsWith('inventory:') || key.startsWith('refund:')) {
-      return chainOK && (!dbPath || dbOK) && !alerts.some(a => a.key === 'inventory:unknown');
+      return chainOK && dbOK && obligationsComplete && !alerts.some(a => a.key === 'inventory:unknown');
     }
     if (key.startsWith('ton:')) return chainOK && chainState.roleBalancesGram?.[key.slice(4)] != null;
-    if (key === 'chain:depositPending') return chainOK && chainState.pendingDeposits != null;
-    if (key === 'chain:ticketConfirmPending') return chainOK && chainState.pendingTicketConfirms != null;
-    if (key === 'chain:failedPayouts') return chainOK && chainState.failedPayouts != null;
+    if (key === 'chain:depositPending') return chainOK && unsigned(chainState.pendingDeposits) === 0n;
+    if (key === 'chain:ticketConfirmPending') return chainOK && unsigned(chainState.pendingTicketConfirms) === 0n;
+    if (key === 'chain:failedPayouts') return chainOK && payoutSignals(chainState).every(n => n === 0n);
     if (key.startsWith('chain:')) return chainOK;
     return dbOK;
   };

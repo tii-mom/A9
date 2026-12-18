@@ -3,7 +3,7 @@
 // 只读 SQLite；不修改数据库。发现异常/缺表时非零退出（可用于值班定时任务）。
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ledgerObligations } from '../backend/src/operator-overview.mjs';
+import { ledgerObligations, quotedRefundDue } from '../backend/src/operator-overview.mjs';
 import { readCheckoutQuote } from '../backend/src/presale-checkout-quote.mjs';
 import { addressKey } from '../backend/src/ton-address.mjs';
 import { all, hasTable, openReadOnly } from './lib/db.mjs';
@@ -76,7 +76,7 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
 
   const ordersByStatus = {};
   const payoutsByStatus = {};
-  const obligations = ledgerObligations(orders, inbound.values(), payouts, add);
+  const obligations = ledgerObligations(orders, inbound.values(), payouts, add, network);
   const nowSec = Math.floor(nowMs / 1000);
 
   for (const o of orders) {
@@ -88,9 +88,11 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
     if (a9 === null || ton === null || refund === null) { add('ORDER_BAD_AMOUNT', 'order amount fields must be integer strings', o.order_id); continue; }
 
     const delivery = SETTLED_ORDER_STATUSES.has(o.status) || PENDING_PAYOUT_STATUSES.has(o.status);
-    const returning = REFUND_PENDING_STATUSES.has(o.status) || (REFUND_DONE_STATUSES.has(o.status) && refund > 0n);
+    const payment = inbound.get(o.inbound_tx_hash);
+    const feeCovered = refund === 0n && REFUND_DONE_STATUSES.has(o.status) && o.status !== 'REFUND_SENT'
+      && !o.payout_tx_hash && !refundByInbound.has(o.inbound_tx_hash) && quotedRefundDue(o, payment, network) === 0n;
+    const returning = REFUND_PENDING_STATUSES.has(o.status) || (REFUND_DONE_STATUSES.has(o.status) && !feeCovered);
     if (delivery || returning) {
-      const payment = inbound.get(o.inbound_tx_hash);
       const quote = readCheckoutQuote({
         orderId:o.order_id, walletKey:o.wallet_key, skuId:o.sku_id, openMode:o.open_mode,
         a9AmountRaw:o.a9_amount_raw, memo:o.memo, createdAt:o.created_at, expiresAt:o.expires_at,
@@ -101,9 +103,8 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
           (delivery ? payment.decision !== 'CONFIRM' : !['REFUND','ANOMALY'].includes(payment.decision))) {
         add('INBOUND_BINDING_MISMATCH','missing or inconsistent payment record',o.order_id);
       }
-      if (payment?.decision !== 'ANOMALY' && (!quote || quote.network !== network ||
-          quote.walletKey !== addressKey(o.wallet_address) || payment?.value_nano !== quote.payTonNano ||
-          (returning && refund + BigInt(quote.refundFeeNano) !== BigInt(quote.payTonNano)))) {
+      if (delivery && (!quote || quote.network !== network ||
+          quote.walletKey !== addressKey(o.wallet_address) || payment?.value_nano !== quote.payTonNano)) {
         add('INBOUND_QUOTE_MISMATCH','checkout quote or payment mismatch',o.order_id);
       }
       const final = o.status === 'COMPLETED' || (returning && o.status !== 'REFUND_PENDING' && o.status !== 'REFUND_SENT');
@@ -131,7 +132,7 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
       if (o.payout_tx_hash && p && !(delivery && p.kind === 'A9') && p.tx_hash !== o.payout_tx_hash) {
         add('ORDER_PAYOUT_TX_MISMATCH', 'transaction hash differs', o.order_id);
       }
-      if (!p && returning) add('REFUND_RECORD_MISSING', 'missing refund for inbound transaction', o.order_id);
+      if (!p && returning && payment?.decision !== 'REFUND') add('REFUND_RECORD_MISSING', 'missing refund for inbound transaction', o.order_id);
       if (!p && delivery && o.status !== 'PAYMENT_CONFIRMED') add('ORDER_PAYOUT_RECORD_MISSING', 'missing delivery', o.order_id);
       if (final && (!p?.tx_hash || p.status !== 'CONFIRMED')) {
         add(delivery ? 'ORDER_PAYOUT_NOT_FINAL' : 'REFUND_NOT_VERIFIED', 'confirmation missing', o.order_id);

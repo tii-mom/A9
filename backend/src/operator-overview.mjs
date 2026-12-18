@@ -2,7 +2,7 @@
 // Every value is derived from the D1/SQLite ledger plus explicitly supplied chain/backup snapshots.
 // Missing evidence is reported as unknown, never as a healthy zero.
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
-import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
+import { addressKey, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { formatUnits, parseDecimalUnits } from './money.mjs';
 import { readCheckoutQuote } from './presale-checkout-quote.mjs';
 
@@ -15,12 +15,40 @@ const sum = values => values.reduce((total, value) => {
   return total === null || amount === null ? null : total + amount;
 }, 0n);
 
+const refundFinal = new Set(['REFUNDED', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE']);
+const refundStates = new Set(['REFUND_PENDING', 'REFUND_SENT', ...refundFinal]);
+
+function orderQuote(o) {
+  return readCheckoutQuote({
+    orderId: o.order_id, walletKey: o.wallet_key, skuId: o.sku_id, openMode: o.open_mode,
+    a9AmountRaw: o.a9_amount_raw, memo: o.memo, createdAt: o.created_at, expiresAt: o.expires_at,
+    tonNano: o.ton_nano, checkoutQuoteJson: o.checkout_quote_json,
+  });
+}
+
+// Automated refunds are passive returns after expiry or closure. Only the
+// original quote can establish the deducted fee. Never infer it from the
+// order's recorded refund or today's configuration.
+export function quotedRefundDue(o, i, network) {
+  if (!o || !['mainnet','testnet'].includes(network)) return null;
+  const q = orderQuote(o);
+  if (!q || q.network !== network || i?.decision !== 'REFUND' || !i.sender ||
+      i.order_id !== o.order_id || i.tx_hash !== o.inbound_tx_hash ||
+      q.walletKey !== addressKey(o.wallet_address) || q.walletKey !== addressKey(i.sender) ||
+      (i.memo != null && (typeof i.memo !== 'string' || i.memo.trim() !== q.memo)) ||
+      i.value_nano !== q.payTonNano) return null;
+  const received = BigInt(i.value_nano);
+  const fee = BigInt(q.refundFeeNano);
+  return received > fee ? received - fee : 0n;
+}
+
 // The order, inbound and payout are three views of one liability. Key A9 by
 // order and refunds by inbound, including payments with no matching order.
 // A broken link is a review item, never evidence that money is available.
-export function ledgerObligations(orders, inbound, payouts, add) {
+export function ledgerObligations(orders, inbound, payouts, add, network = 'mainnet') {
   const balances = { pendingOrderA9Raw: 0n, inFlightOrderA9Raw: 0n, pendingRefundNano: 0n, inFlightRefundNano: 0n };
   const byOrder = new Map(orders.map(o => [o.order_id, o]));
+  const byHash = new Map(Array.from(inbound, i => [i.tx_hash, i]));
   const claims = new Map();
   const key = (kind, id) => kind + ':' + id;
   const isInFlight = p => ['BROADCASTING','SENT'].includes(p.status) || Number(p.ambiguous) === 1;
@@ -35,17 +63,23 @@ export function ledgerObligations(orders, inbound, payouts, add) {
     claims.set(key(kind, id), { kind, amount: previous?.amount > amount ? previous.amount : amount, flight: flight || previous?.flight });
   };
   const finalized = new Set();
-  const refunds = new Set();
+  const refunds = new Map();
   for (const p of payouts) {
     const id = (p.kind === 'A9' ? p.order_id : p.inbound_tx_hash) || p.payout_id;
-    if (p.kind === 'REFUND') refunds.add(id);
+    if (p.kind === 'REFUND') refunds.set(id, refunds.has(id) ? null : p);
     if (p.status === 'CONFIRMED' && p.tx_hash) finalized.add(key(p.kind, id));
     else claim(p.kind, id, p.amount, isInFlight(p));
   }
   for (const o of orders) {
+    const receipt = byHash.get(o.inbound_tx_hash);
+    if (refundStates.has(o.status) && (!receipt || receipt.order_id !== o.order_id ||
+        !(receipt.decision === 'REFUND' || (receipt.decision === 'ANOMALY' && receipt.anomaly_status === 'REFUND_QUEUED')))) {
+      add('REFUND_INBOUND_MISMATCH', 'refund has no matching receipt', o.order_id);
+      if (receipt) claim('REFUND', receipt.tx_hash, receipt.value_nano);
+    }
     if (['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT','PAYOUT_NEEDS_REVIEW','PAYOUT_FAILED'].includes(o.status) ||
         (o.status === 'COMPLETED' && !finalized.has(key('A9', o.order_id))) ||
-        (o.status === 'NEEDS_REVIEW' && o.inbound_tx_hash && big(o.refund_ton_nano) === 0n)) {
+        (o.status === 'NEEDS_REVIEW' && o.inbound_tx_hash && big(o.refund_ton_nano) === 0n && receipt?.decision !== 'REFUND')) {
       claim('A9', o.order_id, o.a9_amount_raw, o.status === 'PAYOUT_SENT');
     }
     if (['REFUND_PENDING','REFUND_SENT'].includes(o.status) ||
@@ -54,16 +88,46 @@ export function ledgerObligations(orders, inbound, payouts, add) {
       claim('REFUND', o.inbound_tx_hash || o.order_id, o.refund_ton_nano, o.status === 'REFUND_SENT');
     }
   }
-  for (const i of inbound) {
+  for (const i of byHash.values()) {
     const hash = i.tx_hash;
     const value = big(i.value_nano);
     if (value === null) { add('INBOUND_BAD_AMOUNT', 'invalid received amount', hash); continue; }
     const o = byOrder.get(i.order_id);
     const linked = o && o.inbound_tx_hash === hash;
-    if (i.decision === 'CONFIRM' || i.decision === 'REFUND') {
-      const expected = i.decision === 'CONFIRM'
-        ? ['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT','PAYOUT_NEEDS_REVIEW','PAYOUT_FAILED','NEEDS_REVIEW','COMPLETED','PAID_A9']
-        : ['REFUND_PENDING','REFUND_SENT','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE','NEEDS_REVIEW'];
+    if (i.decision === 'REFUND') {
+      if (!linked || !(refundStates.has(o.status) || o.status === 'NEEDS_REVIEW')) {
+        add('INBOUND_ORDER_MISMATCH', 'refund does not match a payable order', hash);
+        claim('REFUND', hash, value);
+        continue;
+      }
+      const due = quotedRefundDue(o, i, network);
+      if (due === null || due !== big(o.refund_ton_nano)) {
+        add('INBOUND_QUOTE_MISMATCH', 'refund does not match the original quote and payment', o.order_id);
+      }
+      const p = refunds.get(hash);
+      if (due === 0n) {
+        if (!refundFinal.has(o.status) || refunds.has(hash) || o.payout_tx_hash) {
+          add('REFUND_UNEXPECTED_PAYOUT', 'the original fee covers the entire receipt', o.order_id);
+        }
+        continue;
+      }
+      const bound = p && p.order_id === o.order_id && i.sender && addressKey(p.recipient) === addressKey(i.sender);
+      const paid = bound && p.status === 'CONFIRMED' && p.tx_hash && p.tx_hash === o.payout_tx_hash &&
+        p.ambiguous === 0 && refundFinal.has(o.status) ? big(p.amount) : null;
+      if (!refunds.has(hash)) add('REFUND_RECORD_MISSING', 'missing refund for inbound transaction', o.order_id);
+      else if (!bound || big(p.amount) !== due || (refundFinal.has(o.status) && paid === null) ||
+               (p.status === 'CONFIRMED' && !refundFinal.has(o.status)) ||
+               (o.status === 'REFUND_SENT' && (p.status !== 'SENT' || !p.tx_hash || p.tx_hash !== o.payout_tx_hash))) {
+        add('REFUND_NOT_VERIFIED', 'refund recipient, amount or receipt differs', o.order_id);
+      }
+      // Without an original quote reserve the full receipt for review. A
+      // verified partial payment only clears the amount actually returned.
+      if (due === null) claim('REFUND', hash, value);
+      else if (paid === null || paid < due) claim('REFUND', hash, due - (paid ?? 0n), o.status === 'REFUND_SENT');
+      continue;
+    }
+    if (i.decision === 'CONFIRM') {
+      const expected = ['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT','PAYOUT_NEEDS_REVIEW','PAYOUT_FAILED','NEEDS_REVIEW','COMPLETED','PAID_A9'];
       if (!linked || !expected.includes(o.status)) {
         add('INBOUND_ORDER_MISMATCH', 'inbound does not match a payable order', hash);
         if (!finalized.has(key('REFUND', hash))) claim('REFUND', hash, value);
@@ -215,11 +279,7 @@ export async function buildOperatorOverview({
   const netReceivedNano = grossReceivedNano !== null && refundsTodayNano !== null ? grossReceivedNano - refundsTodayNano : null;
   let unquotedCompleted = 0;
   const completedRevenueNano = sum(completedToday.map(o => {
-    const quote = readCheckoutQuote({
-      orderId: o.order_id, walletKey: o.wallet_key, skuId: o.sku_id, openMode: o.open_mode,
-      a9AmountRaw: o.a9_amount_raw, memo: o.memo, createdAt: o.created_at, expiresAt: o.expires_at,
-      tonNano: o.ton_nano, checkoutQuoteJson: o.checkout_quote_json,
-    });
+    const quote = orderQuote(o);
     if (!quote) unquotedCompleted++;
     return quote?.payTonNano ?? o.ton_nano;
   }));
@@ -238,24 +298,24 @@ export async function buildOperatorOverview({
   const anomalies = [...(reconcileReport?.anomalies || [])];
   let obligations = reconcileReport?.summary?.obligations;
   if (!obligations) {
-    // Do not pull all historical, fully settled transactions into a Worker.
-    const orders = await rows(`SELECT order_id, status, inbound_tx_hash, a9_amount_raw, refund_ton_nano
-      FROM presale_orders o WHERE status NOT IN ('COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE','EXPIRED','CANCELLED','PENDING_PAYMENT','PENDING_TON')
+    // Exclude settled sales. Refunds require their original fee snapshot and
+    // payment even if a row claims that nothing remained to return.
+    const orders = await rows(`SELECT order_id, status, inbound_tx_hash, payout_tx_hash, a9_amount_raw, refund_ton_nano,
+      wallet_key, wallet_address, sku_id, open_mode, memo, created_at, expires_at, ton_nano, checkout_quote_json
+      FROM presale_orders o WHERE status NOT IN ('COMPLETED','EXPIRED','CANCELLED','PENDING_PAYMENT','PENDING_TON')
         OR (status='COMPLETED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=o.order_id
-          AND kind='A9' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))
-        OR (status IN ('REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE') AND refund_ton_nano!='0'
-          AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.inbound_tx_hash=o.inbound_tx_hash AND kind='REFUND'
-          AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`);
-    const inbound = await rows(`SELECT i.tx_hash, i.order_id, i.decision, i.anomaly_status, i.value_nano, i.fee_nano
+          AND kind='A9' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`);
+    const inbound = await rows(`SELECT i.tx_hash, i.order_id, i.decision, i.anomaly_status, i.value_nano, i.fee_nano, i.sender, i.memo
       FROM presale_inbound_txs i LEFT JOIN presale_orders o ON o.order_id=i.order_id AND o.inbound_tx_hash=i.tx_hash
-      WHERE (i.decision IN ('CONFIRM','REFUND') AND (o.order_id IS NULL OR o.status IN ('PENDING_PAYMENT','PENDING_TON','EXPIRED','CANCELLED')))
+      WHERE i.decision='REFUND' OR o.status IN ('REFUND_PENDING','REFUND_SENT','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE')
+        OR (i.decision='CONFIRM' AND (o.order_id IS NULL OR o.status IN ('PENDING_PAYMENT','PENDING_TON','EXPIRED','CANCELLED')))
         OR (i.decision NOT IN ('CONFIRM','REFUND','IGNORE_DUST','OTHER_FLOW')
           AND NOT (i.decision='ANOMALY' AND COALESCE(i.anomaly_status,'') IN ('CLOSED_NO_REFUND','REFUND_QUEUED')))
         OR (i.anomaly_status='REFUND_QUEUED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p
           WHERE p.inbound_tx_hash=i.tx_hash AND kind='REFUND' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`);
-    const payouts = await rows(`SELECT payout_id, order_id, inbound_tx_hash, kind, amount, status, ambiguous, tx_hash
-      FROM presale_payouts WHERE status!='CONFIRMED' OR tx_hash IS NULL`);
-    obligations = ledgerObligations(orders, inbound, payouts, (code, detail, key) => anomalies.push({ code, detail, key }));
+    const payouts = await rows(`SELECT payout_id, order_id, inbound_tx_hash, kind, amount, status, ambiguous, tx_hash, recipient
+      FROM presale_payouts WHERE kind='REFUND' OR status!='CONFIRMED' OR tx_hash IS NULL`);
+    obligations = ledgerObligations(orders, inbound, payouts, (code, detail, key) => anomalies.push({ code, detail, key }), network);
   }
   if (anomalies.some(a => ['INVALID_OBLIGATION','INBOUND_BAD_AMOUNT','PAYOUT_BAD_AMOUNT','ORDER_BAD_AMOUNT'].includes(a.code))) errors.push('INVALID_OBLIGATION');
   if (errors.length) obligations = {};

@@ -11,6 +11,7 @@
 
 import { parseTonAddress, formatTonAddress, bytesToBase64, base64UrlToBytes } from './ton-address.js';
 export { parseTonAddress, formatTonAddress } from './ton-address.js';
+import { AMOUNTS_NANO, OP } from '../v175/constants.mjs';
 import { V15_OPCODES, V15_GAS } from './v15-constants.js';
 export { V15_OPCODES, V15_GAS } from './v15-constants.js';
 
@@ -324,7 +325,11 @@ export function encodeStakeJettonTransferBoc({
   assertValidBasechainAddress(roundController, 'roundController', network);
   assertValidBasechainAddress(responseDestination, 'responseDestination', network);
   if (BigInt(amountA9Raw) <= 0n) throw new Error('amountA9Raw must be positive');
-  if (protocolVersion !== 'v17' && protocolVersion !== 'v16') {
+  if (protocolVersion === 'v17.5' && (BigInt(amountA9Raw) < 100_000_000_000n ||
+      BigInt(amountA9Raw) > 0xffffffffffffffffn || BigInt(forwardTonNano) !== 150_000_000n)) {
+    throw new Error('Invalid v17.5 stake or forwarding amount');
+  }
+  if (!['v17.5', 'v17', 'v16'].includes(protocolVersion)) {
     throw new Error(`unsupported stake protocol version: ${protocolVersion}`);
   }
   const maxRoundId = 0xffffffff;
@@ -398,6 +403,23 @@ export function buildV15ClaimTx(ticketAddress, queryId = BigInt(Date.now()), { n
         payload: encodeTicketClaimBoc(queryId, useDiscount),
       },
     ],
+  };
+}
+
+// E1 TicketClaim is exactly 96 bits. Do not append the old discount flag.
+export function buildV175ClaimTx(ticketAddress, queryId, {
+  network, nowSec = Math.floor(Date.now() / 1000),
+} = {}) {
+  assertValidBasechainAddress(ticketAddress, 'ticketAddress', network);
+  if (!['mainnet', 'testnet'].includes(network) || !Number.isSafeInteger(nowSec) || nowSec <= 0 ||
+      nowSec > 0xffffffff - 300 || (!Number.isSafeInteger(queryId) && typeof queryId !== 'bigint' &&
+        !(typeof queryId === 'string' && /^(0|[1-9]\d{0,19})$/.test(queryId)))) {
+    throw new Error('Invalid v17.5 claim parameters');
+  }
+  const body = new BitBuilder().storeUint(OP.TICKET_CLAIM, 32).storeUint(queryId, 64);
+  return {
+    validUntil: resolveValidUntil(null, nowSec),
+    messages: [{ address: ticketAddress, amount: AMOUNTS_NANO.MIN_CLAIM_VALUE.toString(), payload: encodeCellsBoc(body) }],
   };
 }
 

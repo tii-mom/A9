@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { bootstrapSql } from '../../backend/db/init-local.mjs';
 import { buildOperatorOverview, defaultOperatorSettings } from '../../backend/src/operator-overview.mjs';
+import { makeCheckoutQuote } from '../../backend/src/presale-checkout-quote.mjs';
 import { evaluateMonitor, runMonitor } from '../monitor.mjs';
 import { reconcile } from '../reconcile.mjs';
 
@@ -162,4 +163,103 @@ test('all six offline chest tiers preserve immutable prices, recovery and exactl
     assert.ok(result.stages.includes('duplicate_intent_and_inbound_ignored'));
     assert.ok(result.stages.includes('restore_verified'));
   }
+});
+
+function refundedOrder(t, { fee = 10000000n, missing = false, network = 'mainnet' } = {}) {
+  const db = ledger(t);
+  const buyer = '0:' + '1'.repeat(64);
+  const order = { orderId: 'o', walletKey: buyer, skuId: null, openMode: 'INSTANT', a9AmountRaw: '100000000000',
+    memo: 'buy:o', createdAt: nowSec - 90000, expiresAt: nowSec - 89900, tonNano: '990000000' };
+  const quote = missing ? null : makeCheckoutQuote(order, { network, jettonMasterAddress: '0:' + '2'.repeat(64),
+    hotWalletAddress: '0:' + '3'.repeat(64), deliveryFeeNano: 10000000n, refundFeeNano: fee, userFaultFeeNano: null });
+  db.prepare(`INSERT INTO presale_orders(order_id,wallet_key,wallet_address,status,ton_nano,a9_amount_raw,
+    memo,inbound_tx_hash,created_at,updated_at,expires_at,refund_ton_nano,checkout_quote_json)
+    VALUES('o',?,?,'REFUNDED',?,?,'buy:o','i',?,?,?,'0',?)`)
+    .run(buyer, buyer, order.tonNano, order.a9AmountRaw, order.createdAt, order.createdAt, order.expiresAt, quote);
+  db.prepare(`INSERT INTO presale_inbound_txs(tx_hash,order_id,sender,value_nano,decision,memo,created_at)
+    VALUES('i','o',?,'1000000000','REFUND','buy:o',?)`).run(buyer, order.createdAt);
+  return { db, buyer };
+}
+
+async function checkRefund(db, reserve, code) {
+  const checked = report(db);
+  const direct = await overview(db);
+  const daily = await overview(db, { reconcileReport: checked });
+  assert.equal(checked.ok, !code, JSON.stringify(checked.anomalies));
+  if (code) {
+    assert.ok(checked.anomalies.some(a => a.code === code), JSON.stringify(checked.anomalies));
+    assert.ok(direct.exceptions.items.some(e => e.code === code), JSON.stringify(direct.exceptions.items));
+    assert.ok(direct.risk.pauseReasons.includes('RECONCILE_ANOMALIES'));
+  } else assert.equal(direct.exceptions.items.length, 0);
+  assert.deepEqual(direct.obligations, daily.obligations);
+  assert.equal(direct.wallets.refundReserveNano, reserve);
+}
+
+test('a zero refund requires an original fee covering the actual receipt, including historical orders', async t => {
+  const { db } = refundedOrder(t);
+  await checkRefund(db, '990000000', 'INBOUND_QUOTE_MISMATCH');
+  assert.ok(report(db).anomalies.some(a => a.code === 'REFUND_RECORD_MISSING'));
+  db.exec("UPDATE presale_orders SET refund_ton_nano='990000000'");
+  await checkRefund(db, '990000000', 'REFUND_RECORD_MISSING');
+  db.exec("UPDATE presale_orders SET refund_ton_nano='0'; UPDATE presale_inbound_txs SET value_nano='1050000000'");
+  await checkRefund(db, '1050000000', 'INBOUND_QUOTE_MISMATCH');
+  for (const opts of [{ missing: true }, { network: 'testnet' }]) {
+    await checkRefund(refundedOrder(t, opts).db, '1000000000', 'INBOUND_QUOTE_MISMATCH');
+  }
+  for (const fee of [1000000000n, 1000000001n]) {
+    const covered = refundedOrder(t, { fee }).db;
+    await checkRefund(covered, '0');
+    covered.exec("UPDATE presale_orders SET payout_tx_hash='phantom'");
+    await checkRefund(covered, '0', 'REFUND_UNEXPECTED_PAYOUT');
+  }
+});
+
+test('only a verified refund to the original sender releases the amount actually paid', async t => {
+  const { db, buyer } = refundedOrder(t);
+  db.exec("UPDATE presale_orders SET refund_ton_nano='990000000', payout_tx_hash='paid'");
+  db.prepare(`INSERT INTO presale_payouts(payout_id,order_id,inbound_tx_hash,kind,recipient,amount,
+    status,query_id,tx_hash,created_at,updated_at) VALUES('p','o','i','REFUND',?,'980000000','CONFIRMED','q','paid',?,?)`)
+    .run(buyer, nowSec, nowSec);
+  await checkRefund(db, '10000000', 'REFUND_NOT_VERIFIED');
+  db.exec("UPDATE presale_payouts SET amount='990000000', recipient='different'");
+  await checkRefund(db, '990000000', 'REFUND_NOT_VERIFIED');
+  db.prepare('UPDATE presale_payouts SET recipient=?, tx_hash=?').run(buyer, 'wrong');
+  await checkRefund(db, '990000000', 'REFUND_NOT_VERIFIED');
+  db.exec("UPDATE presale_payouts SET tx_hash='paid'");
+  await checkRefund(db, '0');
+  db.exec(`UPDATE presale_orders SET status='REFUND_SENT', updated_at=${nowSec}; UPDATE presale_payouts SET status='SENT'`);
+  await checkRefund(db, '990000000');
+  assert.equal((await overview(db)).obligations.inFlightRefundNano, '990000000');
+});
+
+test('monitor must see the ledger and every linked chain signal before resolving active alerts', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'a9-monitor-evidence-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = join(dir, 'state.json'), chainStatePath = join(dir, 'chain.json'), dbPath = join(dir, 'db.sqlite');
+  const active = ['inventory:hardstop','refund:reserve','chain:failedPayouts'];
+  const state = { alerts: Object.fromEntries(active.map(key => [key, { severity: 'critical' }])) };
+  await writeFile(statePath, JSON.stringify(state));
+  const input = { configPath, statePath, chainStatePath, nowMs };
+  await writeFile(chainStatePath, JSON.stringify({ ...chainState, failedPayouts: 0 }));
+  assert.deepEqual((await runMonitor(input)).resolved, []);
+  assert.deepEqual((await runMonitor({ ...input, dbPath })).resolved, []);
+  const db = new DatabaseSync(dbPath);
+  t.after(() => db.close());
+  db.exec(bootstrapSql());
+  db.exec(`INSERT INTO presale_inbound_txs(tx_hash, decision, value_nano, created_at)
+    VALUES('broken','REFUND','invalid',${nowSec})`);
+  assert.deepEqual((await runMonitor({ ...input, dbPath })).resolved, []);
+  db.exec('DELETE FROM presale_inbound_txs');
+  const clean = { ...chainState, failedPayouts: 0, pendingTeamReleaseRaw: '0', pendingBurnRaw: '0',
+    roleBalancesGram: { presaleHotWallet: '1' } };
+  for (const key of ['failedPayouts','pendingTeamReleaseRaw','pendingBurnRaw']) {
+    for (const value of [undefined, 'invalid', false, -1, 1.5, '1']) {
+      await writeFile(chainStatePath, JSON.stringify({ ...clean, [key]: value }));
+      const check = await runMonitor({ ...input, dbPath });
+      assert.deepEqual(check.resolved, active.slice(0, 2));
+      if (value === '1') assert.ok(check.active.some(a => a.key === 'chain:failedPayouts'));
+    }
+  }
+  await writeFile(chainStatePath, JSON.stringify(clean));
+  assert.deepEqual((await runMonitor({ ...input, dbPath })).resolved, active);
 });
