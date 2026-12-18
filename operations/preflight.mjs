@@ -30,7 +30,7 @@ export async function checkWranglerGates(path) {
   const prodStart = text.indexOf('[env.production.vars]');
   if (prodStart < 0) issues.push('wrangler.toml missing [env.production] section');
   const prod = prodStart >= 0 ? text.slice(prodStart).split(/\n\s*\[/, 1)[0] : '';
-  for (const key of ['A9_PRESALE_OPEN', 'A9_CHEST_OPEN_ENABLED', 'A9_BROADCAST_ENABLED', 'A9_CARD_MARKET_ENABLED',
+  for (const key of ['A9_WEB_CHECKOUT_APPROVED', 'A9_PRESALE_OPEN', 'A9_CHEST_OPEN_ENABLED', 'A9_BROADCAST_ENABLED', 'A9_CARD_MARKET_ENABLED',
     'A9_CARD_FUSE_ENABLED', 'A9_CARD_OFFICIAL_CAP_ENABLED', 'A9_CARD_STAKE_ENABLED']) {
     const m = prod.match(new RegExp('^' + key + '\\s*=\\s*"([^"]*)"', 'm'));
     if (!m) issues.push(`wrangler.toml production missing ${key}`);

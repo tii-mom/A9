@@ -1,0 +1,57 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {isolatedCheckout} from './helpers/checkout-worker.mjs';
+import {privateClient,reviewAndSend} from '../../packages/pulse/transactions/client.js';
+import {reviewOrder,ordersPath,verifyOrder} from '../../packages/pulse/transactions/checkout.js';
+import {loadPublicData} from '../../packages/pulse/js/public-data.js';
+
+for (const [tier,expectedCards] of Object.entries({bronze:3,silver:7,gold:8,platinum:11,diamond:12,legendary:25}))
+test(tier+' Pulse → E1 Worker → same D1 → isolated delivery → cards and reconciliation, both session transports', async t=>{
+  const api=await isolatedCheckout(t);
+  const {wallet,account,env,DB}=api;
+  const web='https://a9.lat', app='https://app.a9.lat';
+  const request=api.transport(web);
+  const client=privateClient({surface:'web',origin:web,request});
+  const mini=privateClient({surface:'mini',origin:app,request:api.transport(app)});
+  t.after(()=>{client.clear();mini.clear();});
+  await client.login(api.connect(web));
+  await mini.login(api.connect(app));
+  const input={walletAddress:wallet,skuId:'chest_'+tier,openMode:'INSTANT'};
+  const create=c=>c.post('/api/presale/intent',input,'offline-web-unique-1');
+  await assert.rejects(create(mini),/CHECKOUT_CHANNEL_CLOSED/);
+  await assert.rejects(mini.post('/api/wallet/signing-review',{action:'stake'}),/CHECKOUT_CHANNEL_CLOSED/);
+  env.A9_WEB_CHECKOUT_APPROVED='0';
+  await assert.rejects(create(client),/CHECKOUT_CHANNEL_CLOSED/);
+  env.A9_WEB_CHECKOUT_APPROVED='1';
+  t.mock.method(globalThis,'fetch',request);
+  const {config,skus}=await loadPublicData({expectedNetwork:'mainnet'});
+  const sku=skus.find(s=>s.skuId===input.skuId);
+  const order=await create(client);
+  assert.equal((await create(client)).orderId,order.orderId);
+  for (const tamper of [{memo:'other'},{walletAddress:'0:'+'f'.repeat(64)},{checkoutQuoteVersion:1},{payTonNano:'1'},{paymentAvailable:false}])
+    assert.throws(()=>verifyOrder({...order,...tamper},sku,config,wallet));
+  const draft=reviewOrder({order,client,wallet,t:(_,en)=>en,sku,config});
+  const intent=await draft.prepare();
+  let sent=0;
+  const args={client,wallet,current:()=>account,intent,send:async tx=>{
+    assert.equal(tx.messages[0].amount,String(sku.totalPayNano));
+    assert.equal(tx.from,wallet);
+    assert.equal(tx.network,'-239');
+    sent++;return {boc:'isolated'};
+  }};
+  await assert.rejects(reviewAndSend({...args,current:()=>({...account,chain:'-3'})}),/SESSION_CHANGED/);
+  await DB.prepare("UPDATE runner_heartbeats SET last_seen_at=1").run();
+  await assert.rejects(reviewAndSend(args),/PAYOUT_RUNNER_OFFLINE/);
+  await DB.prepare("UPDATE runner_heartbeats SET last_seen_at=unixepoch('now')").run();
+  await reviewAndSend(args);
+  assert.match(await draft.after(),/Checking payment/);
+  await assert.rejects(reviewAndSend(args),/SIGNING_ORDER_RECHECK_REQUIRED/);
+  assert.equal(sent,1);
+  await api.settle(order);
+  assert.match(await draft.after(),/Cards issued/);
+  const [done]=await mini.get(ordersPath(wallet));
+  assert.equal(done.cardDeliveryStatus,'DONE');
+  assert.equal((await mini.get('/api/cards/mine')).cards.length,expectedCards);
+  await client.logout();await mini.logout();
+  await assert.rejects(mini.get('/api/me'),/AUTH_REQUIRED/);
+});

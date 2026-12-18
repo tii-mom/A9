@@ -1,0 +1,66 @@
+import {buildV15PresaleTx} from '../../../backend/src/vendor/v15-tx.js';
+import {mainnetKey,requireThat} from './client.js';
+import {raw} from '../js/money.js';
+
+const prices = {bronze:990000000n,silver:4990000000n,gold:9990000000n,platinum:19990000000n,diamond:99990000000n,legendary:500000000000n};
+const now = () => Math.floor(Date.now()/1000);
+export const ordersPath = wallet => '/api/presale/orders/'+encodeURIComponent(wallet);
+export function verifyOrder(o,sku,config,wallet) {
+  const hot = config.presaleHotWallet;
+  requireThat(config.network === 'mainnet' && config.protocolVersion === 'v17.5' &&
+    config.checkoutChannels?.web === true && hot?.enabled && hot.open && hot.allowedSkus?.includes(sku.skuId) &&
+    o?.skuId === sku.skuId && o.network === 'mainnet' && mainnetKey(o.walletAddress) === wallet &&
+    mainnetKey(o.payTo) === mainnetKey(hot.address) && mainnetKey(o.payTo) !== wallet &&
+    /^[a-f0-9]{32}$/.test(o.orderId) && o.memo === 'buy:'+o.orderId && o.openMode === 'INSTANT' &&
+    o.quoteState === 'LOCKED' && o.status === 'PENDING_PAYMENT' && o.paymentAvailable === true &&
+    o.checkoutQuoteVersion === 2 && !o.inboundTxHash && !o.payoutTxHash &&
+    o.chestRewardVersion === 'fixed-2x-v1' && sku.chestRewardVersion === o.chestRewardVersion &&
+    o.cardQuotaA9Raw === String(sku.cardQuotaA9Raw) && o.baseA9Raw === String(sku.baseA9Raw) &&
+    o.totalA9Raw === o.baseA9Raw && o.bonusA9Raw === '0' && o.tonNano === String(sku.priceNano) &&
+    sku.priceNano === prices[sku.tier] && sku.deliveryFeeNano === 60000000n &&
+    o.deliveryFeeNano === String(sku.deliveryFeeNano) && o.deliveryFeeNano === hot.deliveryFeeNano &&
+    o.payTonNano === String(sku.totalPayNano) && o.refundPolicyVersion === 'return-gas-minimum-v1' &&
+    o.refundFeeNano === hot.refundFeeNano && o.refundFeeNano === '30000000' &&
+    (o.userFaultFeeNano === null || /^\d+$/.test(o.userFaultFeeNano)) &&
+    Number.isSafeInteger(o.expiresAt) && o.expiresAt > now()+30, 'QUOTE_CHANGED');
+  return o;
+}
+
+export function orderState(o,t) {
+  const confirmed = o.inboundTxHash && o.payoutTxHash && o.cardDeliveryStatus === 'DONE';
+  return ({
+    PENDING_PAYMENT:t('待核对付款，请勿重复支付','Checking payment. Do not pay twice.'),
+    PAYMENT_CONFIRMED:t('已收款，等待发货','Paid · Awaiting dispatch'),
+    PAYOUT_PENDING:t('等待发货','Delivery queued'),
+    PAYOUT_SENT:t('已发货，待确认实收','Sent · Receipt pending'),
+    COMPLETED:confirmed ? t('已实收并发卡','Received · Cards issued') : t('待核对实收或发卡','Receipt or cards pending'),
+    REFUND_PENDING:t('退款排队中','Refund queued'),REFUND_SENT:t('退款已发出，待核实','Refund sent · Verifying'),
+    REFUNDED:t('系统已登记退款，请核对钱包','Refund recorded · Check your wallet'),
+    CANCELLED:t('已撤单','Cancelled'),EXPIRED:t('已过期','Expired'),
+  })[o.status] || t('待人工核对，请勿重付','Under review. Do not pay again.');
+}
+
+export function reviewOrder({order,sku,client,config,wallet,t}) {
+  const o = verifyOrder(order,sku,config,wallet);
+  const find = async () => (await client.get(ordersPath(wallet))).find(i=>i.orderId === o.orderId);
+  const gram = v=>raw(v)+' GRAM';
+  return {
+    title:t('核对付款','Review payment'),
+    rows:[[t('订单','Order'),o.orderId],[t('收款地址','Recipient'),o.payTo],
+      [t('箱价','Chest'),gram(o.tonNano)],[t('配送费','Delivery'),gram(o.deliveryFeeNano)],
+      [t('实付，另计网络费','Total + network fee'),gram(o.payTonNano)],
+      [t('钱包实收目标','Expected in wallet'),raw(o.totalA9Raw)+' A9'],
+      [t('金库赠卡','Vault cards'),sku.guaranteedCardsEn],
+      [t('被动退款扣费','Return fee'),gram(o.refundFeeNano)],
+      ...(o.userFaultFeeNano === null ? [] : [[t('用户原因扣费','User error fee'),gram(o.userFaultFeeNano)]]),
+      [t('付款时限','Expires'),new Date(o.expiresAt*1000).toISOString()],
+      [t('风险','Risk'),t('自动开箱。链上转账不可撤销，请勿重复支付。','Opens automatically. Transfers are final. Never pay twice.')]],
+    async prepare() {
+      const checked = verifyOrder(await find(),sku,config,wallet);
+      requireThat(['payTo','expiresAt','userFaultFeeNano','memo'].every(k=>o[k]===checked[k]),'QUOTE_CHANGED');
+      return {action:'presale',refId:o.orderId,queryId:'0',transaction:buildV15PresaleTx({
+        payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})};
+    },
+    async after(){ return orderState(await find(),t); },
+  };
+}

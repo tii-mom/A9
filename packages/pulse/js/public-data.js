@@ -230,7 +230,7 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal } = {
     }
     return {
       network, protocolVersion, syncedAt, roundAgeMs, poolRemainingRaw: amount(poolState.poolRemainingRaw),
-      rounds, skus: catalog(config.chestMall?.skus), ...(rounds.at(-1) ?? noRound),
+      config, rawRounds: list.data, rounds, skus: catalog(config.chestMall?.skus), ...(rounds.at(-1) ?? noRound),
     };
   } catch (error) {
     if (signal?.aborted) throw error;

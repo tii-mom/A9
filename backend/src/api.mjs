@@ -9,7 +9,8 @@ import { decodeTicket } from './v174-ticket.mjs';
 import { evaluateV174TicketView } from './v174-chain-reader.mjs';
 import { knownStakeRaw, knownRoundScore } from './round-stake-count.mjs';
 import { PromoError } from './promo-hotwallet.mjs';
-import { PresaleError, BRONZE_LAUNCH_ALLOWED_SKUS } from './presale-hotwallet.mjs';
+import { checkoutPolicy, hasUnresolvedReceipts, newCheckout } from './v175/checkout.mjs';
+import { PresaleError, BRONZE_LAUNCH_ALLOWED_SKUS, validateInventorySnapshot } from './presale-hotwallet.mjs';
 import { BudgetError } from './promo-budget.mjs';
 import {
   ChestError,
@@ -569,6 +570,28 @@ export function createApiRouter({
       return err('ORIGIN_FORBIDDEN', 'request origin is not allowed', 403);
     }
     try {
+    if (env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5' && method === 'POST' &&
+        (pathname === '/api/wallet/signing-review' || pathname === '/api/cards/stake-intent' ||
+         /^\/api\/cards\/stake-intent\/[^/]+\/signing-prepare$/.test(pathname)) &&
+        (browserOrigin !== 'https://a9.lat' || auth.transport !== 'cookie')) {
+      return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放签名', 403);
+    }
+    if (env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5'
+        && ['POST','PATCH'].includes(method) && (newCheckout(pathname, body?.action)
+          || (method === 'PATCH' && pathname.startsWith('/api/market/listings/')))) {
+      if (browserOrigin !== 'https://a9.lat' || extractHeader(headers, 'authorization')
+          || !checkoutPolicy(env).web) return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放支付', 403);
+      await auth.wallet();
+      if (await hasUnresolvedReceipts(dbHandle)) return err('RECONCILIATION_REQUIRED', '账目待核对，暂停新增交易', 503);
+      if (pathname === '/api/wallet/signing-review' && body.action === 'presale') {
+        const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec,
+          { flow:'presale', minGramNano:BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000') });
+        if (!health.ok || !health.inventory) return err(health.code || 'PAYOUT_RUNNER_OFFLINE', '发货服务待核实', 503);
+        validateInventorySnapshot(health.inventory, { nowSec, maxStaleSec:resolveRunnerHeartbeatMaxAgeSec(env),
+          expectedNetwork:'mainnet', expectedJettonMaster:env.A9_JETTON_MASTER_ADDRESS,
+          expectedPresaleWallet:env.A9_PRESALE_HOT_WALLET_ADDRESS });
+      }
+    }
     const resolveUpcomingWarmupRoundId = () => {
       const ps = stateStore?.getProtocolState?.() || null;
       const curId = Number(ps?.currentRoundId || 0);
@@ -732,6 +755,7 @@ export function createApiRouter({
         const base = buildV15ConfigPayload(env, ps);
         const bronzeLaunchOnly = env.A9_BRONZE_LAUNCH_ONLY === '1' || presaleEngine?.bronzeLaunchOnly === true;
         const allowedSkus = bronzeLaunchOnly ? [...BRONZE_LAUNCH_ALLOWED_SKUS] : Object.keys(CHEST_MALL_CATALOG);
+        if (env.A9_PROTOCOL_VERSION === 'v17.5') base.checkoutChannels = checkoutPolicy(env);
         base.presaleHotWallet = presaleEngine
           ? {
               enabled: true,

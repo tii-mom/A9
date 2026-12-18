@@ -513,6 +513,14 @@ export function createPayoutDaemon({
             FROM presale_payouts
             WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')
             UNION ALL
+            SELECT 'REFUND', i.value_nano, '0'
+            FROM presale_inbound_txs i
+            LEFT JOIN presale_orders linked ON linked.order_id=i.order_id AND linked.inbound_tx_hash=i.tx_hash
+            WHERE NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.kind='REFUND' AND p.inbound_tx_hash=i.tx_hash)
+              AND ((i.decision='ANOMALY' AND COALESCE(i.anomaly_status,'')!='CLOSED_NO_REFUND')
+                OR (i.decision='CONFIRM' AND linked.order_id IS NULL)
+                OR i.decision NOT IN ('CONFIRM','IGNORE_DUST','OTHER_FLOW','ANOMALY'))
+            UNION ALL
             SELECT 'A9', o.a9_amount_raw,
                    CASE WHEN r.bonus_status = 'SETTLED' THEN r.settled_bonus_raw
                         WHEN r.bonus_status = 'RESERVED' THEN r.reserved_bonus_raw

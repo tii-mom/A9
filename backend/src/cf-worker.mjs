@@ -122,6 +122,7 @@ export function routeNeedsChainState(pathname, request = null, body = null, env 
   return (
     pathname === '/api/health' ||
     pathname === '/api/admin/health' ||
+    (pathname === '/api/wallet/signing-review' && ['stake','early_exit','claim'].includes(body?.action)) ||
     pathname === '/api/config' ||
     pathname === '/api/rounds' ||
     pathname.startsWith('/api/rounds/') ||
@@ -1022,6 +1023,15 @@ export default {
     let rounds = [];
     let chainError = false;
 
+    // Use the last public chain snapshot for the protected overview. Never issue
+    // an unauthenticated node request just because an admin path was requested.
+    if (url.pathname === '/api/admin/overview') {
+      const snapshot = memChainCacheByTarget.get(buildChainCacheKey(env, '/api/config'));
+      if (snapshot?.ps && nowSec >= snapshot.fetchedAt && nowSec - snapshot.fetchedAt <= CHAIN_CACHE_TTL_SEC) {
+        ps = snapshot.ps;
+        rounds = snapshot.rounds;
+      }
+    }
     if (tc && rcAddr && routeNeedsChainState(url.pathname, request, body, env)) {
       const cacheKey = buildChainCacheKey(env, url.pathname);
       const cached = memChainCacheByTarget.get(cacheKey) || null;

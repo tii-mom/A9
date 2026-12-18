@@ -3,7 +3,7 @@ import { normalizeTonAddress, parseTonAddress } from '../../backend/src/ton-addr
 import { readFile } from 'node:fs/promises';
 
 const REQUIRED_GATE_OFF = [
-  'A9_PRESALE_OPEN', 'A9_CHEST_OPEN_ENABLED', 'A9_BROADCAST_ENABLED',
+  'A9_WEB_CHECKOUT_APPROVED', 'A9_PRESALE_OPEN', 'A9_CHEST_OPEN_ENABLED', 'A9_BROADCAST_ENABLED',
   'A9_CARD_MARKET_ENABLED', 'A9_CARD_FUSE_ENABLED', 'A9_CARD_OFFICIAL_CAP_ENABLED', 'A9_CARD_STAKE_ENABLED',
 ];
 const REQUIRED_ROLES = ['deployer', 'treasury', 'multisig', 'presaleHotWallet', 'teamWallet', 'keeper', 'roundOpener'];

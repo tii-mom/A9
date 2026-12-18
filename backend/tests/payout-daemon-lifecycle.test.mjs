@@ -365,3 +365,15 @@ test('restarting over a stale ledger requires a fresh committed heartbeat and re
   assert.equal((await f.beat()).last_seen_at, at + 10);
   assert.equal(JSON.parse((await f.beat()).meta_json).executeLive, false);
 });
+
+test('unassigned receipts stay reserved and cannot pay gas for new sales', async t => {
+  const f = fixture(t, true);
+  const hash = 'ab'.repeat(32);
+  await f.db.prepare(`INSERT INTO presale_inbound_txs(tx_hash, value_nano, decision, anomaly_status, created_at)
+    VALUES (?,'2000000000','ANOMALY','OPEN',?)`).bind(hash,now).run();
+  await f.daemon.runOnce(now);
+  const info = JSON.parse((await f.beat()).meta_json).inventory.presale;
+  assert.equal(info.reservedGramNano, '2000000000');
+  assert.equal(info.gramAvailableNano, '0');
+  assert.equal(info.ok, false);
+});
