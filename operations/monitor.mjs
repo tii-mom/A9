@@ -4,9 +4,11 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseDecimalUnits } from '../backend/src/money.mjs';
 import { loadConfig } from './lib/config.mjs';
 import { openReadOnly } from './lib/db.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from '../backend/src/readiness.mjs';
+import { assessInventory, refundCoverage } from '../backend/src/operator-overview.mjs';
 import { reconcile } from './reconcile.mjs';
 
 const gwei = (v) => BigInt(v);
@@ -16,6 +18,7 @@ export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) 
   const push = (key, severity, title, detail) => alerts.push({ key, severity, title, detail });
   const alertsCfg = cfg.alerts || {};
   const nowSec = Math.floor(nowMs / 1000);
+  let obligations = db ? null : { pendingOrderA9Raw: '0', inFlightOrderA9Raw: '0' };
 
   // 1. Runner heartbeat (any runner row older than max stale blocks new risk upstream).
   if (db) {
@@ -36,6 +39,7 @@ export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) 
         push('reconcile:anomalies', 'critical', '对账异常', `${report.anomalies.length} 项异常：${codes}`);
       }
       const pending = report.summary?.obligations;
+      obligations = pending;
       if (pending && (BigInt(pending.pendingOrderA9Raw) > 0n || BigInt(pending.pendingRefundNano) > 0n || BigInt(pending.inFlightOrderA9Raw) > 0n || BigInt(pending.inFlightRefundNano) > 0n)) {
         push('obligations:info', 'info', '待履约与在途', `待出账订单 A9 ${pending.pendingOrderA9Raw} raw；待退 GRAM ${pending.pendingRefundNano} nano；在途 GRAM ${pending.inFlightRefundNano} nano`);
       }
@@ -45,34 +49,51 @@ export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) 
   // 2. Chain/inventory snapshot (produced by the chain reader; optional in offline drills).
   if (chainState) {
     const inv = cfg.inventory || {};
-    const a9 = chainState.hotWalletA9Raw != null ? gwei(chainState.hotWalletA9Raw) : null;
-    if (a9 !== null) {
-      if (a9 < gwei(inv.hardStopA9Raw || '0')) push('inventory:hardstop', 'critical', '库存低于硬停线', `热钱包 A9 库存 ${a9} raw < ${inv.hardStopA9Raw}：立即停止新增付费箱订单`);
-      else if (a9 < gwei(inv.lowInventoryA9Raw || '0')) push('inventory:low', 'warn', '库存偏低', `热钱包 A9 库存 ${a9} raw < ${inv.lowInventoryA9Raw}：从 treasury 补库存`);
+    const inventory = assessInventory(chainState, cfg.network, nowMs, inv, obligations);
+    if (inventory.issue) {
+      push('chain:stale', 'critical', '无法核验链快照', inventory.issue + '，禁止据此开轮或结算');
+    } else if (inventory.status === 'UNKNOWN') {
+      push('inventory:unknown', 'critical', '库存待核验', '余额或待履约记录不完整，暂停新单');
     }
-    for (const [role, gram] of Object.entries(chainState.roleBalancesGram || {})) {
-      const threshold = Number(cfg.roles?.[role]?.alertBelowGram ?? 0);
-      if (threshold > 0 && Number(gram) < threshold) {
-        push(`ton:${role}`, 'warn', `${role} TON 余额偏低`, `${role} 余额 ${gram} GRAM < 告警线 ${threshold} GRAM，请及时充值以免冻结`);
+    const a9 = inventory.availableA9Raw === null ? null : gwei(inventory.availableA9Raw);
+    if (a9 !== null) {
+      if (a9 < gwei(inv.hardStopA9Raw || '0')) push('inventory:hardstop', 'critical', '库存低于硬停线', `扣除待履约与在途后 A9 库存 ${a9} raw < ${inv.hardStopA9Raw}：立即停止新增付费箱订单`);
+      else if (a9 < gwei(inv.lowInventoryA9Raw || '0')) push('inventory:low', 'warn', '库存偏低', `扣除待履约与在途后 A9 库存 ${a9} raw < ${inv.lowInventoryA9Raw}：从 treasury 补库存`);
+    }
+    for (const [role, gram] of Object.entries(inventory.issue ? {} : chainState.roleBalancesGram || {})) {
+      const threshold = cfg.roles?.[role]?.alertBelowGram ?? 0;
+      let short;
+      try { short = parseDecimalUnits(gram) < parseDecimalUnits(threshold); }
+      catch {
+        push(`ton:${role}`, 'critical', `${role} GRAM 余额待核验`, '余额或阈值格式错误');
+        continue;
+      }
+      if (short) {
+        push(`ton:${role}`, 'warn', `${role} GRAM 余额偏低`, `${role} 余额 ${gram} GRAM < 告警线 ${threshold} GRAM，请及时充值以免冻结`);
       }
     }
-    if (Number(chainState.pendingDeposits || 0) > 0) {
+    if (obligations?.pendingRefundNano != null && !inventory.issue) {
+      const owed = BigInt(obligations.pendingRefundNano) + BigInt(obligations.inFlightRefundNano);
+      const coverage = refundCoverage(chainState.roleBalancesGram, owed.toString());
+      if (coverage === 'UNKNOWN' || coverage === 'SHORTFALL') {
+        push('refund:reserve', 'critical', '退款资金待核验', `应留 ${owed} nanoGRAM，${coverage}，暂停新单`);
+      }
+    }
+    if (!inventory.issue && Number(chainState.pendingDeposits || 0) > 0) {
       const age = Number(chainState.pendingDepositsOldestAgeSec ?? 0);
       const stuck = age > Number(alertsCfg.depositPendingRetryAfterSec || 30);
       push('chain:depositPending', stuck ? 'critical' : 'warn', '存在未确认入金', `pendingDeposits=${chainState.pendingDeposits} 最旧 ${age}s：${stuck ? '用 RetryDepositAck 重试，阻塞结算/中止' : '观察'}`);
     }
-    if (Number(chainState.pendingTicketConfirms || 0) > 0) {
+    if (!inventory.issue && Number(chainState.pendingTicketConfirms || 0) > 0) {
       push('chain:ticketConfirmPending', 'warn', '存在未确认票据操作', `pendingTicketConfirms=${chainState.pendingTicketConfirms}：用 RetryTicketConfirm 重试（queryId 取 getter）`);
     }
-    if (Number(chainState.failedPayouts || 0) > 0 || (gwei(chainState.pendingTeamReleaseRaw || '0') > 0n) || (gwei(chainState.pendingBurnRaw || '0') > 0n)) {
+    if (!inventory.issue && (Number(chainState.failedPayouts || 0) > 0 || (gwei(chainState.pendingTeamReleaseRaw || '0') > 0n) || (gwei(chainState.pendingBurnRaw || '0') > 0n))) {
       push('chain:failedPayouts', 'warn', '链上失败出账/滞留待重试', `failedPayouts=${chainState.failedPayouts || 0}, pendingTeamReleaseRaw=${chainState.pendingTeamReleaseRaw || 0}, pendingBurnRaw=${chainState.pendingBurnRaw || 0}`);
     }
-    const snapAge = chainState.generatedAt ? (nowMs - Date.parse(chainState.generatedAt)) / 1000 : 0;
-    if (snapAge > 300) push('chain:stale', 'warn', '链上快照过期', `快照 ${Math.round(snapAge)}s 前生成，行情/状态可能过期，禁止据此开轮或结算`);
   }
 
   // 3. Backup freshness.
-  if (lastBackupAtMs != null) {
+  if (Number.isFinite(lastBackupAtMs) && lastBackupAtMs <= nowMs + 999) {
     const ageH = (nowMs - lastBackupAtMs) / 3600000;
     if (ageH > Number(alertsCfg.backupMaxAgeHours || 24)) {
       push('backup:stale', 'warn', '备份过期', `最近备份在 ${ageH.toFixed(1)} 小时前（上限 ${alertsCfg.backupMaxAgeHours}h），先备份再继续`);
@@ -83,7 +104,7 @@ export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) 
   return alerts;
 }
 
-export function dedupeAlerts({ alerts, state = {}, nowMs, cooldownSec = 3600 }) {
+export function dedupeAlerts({ alerts, state = {}, nowMs, cooldownSec = 3600, canResolve = () => true }) {
   const next = { alerts: { ...(state.alerts || {}) }, updatedAt: new Date(nowMs).toISOString() };
   const toSend = [];
   const suppressed = [];
@@ -91,17 +112,20 @@ export function dedupeAlerts({ alerts, state = {}, nowMs, cooldownSec = 3600 }) 
   for (const alert of alerts) {
     const prev = next.alerts[alert.key];
     const lastSentAt = prev?.lastSentAt ? Date.parse(prev.lastSentAt) : 0;
-    if (prev && nowMs - lastSentAt < cooldownSec * 1000 && prev.fingerprint === alert.detail) {
+    // A new age every tick is not a new incident. Escalations always bypass cooldown.
+    const fingerprint = ['chain:depositPending','backup:stale'].includes(alert.key) ? alert.title : alert.detail;
+    if (prev && nowMs >= lastSentAt && nowMs - lastSentAt < cooldownSec * 1000 &&
+        prev.severity === alert.severity && prev.fingerprint === fingerprint) {
       suppressed.push(alert.key);
     } else {
       toSend.push(alert);
-      next.alerts[alert.key] = { lastSentAt: new Date(nowMs).toISOString(), fingerprint: alert.detail, severity: alert.severity };
+      next.alerts[alert.key] = { lastSentAt: new Date(nowMs).toISOString(), fingerprint, severity: alert.severity };
     }
   }
   // Recovery notices for alerts that disappeared.
   const resolved = [];
   for (const key of Object.keys(next.alerts)) {
-    if (!activeKeys.has(key)) {
+    if (!activeKeys.has(key) && canResolve(key)) {
       resolved.push(key);
       delete next.alerts[key];
     }
@@ -113,7 +137,7 @@ export async function notify(webhookUrl, payload) {
   if (!webhookUrl) return { sent: false, reason: 'no-webhook' };
   try {
     const res = await fetch(webhookUrl, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload), signal: AbortSignal.timeout(5000),
     });
     return { sent: res.ok, status: res.status };
@@ -125,9 +149,11 @@ export async function notify(webhookUrl, payload) {
 export async function runMonitor({ configPath, dbPath, chainStatePath, backupPath, statePath, webhookUrl, send = false, nowMs = Date.now(), cooldownSec }) {
   const cfg = await loadConfig(configPath);
   let db = null;
-  if (dbPath) db = openReadOnly(resolve(dbPath));
   let chainState = null;
-  if (chainStatePath) chainState = JSON.parse(await readFile(resolve(chainStatePath), 'utf8'));
+  if (chainStatePath) {
+    try { chainState = JSON.parse(await readFile(resolve(chainStatePath), 'utf8')); }
+    catch { chainState = null; }
+  }
   let lastBackupAtMs = null;
   if (backupPath) {
     try {
@@ -136,33 +162,57 @@ export async function runMonitor({ configPath, dbPath, chainStatePath, backupPat
       lastBackupAtMs = Date.parse(meta.createdAt);
     } catch { lastBackupAtMs = null; }
   }
-  const alerts = evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs });
-  if (db) db.close();
+  let alerts;
+  try {
+    if (dbPath) {
+      try {
+        db = openReadOnly(resolve(dbPath));
+        db.exec('BEGIN');
+      } catch {
+        db?.close();
+        db = null;
+      }
+    }
+    alerts = evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs });
+    if (dbPath && !db) alerts.push({ key: 'db:offline', severity: 'critical', title: '数据库不可用', detail: '无法核验对账和心跳，暂停新单' });
+    if (chainStatePath && !chainState) alerts.push({ key: 'chain:stale', severity: 'critical', title: '快照读取失败', detail: '无法核验库存与链上状态，暂停新单' });
+  } finally { db?.close(); }
   let state = {};
   if (statePath) { try { state = JSON.parse(await readFile(resolve(statePath), 'utf8')); } catch { state = {}; } }
-  const dd = dedupeAlerts({ alerts, state, nowMs, cooldownSec: cooldownSec ?? 3600 });
+  // Missing evidence cannot resolve earlier alerts, including when a partial
+  // offline check shares its state file with the scheduled full check.
+  const dbOK = !!db && !alerts.some(a => /^(db:|reconcile:error)/.test(a.key));
+  const chainOK = !!chainState && !alerts.some(a => a.key === 'chain:stale');
+  const canResolve = key => {
+    if (key.startsWith('backup:')) return Number.isFinite(lastBackupAtMs);
+    if (key.startsWith('inventory:') || key.startsWith('refund:')) {
+      return chainOK && (!dbPath || dbOK) && !alerts.some(a => a.key === 'inventory:unknown');
+    }
+    if (key.startsWith('ton:')) return chainOK && chainState.roleBalancesGram?.[key.slice(4)] != null;
+    if (key === 'chain:depositPending') return chainOK && chainState.pendingDeposits != null;
+    if (key === 'chain:ticketConfirmPending') return chainOK && chainState.pendingTicketConfirms != null;
+    if (key === 'chain:failedPayouts') return chainOK && chainState.failedPayouts != null;
+    if (key.startsWith('chain:')) return chainOK;
+    return dbOK;
+  };
+  const dd = dedupeAlerts({ alerts, state, nowMs, cooldownSec: cooldownSec ?? 3600, canResolve });
   const payload = {
-    text: dd.toSend.map(a => `[${a.severity}] ${a.title}: ${a.detail}`).join('\n') || 'A9 无新告警',
+    text: [...dd.toSend.map(a => `[${a.severity}] ${a.title} · ${a.detail}`),
+      ...dd.resolved.map(key => `[恢复] ${key}`)].join('\n') || 'A9 无新告警',
     alerts: dd.toSend,
     suppressed: dd.suppressed,
     resolved: dd.resolved,
   };
-  let delivery = { sent: false, reason: 'dry-run' };
-  if (send && dd.toSend.length) {
-    delivery = await notify(webhookUrl, payload);
-    if (!delivery.sent) {
-      // Failed webhook must not consume the alert: restore lastSentAt so the next tick retries.
-      for (const a of dd.toSend) {
-        if (state.alerts?.[a.key]) dd.state.alerts[a.key] = state.alerts[a.key];
-        else delete dd.state.alerts[a.key];
-      }
-    }
-  }
-  if (statePath) {
+  const needed = dd.toSend.length > 0 || dd.resolved.length > 0;
+  const delivery = send && needed
+    ? await notify(webhookUrl, payload)
+    : { sent: false, reason: send ? 'no-changes' : 'dry-run' };
+  // Dry-run, suppression and failed delivery cannot consume an alert or a recovery.
+  if (delivery.sent && statePath) {
     await mkdir(dirname(resolve(statePath)), { recursive: true });
-    await writeFile(resolve(statePath), JSON.stringify(dd.state, null, 2) + '\n');
+    await writeFile(resolve(statePath), JSON.stringify(dd.state, null, 2) + '\n', { mode: 0o600 });
   }
-  return { ok: true, active: alerts, toSend: dd.toSend, suppressed: dd.suppressed, resolved: dd.resolved, delivery };
+  return { ok: !send || !needed || delivery.sent, active: alerts, toSend: dd.toSend, suppressed: dd.suppressed, resolved: dd.resolved, delivery };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -178,11 +228,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     nowMs: arg('--now') ? Number(arg('--now')) : Date.now(),
     cooldownSec: arg('--cooldown-sec') ? Number(arg('--cooldown-sec')) : undefined,
   });
+  if (!report.ok) process.exitCode = 1;
   if (process.argv.includes('--json')) console.log(JSON.stringify(report, null, 2));
   else {
     console.log(report.toSend.length ? `待发送告警 ${report.toSend.length} 条` : '无新告警');
     for (const a of report.toSend) console.log(`  [${a.severity}] ${a.title} — ${a.detail}`);
     for (const r of report.resolved) console.log(`  resolved: ${r}`);
-    if (report.delivery?.reason) console.log('  投递:', JSON.stringify(report.delivery));
+    if (report.delivery?.reason || !report.ok) console.log('  投递:', JSON.stringify(report.delivery));
   }
 }

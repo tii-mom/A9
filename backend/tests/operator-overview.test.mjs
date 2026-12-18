@@ -75,3 +75,41 @@ test('protected admin overview route requires an admin session and returns the o
   const audit = await db.prepare("SELECT COUNT(*) n FROM admin_audit_logs WHERE path = '/api/admin/overview'").first();
   assert.ok(Number(audit.n) >= 1, 'admin overview reads are audited');
 });
+
+test('admin overview validates runner source and never subtracts its reserved inventory twice', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  const nowSec = 1800000000;
+  const env = { A9_NETWORK: 'testnet', A9_PRESALE_HOT_WALLET_ADDRESS: HOT, A9_JETTON_MASTER_ADDRESS: USER };
+  const route = createApiRouter({ env, identityStore: { db }, questCardEngine: { db },
+    stateStore: { getProtocolState: () => ({ currentRoundId: 1, syncedAt: nowSec * 1000 }) } });
+  const session = await issueAdminSession(db, { operatorId: 'ops-reader', scope: 'admin:read', nowSec: nowSec - 1 });
+  await db.prepare(`INSERT INTO presale_orders
+    (order_id, wallet_address, wallet_key, ton_nano, a9_amount_raw, memo, status, inbound_tx_hash, created_at, updated_at)
+    VALUES ('o1', ?, ?, '1000000000', '1000000000000000', 'buy:o1', 'PAYOUT_PENDING', 'in1', ?, ?)`)
+    .bind(USER, USER, nowSec - 10, nowSec - 5).run();
+  async function getOverview(patch = {}) {
+    const presale = {
+      ok: true, network: 'testnet', walletAddress: HOT, jettonMaster: USER, fetchedAt: nowSec,
+      a9Raw: '5000000000000000', reservedA9Raw: '2000000000000000', a9AvailableRaw: '3000000000000000',
+      gramNano: '1234567890', reservedGramNano: '0', gramAvailableNano: '1234567890', ...patch,
+    };
+    const meta = { executeLive: true, status: 'ok', inventory: { presale } };
+    await db.prepare(`INSERT OR REPLACE INTO runner_heartbeats(runner_id, role, network, last_seen_at, meta_json)
+      VALUES ('r1','payout_daemon','testnet',?,?)`).bind(nowSec, JSON.stringify(meta)).run();
+    const res = await route({ method: 'GET', pathname: '/api/admin/overview', headers: { 'x-a9-admin-session': session.token }, nowSec });
+    assert.equal(res.status, 200);
+    return res.body.data;
+  }
+  const good = await getOverview();
+  assert.equal(good.inventory.availableA9Raw, '3000000000000000');
+  assert.equal(good.wallets.runnerReservedA9Raw, '2000000000000000');
+  assert.equal(good.wallets.roleBalancesGram.presaleHotWallet, '1.23456789');
+  assert.equal(good.chain.protocolState.currentRoundId, 1);
+  for (const patch of [{ ok: false }, { network: 'mainnet' }, { walletAddress: USER }, { jettonMaster: HOT },
+    { fetchedAt: nowSec - 121 }, { fetchedAt: nowSec + 1 }, { a9AvailableRaw: '4000000000000000' }]) {
+    const blocked = await getOverview(patch);
+    assert.equal(blocked.inventory.status, 'UNKNOWN');
+    assert.equal(blocked.wallets.roleBalancesGram, null);
+    assert.equal(blocked.risk.pauseNewRisk, true);
+  }
+});

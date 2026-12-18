@@ -3,6 +3,7 @@
 // 只读 SQLite；不修改数据库。发现异常/缺表时非零退出（可用于值班定时任务）。
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ledgerObligations } from '../backend/src/operator-overview.mjs';
 import { readCheckoutQuote } from '../backend/src/presale-checkout-quote.mjs';
 import { addressKey } from '../backend/src/ton-address.mjs';
 import { all, hasTable, openReadOnly } from './lib/db.mjs';
@@ -14,7 +15,7 @@ const REQUIRED_TABLES = [
 const ORDER_STATUSES = new Set([
   'PENDING_PAYMENT', 'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_SENT', 'COMPLETED', 'PAYOUT_RETRY',
   'PAYOUT_NEEDS_REVIEW', 'NEEDS_REVIEW', 'REFUND_PENDING', 'REFUND_SENT', 'REFUNDED', 'EXPIRED', 'CANCELLED',
-  'PENDING_TON', 'PAID_A9', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'PAYOUT_FAILED',
+  'PAYMENT_EXCEPTION', 'DUST_IGNORED', 'PENDING_TON', 'PAID_A9', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'PAYOUT_FAILED',
 ]);
 const PENDING_PAYOUT_STATUSES = new Set(['PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY']);
 const SETTLED_ORDER_STATUSES = new Set(['PAYOUT_SENT', 'COMPLETED']);
@@ -75,7 +76,7 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
 
   const ordersByStatus = {};
   const payoutsByStatus = {};
-  const obligations = { pendingOrderA9Raw: 0n, pendingRefundNano: 0n, inFlightOrderA9Raw: 0n, inFlightRefundNano: 0n };
+  const obligations = ledgerObligations(orders, inbound.values(), payouts, add);
   const nowSec = Math.floor(nowMs / 1000);
 
   for (const o of orders) {
@@ -135,15 +136,8 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
       if (final && (!p?.tx_hash || p.status !== 'CONFIRMED')) {
         add(delivery ? 'ORDER_PAYOUT_NOT_FINAL' : 'REFUND_NOT_VERIFIED', 'confirmation missing', o.order_id);
       }
-      // One obligation per order. Payout transitions move it between buckets, never add a second copy.
-      if (!final || p?.status !== 'CONFIRMED') {
-        const inFlight = sent || p?.status === 'BROADCASTING' || p?.status === 'SENT' || Number(p?.ambiguous) === 1;
-        const bucket = delivery ? (inFlight ? 'inFlightOrderA9Raw' : 'pendingOrderA9Raw')
-          : (inFlight ? 'inFlightRefundNano' : 'pendingRefundNano');
-        obligations[bucket] += amount;
-        if (nowSec - Number(o.updated_at || 0) > stuckSec) {
-          add(delivery ? 'ORDER_STUCK_PENDING_PAYOUT' : 'ORDER_STUCK_REFUND', 'order pending beyond threshold', o.order_id);
-        }
+      if ((!final || p?.status !== 'CONFIRMED') && nowSec - Number(o.updated_at || 0) > stuckSec) {
+        add(delivery ? 'ORDER_STUCK_PENDING_PAYOUT' : 'ORDER_STUCK_REFUND', 'order pending beyond threshold', o.order_id);
       }
     }
     if (o.status === 'PAYOUT_NEEDS_REVIEW' || o.status === 'NEEDS_REVIEW') add('ORDER_NEEDS_REVIEW', `order requires manual review (${o.status})`, o.order_id);
@@ -172,14 +166,6 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
     }
     if (p.kind === 'A9' && !tracked.has(p.payout_id)) add('PAYOUT_ORDER_MISMATCH', 'delivery without matching order', p.payout_id);
     if (p.status === 'SENT' && !p.tx_hash) add('PAYOUT_SENT_MISSING_TX', 'missing sent transaction', p.payout_id);
-    const duplicateNonCanonical = (p.kind === 'A9' && p.order_id && payoutByOrder.get(p.order_id)?.payout_id !== p.payout_id)
-      || (p.kind === 'REFUND' && p.inbound_tx_hash && refundByInbound.get(p.inbound_tx_hash)?.payout_id !== p.payout_id);
-    if (!tracked.has(p.payout_id) && p.status !== 'CONFIRMED' && !duplicateNonCanonical) {
-      const inFlight = ['BROADCASTING','SENT'].includes(p.status) || Number(p.ambiguous) === 1;
-      const bucket = p.kind === 'A9' ? (inFlight ? 'inFlightOrderA9Raw' : 'pendingOrderA9Raw')
-        : (inFlight ? 'inFlightRefundNano' : 'pendingRefundNano');
-      obligations[bucket] += amt;
-    }
     if (p.status === 'BROADCASTING' || p.status === 'SENT') {
       if (nowSec - Number(p.updated_at || 0) > stuckSec) add('PAYOUT_STUCK_BROADCASTING', `BROADCASTING older than ${stuckSec}s (check chain before retry)`, p.payout_id);
     }
@@ -219,12 +205,7 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
     ordersByStatus,
     payouts: payouts.length,
     payoutsByStatus,
-    obligations: {
-      pendingOrderA9Raw: obligations.pendingOrderA9Raw.toString(),
-      pendingRefundNano: obligations.pendingRefundNano.toString(),
-      inFlightOrderA9Raw: obligations.inFlightOrderA9Raw.toString(),
-      inFlightRefundNano: obligations.inFlightRefundNano.toString(),
-    },
+    obligations,
   };
   return { ok: anomalies.length === 0, schemaIncomplete: [], anomalies, summary };
 }

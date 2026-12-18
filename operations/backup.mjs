@@ -2,10 +2,10 @@
 // A9 备份：为本地 SQLite（D1 导出的同结构库）生成一致性快照 + 结构 SQL + 元数据，供 restore.mjs 校验还原。
 // 只读源库；快照写入全新目录（已存在则拒绝覆盖）。
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb } from './lib/db.mjs';
+import { openReadOnly } from './lib/db.mjs';
 
 export function sha256(buf) { return createHash('sha256').update(buf).digest('hex'); }
 
@@ -29,12 +29,18 @@ export async function backup({ dbPath, outDir }) {
   const src = resolve(dbPath);
   const out = resolve(outDir);
   await stat(src);
-  await mkdir(out, { recursive: false }); // fails if exists: never overwrite a backup
+  await mkdir(out, { recursive: false, mode: 0o700 }); // fails if exists: never overwrite a backup
   const snapshot = resolve(out, 'snapshot.sqlite');
-  const db = openDb(src);
+  const source = openReadOnly(src);
   try {
     // VACUUM INTO creates a consistent, compacted copy of the live database.
-    db.prepare('VACUUM INTO ?').run(snapshot);
+    source.prepare('VACUUM INTO ?').run(snapshot);
+  } finally {
+    source.close();
+  }
+  // Even a single concurrent write after VACUUM can change live row counts.
+  const db = openReadOnly(snapshot);
+  try {
     const schema = schemaObjects(db);
     const counts = tableCounts(db);
     const fingerprint = schemaFingerprint(db);

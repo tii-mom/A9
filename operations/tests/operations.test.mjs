@@ -152,7 +152,7 @@ test('monitor: heartbeat, inventory, ton balances, deposit pending and dedupe/re
   assert.equal(okAlerts.length, 0, JSON.stringify(okAlerts));
   db.exec("UPDATE runner_heartbeats SET last_seen_at = 1799998000"); // 200s ago > 120
   const chainState = {
-    generatedAt: new Date(now - 10_000).toISOString(),
+    network: 'mainnet', generatedAt: new Date(now - 10_000).toISOString(),
     hotWalletA9Raw: '900000000000000', // < hardStop 1e15
     roleBalancesGram: { presaleHotWallet: 0.05, multisig: 0.1 },
     pendingDeposits: 1, pendingDepositsOldestAgeSec: 60,
@@ -192,7 +192,7 @@ test('monitor webhook sends once, and failed webhook is retried next tick', asyn
   const port = server.address().port;
   const statePath = join(dir, 'state.json');
   const chainStatePath = join(dir, 'chain.json');
-  await writeFile(chainStatePath, JSON.stringify({ generatedAt: new Date().toISOString(), hotWalletA9Raw: '0' }));
+  await writeFile(chainStatePath, JSON.stringify({ network: 'mainnet', generatedAt: new Date().toISOString(), hotWalletA9Raw: '0' }));
   const base = { configPath: EXAMPLE, dbPath: null, chainStatePath, backupPath: null, statePath, webhookUrl: `http://127.0.0.1:${port}/hook`, send: true, cooldownSec: 3600 };
   const r1 = await runMonitor({ ...base, nowMs: Date.now() });
   assert.equal(r1.delivery.sent, false); // 500 → not consumed

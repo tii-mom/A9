@@ -2,43 +2,147 @@
 // Every value is derived from the D1/SQLite ledger plus explicitly supplied chain/backup snapshots.
 // Missing evidence is reported as unknown, never as a healthy zero.
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
+import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
+import { formatUnits, parseDecimalUnits } from './money.mjs';
 import { readCheckoutQuote } from './presale-checkout-quote.mjs';
 
-const ZERO = 0n;
-const big = (value) => {
-  if (typeof value === 'bigint') return value;
-  const s = String(value ?? '0').trim();
-  return /^-?\d+$/.test(s) ? BigInt(s) : null;
+const big = value => {
+  if (typeof value !== 'string' && typeof value !== 'bigint' && !Number.isSafeInteger(value)) return null;
+  return /^\d+$/.test(String(value)) ? BigInt(value) : null;
 };
-const sum = (items) => items.reduce((acc, value) => {
-  const v = big(value);
-  return v === null ? acc : acc + v;
-}, ZERO);
-const safeRows = async (db, sql, ...params) => {
-  try {
-    const stmt = db.prepare(sql);
-    let res;
-    if (typeof stmt.bind === 'function') {
-      res = await (params.length ? stmt.bind(...params) : stmt).all();
-    } else {
-      const raw = stmt.all(...params);
-      res = Array.isArray(raw) ? raw : raw?.results;
+const sum = values => values.reduce((total, value) => {
+  const amount = big(value);
+  return total === null || amount === null ? null : total + amount;
+}, 0n);
+
+// The order, inbound and payout are three views of one liability. Key A9 by
+// order and refunds by inbound, including payments with no matching order.
+// A broken link is a review item, never evidence that money is available.
+export function ledgerObligations(orders, inbound, payouts, add) {
+  const balances = { pendingOrderA9Raw: 0n, inFlightOrderA9Raw: 0n, pendingRefundNano: 0n, inFlightRefundNano: 0n };
+  const byOrder = new Map(orders.map(o => [o.order_id, o]));
+  const claims = new Map();
+  const key = (kind, id) => kind + ':' + id;
+  const isInFlight = p => ['BROADCASTING','SENT'].includes(p.status) || Number(p.ambiguous) === 1;
+  const claim = (kind, id, raw, flight = false) => {
+    const amount = big(raw);
+    if (amount === null) {
+      add('INVALID_OBLIGATION', 'missing or invalid obligation amount', id);
+      return;
     }
-    const rows = Array.isArray(res) ? res : (Array.isArray(res?.results) ? res.results : []);
-    return { ok: true, rows };
-  } catch (error) {
-    return { ok: false, rows: [], error: String(error?.message || error) };
+    const previous = claims.get(key(kind, id));
+    // For disagreeing records hold the larger amount until reconciliation.
+    claims.set(key(kind, id), { kind, amount: previous?.amount > amount ? previous.amount : amount, flight: flight || previous?.flight });
+  };
+  const finalized = new Set();
+  const refunds = new Set();
+  for (const p of payouts) {
+    const id = (p.kind === 'A9' ? p.order_id : p.inbound_tx_hash) || p.payout_id;
+    if (p.kind === 'REFUND') refunds.add(id);
+    if (p.status === 'CONFIRMED' && p.tx_hash) finalized.add(key(p.kind, id));
+    else claim(p.kind, id, p.amount, isInFlight(p));
   }
-};
-const safeFirst = async (db, sql, ...params) => {
+  for (const o of orders) {
+    if (['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT','PAYOUT_NEEDS_REVIEW','PAYOUT_FAILED'].includes(o.status) ||
+        (o.status === 'COMPLETED' && !finalized.has(key('A9', o.order_id))) ||
+        (o.status === 'NEEDS_REVIEW' && o.inbound_tx_hash && big(o.refund_ton_nano) === 0n)) {
+      claim('A9', o.order_id, o.a9_amount_raw, o.status === 'PAYOUT_SENT');
+    }
+    if (['REFUND_PENDING','REFUND_SENT'].includes(o.status) ||
+        (['REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE','NEEDS_REVIEW'].includes(o.status) &&
+          !finalized.has(key('REFUND', o.inbound_tx_hash)) && big(o.refund_ton_nano) > 0n)) {
+      claim('REFUND', o.inbound_tx_hash || o.order_id, o.refund_ton_nano, o.status === 'REFUND_SENT');
+    }
+  }
+  for (const i of inbound) {
+    const hash = i.tx_hash;
+    const value = big(i.value_nano);
+    if (value === null) { add('INBOUND_BAD_AMOUNT', 'invalid received amount', hash); continue; }
+    const o = byOrder.get(i.order_id);
+    const linked = o && o.inbound_tx_hash === hash;
+    if (i.decision === 'CONFIRM' || i.decision === 'REFUND') {
+      const expected = i.decision === 'CONFIRM'
+        ? ['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT','PAYOUT_NEEDS_REVIEW','PAYOUT_FAILED','NEEDS_REVIEW','COMPLETED','PAID_A9']
+        : ['REFUND_PENDING','REFUND_SENT','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE','NEEDS_REVIEW'];
+      if (!linked || !expected.includes(o.status)) {
+        add('INBOUND_ORDER_MISMATCH', 'inbound does not match a payable order', hash);
+        if (!finalized.has(key('REFUND', hash))) claim('REFUND', hash, value);
+      }
+      continue;
+    }
+    if (['IGNORE_DUST','OTHER_FLOW'].includes(i.decision)) continue;
+    if (i.decision === 'ANOMALY' && i.anomaly_status === 'CLOSED_NO_REFUND') continue;
+    if (i.decision === 'ANOMALY' && i.anomaly_status === 'REFUND_QUEUED') {
+      if (!refunds.has(hash)) add('REFUND_RECORD_MISSING', 'queued anomaly has no refund payout', hash);
+      const fee = big(i.fee_nano);
+      if (fee === null || fee >= value) {
+        add('REFUND_FEE_INVALID', 'refund fee must be below the received amount', hash);
+        claim('REFUND', hash, value);
+      } else if (!finalized.has(key('REFUND', hash))) claim('REFUND', hash, value - fee);
+      continue;
+    }
+    add(i.decision === 'ANOMALY' && i.anomaly_status === 'OPEN' ? 'INBOUND_ANOMALY_OPEN' : 'INBOUND_NEEDS_REVIEW',
+      'unresolved payment, reserve in full until reviewed', hash);
+    claim('REFUND', hash, value);
+  }
+  for (const { kind, amount, flight } of claims.values()) {
+    const bucket = (flight ? 'inFlight' : 'pending') + (kind === 'A9' ? 'OrderA9Raw' : 'RefundNano');
+    balances[bucket] += amount;
+  }
+  return Object.fromEntries(Object.entries(balances).map(([k, v]) => [k, v.toString()]));
+}
+
+function snapshotIssue(chain, network, nowMs) {
+  const time = typeof chain?.generatedAt === 'string' ? Date.parse(chain.generatedAt) : NaN;
+  const age = nowMs - time;
+  return !chain ? 'CHAIN_SNAPSHOT_MISSING'
+    : chain.network !== network || (chain.protocolState?.network && chain.protocolState.network !== network) ||
+      !['mainnet','testnet'].includes(network) ? 'CHAIN_NETWORK_MISMATCH'
+    : !Number.isFinite(age) || age < -999 || age > 300000 ? 'CHAIN_SNAPSHOT_STALE' : null;
+}
+
+export function assessInventory(chain, network, nowMs, settings, obligations, netLimit = null) {
+  const issue = snapshotIssue(chain, network, nowMs);
+  const raw = issue ? null : big(chain.hotWalletA9Raw);
+  const pending = big(obligations?.pendingOrderA9Raw);
+  const flight = big(obligations?.inFlightOrderA9Raw);
+  let net = raw === null || pending === null || flight === null ? null : raw - pending - flight;
+  // The runner also reserves unpaid orders and uncovered wallet debits.
+  // Its net amount is an upper bound. Never subtract the same debt twice.
+  if (net !== null && netLimit !== null && net > netLimit) net = netLimit;
+  const hard = big(settings.hardStopA9Raw);
+  const low = big(settings.lowInventoryA9Raw);
+  const status = net === null || hard === null || low === null || low < hard ? 'UNKNOWN'
+    : net < hard ? 'HARDSTOP' : net < low ? 'LOW' : 'OK';
+  return { issue, status, hotWalletA9Raw: raw?.toString() ?? null, availableA9Raw: net?.toString() ?? null,
+    hardStopA9Raw: hard?.toString() ?? null, lowInventoryA9Raw: low?.toString() ?? null };
+}
+
+function trustedRunnerBalances(check, source, network, nowSec, maxAgeSec) {
+  const p = check.meta?.inventory?.presale;
+  const address = v => network === 'mainnet' && parseTonAddress(v)?.testOnly ? null : normalizeTonAddress(v);
+  const same = (a,b) => address(a) && address(a) === address(b);
+  if (!check.ok || !p || p.ok !== true || p.network !== network ||
+      !same(source.jettonMaster, p.jettonMaster) || !same(source.walletAddress, p.walletAddress) ||
+      !Number.isSafeInteger(p.fetchedAt) || p.fetchedAt > check.ts || nowSec - p.fetchedAt > maxAgeSec) return null;
+  const balances = [p.a9Raw, p.a9AvailableRaw, p.reservedA9Raw, p.gramNano, p.gramAvailableNano, p.reservedGramNano];
+  if (!balances.every(v => typeof v === 'string' && big(v) !== null)) return null;
+  const [a9, availableA9, heldA9, gram, availableGram, heldGram] = balances.map(BigInt);
+  if (a9 !== availableA9 + heldA9 || gram !== availableGram + heldGram) return null;
+  return {
+    network, generatedAt: new Date(p.fetchedAt * 1000).toISOString(),
+    hotWalletA9Raw: p.a9Raw, roleBalancesGram: { presaleHotWallet: formatUnits(gram) },
+    availableA9, reservedA9Raw: p.reservedA9Raw, reservedGramNano: p.reservedGramNano,
+  };
+}
+
+export function refundCoverage(roleBalances, reserveNano) {
+  if (reserveNano === null) return 'UNKNOWN';
+  if (reserveNano === '0') return 'NONE_DUE';
   try {
-    const stmt = db.prepare(sql);
-    if (typeof stmt.bind === 'function') return await (params.length ? stmt.bind(...params) : stmt).first();
-    return stmt.get(...params) ?? null;
-  } catch {
-    return null;
-  }
-};
+    return parseDecimalUnits(roleBalances?.presaleHotWallet) < BigInt(reserveNano) ? 'SHORTFALL' : 'COVERED';
+  } catch { return 'UNKNOWN'; }
+}
 
 export function defaultOperatorSettings(env = {}) {
   return {
@@ -66,14 +170,14 @@ export function defaultOperatorSettings(env = {}) {
  * @param {object} [args.settings] result of defaultOperatorSettings or operations config
  * @param {number} [args.nowSec]
  * @param {object|null} [args.chainState] explicit chain snapshot (never fetched here)
+ * @param {object|null} [args.runnerSource] pinned master and owner required for dashboard inventory
  * @param {object|null} [args.backup] { lastBackupAtMs, path } or date string
  * @param {object|null} [args.reconcileReport] optional operations/reconcile result (avoids duplicate audit)
  */
 export async function buildOperatorOverview({
   db, settings = defaultOperatorSettings(), nowSec = Math.floor(Date.now() / 1000),
-  chainState = null, backup = null, reconcileReport = null,
+  chainState = null, backup = null, reconcileReport = null, runnerSource = null,
 } = {}) {
-  const warnings = [];
   const errors = [];
   if (!db) throw new Error('operator overview requires a database binding');
   const network = String(settings.network || 'mainnet').trim().toLowerCase();
@@ -81,74 +185,85 @@ export async function buildOperatorOverview({
   const alertsCfg = { ...defaultOperatorSettings().alerts, ...(settings.alerts || {}) };
   const inventoryCfg = { ...defaultOperatorSettings().inventory, ...(settings.inventory || {}) };
 
-  // 1) Today's orders and revenue (ledger window = last 24h).
-  const ordersRes = await safeRows(db, 'SELECT * FROM presale_orders WHERE created_at >= ? OR updated_at >= ?', since, since);
-  if (!ordersRes.ok) errors.push('presale_orders: ' + ordersRes.error);
-  const createdToday = [], completedToday = [];
-  const statusCounts = {};
-  for (const o of ordersRes.rows) {
-    if (Number(o.created_at || 0) >= since) {
-      createdToday.push(o);
-      statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
+  const rows = async (sql, ...params) => {
+    try {
+      const stmt = db.prepare(sql);
+      const res = typeof stmt.bind === 'function'
+        ? await (params.length ? stmt.bind(...params) : stmt).all()
+        : stmt.all(...params);
+      const values = Array.isArray(res) ? res : res?.results;
+      if (res?.success === false || !Array.isArray(values)) throw new Error('no result');
+      return values;
+    } catch {
+      errors.push('QUERY_FAILED: ' + sql.match(/FROM\s+(\w+)/i)?.[1]);
+      return [];
     }
-    if (o.status === 'COMPLETED' && Number(o.updated_at || 0) >= since) completedToday.push(o);
-  }
-  const inboundRes = await safeRows(db, 'SELECT decision, value_nano, created_at FROM presale_inbound_txs WHERE created_at >= ?', since);
-  if (!inboundRes.ok) errors.push('presale_inbound_txs: ' + inboundRes.error);
-  const confirmedInbound = inboundRes.rows.filter(r => r.decision === 'CONFIRM');
-  const grossReceivedNano = sum(confirmedInbound.map(r => r.value_nano));
-  const refundsRes = await safeRows(db, "SELECT amount, updated_at FROM presale_payouts WHERE kind='REFUND' AND status='CONFIRMED' AND updated_at >= ?", since);
-  if (!refundsRes.ok) errors.push('presale_payouts: ' + refundsRes.error);
-  const refundsTodayNano = sum(refundsRes.rows.map(r => r.amount));
-  let completedRevenueNano = ZERO;
+  };
+
+  // Cash received is a wallet movement. Only CONFIRM is a sales receipt.
+  const todayOrders = await rows('SELECT * FROM presale_orders WHERE created_at >= ? OR updated_at >= ?', since, since);
+  const createdToday = todayOrders.filter(o => o.created_at >= since);
+  const completedToday = todayOrders.filter(o => o.status === 'COMPLETED' && o.updated_at >= since);
+  const statusCounts = {};
+  for (const o of createdToday) statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
+  const inboundToday = await rows('SELECT decision, value_nano FROM presale_inbound_txs WHERE created_at >= ?', since);
+  const confirmedInbound = inboundToday.filter(r => r.decision === 'CONFIRM');
+  const grossReceivedNano = sum(inboundToday.map(r => r.value_nano));
+  const salesReceivedNano = sum(confirmedInbound.map(r => r.value_nano));
+  const refunds = await rows("SELECT amount FROM presale_payouts WHERE kind='REFUND' AND status='CONFIRMED' AND updated_at >= ?", since);
+  const refundsTodayNano = sum(refunds.map(r => r.amount));
+  const netReceivedNano = grossReceivedNano !== null && refundsTodayNano !== null ? grossReceivedNano - refundsTodayNano : null;
   let unquotedCompleted = 0;
-  for (const o of completedToday) {
+  const completedRevenueNano = sum(completedToday.map(o => {
     const quote = readCheckoutQuote({
       orderId: o.order_id, walletKey: o.wallet_key, skuId: o.sku_id, openMode: o.open_mode,
       a9AmountRaw: o.a9_amount_raw, memo: o.memo, createdAt: o.created_at, expiresAt: o.expires_at,
       tonNano: o.ton_nano, checkoutQuoteJson: o.checkout_quote_json,
     });
-    if (quote && /^\d+$/.test(String(quote.payTonNano))) completedRevenueNano += BigInt(quote.payTonNano);
-    else { completedRevenueNano += big(o.ton_nano) ?? ZERO; unquotedCompleted += 1; }
+    if (!quote) unquotedCompleted++;
+    return quote?.payTonNano ?? o.ton_nano;
+  }));
+  if ([grossReceivedNano, salesReceivedNano, refundsTodayNano, completedRevenueNano].includes(null)) errors.push('INVALID_AMOUNT');
+  const todayKnown = !errors.length;
+
+  // Never SUM raw amounts in SQLite. A single day's total can exceed 2^53.
+  const orderStatusRows = await rows('SELECT status, COUNT(*) AS n FROM presale_orders GROUP BY status');
+  const payoutsByStatusRows = await rows('SELECT kind, status, COUNT(*) AS n FROM presale_payouts GROUP BY kind, status');
+  const chestJobsRows = await rows('SELECT status, COUNT(*) AS n FROM quest_card_chest_jobs GROUP BY status');
+  const exceptionRows = await rows("SELECT order_id, status, last_error, completed_at FROM quest_card_chest_jobs WHERE status IN ('NEEDS_REVIEW','DEAD_LETTER') ORDER BY completed_at DESC LIMIT 20");
+  const reviewOrdersRows = await rows("SELECT order_id, status, last_error, updated_at FROM presale_orders WHERE status IN ('NEEDS_REVIEW','PAYOUT_NEEDS_REVIEW') ORDER BY updated_at DESC LIMIT 20");
+  const pendingStakeRows = await rows("SELECT COUNT(*) AS n FROM quest_card_stake_intents WHERE status IN ('PENDING','REVIEW') AND signing_prepared_at IS NOT NULL");
+  const pendingPaidIntentsRows = await rows('SELECT COUNT(*) AS n FROM quest_card_paid_intents WHERE output_card_id IS NULL AND cancelled_at IS NULL');
+  const promoJobsRows = await rows("SELECT status, COUNT(*) AS n FROM quest_card_promo_jobs WHERE status IN ('PENDING','NEEDS_REVIEW') GROUP BY status");
+  const anomalies = [...(reconcileReport?.anomalies || [])];
+  let obligations = reconcileReport?.summary?.obligations;
+  if (!obligations) {
+    // Do not pull all historical, fully settled transactions into a Worker.
+    const orders = await rows(`SELECT order_id, status, inbound_tx_hash, a9_amount_raw, refund_ton_nano
+      FROM presale_orders o WHERE status NOT IN ('COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE','EXPIRED','CANCELLED','PENDING_PAYMENT','PENDING_TON')
+        OR (status='COMPLETED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=o.order_id
+          AND kind='A9' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))
+        OR (status IN ('REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE') AND refund_ton_nano!='0'
+          AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.inbound_tx_hash=o.inbound_tx_hash AND kind='REFUND'
+          AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`);
+    const inbound = await rows(`SELECT i.tx_hash, i.order_id, i.decision, i.anomaly_status, i.value_nano, i.fee_nano
+      FROM presale_inbound_txs i LEFT JOIN presale_orders o ON o.order_id=i.order_id AND o.inbound_tx_hash=i.tx_hash
+      WHERE (i.decision IN ('CONFIRM','REFUND') AND (o.order_id IS NULL OR o.status IN ('PENDING_PAYMENT','PENDING_TON','EXPIRED','CANCELLED')))
+        OR (i.decision NOT IN ('CONFIRM','REFUND','IGNORE_DUST','OTHER_FLOW')
+          AND NOT (i.decision='ANOMALY' AND COALESCE(i.anomaly_status,'') IN ('CLOSED_NO_REFUND','REFUND_QUEUED')))
+        OR (i.anomaly_status='REFUND_QUEUED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p
+          WHERE p.inbound_tx_hash=i.tx_hash AND kind='REFUND' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`);
+    const payouts = await rows(`SELECT payout_id, order_id, inbound_tx_hash, kind, amount, status, ambiguous, tx_hash
+      FROM presale_payouts WHERE status!='CONFIRMED' OR tx_hash IS NULL`);
+    obligations = ledgerObligations(orders, inbound, payouts, (code, detail, key) => anomalies.push({ code, detail, key }));
   }
+  if (anomalies.some(a => ['INVALID_OBLIGATION','INBOUND_BAD_AMOUNT','PAYOUT_BAD_AMOUNT','ORDER_BAD_AMOUNT'].includes(a.code))) errors.push('INVALID_OBLIGATION');
+  if (errors.length) obligations = {};
+  const { pendingOrderA9Raw = null, inFlightOrderA9Raw = null, pendingRefundNano = null, inFlightRefundNano = null } = obligations;
+  const refundReserveNano = sum([pendingRefundNano, inFlightRefundNano])?.toString() ?? null;
 
-  // 2) Pending fulfillment / obligations / exceptions.
-  const orderStatusRows = (await safeRows(db, 'SELECT status, COUNT(*) AS n, SUM(CAST(ton_nano AS INTEGER)) AS ton, SUM(CAST(a9_amount_raw AS INTEGER)) AS a9, SUM(CAST(refund_ton_nano AS INTEGER)) AS refund FROM presale_orders GROUP BY status')).rows;
-  const payoutsByStatusRows = (await safeRows(db, 'SELECT kind, status, COUNT(*) AS n FROM presale_payouts GROUP BY kind, status')).rows;
-  const chestJobsRows = (await safeRows(db, 'SELECT status, COUNT(*) AS n FROM quest_card_chest_jobs GROUP BY status')).rows;
-  const exceptionRows = (await safeRows(db, 'SELECT order_id, status, last_error, completed_at FROM quest_card_chest_jobs WHERE status IN (\'NEEDS_REVIEW\',\'DEAD_LETTER\') ORDER BY completed_at DESC LIMIT 20')).rows;
-  const reviewOrdersRows = (await safeRows(db, "SELECT order_id, status, last_error, updated_at FROM presale_orders WHERE status IN ('NEEDS_REVIEW','PAYOUT_NEEDS_REVIEW') ORDER BY updated_at DESC LIMIT 20")).rows;
-  const pendingStakeRows = (await safeRows(db, "SELECT COUNT(*) AS n FROM quest_card_stake_intents WHERE status IN ('PENDING','REVIEW') AND signing_prepared_at IS NOT NULL")).rows;
-  const pendingPaidIntentsRows = (await safeRows(db, 'SELECT COUNT(*) AS n FROM quest_card_paid_intents WHERE output_card_id IS NULL AND cancelled_at IS NULL')).rows;
-  const promoJobsRows = (await safeRows(db, "SELECT status, COUNT(*) AS n FROM quest_card_promo_jobs WHERE status IN ('PENDING','NEEDS_REVIEW') GROUP BY status")).rows;
-  const obligations = reconcileReport?.summary?.obligations || {};
-  const pendingOrderA9Raw = obligations.pendingOrderA9Raw ?? String(sum(orderStatusRows
-    .filter(r => ['PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY'].includes(r.status))
-    .map(r => r.a9)));
-  const inFlightOrderA9Raw = obligations.inFlightOrderA9Raw ?? String(sum(orderStatusRows
-    .filter(r => r.status === 'PAYOUT_SENT').map(r => r.a9)));
-  const pendingRefundNano = obligations.pendingRefundNano ?? String(sum(orderStatusRows
-    .filter(r => r.status === 'REFUND_PENDING').map(r => r.refund)));
-  const inFlightRefundNano = obligations.inFlightRefundNano ?? String(sum(orderStatusRows
-    .filter(r => r.status === 'REFUND_SENT').map(r => r.refund)));
-
-  // 3) Inventory / wallet balances / refund reserve (only explicit chain evidence).
-  const a9Raw = chainState?.hotWalletA9Raw != null ? big(chainState.hotWalletA9Raw) : null;
-  const hardStop = big(inventoryCfg.hardStopA9Raw) ?? ZERO;
-  const low = big(inventoryCfg.lowInventoryA9Raw) ?? ZERO;
-  let inventoryStatus = 'UNKNOWN';
-  if (a9Raw !== null) inventoryStatus = a9Raw < hardStop ? 'HARDSTOP' : (a9Raw < low ? 'LOW' : 'OK');
-  const refundReserveNano = (big(pendingRefundNano) ?? ZERO) + (big(inFlightRefundNano) ?? ZERO);
-  const roleBalancesGrammar = chainState?.roleBalancesGram && typeof chainState.roleBalancesGram === 'object'
-    ? { ...chainState.roleBalancesGram } : null;
-
-  // 4) Round / market snapshot.
-  const protocolState = chainState?.protocolState || chainState?.protocol || null;
-  const round = chainState?.round || chainState?.currentRound || null;
-  const market = chainState?.market || chainState?.price || null;
-
-  // 5) Service heartbeat.
-  const heartbeatRows = (await safeRows(db, 'SELECT runner_id, role, network, last_seen_at, meta_json FROM runner_heartbeats ORDER BY last_seen_at DESC LIMIT 20')).rows;
+  // 3) Service heartbeat.
+  const heartbeatRows = await rows("SELECT runner_id, role, network, last_seen_at, meta_json FROM runner_heartbeats WHERE network=? AND role='payout_daemon' ORDER BY last_seen_at DESC LIMIT 20", network);
   const maxAgeSec = resolveRunnerHeartbeatMaxAgeSec({ A9_RUNNER_HEARTBEAT_MAX_STALE_SEC: alertsCfg.runnerHeartbeatMaxStaleSec });
   const payoutHeartbeat = heartbeatRows.find(row => row.role === 'payout_daemon') || null;
   const heartbeatCheck = payoutHeartbeat
@@ -163,12 +278,30 @@ export async function buildOperatorOverview({
     reason: heartbeatCheck.ok ? null : (heartbeatCheck.reason || 'STALE'),
   };
 
-  // 6) Backup freshness.
+  // 4) Balance and round evidence have independent timestamps and sources.
+  const tiedHeartbeat = heartbeatRows.length > 1 && heartbeatRows[0].last_seen_at === heartbeatRows[1].last_seen_at;
+  const runner = runnerSource && !tiedHeartbeat
+    ? trustedRunnerBalances(heartbeatCheck, runnerSource, network, nowSec, maxAgeSec)
+    : null;
+  const wallet = runnerSource ? runner : chainState;
+  const inventory = assessInventory(wallet, network, nowSec * 1000, inventoryCfg, obligations, runner?.availableA9);
+  const inventoryStatus = inventory.status;
+  const roleBalancesGram = !inventory.issue && wallet?.roleBalancesGram && typeof wallet.roleBalancesGram === 'object'
+    ? { ...wallet.roleBalancesGram } : null;
+  const coverage = refundCoverage(roleBalancesGram, refundReserveNano);
+  const inconsistentReserve = runner && refundReserveNano !== null &&
+    BigInt(runner.reservedGramNano) > BigInt(refundReserveNano);
+  if (snapshotIssue(chainState, network, nowSec * 1000)) chainState = null;
+  const protocolState = chainState?.protocolState || chainState?.protocol || null;
+  const round = chainState?.round || chainState?.currentRound || null;
+  const market = chainState?.market || chainState?.price || null;
+
+  // 5) Backup freshness.
   let backupInfo = null;
   if (backup) {
     let atMs = typeof backup === 'number' ? backup : (backup.lastBackupAtMs ?? (backup.createdAt ? Date.parse(backup.createdAt) : null));
     if (!Number.isFinite(atMs) && backup.createdAt) atMs = Date.parse(backup.createdAt);
-    if (Number.isFinite(atMs)) {
+    if (Number.isFinite(atMs) && atMs <= nowSec * 1000 + 999) {
       const ageHours = (nowSec * 1000 - atMs) / 3600000;
       backupInfo = {
         lastBackupAt: new Date(atMs).toISOString(), ageHours: Math.round(ageHours * 100) / 100,
@@ -180,31 +313,32 @@ export async function buildOperatorOverview({
   }
   if (!backupInfo) backupInfo = { status: 'MISSING', maxAgeHours: Number(alertsCfg.backupMaxAgeHours || 24) };
 
-  // 7) Audit tail.
-  const auditRes = await safeRows(db, 'SELECT action, path, method, status_code, operator_id, created_at FROM admin_audit_logs ORDER BY created_at DESC, id DESC LIMIT 10');
-  const audit = auditRes.ok ? auditRes.rows : [];
+  // 6) Audit tail.
+  const audit = await rows('SELECT action, path, method, status_code, operator_id, created_at FROM admin_audit_logs ORDER BY created_at DESC, id DESC LIMIT 10');
 
-  const anomalies = Array.isArray(reconcileReport?.anomalies) ? reconcileReport.anomalies : [];
   const exceptions = [
     ...anomalies.map(a => ({ source: 'reconcile', code: a.code, key: a.key || null, detail: a.detail || null })),
     ...exceptionRows.map(r => ({ source: 'chest_job', code: r.status, key: r.order_id, detail: r.last_error || null })),
     ...reviewOrdersRows.map(r => ({ source: 'order', code: r.status, key: r.order_id, detail: r.last_error || null })),
   ];
 
-  // 8) New-risk pause guidance (never auto-resumes; operator decides).
+  // 7) New-risk pause guidance (never auto-resumes; operator decides).
   const pauseReasons = [];
+  if (inconsistentReserve) pauseReasons.push('REFUND_RESERVE_MISMATCH');
+  if (coverage === 'SHORTFALL' || coverage === 'UNKNOWN') pauseReasons.push('REFUND_COVERAGE_' + coverage);
+  if (errors.length) pauseReasons.push('LEDGER_UNAVAILABLE');
+  if (inventoryStatus === 'LOW') pauseReasons.push('INVENTORY_LOW');
+  if (exceptionRows.some(r => r.status === 'NEEDS_REVIEW') || reviewOrdersRows.length ||
+      payoutsByStatusRows.some(r => r.status === 'NEEDS_REVIEW')) pauseReasons.push('MANUAL_REVIEW');
   if (inventoryStatus === 'HARDSTOP') pauseReasons.push('INVENTORY_HARDSTOP');
   if (inventoryStatus === 'UNKNOWN') pauseReasons.push('INVENTORY_UNKNOWN');
   if (!heartbeatCheck.ok) pauseReasons.push('RUNNER_HEARTBEAT_STALE');
   if (anomalies.length) pauseReasons.push('RECONCILE_ANOMALIES');
   if (chestJobsRows.some(r => r.status === 'DEAD_LETTER' && Number(r.n) > 0)) pauseReasons.push('CARD_JOB_DEAD_LETTER');
   const warningsList = [];
-  if (inventoryStatus === 'LOW') warningsList.push('INVENTORY_LOW');
   if (backupInfo.status !== 'OK') warningsList.push('BACKUP_' + backupInfo.status);
-  if (chainState && chainState.generatedAt) {
-    const ageSec = (nowSec * 1000 - Date.parse(chainState.generatedAt)) / 1000;
-    if (Number.isFinite(ageSec) && ageSec > 300) warningsList.push('CHAIN_SNAPSHOT_STALE');
-  }
+  if (inventory.issue) warningsList.push(inventory.issue);
+  const todayAmount = v => todayKnown ? v.toString() : null;
 
   return {
     schema: 'a9-operator-overview/1',
@@ -213,39 +347,41 @@ export async function buildOperatorOverview({
     network,
     today: {
       since,
-      ordersCreated: createdToday.length,
+      ordersCreated: todayKnown ? createdToday.length : null,
       ordersByStatus: statusCounts,
-      completedOrders: completedToday.length,
-      confirmedInboundCount: confirmedInbound.length,
-      grossReceivedNano: grossReceivedNano.toString(),
-      refundsPaidNano: refundsTodayNano.toString(),
-      netReceivedNano: (grossReceivedNano - refundsTodayNano).toString(),
-      completedRevenueNano: completedRevenueNano.toString(),
+      completedOrders: todayKnown ? completedToday.length : null,
+      confirmedInboundCount: todayKnown ? confirmedInbound.length : null,
+      grossReceivedNano: todayAmount(grossReceivedNano),
+      salesReceivedNano: todayAmount(salesReceivedNano),
+      refundsPaidNano: todayAmount(refundsTodayNano),
+      netReceivedNano: todayAmount(netReceivedNano),
+      completedRevenueNano: todayAmount(completedRevenueNano),
       unquotedCompletedOrders: unquotedCompleted,
     },
     inventory: {
-      hotWalletA9Raw: a9Raw === null ? null : a9Raw.toString(),
-      hardStopA9Raw: hardStop.toString(),
-      lowInventoryA9Raw: low.toString(),
-      status: inventoryStatus,
+      ...inventory,
       chestJobsByStatus: Object.fromEntries(chestJobsRows.map(r => [r.status, Number(r.n)])),
     },
     obligations: {
-      pendingOrderA9Raw: String(pendingOrderA9Raw),
-      inFlightOrderA9Raw: String(inFlightOrderA9Raw),
-      pendingRefundNano: String(pendingRefundNano),
-      inFlightRefundNano: String(inFlightRefundNano),
-      refundReserveNano: refundReserveNano.toString(),
+      pendingOrderA9Raw,
+      inFlightOrderA9Raw,
+      pendingRefundNano,
+      inFlightRefundNano,
+      refundReserveNano,
       ordersByStatus: Object.fromEntries(orderStatusRows.map(r => [r.status, Number(r.n)])),
       payoutsByStatus: payoutsByStatusRows.map(r => ({ kind: r.kind, status: r.status, count: Number(r.n) })),
-      pendingStakeIntents: Number(pendingStakeRows?.[0]?.n || 0),
-      pendingPaidCardIntents: Number(pendingPaidIntentsRows?.[0]?.n || 0),
+      pendingStakeIntents: pendingStakeRows[0]?.n ?? null,
+      pendingPaidCardIntents: pendingPaidIntentsRows[0]?.n ?? null,
       openPromoJobs: Object.fromEntries(promoJobsRows.map(r => [r.status, Number(r.n)])),
     },
     wallets: {
-      roleBalancesGram: roleBalancesGrammar,
-      hotWalletA9Raw: a9Raw === null ? null : a9Raw.toString(),
-      refundReserveNano: refundReserveNano.toString(),
+      roleBalancesGram,
+      refundCoverage: coverage,
+      runnerReservedA9Raw: runner?.reservedA9Raw ?? null,
+      runnerReservedGramNano: runner?.reservedGramNano ?? null,
+      snapshotAt: inventory.issue ? null : wallet?.generatedAt,
+      hotWalletA9Raw: inventory.hotWalletA9Raw,
+      refundReserveNano,
     },
     chain: {
       snapshotAt: chainState?.generatedAt || null,
@@ -287,6 +423,7 @@ const gram = (nano) => {
 const a9 = (raw) => {
   if (raw === null || raw === undefined) return '待核验';
   const v = BigInt(raw);
+  if (v < 0n) return '-' + a9(-v);
   return `${v / 1_000_000_000n}.${String(v % 1_000_000_000n).padStart(9, '0')} A9`;
 };
 
@@ -295,9 +432,9 @@ export function formatOperatorOverview(o) {
   lines.push(`A9 单人运营日报 · ${o.generatedAt.slice(0, 16).replace('T', ' ')} UTC · ${o.network}`);
   lines.push(`[状态] ${o.risk.pauseNewRisk ? '建议暂停新增风险：' + o.risk.pauseReasons.join(', ') : '新增风险检查通过'}`
     + (o.risk.warnings.length ? `；提醒：${o.risk.warnings.join(', ')}` : ''));
-  lines.push(`[当日] 新建订单 ${o.today.ordersCreated}，完成 ${o.today.completedOrders}，确认收款 ${gram(o.today.grossReceivedNano)}，已退 ${gram(o.today.refundsPaidNano)}，净收 ${gram(o.today.netReceivedNano)}`);
-  lines.push(`[库存/待履约] 热钱包 ${a9(o.inventory.hotWalletA9Raw)} (${o.inventory.status})；待出账 A9 ${a9(o.obligations.pendingOrderA9Raw)}；在途 A9 ${a9(o.obligations.inFlightOrderA9Raw)}；卡任务 ${JSON.stringify(o.inventory.chestJobsByStatus)}`);
-  lines.push(`[钱包/退款准备金] 待退 ${gram(o.obligations.pendingRefundNano)}，在途退 ${gram(o.obligations.inFlightRefundNano)}，退款准备金合计 ${gram(o.obligations.refundReserveNano)}；角色 TON ${o.wallets.roleBalancesGram ? JSON.stringify(o.wallets.roleBalancesGram) : '待核验'}`);
+  lines.push(`[当日] 过去 24 小时新建订单 ${o.today.ordersCreated ?? '待核验'}，完成 ${o.today.completedOrders ?? '待核验'}，销售收款 ${gram(o.today.salesReceivedNano)}，全部入账 ${gram(o.today.grossReceivedNano)}，已退 ${gram(o.today.refundsPaidNano)}，净收 ${gram(o.today.netReceivedNano)}`);
+  lines.push(`[库存/待履约] 热钱包 ${a9(o.inventory.hotWalletA9Raw)}，扣除待履约及在途后 ${a9(o.inventory.availableA9Raw)} (${o.inventory.status})；待出账 A9 ${a9(o.obligations.pendingOrderA9Raw)}；在途 A9 ${a9(o.obligations.inFlightOrderA9Raw)}；卡任务 ${JSON.stringify(o.inventory.chestJobsByStatus)}`);
+  lines.push(`[钱包/退款准备金] 待退 ${gram(o.obligations.pendingRefundNano)}，在途退 ${gram(o.obligations.inFlightRefundNano)}，退款准备金合计 ${gram(o.obligations.refundReserveNano)}；角色余额 GRAM ${o.wallets.roleBalancesGram ? JSON.stringify(o.wallets.roleBalancesGram) : '待核验'}`);
   const r = o.chain.round;
   lines.push(`[轮次/行情] ${r ? `轮次 #${r.roundId ?? '?'} 状态 ${r.status ?? r.state ?? '?'}` : '无轮次数据'}；行情 ${o.chain.market ? JSON.stringify(o.chain.market) : '待核验'}；链快照 ${o.chain.snapshotAt || '缺失'}`);
   lines.push(`[服务心跳] ${o.heartbeat.status}${o.heartbeat.ageSec != null ? `（${o.heartbeat.ageSec}s 前，上限 ${o.heartbeat.maxAgeSec}s）` : ''}`);

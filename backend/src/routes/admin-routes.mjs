@@ -141,13 +141,19 @@ export async function handleAdminRoutes(ctx) {
       const roundId = Number(protocolState?.currentRoundId || 0);
       if (roundId > 0 && typeof stateStore?.getRound === 'function') round = stateStore.getRound(roundId)?.round || null;
     } catch { round = null; }
+    const settings = defaultOperatorSettings(env);
     const chainState = (protocolState || round) ? {
-      generatedAt: protocolState?.syncedAt ? new Date(protocolState.syncedAt).toISOString() : null,
+      network: protocolState?.network || settings.network,
+      generatedAt: Number.isSafeInteger(protocolState?.syncedAt) && protocolState.syncedAt > 0 &&
+        protocolState.syncedAt <= nowSec * 1000 + 999 ? new Date(protocolState.syncedAt).toISOString() : null,
       protocolState, round,
     } : null;
     return ok(await buildOperatorOverview({
-      db, settings: defaultOperatorSettings({ ...env, network: String(env?.A9_NETWORK || 'mainnet').trim().toLowerCase() }),
-      nowSec, chainState,
+      db, settings, nowSec, chainState,
+      runnerSource: {
+        jettonMaster: env.A9_JETTON_MASTER_ADDRESS,
+        walletAddress: env.A9_PRESALE_HOT_WALLET_ADDRESS,
+      },
     }));
   }
 

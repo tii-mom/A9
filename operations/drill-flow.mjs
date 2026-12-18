@@ -6,7 +6,8 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DatabaseSync } from 'node:sqlite';
+import { CHEST_MALL_CATALOG } from '../backend/src/chest-engine.mjs';
+import { FIXED_CHEST_REWARDS } from '../backend/src/paid-chest-rewards.mjs';
 import { initLocal } from '../backend/db/init-local.mjs';
 import { createSqliteFileD1 } from '../backend/src/d1-http-client.mjs';
 import { createPayoutDaemon } from '../backend/src/payout-daemon.mjs';
@@ -35,7 +36,9 @@ function syntheticReceipt(payout, hot, master) {
   };
 }
 
-export async function runSimulatedFlow({ workDir = null, keep = false } = {}) {
+export async function runSimulatedFlow({ workDir = null, keep = false, skuId = 'chest_bronze' } = {}) {
+  const pack = CHEST_MALL_CATALOG[skuId];
+  const expectedTiers = FIXED_CHEST_REWARDS[skuId].guaranteed.flatMap(({tier, count}) => Array(count).fill(tier)).sort();
   const dir = workDir ? resolve(workDir) : await mkdtemp(join(tmpdir(), 'a9-drill-'));
   if (workDir) await mkdir(dir, { recursive: true });
   const dbFile = join(dir, 'ledger.sqlite');
@@ -85,9 +88,16 @@ export async function runSimulatedFlow({ workDir = null, keep = false } = {}) {
 
     // 1) 模拟下单 + 付款。
     const daemon = makeDaemon();
-    const order = await daemon.presaleEngine.createOrderIntent(BUYER, null, now, {
-      skuId: 'chest_bronze', idempotencyKey: 'drill-flow-001',
-    });
+    const intent = { skuId, idempotencyKey: 'drill-flow-' + skuId };
+    const order = await daemon.presaleEngine.createOrderIntent(BUYER, null, now, intent);
+    const retry = await daemon.presaleEngine.createOrderIntent(BUYER, null, now, intent);
+    if (retry.orderId !== order.orderId || retry.payTonNano !== pack.totalPayNano) fail('intent_replay', skuId);
+    const quoteRow = await DB.prepare('SELECT checkout_quote_json FROM presale_orders WHERE order_id=?').bind(order.orderId).first();
+    const quote = JSON.parse(quoteRow.checkout_quote_json);
+    if (quote.network !== env.A9_NETWORK || quote.skuId !== skuId || quote.payTo !== HOT || quote.jettonMasterAddress !== MASTER ||
+        quote.principalNano !== pack.priceNano || quote.deliveryFeeNano !== pack.deliveryFeeNano ||
+        quote.payTonNano !== pack.totalPayNano || quote.baseA9Raw !== pack.baseA9Raw || quote.refundFeeNano !== '30000000' ||
+        quote.memo !== order.memo || quote.walletKey !== BUYER) fail('quote', skuId);
     const inboundTx = {
       txHash: 'bc'.repeat(32), from: BUYER, to: HOT, valueNano: order.payTonNano,
       utime: now + 1, finality: 'finalized', mcBlockSeqno: 2, memo: order.memo,
@@ -100,7 +110,10 @@ export async function runSimulatedFlow({ workDir = null, keep = false } = {}) {
     stages.push('order_created', 'payment_confirmed', 'a9_payout_broadcast');
 
     // 2) 回执确认前设定故障：发卡任务中断；发货确认后订单 COMPLETED 但卡任务 PENDING。
-    state.transfers = [];
+    const replay = await daemon.presaleEngine.ingestInbound(inboundTx, now + 3, { requireIndexedTime: true });
+    if (replay.action !== 'REPLAY' || replay.applied !== false) fail('inbound_replay', skuId);
+    stages.push('duplicate_intent_and_inbound_ignored');
+    // Keep re-presenting the same transfer across both restarts.
     state.confirmed = true;
     const interrupted = makeDaemon();
     const originalMint = interrupted.presaleEngine.questCardEngine.mintChestCards;
@@ -121,8 +134,15 @@ export async function runSimulatedFlow({ workDir = null, keep = false } = {}) {
     const recovered = makeDaemon();
     await recovered.runOnce(now + 100);
     const doneOrder = await recovered.presaleEngine.getOrder(order.orderId);
-    const cards = (await DB.prepare('SELECT card_id FROM quest_cards ORDER BY card_id').all()).results;
-    if (doneOrder.cardDeliveryStatus !== 'DONE' || cards.length !== 3 || state.sends !== 1) {
+    const cards = (await DB.prepare('SELECT tier, face_value_raw, owner_wallet_key, source_ref FROM quest_cards ORDER BY tier').all()).results;
+    const quota = cards.reduce((n,c) => n + BigInt(c.face_value_raw), 0n);
+    if (cards.some((c, i) => c.tier !== expectedTiers[i] || c.source_ref !== order.orderId || c.owner_wallet_key !== BUYER)
+        || quota !== 2n * BigInt(pack.baseA9Raw)) fail('card_quota', skuId);
+    const inbound = (await DB.prepare('SELECT value_nano FROM presale_inbound_txs').all()).results;
+    const payouts = (await DB.prepare('SELECT status, recipient, amount FROM presale_payouts').all()).results;
+    if (inbound.length !== 1 || inbound[0].value_nano !== quote.payTonNano || payouts.length !== 1 ||
+        payouts[0].status !== 'CONFIRMED' || payouts[0].recipient !== BUYER || payouts[0].amount !== quote.baseA9Raw) fail('ledger', skuId);
+    if (doneOrder.cardDeliveryStatus !== 'DONE' || cards.length !== expectedTiers.length || state.sends !== 1) {
       fail('recovery', JSON.stringify({ cardDeliveryStatus: doneOrder.cardDeliveryStatus, cards: cards.length, sends: state.sends }));
     }
     const cleanReconcile = reconcileFile(dbFile, (now + 101) * 1000);
@@ -140,7 +160,7 @@ export async function runSimulatedFlow({ workDir = null, keep = false } = {}) {
     const restoredOrder = restoredDb.prepare('SELECT status FROM presale_orders WHERE order_id = ?').get(order.orderId);
     const restoredCards = restoredDb.prepare('SELECT COUNT(*) AS n FROM quest_cards').get().n;
     restoredDb.close();
-    if (!restoredReconcile.ok || restoredOrder?.status !== 'COMPLETED' || Number(restoredCards) !== 3) {
+    if (!restoredReconcile.ok || restoredOrder?.status !== 'COMPLETED' || Number(restoredCards) !== expectedTiers.length) {
       fail('backup_restore', JSON.stringify({ ok: restoredReconcile.ok, order: restoredOrder, cards: restoredCards }));
     }
     stages.push('backup_verified', 'restore_verified');
@@ -154,7 +174,7 @@ export async function runSimulatedFlow({ workDir = null, keep = false } = {}) {
     await writeFile(cfgFile, JSON.stringify(cfg));
     const chainStateFile = join(dir, 'chain-state.json');
     await writeFile(chainStateFile, JSON.stringify({
-      generatedAt: new Date().toISOString(), hotWalletA9Raw: '9000000000000000',
+      network: 'testnet', generatedAt: new Date().toISOString(), hotWalletA9Raw: '9000000000000000',
       roleBalancesGram: { presaleHotWallet: 1.0, multisig: 1.0 },
       protocolState: { currentRoundId: 1, status: 1 }, round: { roundId: 1, status: 1 },
       pendingDeposits: 0, pendingTicketConfirms: 0, failedPayouts: 0,
@@ -173,7 +193,9 @@ export async function runSimulatedFlow({ workDir = null, keep = false } = {}) {
 
     return {
       ok: true, dir, dbFile, backupDir, restoredFile, backupSha256: meta.snapshotSha256,
-      stages, orderId: order.orderId, cards: cards.length, sends: state.sends,
+      skuId, principalNano: quote.principalNano, deliveryFeeNano: quote.deliveryFeeNano, refundFeeNano: quote.refundFeeNano,
+      payTonNano: quote.payTonNano, deliveredA9Raw: payouts[0].amount, cardQuotaA9Raw: quota.toString(),
+      tiers: expectedTiers, stages, orderId: order.orderId, cards: cards.length, sends: state.sends,
       summary: { reconcile: cleanReconcile.summary, report: daily.text, failedAnomalies: failedReconcile.anomalies.map(a => a.code) },
     };
   } finally {
@@ -182,14 +204,31 @@ export async function runSimulatedFlow({ workDir = null, keep = false } = {}) {
   }
 }
 
+export async function runAllSkuFlows() {
+  const results = [];
+  for (const skuId of Object.keys(CHEST_MALL_CATALOG)) {
+    const { principalNano, deliveryFeeNano, refundFeeNano, payTonNano, deliveredA9Raw, cardQuotaA9Raw, tiers,
+      stages, orderId, cards, sends, summary } = await runSimulatedFlow({ skuId });
+    results.push({ skuId, principalNano, deliveryFeeNano, refundFeeNano, payTonNano, deliveredA9Raw, cardQuotaA9Raw,
+      tiers, stages, orderId, cards, sends, ledger: summary.reconcile });
+  }
+  return { ok: true, mode: 'offline-synthetic', generatedAt: new Date().toISOString(), results };
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const arg = (name, fallback = null) => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : fallback; };
-  const result = await runSimulatedFlow({ workDir: arg('--out'), keep: process.argv.includes('--keep') });
-  if (process.argv.includes('--json')) console.log(JSON.stringify(result, null, 2));
-  else {
-    console.log('A9 离线全链路演练通过:', result.stages.join(' → '));
-    console.log('订单:', result.orderId, '卡片:', result.cards, '出账广播次数:', result.sends);
-    console.log('证据目录:', result.dir);
+  if (process.argv.includes('--all-skus')) {
+    const result = await runAllSkuFlows();
+    console.log(JSON.stringify(result, null, 2));
+    process.exitCode = 0;
+  } else {
+    const result = await runSimulatedFlow({ workDir: arg('--out'), keep: process.argv.includes('--keep') });
+    if (process.argv.includes('--json')) console.log(JSON.stringify(result, null, 2));
+    else {
+      console.log('A9 离线全链路演练通过:', result.stages.join(' → '));
+      console.log('订单:', result.orderId, '卡片:', result.cards, '出账广播次数:', result.sends);
+      console.log('证据目录:', result.dir);
+    }
+    process.exitCode = result.ok ? 0 : 1;
   }
-  process.exit(result.ok ? 0 : 1);
 }

@@ -2,7 +2,7 @@
 // A9 单人运营日报：汇总本地账本/链快照/备份状态，生成简洁中文日报；
 // 只有显式 --send 才发送 Telegram 或 Webhook。离线可用模拟接收端测试。
 import { readFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './lib/config.mjs';
 import { openReadOnly } from './lib/db.mjs';
@@ -13,10 +13,14 @@ export async function collectDailyReport({
   configPath, dbPath, chainStatePath = null, backupPath = null, nowMs = Date.now(), network = null,
 } = {}) {
   const cfg = await loadConfig(resolve(configPath));
+  if (!['mainnet','testnet'].includes(cfg.network) || (network && network !== cfg.network)) {
+    throw new Error('REPORT_NETWORK_MISMATCH');
+  }
   const db = openReadOnly(resolve(dbPath));
   let report;
   let overview;
   try {
+    db.exec('BEGIN'); // reconciliation and dashboard must see a single ledger snapshot
     if (chainStatePath) {
       try { report = JSON.parse(await readFile(resolve(chainStatePath), 'utf8')); }
       catch { report = null; }
@@ -38,7 +42,7 @@ export async function collectDailyReport({
       db, settings: cfg, nowSec, chainState: report, backup, reconcileReport,
     });
   } finally {
-    db.close();
+    db.close(); // release the read transaction
   }
   return { overview, text: formatOperatorOverview(overview) };
 }
@@ -51,19 +55,19 @@ export async function sendDailyReport({ text, overview = null, webhookUrl = null
     const apiBase = String(telegram.apiBase || 'https://api.telegram.org').replace(/\/+$/, '');
     const url = `${apiBase}/bot${encodeURIComponent(telegram.token)}/sendMessage`;
     const res = await doFetch(url, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ chat_id: String(telegram.chatId), text: String(text).slice(0, 4096),
         disable_web_page_preview: true }),
       signal: AbortSignal.timeout(timeoutMs),
     });
     const body = await res.json().catch(() => null);
-    const ok = res.ok && body?.ok !== false;
+    const ok = res.ok && body?.ok === true;
     return { sent: ok, channel: 'telegram', status: res.status,
       ...(ok ? {} : { error: body?.description || `telegram HTTP ${res.status}` }) };
   }
   if (webhookUrl) {
     const res = await doFetch(webhookUrl, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', redirect: 'error', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ text, overview }), signal: AbortSignal.timeout(timeoutMs),
     });
     return { sent: res.ok, channel: 'webhook', status: res.status };
@@ -79,10 +83,7 @@ export async function runDailyReport({
   const delivery = send
     ? await sendDailyReport({ text, overview, webhookUrl, telegram, fetchImpl })
     : { sent: false, channel: null, reason: 'dry-run' };
-  if (webhookUrl) {
-    // Delivery failures are surfaced without inventing a successful send.
-  }
-  return { ok: true, overview, text, delivery };
+  return { ok: !send || delivery.sent, overview, text, delivery };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
