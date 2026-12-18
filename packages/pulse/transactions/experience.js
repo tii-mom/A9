@@ -1,18 +1,18 @@
 import {privateClient, reviewAndSend, requireThat, mainnetKey} from './client.js';
-import {reviewOrder, ordersPath, orderState} from './checkout.js';
+import {reviewOrder, ordersPath, orderState, checkoutAvailable} from './checkout.js';
 import {renderCards} from './cards.js';
 import {renderRound} from './round.js';
 import {raw} from '../js/money.js';
 
 const surface = __A9_SURFACE__;
 const mini = surface === 'mini';
+const channel = mini ? 'mini' : 'web';
 const launch = new URLSearchParams(location.hash.slice(1));
 const initData = mini ? launch.get('tgWebAppData') : null;
 const t = (zh,en) => document.documentElement.lang === 'en' ? en : zh;
 let me, sdk, render, busy = false, dialog;
 const client = privateClient({surface, origin:location.origin, expired:reset});
-const canPay = config => !mini && window.top === window && config?.checkoutChannels?.web === true &&
-  config.network === 'mainnet' && config.protocolVersion === 'v17.5' && Date.now()-config.syncedAt < 60000;
+const canPay = config => (mini || window.top === window) && checkoutAvailable(config, channel);
 const el = (tag,name,text) => {
   const item = document.createElement(tag);
   item.className = name;
@@ -87,10 +87,10 @@ function verifyConnected(wallet) {
   const current = sdk?.current();
   requireThat(wallet && me?.walletKey === wallet && current?.chain === '-239' && current.address === wallet,'SESSION_CHANGED');
 }
-function present({title,rows,prepare,after,existing=false}) {
+function present({title,rows,prepare,after,existing=false,config}) {
   const wallet = me?.walletKey;
   verifyConnected(wallet);
-  requireThat((existing || (!mini && window.top === window)) && !dialog?.open,'CHECKOUT_CHANNEL_CLOSED');
+  requireThat((existing || canPay(config)) && !dialog?.open,'CHECKOUT_CHANNEL_CLOSED');
   const review = dialog = el('dialog','tx-dialog');
   review.setAttribute('aria-label',title);
   const body = el('div','sheet tx-block');
@@ -250,7 +250,8 @@ function mount({app,match,data,render:paint}) {
     box(t('登录后查看个人记录','Sign in to see your records'),host).append(btn(t('连接钱包','Connect wallet'),signIn,'primary'));
     return;
   }
-  const ctx = {host,t,client,config:data.config,rounds:data.rawRounds,tab,wallet,present,
+  const presentFor = config => options => present({...options,config});
+  const ctx = {host,t,client,config:data.config,rounds:data.rawRounds,tab,wallet,present:presentFor(data.config),
     view:r.path === '/market/history' ? 'orders' : query.view || 'buy',canPay:canPay(data.config)};
   fill(host,()=>market ? renderCards(ctx) : renderRound(ctx));
 }
@@ -267,7 +268,7 @@ function chest({sku,modal,data}) {
     await client.check(wallet);
     requireThat(canPay(config),'QUOTE_CHANGED');
     const order = await client.post('/api/presale/intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT'},crypto.randomUUID());
-    present(reviewOrder({order,sku,client,config,wallet,t}));
+    present({...reviewOrder({order,sku,client,config,wallet,t,channel}),config});
   },'primary wide');
   target.replaceWith(button);
 }

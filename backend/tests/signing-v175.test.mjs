@@ -10,6 +10,7 @@ import { V175_CODE } from '../src/v175/constants.mjs';
 import { parseBoc } from '../src/ton-cell.mjs';
 import { makeCheckoutQuote } from '../src/presale-checkout-quote.mjs';
 import { CHEST_MALL_CATALOG } from '../src/chest-engine.mjs';
+import { checkoutStateFresh } from '../src/v175/checkout.mjs';
 
 const [owner, rc, master, hot] = ['1','2','3','4'].map(c => '0:' + c.repeat(64));
 const protocolVersion = 'v17.5';
@@ -26,6 +27,20 @@ const base = () => ({
   env: { A9_NETWORK: network, A9_PROTOCOL_VERSION: protocolVersion, A9_CARD_STAKE_ENABLED: '1',
     A9_ROUND_CONTROLLER_ADDRESS: rc, A9_JETTON_MASTER_ADDRESS: master, A9_PRESALE_HOT_WALLET_ADDRESS: hot,
     A9_WEB_CHECKOUT_APPROVED: '1', A9_PRESALE_OPEN: '1' },
+});
+
+test('new checkout API requires a fresh verified protocol snapshot', () => {
+  const now = 1_800_000_000;
+  const store = ps => ({ getProtocolState: () => ps });
+  assert.equal(checkoutStateFresh(store({ dataAvailable: true, syncedAt: now * 1000 }), now), true);
+  for (const [ps, at] of [
+    [{ dataAvailable: false, syncedAt: now * 1000 }, now],
+    [{ dataAvailable: true, syncedAt: now * 1000 - 60_001 }, now],
+    [{ dataAvailable: true, syncedAt: now * 1000 + 5_001 }, now],
+    [{ dataAvailable: true, syncedAt: 'invalid' }, now],
+    [{ dataAvailable: true }, now],
+  ]) assert.equal(checkoutStateFresh(store(ps), at), false);
+  assert.equal(checkoutStateFresh(null, now), false);
 });
 
 test('v17.5 ticket payloads contain exactly the opcode and uint64 query ID, with no discount bit', () => {

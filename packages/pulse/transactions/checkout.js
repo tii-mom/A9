@@ -4,11 +4,16 @@ import {raw} from '../js/money.js';
 
 const prices = {bronze:990000000n,silver:4990000000n,gold:9990000000n,platinum:19990000000n,diamond:99990000000n,legendary:500000000000n};
 const now = () => Math.floor(Date.now()/1000);
+const fresh = (at, current) => Number.isSafeInteger(at) && at <= current + 5000 && current - at < 60000;
 export const ordersPath = wallet => '/api/presale/orders/'+encodeURIComponent(wallet);
-export function verifyOrder(o,sku,config,wallet) {
+export function checkoutAvailable(config, channel, current = Date.now()) {
+  return ['web','mini'].includes(channel) && config?.checkoutChannels?.[channel] === true &&
+    config.network === 'mainnet' && config.protocolVersion === 'v17.5' && fresh(config.syncedAt, current);
+}
+export function verifyOrder(o,sku,config,wallet,channel = 'web') {
   const hot = config.presaleHotWallet;
-  requireThat(config.network === 'mainnet' && config.protocolVersion === 'v17.5' &&
-    config.checkoutChannels?.web === true && hot?.enabled && hot.open && hot.allowedSkus?.includes(sku.skuId) &&
+  requireThat(checkoutAvailable(config, channel) &&
+    hot?.enabled && hot.open && hot.allowedSkus?.includes(sku.skuId) &&
     o?.skuId === sku.skuId && o.network === 'mainnet' && mainnetKey(o.walletAddress) === wallet &&
     mainnetKey(o.payTo) === mainnetKey(hot.address) && mainnetKey(o.payTo) !== wallet &&
     /^[a-f0-9]{32}$/.test(o.orderId) && o.memo === 'buy:'+o.orderId && o.openMode === 'INSTANT' &&
@@ -40,8 +45,8 @@ export function orderState(o,t) {
   })[o.status] || t('待人工核对，请勿重付','Under review. Do not pay again.');
 }
 
-export function reviewOrder({order,sku,client,config,wallet,t}) {
-  const o = verifyOrder(order,sku,config,wallet);
+export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web'}) {
+  const o = verifyOrder(order,sku,config,wallet,channel);
   const find = async () => (await client.get(ordersPath(wallet))).find(i=>i.orderId === o.orderId);
   const gram = v=>raw(v)+' GRAM';
   return {
@@ -56,7 +61,7 @@ export function reviewOrder({order,sku,client,config,wallet,t}) {
       [t('付款时限','Expires'),new Date(o.expiresAt*1000).toISOString()],
       [t('风险','Risk'),t('自动开箱。链上转账不可撤销，请勿重复支付。','Opens automatically. Transfers are final. Never pay twice.')]],
     async prepare() {
-      const checked = verifyOrder(await find(),sku,config,wallet);
+      const checked = verifyOrder(await find(),sku,config,wallet,channel);
       requireThat(['payTo','expiresAt','userFaultFeeNano','memo'].every(k=>o[k]===checked[k]),'QUOTE_CHANGED');
       return {action:'presale',refId:o.orderId,queryId:'0',transaction:buildV15PresaleTx({
         payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})};

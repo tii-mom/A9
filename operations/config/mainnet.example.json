@@ -14,6 +14,7 @@
   "gates": {
     "liveFundsEnabled": false,
     "A9_WEB_CHECKOUT_APPROVED": "0",
+    "A9_TELEGRAM_GRAM_CHECKOUT_APPROVED": "0",
     "A9_PRESALE_OPEN": "0",
     "A9_CHEST_OPEN_ENABLED": "0",
     "A9_BROADCAST_ENABLED": "0",

@@ -1,12 +1,18 @@
 // No payment authority is derived from URL parameters or a client-supplied surface.
 // Browser origin is an additional channel restriction, never a substitute for authentication.
 export function checkoutPolicy(env) {
+  const ready = env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5'
+    && env.A9_REQUIRE_RUNNER_HEARTBEAT === '1' && env.A9_PUBLIC_READ_ONLY !== '1';
   return {
-    web: env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5'
-      && env.A9_WEB_CHECKOUT_APPROVED === '1' && env.A9_REQUIRE_RUNNER_HEARTBEAT === '1'
-      && env.A9_PUBLIC_READ_ONLY !== '1',
-    mini: false,
+    web: ready && env.A9_WEB_CHECKOUT_APPROVED === '1',
+    mini: ready && env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED === '1',
   };
+}
+export function checkoutStateFresh(stateStore, nowSec) {
+  const ps = stateStore?.getProtocolState?.();
+  const syncedAt = Number(ps?.syncedAt);
+  return ps?.dataAvailable === true && Number.isSafeInteger(syncedAt)
+    && syncedAt <= nowSec * 1000 + 5000 && nowSec * 1000 - syncedAt <= 60000;
 }
 export function newCheckout(path, action) {
   return path === '/api/presale/intent' || path === '/api/cards/payment-intents'

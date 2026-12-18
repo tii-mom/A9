@@ -30,7 +30,8 @@ export async function isolatedCheckout(t) {
   const vars=readFileSync(new URL('../../wrangler.toml',import.meta.url),'utf8').split('[env.production.vars]')[1].split(/^\[/m)[0];
   const env={...Object.fromEntries([...vars.matchAll(/^(\w+) = "([^"]*)"/gm)].map(m=>[m[1],m[2]])),DB,
     A9_PRESALE_HOT_WALLET_ADDRESS:hot,A9_TEAM_WALLET_ADDRESS:addr('4'),A9_PILOT_ALLOWLIST_WALLETS:wallet,
-    A9_JETTON_MASTER_ADDRESS:master,A9_ROUND_CONTROLLER_ADDRESS:rc,A9_PRESALE_OPEN:'1',A9_WEB_CHECKOUT_APPROVED:'1'};
+    A9_JETTON_MASTER_ADDRESS:master,A9_ROUND_CONTROLLER_ADDRESS:rc,A9_PRESALE_OPEN:'1',
+    A9_WEB_CHECKOUT_APPROVED:'1',A9_TELEGRAM_GRAM_CHECKOUT_APPROVED:'0'};
   const rpc=await rpcFixture();
   t.mock.method(TonCenterClient.prototype,'_request',rpc.request);
   const readState=TonCenterClient.prototype.fetchWalletAccountState;

@@ -1,5 +1,6 @@
 import { checkStandaloneD1 } from './v175/database.mjs';
 import { createV175ChainReader } from './v175/chain-reader.mjs';
+import { newCheckout } from './v175/checkout.mjs';
 import { resolveProtocolVersion, isV174Protocol, isV175Protocol, usesPoolSchedule } from './v15-indexer.mjs';
 import { createV174ChainReader } from './v174-chain-reader.mjs';
 import { isIsolatedFast, fastBindingErrors } from './isolated-fast.mjs';
@@ -134,6 +135,7 @@ export function routeNeedsChainState(pathname, request = null, body = null, env 
     pathname.startsWith('/api/warmup/') ||
     pathname.startsWith('/api/admin/warmup/') ||
     pathname === '/api/admin/prediction/settle' ||
+    (['POST','PATCH'].includes(request?.method) && newCheckout(pathname, body?.action)) ||
     pathname === '/api/cards/stake-intent' ||
     pathname === '/api/cards/stake-verify' ||
     pathname === '/api/cards/supply-transparency' ||

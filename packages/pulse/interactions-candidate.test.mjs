@@ -9,6 +9,7 @@ import {CHEST_MALL_CATALOG} from '../../backend/src/chest-engine.mjs';
 import {FUSION_RECIPES,QUEST_CARD_TIERS} from '../../backend/src/quest-card-engine.mjs';
 import {pinnedTicketAddress,pinnedWalletAddress} from '../../backend/src/v175/address.mjs';
 import {transactions} from './transactions.mjs';
+import {verifyOrder} from './transactions/checkout.js';
 
 const {chromium}=createRequire(import.meta.url)('../../.github/ci-tools/node_modules/playwright');
 const address=char=>'0:'+char.repeat(64);
@@ -25,13 +26,13 @@ const card=(cardId,tier,owner=wallet,overrides={})=>({
   faceValueRaw:QUEST_CARD_TIERS[tier].faceValueRaw,ownerUserId:owner,ownerWalletKey:owner,...overrides,
 });
 
-function fixture({surface,writeEnabled}) {
+function fixture({surface,writeEnabled,channels={}}) {
   const ms=Date.now(),now=Math.floor(ms/1000);
   const config=buildV15ConfigPayload({
     A9_PROTOCOL_VERSION:'v17.5',A9_NETWORK:'mainnet',
     A9_ROUND_CONTROLLER_ADDRESS:rc,A9_JETTON_MASTER_ADDRESS:master,A9_TEAM_WALLET_ADDRESS:team,
   },{currentRoundId:2,syncedAt:ms,poolRemainingRaw:'5103000000000000000'});
-  config.checkoutChannels={web:surface==='web'&&writeEnabled,mini:false};
+  config.checkoutChannels={web:surface==='web'&&writeEnabled,mini:false,...channels};
   config.presaleHotWallet={
     enabled:true,address:hot,pricingModel:'CHEST_MALL_SKUS',deliveryFeeNano:'60000000',
     refundFeeNano:'30000000',open:writeEnabled,launchOnly:false,allowedSkus:skus.map(item=>item.skuId),
@@ -96,6 +97,17 @@ function fixture({surface,writeEnabled}) {
   return state;
 }
 
+function payableOrder(state,sku) {
+  const now=Math.floor(Date.now()/1000);
+  return {...state.orderTemplate,orderId:state.orderId,skuId:sku.skuId,memo:'buy:'+state.orderId,
+    payTonNano:String(sku.totalPayNano),totalA9Raw:String(sku.baseA9Raw),baseA9Raw:String(sku.baseA9Raw),
+    cardQuotaA9Raw:String(sku.cardQuotaA9Raw),tonNano:String(sku.priceNano),
+    deliveryFeeNano:String(sku.deliveryFeeNano),refundPolicyVersion:'return-gas-minimum-v1',
+    refundFeeNano:'30000000',userFaultFeeNano:null,openMode:'INSTANT',quoteState:'LOCKED',
+    paymentAvailable:true,checkoutQuoteVersion:2,chestRewardVersion:sku.chestRewardVersion,
+    bonusA9Raw:'0',payTo:hot,expiresAt:now+600,cardDeliveryStatus:'PENDING'};
+}
+
 function publicMine(state) {
   const summaryByTier=Object.fromEntries(Object.keys(QUEST_CARD_TIERS).map(tier=>[
     tier,{owned:state.cards.filter(item=>item.tier===tier&&item.status==='OWNED').length},
@@ -112,7 +124,7 @@ function apiResponse(route,data,status=200) {
     body:JSON.stringify(status<400?{ok:true,data}:{ok:false,error:data})});
 }
 
-async function openCandidate(t,surface,{writeEnabled=true,viewport}={}) {
+async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},embedded=false}={}) {
   const dir=await mkdtemp(join(tmpdir(),'a9-candidate-ui-'));
   const out=join(dir,surface);
   const browser=await chromium.launch({
@@ -127,7 +139,7 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport}={}) {
     hasTouch:surface==='mini',serviceWorkers:'block',reducedMotion:'reduce',
   });
   page.setDefaultTimeout(5000);
-  const state=fixture({surface,writeEnabled});
+  const state=fixture({surface,writeEnabled,channels});
   const errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
@@ -214,13 +226,7 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport}={}) {
     }
     if (method==='POST'&&path==='/api/presale/intent') {
       const sku=skus.find(item=>item.skuId===body.skuId);
-      const order={...state.orderTemplate,orderId:state.orderId,skuId:sku.skuId,memo:'buy:'+state.orderId,
-        payTonNano:sku.totalPayNano,totalA9Raw:sku.baseA9Raw,baseA9Raw:sku.baseA9Raw,
-        cardQuotaA9Raw:String(sku.cardQuotaA9Raw),tonNano:String(sku.priceNano),
-        deliveryFeeNano:String(sku.deliveryFeeNano),refundPolicyVersion:'return-gas-minimum-v1',
-        refundFeeNano:'30000000',userFaultFeeNano:null,openMode:'INSTANT',quoteState:'LOCKED',
-        paymentAvailable:true,checkoutQuoteVersion:2,chestRewardVersion:sku.chestRewardVersion,
-        bonusA9Raw:'0',payTo:hot,expiresAt:now+600,cardDeliveryStatus:'PENDING'};
+      const order=payableOrder(state,sku);
       state.orders.unshift(order);
       return apiResponse(route,order);
     }
@@ -332,9 +338,13 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport}={}) {
         }});
       }
       const body=request.postData()?JSON.parse(request.postData()):null;
-      state.requests.push({method:request.method(),path,body});
+      state.requests.push({method:request.method(),path,body,headers:request.headers()});
       try {return await responseFor(route,request.method(),path,url,body);}
       catch(error) {return apiResponse(route,{code:'TEST_UNHANDLED',message:error.message},500);}
+    }
+    if(path==='/__embed') {
+      return route.fulfill({contentType:'text/html',body:
+        `<!doctype html><iframe title="Embedded candidate" src="${origin}/?lang=en&theme=dark#/market" style="width:100%;height:100%;border:0"></iframe>`});
     }
     if(path==='/wallet.js') {
       return route.fulfill({contentType:'text/javascript',body:
@@ -347,30 +357,37 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport}={}) {
     try {return route.fulfill({contentType:mime[name.split('.').at(-1)]||'application/octet-stream',body:await built(name)});}
     catch {return route.abort();}
   });
-  await page.goto(origin+'/?lang=en&theme=dark#/market');
-  const button=name=>page.getByRole('button',{name,exact:true});
+  let view=page;
+  if (embedded) {
+    await page.goto(origin+'/__embed');
+    await page.waitForFunction(origin=>[...document.querySelectorAll('iframe')].some(frame=>
+      frame.contentWindow?.location.href.startsWith(origin+'/?')),origin);
+    view=page.frames().find(frame=>frame.url().startsWith(origin+'/?'));
+    await view.waitForLoadState();
+  } else await page.goto(origin+'/?lang=en&theme=dark#/market');
+  const button=name=>view.getByRole('button',{name,exact:true});
   const login=async()=>{
-    try {await page.locator('[data-chest]').first().waitFor();}
+    try {await view.locator('[data-chest]').first().waitFor();}
     catch (error) {
       throw new Error('Candidate market did not load: '+JSON.stringify({
-        text:(await page.locator('body').innerText()).slice(0,500),
+        text:(await view.locator('body').innerText()).slice(0,500),
         errors,requests:state.requests.map(item=>item.method+' '+item.path),
       }),{cause:error});
     }
-    await page.locator('[data-wallet]').click();
-    try {await page.locator('[data-wallet]').filter({hasText:/0:333…3333/}).waitFor();}
+    await view.locator('[data-wallet]').click();
+    try {await view.locator('[data-wallet]').filter({hasText:/0:333…3333/}).waitFor();}
     catch (error) {
       throw new Error('Candidate wallet did not sign in: '+JSON.stringify({
-        text:await page.locator('[data-wallet]').innerText(),message:await page.locator('.tx-status').innerText(),
+        text:await view.locator('[data-wallet]').innerText(),message:await view.locator('.tx-status').innerText(),
         errors,requests:state.requests.map(item=>item.method+' '+item.path),
       }),{cause:error});
     }
   };
   const expectNoOverflow=async label=>{
-    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth
+    assert.equal(await view.evaluate(()=>document.documentElement.scrollWidth<=innerWidth
       &&document.body.scrollWidth<=innerWidth),true,label);
   };
-  return {page,state,errors,button,login,expectNoOverflow,origin};
+  return {page,view,state,errors,button,login,expectNoOverflow,origin};
 }
 
 async function waitUntil(check,label,timeout=5000) {
@@ -381,6 +398,25 @@ async function waitUntil(check,label,timeout=5000) {
   }
   assert.fail('Timed out waiting for '+label);
 }
+
+test('verifyOrder binds checkout verification to one channel and rejects stale proof',()=>{
+  const raw=CHEST_MALL_CATALOG.chest_bronze;
+  const sku={...raw,priceNano:BigInt(raw.priceNano),deliveryFeeNano:BigInt(raw.deliveryFeeNano),
+    totalPayNano:BigInt(raw.totalPayNano),baseA9Raw:BigInt(raw.baseA9Raw),cardQuotaA9Raw:BigInt(raw.cardQuotaA9Raw)};
+  const miniOnly=fixture({surface:'web',writeEnabled:true,channels:{web:false,mini:true}});
+  assert.equal(verifyOrder(payableOrder(miniOnly,sku),sku,miniOnly.config,wallet,'mini').skuId,sku.skuId);
+  assert.throws(()=>verifyOrder(payableOrder(miniOnly,sku),sku,miniOnly.config,wallet,'web'),/QUOTE_CHANGED/);
+
+  const webOnly=fixture({surface:'mini',writeEnabled:true,channels:{web:true,mini:false}});
+  assert.equal(verifyOrder(payableOrder(webOnly,sku),sku,webOnly.config,wallet,'web').skuId,sku.skuId);
+  assert.throws(()=>verifyOrder(payableOrder(webOnly,sku),sku,webOnly.config,wallet,'mini'),/QUOTE_CHANGED/);
+
+  const both=fixture({surface:'web',writeEnabled:true,channels:{web:true,mini:true}});
+  assert.throws(()=>verifyOrder(payableOrder(both,sku),sku,both.config,wallet,'other'),/QUOTE_CHANGED/);
+  both.config.syncedAt-=61000;
+  assert.throws(()=>verifyOrder(payableOrder(both,sku),sku,both.config,wallet,'web'),/QUOTE_CHANGED/);
+  assert.throws(()=>verifyOrder(payableOrder(both,sku),sku,both.config,wallet,'mini'),/QUOTE_CHANGED/);
+});
 
 test('full candidate web · stake, claims, chest, market, fusion, vault, language, theme and 320px layout',async t=>{
   const {page,state,errors,button,login,expectNoOverflow,origin}=
@@ -486,9 +522,65 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   assert.deepEqual(errors,[]);
 });
 
-test('candidate mini keeps new payments read-only while existing tickets, vault cancellation and preferences work',async t=>{
+test('candidate mini enables GRAM checkout with in-memory bearer and keeps safe exits independent',async t=>{
+  const {view,state,errors,button,login,expectNoOverflow}=
+    await openCandidate(t,'mini',{writeEnabled:true,channels:{web:false,mini:true},viewport:{width:320,height:568}});
+  await login();
+
+  await view.locator('header nav a[href="#/round"]').click();
+  await view.locator('select').first().waitFor();
+  await view.locator('select').first().selectOption('qc_000000000101');
+  await button('Review stake').click();
+  await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  await view.locator('.tx-status').filter({hasText:'Deposit and ticket confirmed'}).waitFor();
+
+  for (const name of ['Claim unlocked A9','Exit early']) {
+    await button(name).click();
+    await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+    await view.locator('.tx-status').filter({hasText:'Submitted to wallet'}).waitFor();
+  }
+
+  await view.locator('header nav a[href="#/market"]').click();
+  await view.locator('[data-chest="chest_bronze"]').click();
+  await button('Create order').click();
+  assert.match(await view.locator('.tx-dialog').innerText(),/1\.05 GRAM/);
+  await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  await view.locator('.tx-status').filter({hasText:'Received · Cards issued'}).waitFor();
+
+  await view.locator('.m-tabs a[href$="trade"]').click();
+  await view.locator('.m-subtabs a[href$="view=buy"]').click();
+  await button('Reserve and review').click();
+  await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  await view.locator('.tx-status').filter({hasText:'Trade completed'}).waitFor();
+
+  await view.locator('.m-tabs a[href$="fusion"]').click();
+  await button('Select first 10').click();
+  await button('Review fusion').click();
+  await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  await view.locator('.tx-status').filter({hasText:'Verified and issued T2'}).waitFor();
+
+  assert.deepEqual(state.signingActions,['stake','claim','early_exit','presale','card_market','card_fuse']);
+  assert.equal(state.submissions.length,6);
+  const sessions=state.requests.filter(item=>item.method==='GET'&&item.path==='/api/auth/session');
+  assert.ok(sessions.length>0);
+  for (const request of sessions) {
+    assert.equal(request.headers.authorization,'Bearer '+'ab'.repeat(32));
+    assert.equal(request.headers.cookie,undefined);
+  }
+  const reviews=state.requests.filter(item=>item.method==='POST'&&item.path==='/api/wallet/signing-review');
+  assert.ok(reviews.length>=6);
+  for (const request of reviews) {
+    assert.equal(request.headers.authorization,'Bearer '+'ab'.repeat(32));
+    assert.equal(request.headers.cookie,undefined);
+  }
+  assert.deepEqual(await view.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
+  await expectNoOverflow('enabled mini vault at 320px');
+  assert.deepEqual(errors,[]);
+});
+
+test('candidate mini keeps new payments read-only when the mini channel is closed, even if web is open',async t=>{
   const {page,state,errors,button,login,expectNoOverflow}=
-    await openCandidate(t,'mini',{writeEnabled:true,viewport:{width:320,height:568}});
+    await openCandidate(t,'mini',{writeEnabled:true,channels:{web:true,mini:false},viewport:{width:320,height:568}});
   await login();
 
   await page.locator('[data-chest="chest_bronze"]').click();
@@ -540,9 +632,9 @@ test('candidate mini keeps new payments read-only while existing tickets, vault 
   assert.deepEqual(errors,[]);
 });
 
-test('disabled candidate web keeps new payments closed while records, cancellations and existing tickets still work',async t=>{
+test('candidate web cannot borrow an open mini channel and keeps records, cancellations and existing tickets working',async t=>{
   const {page,state,errors,button,login,expectNoOverflow}=
-    await openCandidate(t,'web',{writeEnabled:false});
+    await openCandidate(t,'web',{writeEnabled:true,channels:{web:false,mini:true}});
   await login();
 
   await page.locator('[data-chest="chest_bronze"]').click();
@@ -578,5 +670,31 @@ test('disabled candidate web keeps new payments closed while records, cancellati
   assert.equal(state.requests.some(item=>item.method==='POST'&&[
     '/api/presale/intent','/api/cards/payment-intents','/api/market/listings','/api/cards/stake-intent',
   ].includes(item.path)),false,'disabled web must not open a new payment or stake intent');
+  assert.deepEqual(errors,[]);
+});
+
+test('candidate web requires a top-level window for new payments while existing exits remain available',async t=>{
+  const {page,view,state,errors,button,login}=
+    await openCandidate(t,'web',{writeEnabled:true,channels:{web:true,mini:true},embedded:true});
+  await login();
+
+  await view.locator('[data-chest="chest_bronze"]').click();
+  assert.equal(await button('Create order').count(),0);
+  assert.match(await view.locator('#modal').innerText(),/Ordering unavailable\. Do not send funds/);
+  await page.keyboard.press('Escape');
+
+  await view.locator('.m-tabs a[href$="trade"]').click();
+  await view.locator('.m-subtabs a[href$="view=buy"]').click();
+  await view.getByText('View only. New transactions are unavailable.').first().waitFor();
+  assert.equal(await button('Reserve and review').count(),0);
+
+  state.tickets.push(structuredClone(state.exitTicket));
+  await view.locator('header nav a[href="#/round"]').click();
+  await button('Claim unlocked A9').click();
+  await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  await waitUntil(()=>state.signingActions.includes('claim'),'embedded web ordinary claim');
+  await view.locator('.tx-status').filter({hasText:'Submitted to wallet'}).waitFor();
+  assert.equal(state.signingActions.includes('presale'),false);
+  assert.equal(state.signingActions.includes('card_market'),false);
   assert.deepEqual(errors,[]);
 });

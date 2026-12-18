@@ -34,8 +34,10 @@ async function digestInput(input) {
 }
 
 async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) {
+  const approved = (wallet.purpose === 'cookie' && env.A9_WEB_CHECKOUT_APPROVED === '1')
+    || (wallet.purpose === 'bearer' && env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED === '1');
   if (env.A9_NETWORK !== 'mainnet' || env.A9_PROTOCOL_VERSION !== 'v17.5' ||
-      env.A9_PRESALE_OPEN !== '1' || env.A9_WEB_CHECKOUT_APPROVED !== '1') throw new Error('SIGNING_ACTION_DISABLED');
+      env.A9_PRESALE_OPEN !== '1' || !approved) throw new Error('SIGNING_ACTION_DISABLED');
   const ref = body.refId;
   if (typeof ref !== 'string' || !/^[0-9a-f]{32}$/.test(ref) || body.queryId !== '0' ||
       Object.keys(body).some(k => !['action','refId','transaction','queryId'].includes(k))) throw new Error('INVALID_SIGNING_REQUEST');
@@ -44,7 +46,7 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
   const master = basechain(env.A9_JETTON_MASTER_ADDRESS, network);
   if (!owner || !hot || !master || new Set([owner, hot, master]).size !== 3 ||
       wallet.network !== '-239' || wallet.walletKey !== owner || wallet.accountId !== owner ||
-      wallet.purpose !== 'cookie') throw new Error('SIGNING_STATE_UNAVAILABLE');
+      !['cookie','bearer'].includes(wallet.purpose)) throw new Error('SIGNING_STATE_UNAVAILABLE');
 
   const row = await db.prepare('SELECT * FROM presale_orders WHERE order_id = ? AND wallet_key = ?').bind(ref, owner).first();
   if (!row || row.status !== 'PENDING_PAYMENT' || row.inbound_tx_hash !== null || row.payout_tx_hash !== null ||

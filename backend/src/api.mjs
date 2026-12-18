@@ -9,7 +9,7 @@ import { decodeTicket } from './v174-ticket.mjs';
 import { evaluateV174TicketView } from './v174-chain-reader.mjs';
 import { knownStakeRaw, knownRoundScore } from './round-stake-count.mjs';
 import { PromoError } from './promo-hotwallet.mjs';
-import { checkoutPolicy, hasUnresolvedReceipts, newCheckout } from './v175/checkout.mjs';
+import { checkoutPolicy, checkoutStateFresh, hasUnresolvedReceipts, newCheckout } from './v175/checkout.mjs';
 import { PresaleError, BRONZE_LAUNCH_ALLOWED_SKUS, validateInventorySnapshot } from './presale-hotwallet.mjs';
 import { BudgetError } from './promo-budget.mjs';
 import {
@@ -573,9 +573,15 @@ export function createApiRouter({
     if (env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5'
         && ['POST','PATCH'].includes(method) && (newCheckout(pathname, body?.action)
           || (method === 'PATCH' && pathname.startsWith('/api/market/listings/')))) {
-      if (browserOrigin !== 'https://a9.lat' || extractHeader(headers, 'authorization')
-          || !checkoutPolicy(env).web) return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放支付', 403);
+      const authorization = extractHeader(headers, 'authorization') || '';
+      const policy = checkoutPolicy(env);
+      const webChannel = browserOrigin === 'https://a9.lat' && !authorization
+        && auth.transport === 'cookie' && policy.web;
+      const miniChannel = browserOrigin === 'https://app.a9.lat' && /^Bearer [a-f0-9]{64}$/i.test(authorization)
+        && auth.transport === 'bearer' && policy.mini;
+      if (!(webChannel || miniChannel)) return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放支付', 403);
       await auth.wallet();
+      if (!checkoutStateFresh(stateStore, nowSec)) return err('CHECKOUT_STATE_STALE', '配置快照已过期，暂停新增交易', 503);
       if (await hasUnresolvedReceipts(dbHandle)) return err('RECONCILIATION_REQUIRED', '账目待核对，暂停新增交易', 503);
       if (pathname === '/api/wallet/signing-review' && body.action === 'presale') {
         const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec,

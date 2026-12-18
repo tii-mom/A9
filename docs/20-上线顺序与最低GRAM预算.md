@@ -19,6 +19,7 @@
 - **最低合计约 4.4 GRAM**（不含团队钱包；其中 deployer 1.2 + treasury 1.0 + multisig 1.0 + presale 0.2 + keeper 0.5 + opener 0.5），建议加 **0.5–1.5 GRAM 网络费波动缓冲**，即首次准备 **约 5–6 GRAM**（配置默认缓冲按 25% 计算，`launch-budget.mjs` 输出 5.5 GRAM）。
 - **长期租金另计**（不可用旧 1.9 GRAM 估算替代）：v17.5 实测 0.1 GRAM 仅覆盖票据约 12 年一次领取（领取后余约 0.0095 GRAM）；约 21 年需充值；控制器 0.11 GRAM 约 7 年冻结。运营须按 `docs/30` 每月检查以下余额并预留补款：RoundController、控制器 A9 钱包（`get_jetton_wallet_address`）、JettonMaster、长期未领取的 StakeTicket。
 - 具体最低数值可能随部署脚本与网络费变化，正式部署前用 `node operations/launch-budget.mjs --config operations/config/mainnet.json` 复核并写进执行单。
+- 所有角色和密钥由业主一人掌握；仍使用不同角色地址和 2/3 多签降低单点失误风险。建议把多签设备或恢复材料分开保管，但不存在第二名独立管理员。
 
 ## 2. 主网上线顺序（每步单独授权，禁止拼成自动脚本）
 
@@ -30,7 +31,7 @@
 | 3 | 旧 A9 资源清理 | 仅删旧 A9 专属；保留 a9.lat 域名区、@A9_TonBot、非 A9 资源；`test.a9.lat` 下线 | 删除授权 |
 | 4 | 新生产环境（开关全关） | 新建 D1；`node backend/db/init-local.mjs --prepare` 只生成首迁移 `backend/db/release/0001_a9_v175_bootstrap.sql`（baseline+seed），再按授权应用首迁移（不执行远端变更）；本地新建库用 `node backend/db/init-local.mjs --out output/new.sqlite`（文件必须不存在）；部署 Worker/Pages/队列/Cron；注入密钥；核对 HTTPS/CORS/ton_proof/限流/备份 | 建资源+密钥注入授权 |
 | 5 | 主网合约部署 | 按 `contracts/v17.5/build` 重新派生四合约与全部钱包/票据地址；硬校验 `codes.jettonWalletCode === master.get_jetton_data().jettonWalletCode`、`codes.ticketCode === build("StakeTicket")`；metadata URI 最终化；逐笔核对回执 | 真实签名+部署授权 |
-| 6 | 铸币/弃权/注资/加池 | 铸币 100 亿 A9；永久弃权；国库按池注资：70 亿 A9 冲关奖励池 + 12 亿 A9 团队池（raw: 7,000,000,000,000,000,000 / 1,200,000,000,000,000,000）；按业主决定划转商城库存（≤10,000,000 A9）与 STON.fi 初始池资金；逐步核对总量/余额 | 分别授权（铸币/弃权/注资/资金转移） |
+| 6 | 铸币/弃权/注资 | 铸币 100 亿 A9；永久弃权；国库按池注资：70 亿 A9 冲关奖励池 + 12 亿 A9 团队池（raw: 7,000,000,000,000,000,000 / 1,200,000,000,000,000,000）；按业主决定划转商城库存（≤10,000,000 A9）；宝箱销售款进入团队钱包。STON.fi 不在销售时自动建池，由业主在销售后根据团队钱包余额人工决定建池与加池；逐步核对总量/余额 | 分别授权（铸币/弃权/注资/资金转移）；STON.fi 加池另按当时决定授权 |
 | 7 | 双端只读验收 | 发布只读包到 `a9.lat`/`www.a9.lat`/`app.a9.lat`；核对数据来自新 API 且无签名入口 | 域名切换授权 |
 | 8 | 小额真实联验 | 按单独授权的最小额度完成下单→付款→确认→发货→对账；逐项开关单独开启 | 真实资金测试授权 |
 | 9 | 全功能开放 | 按波次：商城→宝箱→市场→合成→官方购卡→锁仓→播报；最后 `liveFundsEnabled=true` 与对外开放 | 业务开关开放授权 |

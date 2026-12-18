@@ -37,7 +37,7 @@ python3 -m http.server 4412 --bind 127.0.0.1 --directory output/pulse-demo-web
   node packages/pulse/transactions.mjs --surface mini --out output/review-mini
   ```
 
-  Telegram 候选可登录、查单、撤单、核销和操作已有票据；新增支付默认关闭，需业主先确认渠道规则。网页新支付还需受信任部署配置、显式批准、Runner 心跳和账本健康检查。
+  Telegram 候选使用钱包 GRAM 支付，不接入 Stars；新增支付由 `A9_TELEGRAM_GRAM_CHECKOUT_APPROVED` 单独批准且默认关闭。网页与 Telegram 新支付都需受信任部署配置、显式批准、Runner 心跳、新鲜链状态和账本健康检查。
 - 实拍截图与哈希在 `output/screenshots/`（被 `.gitignore` 排除，不作为仓库交付物）。
 
 ## 3. 目录

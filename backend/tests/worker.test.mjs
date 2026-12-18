@@ -2995,6 +2995,14 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
   // 6) cf-worker routeNeedsChainState, OG cache URL normalization, CORS unknown-Origin rejection & mainnet validation
   assert.equal(routeNeedsChainState('/api/warmup/current'), true);
   assert.equal(routeNeedsChainState('/api/admin/warmup/round'), true);
+  const checkoutRequest = new Request('https://api.a9.lat/api/presale/intent', { method: 'POST' });
+  for (const [path, body] of [
+    ['/api/presale/intent', {}],
+    ['/api/cards/payment-intents', { kind: 'FUSE' }],
+    ['/api/cards/stake-intent', {}],
+    ['/api/wallet/signing-review', { action: 'presale' }],
+  ]) assert.equal(routeNeedsChainState(path, checkoutRequest, body), true, path);
+  assert.equal(routeNeedsChainState('/api/presale/orders/example', new Request('https://api.a9.lat/api/presale/orders/x')), false);
   const whReq = new Request('https://api.a9.lat/api/telegram/webhook', {
     method: 'POST',
     headers: { 'x-telegram-bot-api-secret-token': 'wh_sec_1' },

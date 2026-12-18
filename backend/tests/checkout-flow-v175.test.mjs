@@ -76,3 +76,40 @@ test(tier+' Pulse → E1 Worker → same D1 → isolated delivery → cards and 
   await client.logout();await mini.logout();
   await assert.rejects(mini.get('/api/me'),/AUTH_REQUIRED/);
 });
+
+test('Telegram GRAM checkout stays closed by default and uses only the approved Bearer channel', async t=>{
+  const api=await isolatedCheckout(t);
+  const {env,DB}=api;
+  const app='https://app.a9.lat',apiRequest=api.transport(app);
+  const mini=privateClient({surface:'mini',origin:app,request:apiRequest});
+  t.after(()=>mini.clear());
+  await mini.login(api.connect(app));
+  const input={walletAddress:api.wallet,skuId:'chest_bronze',openMode:'INSTANT'};
+  await assert.rejects(mini.post('/api/presale/intent',input,'telegram-bronze-1'),/CHECKOUT_CHANNEL_CLOSED/);
+  env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED='1';
+  await assert.rejects(mini.post('/api/wallet/signing-review',{action:'claim'}),error=>{
+    assert.notEqual(error.code,'CHECKOUT_CHANNEL_CLOSED');
+    return true;
+  });
+  t.mock.method(globalThis,'fetch',api.transport('https://a9.lat'));
+  const {config,skus}=await loadPublicData({expectedNetwork:'mainnet'});
+  assert.equal(config.checkoutChannels.web,true);
+  assert.equal(config.checkoutChannels.mini,true);
+  const sku=skus.find(item=>item.skuId===input.skuId);
+  const order=await mini.post('/api/presale/intent',input,'telegram-bronze-1');
+  assert.equal((await mini.post('/api/presale/intent',input,'telegram-bronze-1')).orderId,order.orderId);
+  const draft=reviewOrder({order,sku,client:mini,wallet:api.wallet,t:(_,en)=>en,config,channel:'mini'});
+  const intent=await draft.prepare();
+  let sent=0;
+  await reviewAndSend({client:mini,wallet:api.wallet,current:()=>api.account,intent,send:async tx=>{
+    assert.equal(tx.from,api.wallet);assert.equal(tx.network,'-239');
+    assert.equal(tx.messages[0].amount,String(sku.totalPayNano));sent++;return {boc:'isolated-gram'};
+  }});
+  assert.equal(sent,1);
+  assert.match(await draft.after(),/Checking payment/);
+  await api.settle(order);
+  assert.match(await draft.after(),/Cards issued/);
+  assert.equal((await mini.get('/api/cards/mine')).cards.length,3);
+  assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM presale_inbound_txs').first()).n,1);
+  assert.equal((await DB.prepare('SELECT COUNT(*) AS n FROM presale_payouts').first()).n,1);
+});
