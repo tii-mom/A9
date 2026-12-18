@@ -17,6 +17,7 @@ node verify.mjs --long                             # 唯一入口：预检+扫�
 ```
 
 `verify.mjs` 以每个子命令的真实退出码判定，汇总写入 `output/verify-summary.json`。本机结果见 `docs/50-验收与测试证据.md`。
+`npm run verify` 与 `npm run verify:long` 是同一入口的 npm 别名；`npm run verify:ops` 只跑运维与跨模块测试。
 
 ## 2. 本地运行双端演示
 
@@ -29,6 +30,14 @@ python3 -m http.server 4412 --bind 127.0.0.1 --directory output/pulse-demo-web
 
 - 小程序：`http://127.0.0.1:4388/#/round`；官网：`http://127.0.0.1:4412/#/round`。
 - 演示使用模拟数据，不证明余额/到账；主网发布包用 `node packages/pulse/release.mjs --network mainnet --surface web|mini --out <全新目录>` 生成，默认是只读壳 + 真实数据契约。
+- 钱包交易能力使用独立候选入口，不能通过 URL 把只读包切换为签名包：
+
+  ```sh
+  node packages/pulse/transactions.mjs --surface web  --out output/review-web
+  node packages/pulse/transactions.mjs --surface mini --out output/review-mini
+  ```
+
+  Telegram 候选可登录、查单、撤单、核销和操作已有票据；新增支付默认关闭，需业主先确认渠道规则。网页新支付还需受信任部署配置、显式批准、Runner 心跳和账本健康检查。
 - 实拍截图与哈希在 `output/screenshots/`（被 `.gitignore` 排除，不作为仓库交付物）。
 
 ## 3. 目录
@@ -37,7 +46,7 @@ python3 -m http.server 4412 --bind 127.0.0.1 --directory output/pulse-demo-web
 |---|---|
 | `apps/`、`packages/pulse/`、`packages/protocol/` | 双端入口、共享 Pulse 应用主体、主网元数据与双语正文 |
 | `contracts/v17.5/` | 最终四合约、91 项测试、ABI、固定产物哈希与 `verify.sh` |
-| `backend/` | Worker、D1 基线 `db/baseline.sql`+`db/seed.sql`、历史迁移、v17.5 适配层 `src/v175/`、910 项测试 |
+| `backend/` | Worker、D1 基线 `db/baseline.sql`+`db/seed.sql`、历史迁移、v17.5 适配层 `src/v175/`、约 964 项测试 |
 | `runner/` | Mac 发货/退款守护进程的安装、启停、恢复与隔离演练（默认只打印计划） |
 | `operations/` | 预检、备份/还原、对账、监控告警、应急手册、预算与上线顺序、密钥扫描 |
 | `tests/`、`docs/` | 跨模块一致性验证、架构/上线/值班/安全/验收手册 |
@@ -69,6 +78,7 @@ node operations/preflight.mjs --production --config operations/config/mainnet.js
 3. `docs/20-上线顺序与最低GRAM预算.md`、`docs/70-GitHub与Cloudflare上线准备.md`。
 4. `docs/30-单人运营值班与应急预案.md`、`docs/60-安全边界与残余风险.md`。
 5. `docs/50-验收与测试证据.md`：测试、独立审查、截图与未覆盖项。
+6. `docs/80-依赖来源与许可证.md`：锁定依赖的来源、版本和许可证。
 
 ## 6. 边界
 

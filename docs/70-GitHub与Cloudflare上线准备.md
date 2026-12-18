@@ -7,7 +7,7 @@
 - 目标仓库当前为空（public、0 分支，需推送前再次核对）。
 - 推送前检查：`node operations/secret-scan.mjs --git`、`git status` 干净、`git log --oneline` 只含本仓库本地提交（不含 A9mini 历史）、`output/candidate-manifest.json` 已生成。
 - 推送方式（获授权后）：`git remote add origin <repo>`（若未配置）→ `git push -u origin main`（只推当前 HEAD；**不强推、不覆盖远端已有历史**；不合并任何其他分支）。
-- 推后复验：在仓库外全新克隆 → 按根 `README.md` 安装工具链并跑 `npm run verify`、pulse 测试、backend 测试、`bash contracts/v17.5/verify.sh`；确认克隆可独立构建，不依赖 `~/Desktop/A9mini`。
+- 推后复验：在仓库外全新克隆 → 按根 `README.md` 安装工具链并跑 `npm run verify:long`；确认克隆可独立构建、双端与后端可启动/测试，不依赖 `~/Desktop/A9mini`。
 - 仓库内容不含：私钥/助记词/Token/真实配置、审计报告原文（只保留公开结论与哈希说明）、旧 a9-mini-app/a9-official-web 历史、旧部署包/地址、测试网环境与临时产物。
 
 ## 2. 旧 A9 Cloudflare 资源盘点与备份（需先授权）
