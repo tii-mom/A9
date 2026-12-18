@@ -29,7 +29,7 @@ function run(label, cmd, argv, opts = {}) {
 
 const results = [];
 results.push(run('preflight (example config, artifacts pinned)', 'node', ['operations/preflight.mjs', '--config', 'operations/config/mainnet.example.json']));
-results.push(run('secret scan', 'node', ['operations/secret-scan.mjs']));
+results.push(run('secret scan (tracked files, index and Git history)', 'node', ['operations/secret-scan.mjs', '--git', '--history']));
 results.push(run('pulse build --check', 'node', ['packages/pulse/build.mjs', '--check']));
 results.push(run('pulse tests (dual-end)', 'node', ['--test', '--test-concurrency=1', ...(await import('node:fs')).readdirSync(join(ROOT, 'packages/pulse')).filter(f => f.endsWith('.test.mjs')).map(f => 'packages/pulse/' + f)]));
 if (!args.has('--skip-backend')) {
@@ -46,7 +46,9 @@ const misc = [...(await import('node:fs')).readdirSync(join(ROOT, 'operations/te
 results.push(run('operations + runner + cross-module tests', 'node', ['--test', '--test-concurrency=1', ...misc]));
 
 const ok = results.every(r => r.ok);
-const summary = { ok, generatedAt: new Date().toISOString(), node: process.version, steps: results };
+const rev = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' });
+const summary = { ok, generatedAt: new Date().toISOString(), gitCommit: rev.status === 0 ? rev.stdout.trim() : null,
+  long: args.has('--long'), skipped: [...args].filter(a => a.startsWith('--skip-')), node: process.version, steps: results };
 await mkdir(join(ROOT, 'output'), { recursive: true });
 await writeFile(join(ROOT, 'output/verify-summary.json'), JSON.stringify(summary, null, 2) + '\n');
 if (args.has('--json')) console.log(JSON.stringify(summary, null, 2));

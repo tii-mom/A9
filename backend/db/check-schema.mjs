@@ -18,6 +18,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkStandaloneD1 } from '../src/v175/database.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(HERE, '..');
@@ -240,14 +241,25 @@ if (isMain) {
         const { db: ref, files } = migratedReferenceDb();
         const expected = schemaSnapshot(ref);
         ref.close();
-        const diff = compareSnapshots(expected, schemaSnapshot(db));
+        const actual = schemaSnapshot(db);
+        const tracking = actual.find(item => item.type === 'table' && item.name === 'd1_migrations');
+        const diff = compareSnapshots(expected, actual.filter(item => item !== tracking));
+        // Wrangler creates its own tracking table. Check its contents independently from the 207 business objects.
+        const missing = !tracking ? ['MIGRATION_TRACKING_MISSING'] : await checkStandaloneD1({
+          prepare(sql) {
+            const stmt = db.prepare(sql);
+            return { all: () => ({ results: stmt.all() }), first: () => stmt.get() };
+          },
+        });
+        const foreignKeyViolations = db.prepare('PRAGMA foreign_key_check').all().length;
         const counts = {};
         for (const table of ['presale_orders', 'presale_payouts', 'presale_inbound_txs', 'quest_cards', 'rate_limit_counters', 'runner_leases']) {
           const exists = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name=?").get(table);
           counts[table] = exists ? db.prepare(`SELECT COUNT(*) AS n FROM ${quoteIdent(table)}`).get().n : null;
         }
-        result.file = { dbPath: resolve(dbPath), migrations: files.length, equal: diff.equal, diff, counts };
-        if (!diff.equal) result.ok = false;
+        result.file = { dbPath: resolve(dbPath), referenceMigrations: files.length, equal: diff.equal, diff,
+          missing, foreignKeyViolations, counts };
+        if (!diff.equal || missing.length || foreignKeyViolations) result.ok = false;
       } finally {
         db.close();
       }

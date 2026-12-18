@@ -79,10 +79,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
       - name: Preflight, ops/runner tests, secret scan
         run: |
           node operations/preflight.mjs --config operations/config/mainnet.example.json
           node --test --test-concurrency=1 operations/tests/*.test.mjs runner/tests/*.test.mjs tests/*.test.mjs
-          node operations/secret-scan.mjs --git
+          node operations/secret-scan.mjs --git --history

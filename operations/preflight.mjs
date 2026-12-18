@@ -70,15 +70,20 @@ export async function preflight({ configPath, contractsDir, wranglerPath, requir
       }
     }
   }
-  const gateIssues = await checkWranglerGates(join(repoRoot, 'backend/wrangler.toml'));
+  const templatePath = join(repoRoot, 'backend/wrangler.toml');
+  const gateIssues = await checkWranglerGates(templatePath);
+  const digest = data => createHash('sha256').update(data).digest('hex');
+  let wranglerSha256 = null;
   if (requireProduction) {
     try {
       if (!wranglerPath) throw new Error();
       const file = await readFile(resolve(wranglerPath), 'utf8');
-      const template = await readFile(join(repoRoot, 'backend/wrangler.toml'), 'utf8');
+      wranglerSha256 = digest(file);
+      const template = await readFile(templatePath, 'utf8');
       // Only allow substitutions in the reviewed template, not arbitrary TOML overrides.
       let expected = template;
       const addresses = new Set();
+      const roleAddresses = new Set(Object.values(cfg?.roles || {}).map(r => normalizeTonAddress(r?.address)));
       const values = {
         'a9-unconfigured': /^a9-(?!unconfigured)[a-z0-9-]+$/,
         REPLACE_NEW_A9_D1: /^a9-[a-z0-9-]+$/,
@@ -97,6 +102,7 @@ export async function preflight({ configPath, contractsDir, wranglerPath, requir
         const address = lines[base.indexOf(field+'"')]?.split('"')[1];
         const raw = normalizeTonAddress(address);
         if (!isValidTonAddress(address) || /^0:([a-f0-9])\1{63}$/.test(raw) || addresses.has(raw)
+          || (!role && roleAddresses.has(raw))
           || (role && raw !== normalizeTonAddress(cfg?.roles?.[role]?.address))) throw new Error();
         addresses.add(raw);
         expected = expected.replace(field+'"',field+address+'"');
@@ -110,10 +116,14 @@ export async function preflight({ configPath, contractsDir, wranglerPath, requir
   for (const issue of gateIssues) report.errors.push(issue);
   if (gateIssues.length) report.ok = false;
 
-  let dependencies = null;
+  let dependencies = null, lockfileSha256 = null;
   try {
     dependencies = JSON.parse(await readFile(join(repoRoot, '.github/ci-tools/package.json'), 'utf8')).dependencies || null;
-  } catch { /* optional for minimal checkouts */ }
+    lockfileSha256 = digest(await readFile(join(repoRoot, '.github/ci-tools/pnpm-lock.yaml')));
+  } catch {
+    report.errors.push('candidate dependency manifest or lockfile unavailable');
+    report.ok = false;
+  }
   const manifest = {
     schema: 'a9-preflight/1',
     generatedAt: new Date().toISOString(),
@@ -124,7 +134,9 @@ export async function preflight({ configPath, contractsDir, wranglerPath, requir
     toolchain: { acton: '1.1.0', node: process.version, packageManager: 'pnpm@11.25.0' },
     dependencies,
     contracts: Object.fromEntries(Object.entries(artifacts.contracts || {}).map(([k, v]) => [k, { codeHash: v.codeHash ?? null, version: v.version ?? null }])),
-    configSha256: cfg ? createHash('sha256').update(JSON.stringify(cfg)).digest('hex') : null,
+    configSha256: cfg ? digest(JSON.stringify(cfg)) : null,
+    configSchema: cfg?.schema ?? null,
+    requireProduction, wranglerSha256, lockfileSha256,
     ok: false,
   };
   report.manifest = manifest;

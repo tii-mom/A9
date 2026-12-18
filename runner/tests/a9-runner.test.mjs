@@ -14,7 +14,7 @@ test('plist uses label and env file reference without embedding secrets', () => 
 test('launchctl commands are generated for each lifecycle action', () => {
   const start = launchctlCommands('start', { uid: 501, plist: '/tmp/x.plist' });
   assert.deepEqual(start[0], ['launchctl', ['bootstrap', 'gui/501', '/tmp/x.plist']]);
-  assert.deepEqual(start[1], ['launchctl', ['kickstart', '-k', 'gui/501/lat.a9.runner']]);
+  assert.equal(start.length, 1, 'RunAtLoad must not immediately be killed after bootstrap');
   assert.deepEqual(launchctlCommands('stop', { uid: 501 }), [['launchctl', ['bootout', 'gui/501/lat.a9.runner']]]);
   assert.deepEqual(launchctlCommands('restart', { uid: 501 }), [['launchctl', ['kickstart', '-k', 'gui/501/lat.a9.runner']]]);
   assert.deepEqual(launchctlCommands('status', { uid: 501 }), [['launchctl', ['print', 'gui/501/lat.a9.runner']]]);
@@ -27,6 +27,7 @@ test('apply requires both --apply flag and A9_RUNNER_APPLY=YES', () => {
     assert.equal(shouldApply(['--apply']), false);
     process.env.A9_RUNNER_APPLY = 'YES';
     assert.equal(shouldApply(['--apply']), true);
+    assert.throws(() => shouldApply(['--plan', '--apply']), /Choose/);
     assert.equal(shouldApply([]), false);
   } finally {
     if (prev === undefined) delete process.env.A9_RUNNER_APPLY; else process.env.A9_RUNNER_APPLY = prev;

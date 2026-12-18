@@ -70,7 +70,7 @@ const confirmedTotalsSql = `
 export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
   const network = String(env.A9_NETWORK || 'testnet').trim().toLowerCase();
   if (network !== 'testnet' && network !== 'mainnet') {
-    throw new Error(`Invalid A9_NETWORK: ${network}`);
+    throw new Error('Invalid A9_NETWORK');
   }
   const hasD1Http = Boolean(env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_D1_DATABASE_ID && env.CLOUDFLARE_API_TOKEN);
   const hasSqlite = Boolean(env.A9_SQLITE_PATH);
@@ -80,17 +80,29 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
   if (!env.TONCENTER_API_BASE) {
     throw new Error('TONCENTER_API_BASE is required');
   }
-  if (network === 'mainnet' && /testnet\.toncenter\.com/i.test(String(env.TONCENTER_API_BASE))) {
-    throw new Error('Mainnet daemon cannot use testnet.toncenter.com as TONCENTER_API_BASE');
+  for (const name of ['TONCENTER_API_BASE', 'TONCENTER_V3_API_BASE']) {
+    if (!env[name]) continue;
+    let url;
+    try { url = new URL(env[name]); }
+    catch { throw new Error(`Invalid URL for ${name}`); }
+    if (network === 'mainnet' && /testnet/i.test(url.hostname)) {
+      throw new Error(`Mainnet daemon cannot use testnet.toncenter.com as ${name}`);
+    }
+    if (network === 'mainnet' && (url.protocol !== 'https:' || url.username || url.password)) {
+      throw new Error(`${name} must be an HTTPS endpoint without credentials`);
+    }
+    if (network === 'testnet' && url.hostname === 'toncenter.com') {
+      throw new Error(`Testnet daemon cannot use mainnet toncenter.com as ${name}`);
+    }
   }
 
   const assertDaemonAddr = (label, raw) => {
     const parsed = parseTonAddress(raw);
     if (!parsed || parsed.workchain !== 0) {
-      throw new Error(`Invalid Basechain TON address for ${label}: ${raw}`);
+      throw new Error(`Invalid Basechain TON address for ${label}`);
     }
     if (network === 'mainnet' && parsed.testOnly === true) {
-      throw new Error(`${label} cannot use a testnet-only address on mainnet: ${raw}`);
+      throw new Error(`${label} cannot use a testnet-only address on mainnet`);
     }
   };
 
@@ -108,6 +120,10 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
   const presaleWalletName = String(env.A9_PRESALE_HOT_WALLET_NAME || '').trim();
 
   const executeLive = Boolean(executeFlag) && env.OPS_EXECUTE === '1';
+  const healthPort = Number(env.A9_DAEMON_HEALTH_PORT || 0);
+  if (!Number.isSafeInteger(healthPort) || healthPort < 0 || healthPort > 65535) {
+    throw new Error('A9_DAEMON_HEALTH_PORT must be an integer between 0 and 65535');
+  }
   // Node schedules invalid or overflowing timer delays at 1 ms.
   const intervalMs = Number(env.A9_DAEMON_INTERVAL_MS ?? 10000);
   if (!Number.isSafeInteger(intervalMs) || intervalMs <= 0 || intervalMs > 2147483647) {
@@ -123,6 +139,16 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
     }
     if (network === 'mainnet' && env.OPS_CONFIRM_MAINNET !== 'YES') {
       throw new Error('Refusing MAINNET payout daemon without OPS_CONFIRM_MAINNET=YES');
+    }
+    if (network === 'mainnet') {
+      if (hasSqlite || !hasD1Http) throw new Error('Mainnet execution requires shared D1 and forbids A9_SQLITE_PATH');
+      if (String(env.A9_PROTOCOL_VERSION || '').trim().toLowerCase() !== 'v17.5') {
+        throw new Error('Mainnet execution requires A9_PROTOCOL_VERSION=v17.5');
+      }
+      if (promoAddr || promoWalletName || presaleWalletName.toLowerCase() === 'promohotwallet') {
+        throw new Error('Mainnet execution cannot use the retired promo wallet');
+      }
+      if (addressKey(presaleAddr) === addressKey(jettonMasterTrim)) throw new Error('Hot wallet and JettonMaster must be distinct');
     }
     if (!String(env.A9_JETTON_MASTER_ADDRESS || '').trim()) {
       throw new Error('A9_JETTON_MASTER_ADDRESS is required in live execute mode');
@@ -147,12 +173,12 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
       if (!raw || raw === 'v17') return 'v17';
       if (isV174Protocol(raw)) return 'v17.4-c';
       if (raw === 'v17.5') return 'v17.5';
-      throw new Error(`Unsupported A9_PROTOCOL_VERSION: "${env.A9_PROTOCOL_VERSION}" (expected "v17", "v17.4", "v17.4-c" or "v17.5")`);
+      throw new Error('Unsupported A9_PROTOCOL_VERSION (expected "v17", "v17.4", "v17.4-c" or "v17.5")');
     })(),
     runnerId: String(env.A9_RUNNER_ID || `daemon-${network}-${process.pid}`),
     intervalMs: Math.max(2000, intervalMs),
     heartbeatMaxStaleSec: resolveRunnerHeartbeatMaxAgeSec(env),
-    healthPort: Number(env.A9_DAEMON_HEALTH_PORT || 0),
+    healthPort,
   };
 }
 
@@ -275,8 +301,8 @@ export function createPayoutDaemon({
   });
 
   // 新仓库协议工程根：优先 A9_PROTOCOL_ROOT，默认指向 contracts/v17.5。
-  const projectRoot = process.env.A9_PROTOCOL_ROOT
-    ? resolve(process.env.A9_PROTOCOL_ROOT)
+  const projectRoot = env.A9_PROTOCOL_ROOT
+    ? resolve(env.A9_PROTOCOL_ROOT)
     : resolve(__dirname, '../../contracts/v17.5');
   const resolvedPresaleA9Bc = presaleA9Broadcaster || (cfg.executeLive && cfg.presaleAddr
     ? createActonPromoBroadcaster({
@@ -673,11 +699,16 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const args = new Set(process.argv.slice(2));
   const executeFlag = args.has('--execute');
   const once = args.has('--once');
-  const scoped = Boolean(testnetOrderScope(process.env));
+  let env = process.env;
+  if (args.has('--runner-env')) {
+    const { readRunnerEnv } = await import('../../runner/launch-env.mjs');
+    env = await readRunnerEnv(process.argv[process.argv.indexOf('--runner-env') + 1], { live: executeFlag });
+  }
+  const scoped = Boolean(testnetOrderScope(env));
   if (args.has('--testnet-order') !== scoped || (scoped && !once)) {
     throw new Error('Testnet order requires a matching scope, --testnet-order and --once');
   }
-  const daemon = createPayoutDaemon({ env: process.env, executeFlag });
+  const daemon = createPayoutDaemon({ env, executeFlag });
 
   let healthServer = null;
   if (daemon.config.healthPort > 0) {
