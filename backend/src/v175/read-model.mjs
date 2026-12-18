@@ -198,6 +198,14 @@ export const GETTER_LAYOUTS = Object.freeze({
     shape: 'struct',
     fields: [['jettonBalance', 'coins'], ['ownerAddress', 'address'], ['minterAddress', 'address'], ['jettonWalletCode', 'cell']],
   },
+  // get_jetton_data (JettonMaster v16.3): (totalSupply int, mintable bool, adminAddress address?,
+  // jettonContent cell, jettonWalletCode cell).  Decoded by decodeGetJettonDataStack below
+  // because `mintable` is a getter-derived flag, not admin-present, and adminAddress can be
+  // TVM null / empty list / addr_none, all three of which mean "renounced".
+  get_jetton_data: {
+    shape: 'jetton-master',
+    fields: [['totalSupplyRaw', 'uint128'], ['mintable', 'bool'], ['adminAddress', 'address?'], ['jettonContent', 'cell'], ['jettonWalletCode', 'cell']],
+  },
   get_jetton_wallet_address: { shape: 'address' },
   get_ticket_address: { shape: 'address' },
   get_wallet_address: { shape: 'address' },
@@ -236,6 +244,42 @@ export const decodeGetPendingRoleUpdateStack = (stack) => {
   return decodeCellStruct(cell, GETTER_LAYOUTS.get_pending_role_update.fields, 'get_pending_role_update');
 };
 
+/** TEP-74 JettonMaster.get_jetton_data: adminAddress may be TVM null, empty list, addr_none or addr_std. */
+export function decodeGetJettonDataStack(stack) {
+  if (!Array.isArray(stack) || stack.length !== 5) {
+    fail(`get_jetton_data: expected 5 stack slots, got ${Array.isArray(stack) ? stack.length : typeof stack}`);
+  }
+  const total = parseUnsignedRaw(stack[0], 128, 'get_jetton_data.totalSupply');
+  const mintable = parseBoolRaw(stack[1], 'get_jetton_data.mintable');
+  let adminAddress = null;
+  const adminItem = stack[2];
+  if (!isNullSlot(adminItem)) {
+    let adminCell = null;
+    if (Array.isArray(adminItem) && adminItem[0] === 'list') {
+      const elements = adminItem[1]?.elements;
+      if (!Array.isArray(elements) || elements.length !== 0) fail('get_jetton_data.adminAddress: non-empty list is not an admin address');
+    } else {
+      adminCell = parseCellRaw(adminItem, 'get_jetton_data.adminAddress');
+      if (adminCell.bits === 2 && adminCell.refs.length === 0 && adminCell.readBits(0, 2) === 0n) {
+        adminCell = null; // addr_none$00
+      } else if (adminCell.bits !== 267 || adminCell.refs.length !== 0) {
+        fail(`get_jetton_data.adminAddress: unexpected cell shape (${adminCell.bits} bits, ${adminCell.refs.length} refs)`);
+      }
+    }
+    if (adminCell) adminAddress = decodeAddressBits(cellToBits(adminCell, 'get_jetton_data.adminAddress'));
+  }
+  const jettonContent = parseCellRaw(stack[3], 'get_jetton_data.jettonContent');
+  const jettonWalletCode = parseCellRaw(stack[4], 'get_jetton_data.jettonWalletCode');
+  return {
+    totalSupplyRaw: total.toString(),
+    mintable,
+    adminAddress,
+    adminRenounced: adminAddress === null,
+    jettonContent,
+    jettonWalletCode,
+  };
+}
+
 const SINGLE_ADDRESS_GETTERS = ['get_jetton_wallet_address', 'get_ticket_address', 'get_wallet_address'];
 
 /** 统一入口：按 getter 名解析 runGetMethod 返回的 stack。 */
@@ -253,6 +297,7 @@ export function decodeGetterResult(methodName, stack) {
     case 'get_pending_role_update': return decodeGetPendingRoleUpdateStack(stack);
     case 'get_ticket_data': return decodeGetTicketDataStack(stack);
     case 'get_wallet_data': return decodeGetWalletDataStack(stack);
+    case 'get_jetton_data': return decodeGetJettonDataStack(stack);
     case 'get_total_supply': {
       if (!Array.isArray(stack) || stack.length !== 1) fail('get_total_supply: expected 1 stack slot');
       return parseUnsignedRaw(stack[0], 128, 'get_total_supply');

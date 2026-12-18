@@ -116,6 +116,8 @@ const {
   loadMessage,
   loadStateInit,
   storeMessage,
+  storeMessageRelaxed,
+  storeStateInit,
 } = tonLib;
 const {
   keyPairFromSecretKey,
@@ -947,6 +949,8 @@ export function verifySignedExternalTransfer(args = {}) {
     walletId: null,
     seqno: null,
     timeout: null,
+    signedPayloadHashHex: null,
+    initHashHex: null,
     errors,
   };
 
@@ -984,6 +988,9 @@ export function verifySignedExternalTransfer(args = {}) {
       base.initMatchesAddress = false;
     }
     if (base.initMatchesAddress !== true) errors.push('init_address_mismatch');
+    try {
+      base.initHashHex = beginCell().store(storeStateInit(message.init)).endCell().hash().toString('hex');
+    } catch { base.initHashHex = null; }
   }
 
   // Candidate signature layouts. With a public key we try the hint first and then the other
@@ -1051,7 +1058,81 @@ export function verifySignedExternalTransfer(args = {}) {
     base.walletId = fields.walletId;
     base.seqno = fields.seqno;
     base.timeout = fields.timeout;
+    base.signedPayloadHashHex = parts.dataCell.hash().toString('hex');
   }
   base.ok = errors.length === 0;
   return base;
+}
+
+// ---------------------------------------------------------------------------
+// Expected-message reconstruction for independent verification of signed BOCs
+// ---------------------------------------------------------------------------
+
+/**
+ * Rebuild the standard wallet contract (code + data) for a public key/version without any
+ * signing key. Used to bind a signed BOC to the expected wallet address and init.
+ */
+export function rebuildWalletContract({ version, publicKey, workchain = 0 }) {
+  const v = normalizeVersion(version, { label: 'walletVersion' });
+  const pub = normalizeKeyMaterial(publicKey, 'publicKey', 32);
+  const wc = validateWorkchain(workchain, 'workchain');
+  const { contract, walletId } = buildContract({ version: v, publicKey: pub, workchain: wc });
+  return { contract, walletId, addressRaw: contract.address.toRawString() };
+}
+
+function buildInternalMessageForVerification({ to, valueNano, bounce = false, bodyBoc64, targetInitBoc64 = null }) {
+  const address = parseAddress(to, 'to');
+  const value = valueToNano(valueNano);
+  if (typeof bounce !== 'boolean') throw fail('INVALID_BOUNCE', 'bounce must be a boolean');
+  const bodyCell = parseSingleCellBoc(bodyBoc64, 'bodyBoc64');
+  let targetInit;
+  if (targetInitBoc64 !== null && targetInitBoc64 !== undefined) {
+    const initCell = parseSingleCellBoc(targetInitBoc64, 'targetInitBoc64');
+    targetInit = loadStateInit(initCell.beginParse());
+    if (!targetInit.code) throw fail('INVALID_TARGET_INIT', 'targetInitBoc64 has no code cell');
+    if (!contractAddress(address.workChain, targetInit).equals(address)) {
+      throw fail('TARGET_INIT_MISMATCH', 'targetInitBoc64 does not hash to the destination address');
+    }
+  }
+  return internal({ to: address, value, bounce, body: bodyCell, ...(targetInit ? { init: targetInit } : {}) });
+}
+
+/**
+ * Build (with a fake all-zero signer) the exact wallet signing-message cell that a correct
+ * transfer for these parameters must contain.  The returned hash is compared against the
+ * signed payload extracted from an actual signed BOC: equality proves seqno, wallet id,
+ * valid_until, send mode, action count, destination, value, bounce, body and target StateInit.
+ */
+export async function expectedSigningMessageHashHex(args = {}) {
+  const { walletVersion, publicKey, workchain = 0, seqno, timeout, ...msgArgs } = args ?? {};
+  const version = normalizeVersion(walletVersion, { label: 'walletVersion' });
+  const { contract } = rebuildWalletContract({ version, publicKey, workchain });
+  const checkedSeqno = validateSeqno(seqno);
+  if (!Number.isInteger(timeout) || timeout <= 0 || timeout > MAX_UINT32) {
+    throw fail('INVALID_TIMEOUT', 'expected signing message needs an explicit uint32 timeout');
+  }
+  const innerMessage = buildInternalMessageForVerification(msgArgs);
+  let captured = null;
+  await contract.createTransfer({
+    seqno: checkedSeqno,
+    timeout,
+    signer: async (cell) => { captured = cell; return Buffer.alloc(64); },
+    sendMode: SendMode.PAY_GAS_SEPARATELY,
+    messages: [innerMessage],
+    ...(version === 'v5r1' ? { authType: 'external' } : {}),
+  });
+  if (!captured) throw fail('SIGNING_FAILED', 'could not reconstruct the expected signing message');
+  return captured.hash().toString('hex');
+}
+
+/** Hash of the internal message cell a plan step must produce (for tx/receipt correlation). */
+export function expectedInternalMessageHashHex(args = {}) {
+  const innerMessage = buildInternalMessageForVerification(args);
+  return beginCell().store(storeMessageRelaxed(innerMessage)).endCell().hash().toString('hex');
+}
+
+/** Hash of the StateInit cell of the standard wallet for this version/public key. */
+export function walletInitHashHex({ version, publicKey, workchain = 0 }) {
+  const { contract } = rebuildWalletContract({ version, publicKey, workchain });
+  return beginCell().store(storeStateInit(contract.init)).endCell().hash().toString('hex');
 }

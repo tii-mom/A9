@@ -536,6 +536,7 @@ export async function buildV175StepRecords({
           totalSupplyRaw: '0',
           adminAddress: roles.treasury,
           mintable: true,
+          adminRenounced: false,
           metadataCellHash,
           jettonWalletCodeHash: walletCodeHash,
         },
@@ -562,7 +563,11 @@ export async function buildV175StepRecords({
         jettonMaster: {
           totalSupplyRaw: params.totalSupplyRaw,
           adminAddress: roles.treasury,
-          mintable: true,
+          // Contract getter: mintable = (totalSupply == 0 && adminAddress != null).
+          // After the single mint totalSupply is 10B, so mintable is false while
+          // adminAddress is still treasury (not yet permanently renounced).
+          mintable: false,
+          adminRenounced: false,
         },
         treasuryJettonWallet: {
           state: 'active',
@@ -639,6 +644,7 @@ export async function buildV175StepRecords({
           totalSupplyRaw: params.totalSupplyRaw,
           adminAddress: null,
           mintable: false,
+          adminRenounced: true,
         },
       },
     },
@@ -690,7 +696,12 @@ export async function buildV175StepRecords({
           codeHash: walletCodeHash,
           balanceRaw: treasuryRemainderRaw,
         },
-        jettonMaster: { totalSupplyRaw: params.totalSupplyRaw },
+        jettonMaster: {
+          totalSupplyRaw: params.totalSupplyRaw,
+          adminAddress: null,
+          mintable: false,
+          adminRenounced: true,
+        },
       },
     },
   ];
