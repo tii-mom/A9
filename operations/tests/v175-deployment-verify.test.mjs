@@ -43,6 +43,13 @@ test('Acton replays v17.5 deployment, mint, renounce and OP_TOP_UP_POOL in an is
   t.after(() => rm(dir, { recursive: true, force: true }));
   const project = join(dir, 'v17.5');
   await cp(join(REPO, 'contracts/v17.5'), project, { recursive: true });
+  await rm(join(project, 'gen'), { recursive: true, force: true });
+  const build = spawnSync('acton', ['build'], {
+    cwd: project,
+    encoding: 'utf8',
+    timeout: 120_000,
+  });
+  assert.equal(build.status, 0, `${build.stdout}\n${build.stderr}`);
   const run = spawnSync('acton', ['script', 'scripts/deployment-replay-v175.tolk', '--color', 'never'], {
     cwd: project,
     encoding: 'utf8',
