@@ -1,0 +1,31 @@
+{
+  "schema": "a9-mainnet-roles/1",
+  "network": "mainnet",
+  "protocolVersion": "v17.5",
+  "source": "owner-confirmed-2026-12-18",
+  "metadataUri": "https://app.a9.lat/a9.json",
+  "roles": {
+    "deployer": "UQBqTR8EYSz-uNKIBODC-3z0vOFlqoBGzLJb38wJOvCuiwbX",
+    "treasury": "UQCOoxmYvHU7OmvLOWGGSAS7RKalF-2lI_M1S6I1Dx0stW7e",
+    "presaleHotWallet": "UQA0lNLvLrVVnmpwj6gkxOmKQX-TzGS5QrJZOYjOi4DWrCHG",
+    "teamWallet": "UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf",
+    "keeper": "EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5",
+    "roundOpener": "EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5",
+    "multisig": "EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5"
+  },
+  "multisig": {
+    "address": "EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5",
+    "scheme": "2-of-3",
+    "threshold": 2,
+    "signers": [
+      "UQA1vS1TvBUBEr0jTEBDbexKsDIL_74tOfleC08UmU32dLOI",
+      "UQCOoxmYvHU7OmvLOWGGSAS7RKalF-2lI_M1S6I1Dx0stW7e",
+      "UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf"
+    ]
+  },
+  "contractInstances": {
+    "jettonMaster": null,
+    "roundController": null,
+    "stakeTicket": null
+  }
+}
