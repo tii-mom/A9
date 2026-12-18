@@ -6,6 +6,8 @@ A9 是基于 TON 的「涨价解锁 / Price-Unlock」协议。本仓库是 A9 �
 
 **2026-12-18 晚主网部署前修复**：canonical 参数/预算（`docs/20`）、五步计划 v2（新 planHash 见 `docs/02`）、逐笔签名/授权/提交/回执工具（`operations/v175-mainnet-exec.mjs`，手册 `docs/81`）、Cloudflare 清理执行单（`docs/78`）与运营审计（`docs/79`）。真实主网仍未签名/广播，充值/签名/删除/部署都需单独授权。
 
+**2026-12-19 第二轮独立验收后修复**：P0-01～P0-04 已修（真实 getter 解码 + `mintable` 语义；签名 BOC 与计划逐项绑定；回执必须真实交易证据 + 后置状态；并发锁/写前日志；**新 planHash `a62241c6…`，第一轮 `2c19e858…` 作废**）；D-01 三阶段预检、D-02 交易包清单/校验与 `A9_LIVE_FUNDS_ENABLED` 总闸、D-03 宝箱销售款入 `teamWallet`、D-04 行情/开轮工具、D-05/D-06 阈值与新增支付前闸见 `docs/83`～`docs/87`；D-07～D-15 的决策清单见 `docs/88`/`docs/89`。最终结论、证据与最小下一步授权：**`docs/90-第二轮结论与独立复验索引-20261219.md`**。仍未执行任何主网签名/广播、充值、Cloudflare 写入/删除、Pages/Worker 部署、密钥注入或开放开关。
+
 ## 1. 从零安装
 
 前置：Node ≥22（CI 用 24）、Python 3、Acton 1.1.0（`~/.acton/bin`）、pnpm 11.x（可用 `corepack enable` 或 `npm i -g pnpm@11.25.0`）。不需要 A9mini。
@@ -83,6 +85,7 @@ node operations/preflight.mjs --production --config operations/config/mainnet.js
 4. `docs/30-单人运营值班与应急预案.md`、`docs/60-安全边界与残余风险.md`。
 5. `docs/50-验收与测试证据.md`：测试、独立审查、截图与未覆盖项。
 6. `docs/78-Cloudflare清理执行单-20261218.md`、`docs/79-单人运营与全功能上线验收审计-20261218.md`、`docs/81-主网五步执行与签名手册-v175.md`：本轮清理准备、运营审计与逐笔签名手册。
+7. `docs/90-第二轮结论与独立复验索引-20261219.md`（第二轮总入口）：P0-01～04、D-01～15、Cloudflare 状态、证据路径、未验证项与最小下一步授权。分项：`docs/83`（D-01 阶段预检）、`docs/84`（D-03 团队钱包）、`docs/85`（D-04 行情/开轮）、`docs/86`（D-02 交易包/总闸）、`docs/87`（D-05/D-06 阈值与前闸）、`docs/88`（D-07 运营配置）、`docs/89`（D-08～D-15 核对与决策）。
 6. `docs/80-依赖来源与许可证.md`：锁定依赖的来源、版本和许可证。
 
 ## 6. 边界

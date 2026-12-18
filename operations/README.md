@@ -19,7 +19,9 @@
 | `mainnet-wallet-state.mjs` | 只读主网角色钱包状态/余额/版本快照（验证 global_id=-239） | `node operations/mainnet-wallet-state.mjs --config operations/config/mainnet.json --out output/mainnet-wallet-state-20261218.json` |
 | `v175-mainnet-exec.mjs` | 五步主网逐笔：status / prepare / sign（离线）/ authorize / submit --broadcast / receipt / recover；默认只读，写前日志防重复广播 | 见 `docs/81-主网五步执行与签名手册-v175.md` |
 | `lib/v175-economics.mjs` | canonical 参数 + 测试网逐笔实测账目（唯一预算来源） | 由预算/计划/验收器引用 |
-| `lib/ton-wallet-signer.mjs` | 离线 TON 钱包派生与 external-in 签名（v4R2/v5R1/v3R2）；需 `.github/ci-tools` 的 `@ton/ton`、`@ton/crypto` | `node --test operations/tests/ton-wallet-signer.test.mjs` |
+| `lib/ton-wallet-signer.mjs` | 离线 TON 钱包派生与 external-in 签名（v4R2/v5R1/v3R2）；需 `.github/ci-tools` 的 `@ton/ton`、`@ton/crypto`；第二轮增加期望签名消息重建/内部消息哈希/钱包 init 哈希，供 P0-03 独立核对 BOC | `node --test operations/tests/ton-wallet-signer.test.mjs` |
+| `open-round.mjs` + `lib/market-oracle.mjs` | D-04：真实/隔离行情两源核对、池深度检查、可复算开轮预计算单、人工复核与 OpenRound 提案包（只读/离线，默认不发送、不自动开轮） | 见 `docs/85-D04-行情与开轮工具.md` |
+| `v175-mainnet-exec.mjs`（第二轮） | P0-01/02/04：readFacts 真实 getter；mintable 语义；回执要求 TonCenter v3 发送交易 + 目标交易证据 + 后置状态；并发 `step-N.broadcast.lock`；前序回执缺失禁止 prepare 下一步；`--signed` 可选；实际有效期取自 BOC | 见 `docs/81`、`docs/90` |
 
 ## 配置
 
