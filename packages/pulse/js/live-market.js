@@ -48,7 +48,7 @@ function chests(skus, t) {
   <div class="m-grid">${skus.map(sku => chestCard(sku,t)).join('')}</div>`;
 }
 
-function trade(view,t) {
+function trade(view,t,experience) {
   const tabs = [['buy',t('买卡','Buy')],['sell',t('卖卡','Sell')],['orders',t('订单','Orders')]];
   const selected = ['sell','orders'].includes(view) ? view : 'buy';
   const links = choices(tabs, selected, tradeRoute, t('交易选项','Trading options'), 'm-subtabs');
@@ -57,19 +57,19 @@ function trade(view,t) {
     sell: t('暂不能查看持卡或寄售。','Your cards and listing tools are unavailable.'),
     orders: t('暂不能查单或撤单。','Order history and cancellations are unavailable.'),
   };
-  return links + readOnly(messages[selected],t);
+  return experience ? links : links + readOnly(messages[selected],t);
 }
 
-export function market(data, t, query = {}) {
+export function market(data, t, query = {}, experience = null) {
   const tab = query.tab === 'trade' ? 'trade' : ['fuse','fusion'].includes(query.tab) ? 'fusion' : 'chests';
   const tabs = [['chests',t('宝箱','Chests')],['trade',t('交易','Trade')],['fusion',t('合成','Fusion')]];
   return `<section class="m-page m-live">
     <div class="m-top">
       <h1>${t('市场','Market')}</h1>
       ${choices(tabs, tab, '#/market?tab=', t('市场分类','Market categories'), 'm-tabs')}
-      ${tab === 'chests' ? `<div class="m-wallet">${icon('eye',18)} ${t('暂不能下单','Ordering unavailable')}</div>` : ''}
+      ${!experience && tab === 'chests' ? `<div class="m-wallet">${icon('eye',18)} ${t('暂不能下单','Ordering unavailable')}</div>` : ''}
     </div>
-    ${tab === 'chests' ? chests(data.skus,t) : tab === 'trade' ? trade(query.view,t) :
+    ${tab === 'chests' ? chests(data.skus,t) : tab === 'trade' ? trade(query.view,t,experience) : experience ? '' :
       readOnly(t('暂不能合成冲关卡。','Card fusion is unavailable.'),t)}
   </section>`;
 }

@@ -17,7 +17,7 @@ const upstreams = {
   testnet: 'https://a9-readonly-20261212-62e4e24.pages.dev',
   mainnet: 'https://api.a9.lat',
 };
-const modules = new Set(['live', 'live-market', 'install', 'round-guide', 'public-data', 'route-metadata', 'money', 'icons', 'primitives'].map(name => 'js/' + name + '.js'));
+const modules = new Set(['experience', 'live', 'live-market', 'install', 'round-guide', 'public-data', 'route-metadata', 'money', 'icons', 'primitives'].map(name => 'js/' + name + '.js'));
 const resources = [
   ...installImages,
   'style.css', 'market.css', 'live.css', 'live-market.css', 'mark.svg', 'favicon.ico', 'avatar.svg', 'foil/greenpaper.webp',
@@ -356,7 +356,7 @@ export function releaseWorker(network, surface = 'web') {
     + assetCache.toString() + '\n' + handler;
 }
 
-export async function release({out, network, surface}) {
+export async function collectAssets({out, network, surface}) {
   if (!out?.trim() || !['testnet', 'mainnet'].includes(network) || !['mini', 'web'].includes(surface)) {
     throw new Error('Expected --out <new directory> --network testnet|mainnet --surface mini|web');
   }
@@ -387,10 +387,14 @@ export async function release({out, network, surface}) {
   if (assets === mainnetMiniAssets) await addMainnetMetadata(files);
   if (files.size !== assets.length || !assets.every(name => files.has(name))) throw new Error('Unexpected release assets');
   files.set('_worker.js', releaseWorker(network, surface));
-  return writeTree(files,out,network,surface);
+  return files;
 }
 
-async function writeTree(files,out,network,surface) {
+export async function release({out, network, surface}) {
+  return writeTree(await collectAssets({out, network, surface}),out,network,surface);
+}
+
+export async function writeTree(files,out,network,surface) {
   const dir = resolve(out);
   await mkdir(dir); // Existing output directories, including symlinks, must never be updated.
   try {

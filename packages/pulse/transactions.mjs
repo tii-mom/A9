@@ -1,0 +1,53 @@
+// Separate build graph. The public release never imports an SDK, a transaction
+// builder or the private client. No command in this file publishes or deploys.
+import {createRequire} from 'node:module';
+import {readFile} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {parseArgs} from 'node:util';
+import {collectAssets,compactStyle,writeTree} from './release.mjs';
+const root = fileURLToPath(new URL('.',import.meta.url));
+const deps = resolve(root,'../../.github/ci-tools/node_modules');
+const {build} = createRequire(import.meta.url)(deps+'/esbuild');
+async function compile(surface,entry) {
+  const result = await build({absWorkingDir:root,entryPoints:[entry],nodePaths:[deps],write:false,bundle:true,
+    format:'esm',platform:'browser',minify:true,metafile:true,charset:'utf8',target:'es2022',
+    define:{__A9_NETWORK__:'"mainnet"',__A9_SURFACE__:JSON.stringify(surface)},
+    plugins:[{name:'candidate-only',setup(b){
+      b.onResolve({filter:/^\.\/experience\.js$/},()=>({path:resolve(root,'transactions/experience.js')}));
+      b.onResolve({filter:/^\.\/wallet\.js$/},args=>args.importer===resolve(root,'transactions/experience.js') ? {path:'./wallet.js',external:true} : undefined);
+    }}]});
+  for(const [path,input] of Object.entries(result.metafile.inputs)) {
+    if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
+  }
+  if(result.warnings.length || result.outputFiles.length!==1) throw Error('Review bundle');
+  return result.outputFiles[0].text;
+}
+export async function transactions({surface,out}) {
+  const network='mainnet';
+  const files=await collectAssets({network,surface,out});
+  const compiled=await compile(surface,'js/live.js');
+  if (!compiled.includes('/api/wallet/signing-review') || !compiled.includes('/api/auth/ton-proof/verify')) throw Error('Missing client');
+  files.set('live.js',compiled);
+  files.set('wallet.js',await compile(surface,'transactions/wallet.js'));
+  files.set('live.css',files.get('live.css')+await compactStyle(await readFile(resolve(root,'transactions/style.css'),'utf8')));
+  const web = surface==='web';
+  if (web) {
+    const manifest=JSON.parse(await readFile(resolve(root,'../protocol/tonconnect-manifest.json'),'utf8'));
+    const url='https://a9.lat';
+    files.set('tonconnect-manifest.json',JSON.stringify({...manifest,url,termsOfUseUrl:url+'/terms.html',privacyPolicyUrl:url+'/privacy.html'}));
+  }
+  const connect="connect-src 'self' https://api.a9.lat https://config.ton.org https://raw.githubusercontent.com https://bridge.tonapi.io https://bridge.ton.space https://bridge.tonkeeper.com";
+  const policy = s=>s.replace("connect-src 'self'",connect).replace("img-src 'self' data:", "img-src 'self' data: https:");
+  files.set('index.html',policy(files.get('index.html')));
+  const worker=policy(files.get('_worker.js'))
+    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/wallet.js",'+(web?'"/tonconnect-manifest.json",':''))
+    .replace("object-src 'none'", "object-src 'none'; frame-ancestors "+(web?"'none'":"https://web.telegram.org https://*.telegram.org"));
+  if(!worker.includes('"/wallet.js"') || !worker.includes('frame-ancestors') || !worker.includes(connect)) throw Error('Review Pages policy');
+  files.set('_worker.js',worker);
+  return writeTree(files,out,network,surface);
+}
+if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+  const {values}=parseArgs({options:{surface:{type:'string'},out:{type:'string'}}});
+  console.log(await transactions(values));
+}

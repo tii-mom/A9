@@ -8,7 +8,9 @@
     "node": ">=22"
   },
   "scripts": {
-    "verify": "node operations/preflight.mjs --config operations/config/mainnet.example.json && node --test --test-concurrency=1 operations/tests/*.test.mjs runner/tests/*.test.mjs tests/*.test.mjs",
+    "verify": "node verify.mjs",
+    "verify:long": "node verify.mjs --long",
+    "verify:ops": "node operations/preflight.mjs --config operations/config/mainnet.example.json && node --test --test-concurrency=1 operations/tests/*.test.mjs runner/tests/*.test.mjs tests/*.test.mjs",
     "contracts:verify": "bash contracts/v17.5/verify.sh",
     "contracts:verify:long": "bash contracts/v17.5/verify.sh --long",
     "pulse:build": "node packages/pulse/build.mjs",

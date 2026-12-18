@@ -173,7 +173,8 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
   if (e1 && (!owner || owner !== wallet.walletKey || wallet.network !== (network === 'mainnet' ? '-239' : '-3') ||
       typeof body.queryId !== 'string' || queryText !== queryId.toString())) throw new Error('INVALID_SIGNING_REQUEST');
   const refId = String(body?.refId || '');
-  let row, expected, guard = '', guardArgs = [], expiry = nowSec + 300, roundId = Number(body?.roundId || 0);
+  let row, expected, businessKey = null, guard = '', guardArgs = [], expiry = nowSec + 300,
+    roundId = Number(body?.roundId || 0);
   if (action === 'card_fuse' || action === 'official_cap') {
     const kind = action === 'card_fuse' ? 'FUSE' : 'OFFICIAL_CAP';
     const gate = action === 'card_fuse' ? 'A9_CARD_FUSE_ENABLED' : 'A9_CARD_OFFICIAL_CAP_ENABLED';
@@ -181,6 +182,7 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
     row = await db.prepare('SELECT * FROM quest_card_paid_intents WHERE intent_id = ? AND user_id = ?').bind(refId, wallet.accountId).first();
     if (!row || row.kind !== kind || row.wallet_key !== wallet.walletKey || row.cancelled_at != null || row.output_card_id != null) throw new Error('SIGNING_INTENT_INVALID');
     expiry = Number(row.expires_at);
+    businessKey = { kind, intentId: row.intent_id };
     guard = ` AND EXISTS (SELECT 1 FROM quest_card_paid_intents WHERE intent_id = ? AND user_id = ? AND wallet_key = ?
       AND kind = ? AND amount_raw = ? AND recipient = ? AND memo = ? AND expires_at = ? AND cancelled_at IS NULL AND output_card_id IS NULL)`;
     guardArgs = [refId, wallet.accountId, wallet.walletKey, kind, row.amount_raw, row.recipient, row.memo, expiry];
@@ -190,6 +192,7 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
     if (!row || !normalizeTonAddress(row.team_fee_wallet_address) || row.buyer_wallet_key !== wallet.walletKey || row.status !== 'LOCKED' || Number(row.payment_submitted) !== 0
         || row.reconcile_status !== 'PAYMENT_PREPARED_BOUNDED') throw new Error('SIGNING_INTENT_INVALID');
     expiry = Number(row.lock_until);
+    businessKey = { listingId: row.listing_id, orderMemo: row.order_memo };
     guard = ` AND EXISTS (SELECT 1 FROM quest_card_listings WHERE listing_id = ? AND buyer_user_id = ? AND buyer_wallet_key = ?
       AND status = 'LOCKED' AND payment_submitted = 0 AND reconcile_status = 'PAYMENT_PREPARED_BOUNDED'
       AND seller_wallet_address = ? AND seller_net_a9_raw = ? AND team_fee_a9_raw = ? AND team_fee_wallet_address = ? AND order_memo = ? AND lock_until = ?)`;
@@ -200,6 +203,7 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
     if (!row || row.wallet_key !== wallet.walletKey || row.status !== 'PENDING' || row.signing_prepared_at == null
         || !/^qsi_[a-f0-9]+$/.test(refId) || BigInt(`0x${refId.slice(4)}`) !== queryId) throw new Error('SIGNING_INTENT_INVALID');
     roundId = Number(row.round_id);
+    businessKey = { roundId, intentId: row.intent_id };
     if (e1 && (body.roundId !== roundId || row.stake_tx_hash != null || row.card_verified !== 0 ||
         basechain(row.wallet_address, network) !== owner || !/^[1-9]\d{0,19}$/.test(row.total_face_raw) ||
         BigInt(row.total_face_raw) < 100_000_000_000n || BigInt(row.total_face_raw) > 0xffffffffffffffffn)) {
@@ -233,6 +237,12 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
     if (!ticket?.ticketAddress) throw new Error('SIGNING_INTENT_INVALID');
     if (typeof ticket.pending !== 'boolean' || typeof ticket.exited !== 'boolean') throw new Error('SIGNING_STATE_UNAVAILABLE');
     if (ticket.pending || ticket.exited) throw new Error('SIGNING_INTENT_INVALID');
+    businessKey = action === 'claim' && e1
+      ? { roundId, ticket: ticket.ticketAddress, claimableTotalRaw: ticket.claimableTotalRaw,
+          rewardClaimedRaw: ticket.rewardClaimedRaw }
+      : action === 'claim'
+        ? { roundId, ticket: ticket.ticketAddress, queryId: queryText }
+        : { roundId, ticket: ticket.ticketAddress, amountRaw: ticket.amountRaw, principalDone: ticket.principalDone };
     if (e1) await checkV175Ticket({ ticket, network, owner, rc, round, roundId, stateStore, action, nowSec });
     if (action === 'early_exit') {
       checkStakeWindow(stateStore, roundId, nowSec, input.validUntil);
@@ -262,11 +272,19 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
   }
   assertMessages(input, expected, network);
   const hash = await digestInput(input);
-  const intentId = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  if (!businessKey) throw new Error('SIGNING_STATE_UNAVAILABLE');
+  // Expiry only stops wallet submission; it does not prove an earlier transfer was unpaid.
+  // Keep one durable signing token per server-owned business state and never replace it.
+  const intentId = 'review:' + action + ':' + await digestInput({ action, businessKey });
   const saved = await db.prepare(`INSERT INTO wallet_payment_intents(intent_id,wallet_key,network,action,target_address,amount,payload_hash,expires_at,created_at,status)
-    SELECT ?,?,?,?,?,?,?,?,?,'VERIFIED' WHERE ? > unixepoch('now')${guard}`).bind(intentId, wallet.walletKey, wallet.network, action,
+    SELECT ?,?,?,?,?,?,?,?,?,'VERIFIED' WHERE ? > unixepoch('now')${guard}
+    ON CONFLICT(intent_id) DO NOTHING`).bind(intentId, wallet.walletKey, wallet.network, action,
       input.messages.map((message) => message.address).join(','), input.messages.map((message) => message.amount).join(','), hash, input.validUntil, nowSec,
       input.validUntil, ...guardArgs).run();
-  if (Number(saved?.meta?.changes ?? saved?.changes ?? 0) !== 1) throw new Error('SIGNING_INTENT_INVALID');
+  if (Number(saved?.meta?.changes ?? saved?.changes ?? 0) !== 1) {
+    const prior = await db.prepare('SELECT intent_id FROM wallet_payment_intents WHERE intent_id = ?').bind(intentId).first();
+    if (!prior) throw new Error('SIGNING_INTENT_INVALID');
+    throw new Error('SIGNING_ORDER_RECHECK_REQUIRED');
+  }
   return { intentId, expiresAt: input.validUntil };
 }

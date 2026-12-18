@@ -1,0 +1,17 @@
+.tx-list{display:grid;gap:var(--space);margin:var(--space) auto;min-width:0;grid-template-columns:minmax(0,1fr)}
+.tx-block,.tx-list>.panel{padding:var(--pad);display:grid;gap:16px;min-width:0;overflow-wrap:anywhere;align-content:start}
+.tx-list .bill-row,.tx-dialog .bill-row,.tx-list .between,.tx-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}
+.tx-list .bill-row span,.tx-dialog .bill-row span,.tx-list p{color:var(--muted)}
+.tx-list .bill-row strong,.tx-dialog .bill-row strong{max-width:66%;overflow-wrap:anywhere;text-align:right;font-variant-numeric:tabular-nums}
+.tx-list input,.tx-list select{border:1px solid var(--edge);background:var(--bg);color:var(--ink);border-radius:14px;min-height:46px;padding:10px 14px;max-width:100%;min-width:0}
+.tx-list input:not([type=checkbox]){flex:1 1 160px}
+.tx-item{display:grid;gap:10px;padding-block:16px;border-top:1px solid var(--line)}
+.tx-actions{flex-wrap:wrap;justify-content:start}
+.tx-dialog{color:var(--ink);background:var(--panel);border-radius:24px;padding:0;border:1px solid var(--edge);width:min(92vw,550px);max-height:90dvh;overflow-y:auto;margin:auto}
+.tx-dialog::backdrop{background:#000b;backdrop-filter:blur(6px)}
+.tx-status:not(:empty){position:fixed;bottom:max(20px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:99;width:max-content;max-width:90%;background:var(--tile);color:var(--ink);border:1px solid var(--edge);padding:14px 20px;border-radius:18px;box-shadow:0 8px 32px #0005;pointer-events:none;overflow-wrap:anywhere}
+.tx-list h2{font-size:21px}
+.tx-list button{max-width:100%;overflow-wrap:anywhere}
+.tx-private>.tx-block:first-child{background:linear-gradient(120deg,var(--limebg),var(--panel) 78%)}
+@media(min-width:840px){.tx-private{grid-template-columns:repeat(2,minmax(0,1fr))}.tx-private>:first-child{grid-column:1/-1}.tx-private>.tx-block:only-child{justify-items:center}}
+@media(max-width:600px){.tx-list .bill-row,.tx-dialog .bill-row{font-size:14px}.tx-actions .btn{flex:1 1 auto}.tx-block,.tx-list>.panel{padding:18px}.tx-status:not(:empty){bottom:84px}}

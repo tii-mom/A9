@@ -125,6 +125,24 @@ test('v17.5 signing requires fresh, pinned protocol and round data after the liv
   }
 });
 
+test('v17.5 issues one signing intent per business state and rejects every duplicate or replacement', async () => {
+  for (const action of ['claim','early_exit','stake']) {
+    const { ctx } = await roundFixture(action);
+    const first = await reviewWalletTransaction(ctx);
+    assert.match(first.intentId, /^review:/);
+    await assert.rejects(reviewWalletTransaction(ctx), /SIGNING_ORDER_RECHECK_REQUIRED/);
+    const changed = structuredClone(ctx.body.transaction);
+    changed.validUntil -= 1;
+    const changedContext = { ...ctx, body: { ...ctx.body, transaction: changed } };
+    await assert.rejects(reviewWalletTransaction(changedContext), /SIGNING_ORDER_RECHECK_REQUIRED/);
+    assert.equal((await ctx.db.prepare('SELECT COUNT(*) AS total FROM wallet_payment_intents').first()).total, 1);
+    await ctx.db.prepare('UPDATE wallet_payment_intents SET expires_at = ? WHERE intent_id = ?')
+      .bind(ctx.nowSec - 1, first.intentId).run();
+    await assert.rejects(reviewWalletTransaction(changedContext), /SIGNING_ORDER_RECHECK_REQUIRED/);
+    assert.equal((await ctx.db.prepare('SELECT COUNT(*) AS total FROM wallet_payment_intents').first()).total, 1);
+  }
+});
+
 test('v17.5 claim and early exit reject forged, pending, exited and spent tickets, and old-style claims', async () => {
   for (const action of ['claim','early_exit']) {
     const { ctx, ticket, round } = await roundFixture(action);

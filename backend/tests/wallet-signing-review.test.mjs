@@ -32,9 +32,48 @@ test('server review reconstructs payment from the persisted order and fresh wall
   assert.equal(stored.wallet_key, address);
   assert.equal(stored.action, 'card_fuse');
   assert.match(stored.payload_hash, /^[a-f0-9]{64}$/);
+  await assert.rejects(reviewWalletTransaction(context), /SIGNING_ORDER_RECHECK_REQUIRED/);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS total FROM wallet_payment_intents').first()).total, 1);
+  const tx8 = buildA9FusionFeeTx({ userJettonWallet: jetton, userAddress: address, teamWallet: recipient,
+    fusionFeeA9Raw: '5000000000', memo: 'fuse:T1:1', queryId: 8n, network: 'testnet', expiresAt: now + 300 });
+  const changedContext = { ...context, body: { ...context.body, queryId: '8', transaction: tx8 } };
+  await assert.rejects(reviewWalletTransaction(changedContext), /SIGNING_ORDER_RECHECK_REQUIRED/);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS total FROM wallet_payment_intents').first()).total, 1);
   const altered = { ...context, body: { ...context.body, transaction: structuredClone(tx) } };
   altered.body.transaction.messages[0].amount = '1';
   await assert.rejects(reviewWalletTransaction(altered), /SIGNING_TRANSACTION_MISMATCH/);
+  await db.prepare('UPDATE wallet_payment_intents SET expires_at = ? WHERE intent_id = ?').bind(now - 1, result.intentId).run();
+  await assert.rejects(reviewWalletTransaction(changedContext), /SIGNING_ORDER_RECHECK_REQUIRED/);
+  const racedContext = { ...context, userReader: async () => {
+    await db.prepare('UPDATE quest_card_paid_intents SET cancelled_at = ? WHERE intent_id = ?').bind(now, 'qpi_a').run();
+    return { balanceAvailable: true, jettonWallet: jetton };
+  } };
+  await assert.rejects(reviewWalletTransaction(racedContext), /SIGNING_ORDER_RECHECK_REQUIRED/);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS total FROM wallet_payment_intents').first()).total, 1);
+});
+
+test('official cap issues one signing intent and rejects exact or changed duplicates', async () => {
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const now = Math.floor(Date.now() / 1000);
+  const address = '0:' + '1'.repeat(64), recipient = '0:' + '2'.repeat(64), jetton = '0:' + '3'.repeat(64);
+  await db.prepare(`INSERT INTO quest_card_paid_intents
+    (intent_id,user_id,wallet_key,wallet_address,kind,tier,memo,amount_raw,recipient,created_at,expires_at,card_ids_json)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind('qpi_cap', address, address, address, 'OFFICIAL_CAP', 'T4', 'cap:T4:1', '99900000000',
+      recipient, now, now + 300, '[]').run();
+  const wallet = { walletKey: address, walletAddress: address, accountId: address, network: '-3' };
+  const env = { A9_NETWORK: 'testnet', A9_CARD_OFFICIAL_CAP_ENABLED: '1' };
+  const userReader = async () => ({ balanceAvailable: true, jettonWallet: jetton });
+  const makeBody = queryId => ({ action: 'official_cap', refId: 'qpi_cap', queryId: String(queryId),
+    transaction: buildA9FusionFeeTx({ userJettonWallet: jetton, userAddress: address, teamWallet: recipient,
+      fusionFeeA9Raw: '99900000000', memo: 'cap:T4:1', queryId: BigInt(queryId), network: 'testnet',
+      expiresAt: now + 300 }) });
+  const context = { db, env, wallet, userReader, nowSec: now, body: makeBody(9) };
+  const first = await reviewWalletTransaction(context);
+  assert.match(first.intentId, /^review:official_cap:/);
+  await assert.rejects(reviewWalletTransaction(context), /SIGNING_ORDER_RECHECK_REQUIRED/);
+  await assert.rejects(reviewWalletTransaction({ ...context, body: makeBody(10) }), /SIGNING_ORDER_RECHECK_REQUIRED/);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS total FROM wallet_payment_intents').first()).total, 1);
 });
 
 test('retired discounted claims are rejected before wallet reads or intent creation', async () => {

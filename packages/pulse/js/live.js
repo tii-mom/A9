@@ -1,3 +1,4 @@
+import {experience} from './experience.js';
 import './route-metadata.js';
 import {installGuide} from './install.js';
 import {loadPublicData} from './public-data.js';
@@ -50,7 +51,7 @@ function head(tab) {
     <div class="tools">
       <button data-action="language" class="locale" aria-label="${t('Switch to English','切换中文')} ${t('EN','中')}">${icon('globe',18)}${t('EN','中')}</button>
       <button data-action="theme" class="circle" aria-label="${t('切换主题','Change theme')}">${icon(theme,19)}</button>
-      <button data-action="network" class="account">${net} · ${t('只读','Read only')}</button>
+      ${experience ? experience.account(t) : `<button data-action="network" class="account">${net} · ${t('只读','Read only')}</button>`}
     </div></div>`;
 }
 
@@ -93,7 +94,7 @@ function publicTicket(r) {
 
 function publicRules(){
   return `<div class="public-rules">
-    <p>${t('暂未开放 · 自备等额 A9，另备 GRAM','Closed · Match the stake in A9 and allow GRAM for fees.')}</p>
+    <p>${experience ? t('自备等额 A9，另备 GRAM','Match the stake in A9 and allow GRAM for fees.') : t('暂未开放 · 自备等额 A9，另备 GRAM','Closed · Match the stake in A9 and allow GRAM for fees.')}</p>
     <button class="btn primary" data-action="rules" aria-haspopup="dialog">${t('查看规则与风险','Rules and risks')} ${icon('arrowRight',18)}</button>
     <div class="entry-risk"><small>${t('未通关损失本金 <b>5% 或 10%</b> · 提前解押损失 <b>15%</b>','Principal loss · Failure <b>5% or 10%</b> · Early exit <b>15%</b>')}</small></div>
   </div>`;
@@ -280,8 +281,9 @@ function errorView(code) {
 }
 
 function body({route:r,query}) {
+  if (experience && ['/rewards','/profile','/settings','/records'].includes(r.path)) return experience.vault(t);
   if (r.path === '/rules') return `<section class="panel public-info"><h1>${t('玩法规则','Rules')}</h1>${rules()}</section>`;
-  if (r.tab === 'team') return squad();
+  if (r.tab === 'team') return experience ? experience.team(t) : squad();
   if (r.path === '/rewards') return vault();
   if (r.path === '/404') return message(t('找不到页面','Page not found'),t('请从冲关页重新进入。','Open Quest to continue.'));
   if (r.path !== '/round' && r.tab !== 'market') return message(t('仅限查看','Read only'),t('当前未开放钱包登录，不能查看个人记录、提交订单或签名。','Wallet login, personal records, orders and signing are unavailable.'));
@@ -291,7 +293,7 @@ function body({route:r,query}) {
   }
   if (!data && r.path === '/round') return loadingQuest();
   if (!data) return `<div class="loading" role="status" aria-label="${t('读取中','Loading')}"><i></i><i></i><i></i></div>`;
-  if (r.tab === 'market') return market(data,t,r.path === '/market/history' ? {tab:'trade',view:'orders'} : query);
+  if (r.tab === 'market') return market(data,t,r.path === '/market/history' ? {tab:'trade',view:'orders'} : query, experience);
   return quest();
 }
 
@@ -310,6 +312,7 @@ function render() {
     <a href="${paperPath(t)}">${t('绿皮书','Greenpaper')}</a>${policyLinks(t)}
     <button data-action="network">${icon('eye',16)} ${t('数据来源','Data source')}</button>
   </footer>`;
+  experience?.mount({app,match,t,data,render});
   if (focused) {
     const group = focused.parentElement.className;
     const links = group ? app.querySelectorAll('nav a') : header.querySelectorAll('nav a');
@@ -405,7 +408,7 @@ document.addEventListener('click',e=>{
   }
   if (action === 'network') show(t('数据来源','Data source'),
     row(t('网络','Network'), 'TON · '+network) + row(t('最近读链','Chain read'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
-    `<p class="live-note">${t('本页仅展示已核验的公开数据，不连接钱包或提交交易。','Public data only. Wallet connection and transactions are disabled.')}</p>
+    `<p class="live-note">${experience ? t('数据来自 A9 服务与链上回执。钱包提交后请查单确认。','Check your order for the final receipt after submission.') : t('本页仅展示已核验的公开数据，不连接钱包或提交交易。','Public data only. Wallet connection and transactions are disabled.')}</p>
       <button class="btn wide" data-action="refresh">${t('刷新','Refresh')}</button>${installGuide(t)}`);
   if (onTeam && (action === 'refresh' || (action === 'network' && !data))) {
     if (!pending) refresh(false,true);
@@ -428,7 +431,10 @@ document.addEventListener('click',e=>{
   }
   if (chest) {
     const sku = data.skus.find(s=>s.skuId === chest);
-    if (sku) show(t(sku.zh,sku.en),chestDetail(sku,t));
+    if (sku) {
+      show(t(sku.zh,sku.en),chestDetail(sku,t));
+      experience?.chest({sku,t,modal,data,render});
+    }
   }
 });
 
@@ -461,7 +467,7 @@ async function refresh(reset = false, manual = false) {
     const duration = Math.min(update.syncedAt + 60000,
       ...update.rounds.map(item=>item.chainReadAt + (isActive(item) ? 15000 : 60000))) - Date.now();
     if (duration <= 0) throw Object.assign(new Error('Expired'), {code:'STALE_ROUND'});
-    const changed = !data || data.roundId !== update.roundId || data.state !== update.state ||
+    const changed = !data || (experience && JSON.stringify(data.config?.checkoutChannels) !== JSON.stringify(update.config?.checkoutChannels)) || data.roundId !== update.roundId || data.state !== update.state ||
       data.poolRemainingRaw !== update.poolRemainingRaw ||
       JSON.stringify([data.rounds,data.skus],signature) !== JSON.stringify([update.rounds,update.skus],signature);
     staleRetries = 0;

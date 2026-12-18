@@ -20,8 +20,29 @@ test(tier+' Pulse → E1 Worker → same D1 → isolated delivery → cards and 
   const create=c=>c.post('/api/presale/intent',input,'offline-web-unique-1');
   await assert.rejects(create(mini),/CHECKOUT_CHANNEL_CLOSED/);
   await assert.rejects(mini.post('/api/wallet/signing-review',{action:'stake'}),/CHECKOUT_CHANNEL_CLOSED/);
+  await assert.rejects(mini.post('/api/cards/stake-intent',{}),/CHECKOUT_CHANNEL_CLOSED/);
+  for (const action of ['presale','card_fuse','official_cap','card_market'])
+    await assert.rejects(mini.post('/api/wallet/signing-review',{action}),/CHECKOUT_CHANNEL_CLOSED/);
+  const existingClaim=async surface=>{
+    try { await surface.post('/api/wallet/signing-review',{action:'claim'}); }
+    catch(error) {
+      assert.notEqual(error.code,'CHECKOUT_CHANNEL_CLOSED');
+      return error.code;
+    }
+    assert.fail('an incomplete claim fixture must fail signing validation');
+  };
+  await existingClaim(mini);
+  await DB.prepare(`INSERT INTO presale_inbound_txs(tx_hash,value_nano,decision,created_at)
+    VALUES('pending-review','1','ANOMALY',unixepoch())`).run();
+  await assert.rejects(client.post('/api/cards/stake-intent',{}),/RECONCILIATION_REQUIRED/);
+  await assert.rejects(client.post('/api/wallet/signing-review',{action:'stake'}),/RECONCILIATION_REQUIRED/);
+  await DB.prepare("DELETE FROM presale_inbound_txs WHERE tx_hash='pending-review'").run();
   env.A9_WEB_CHECKOUT_APPROVED='0';
   await assert.rejects(create(client),/CHECKOUT_CHANNEL_CLOSED/);
+  await assert.rejects(client.post('/api/cards/stake-intent',{}),/CHECKOUT_CHANNEL_CLOSED/);
+  await assert.rejects(client.post('/api/cards/stake-intent/qsi_000000000001/signing-prepare',{}),/CHECKOUT_CHANNEL_CLOSED/);
+  await assert.rejects(client.post('/api/wallet/signing-review',{action:'stake'}),/CHECKOUT_CHANNEL_CLOSED/);
+  await existingClaim(client);
   env.A9_WEB_CHECKOUT_APPROVED='1';
   t.mock.method(globalThis,'fetch',request);
   const {config,skus}=await loadPublicData({expectedNetwork:'mainnet'});

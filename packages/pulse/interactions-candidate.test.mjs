@@ -1,0 +1,582 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {buildV15ConfigPayload,mapV15RoundDetail} from '../../backend/src/v15-indexer.mjs';
+import {CHEST_MALL_CATALOG} from '../../backend/src/chest-engine.mjs';
+import {FUSION_RECIPES,QUEST_CARD_TIERS} from '../../backend/src/quest-card-engine.mjs';
+import {pinnedTicketAddress,pinnedWalletAddress} from '../../backend/src/v175/address.mjs';
+import {transactions} from './transactions.mjs';
+
+const {chromium}=createRequire(import.meta.url)('../../.github/ci-tools/node_modules/playwright');
+const address=char=>'0:'+char.repeat(64);
+const wallet=address('3'),seller=address('5'),rc=address('1'),master=address('2'),team=address('4'),hot=address('7');
+const jettonWallet=await pinnedWalletAddress({owner:wallet,jettonMaster:master});
+const exitAddress=await pinnedTicketAddress({owner:wallet,rc,roundId:2});
+const claimAddress=await pinnedTicketAddress({owner:wallet,rc,roundId:1});
+const skus=Object.values(CHEST_MALL_CATALOG);
+const mime={css:'text/css',html:'text/html',js:'text/javascript',json:'application/json',svg:'image/svg+xml',
+  png:'image/png',avif:'image/avif',webp:'image/webp',woff2:'font/woff2',ico:'image/x-icon',txt:'text/plain'};
+
+const card=(cardId,tier,owner=wallet,overrides={})=>({
+  cardId,tier,status:'OWNED',sourceKind:'CHEST',tradable:true,fusable:tier!=='T5',
+  faceValueRaw:QUEST_CARD_TIERS[tier].faceValueRaw,ownerUserId:owner,ownerWalletKey:owner,...overrides,
+});
+
+function fixture({surface,writeEnabled}) {
+  const ms=Date.now(),now=Math.floor(ms/1000);
+  const config=buildV15ConfigPayload({
+    A9_PROTOCOL_VERSION:'v17.5',A9_NETWORK:'mainnet',
+    A9_ROUND_CONTROLLER_ADDRESS:rc,A9_JETTON_MASTER_ADDRESS:master,A9_TEAM_WALLET_ADDRESS:team,
+  },{currentRoundId:2,syncedAt:ms,poolRemainingRaw:'5103000000000000000'});
+  config.checkoutChannels={web:surface==='web'&&writeEnabled,mini:false};
+  config.presaleHotWallet={
+    enabled:true,address:hot,pricingModel:'CHEST_MALL_SKUS',deliveryFeeNano:'60000000',
+    refundFeeNano:'30000000',open:writeEnabled,launchOnly:false,allowedSkus:skus.map(item=>item.skuId),
+  };
+  config.chestMall={enabled:true,skus};
+  config.questCards={
+    enabled:true,marketEnabled:writeEnabled,fuseEnabled:writeEnabled,officialCapEnabled:writeEnabled,
+    stakeEnabled:writeEnabled,tiers:QUEST_CARD_TIERS,fusionRecipes:FUSION_RECIPES,
+    maxSlotsPerRound:3,maxNewbieSlotsPerRound:1,marketFeeBps:400,marketDiscountFeeBps:200,
+    marketLockSec:180,marketFrontendCountdownSec:120,teamWalletAddress:team,
+  };
+  const makeRound=(roundId,status,close,amount)=>(
+    {...mapV15RoundDetail(roundId,{
+      status,stakeOpenAt:status===1?now-80000:close-86400,stakeCloseAt:close,
+      qualifiedCandles:status===2?8:0,twap24hUsdE8:'116000',targetPriceUsdE8:'174000',
+      totalStakeRaw:amount,settledAt:status===2?close+43265:0,
+    },[],now,{}),
+    pendingDeposits:0,chainReadAt:ms-1000,chainReadStale:false,
+    network:'mainnet',protocolVersion:'v17.5',controller:rc}
+  );
+  const rounds=[makeRound(1,2,now-50000,'8000000000'),makeRound(2,1,now+300,'42000000000')];
+  const claimTicket={
+    protocolVersion:'v17.5',owner:wallet,rc,pending:false,exited:false,principalDone:false,
+    rewardClaimedRaw:'0',amountRaw:'1000000000000',lockedRemainingRaw:'0',roundId:1,
+    ticketAddress:claimAddress,ticketAddressRaw:claimAddress,canEarlyExit:false,canClaim:true,
+    roundState:'SUCCEEDED',claimablePrincipalRaw:'1000000000000',claimableRewardRaw:'123',
+    actionableClaimRaw:'1000000000123',claimableTotalRaw:'1000000000123',
+  };
+  const exitTicket={
+    protocolVersion:'v17.5',owner:wallet,rc,pending:false,exited:false,principalDone:false,
+    rewardClaimedRaw:'0',amountRaw:'1000000000000',lockedRemainingRaw:'0',roundId:2,
+    ticketAddress:exitAddress,ticketAddressRaw:exitAddress,canEarlyExit:true,canClaim:false,
+    roundState:'STAKING_OPEN',earlyExitRefundRaw:'850000000000',earlyExitBurnRaw:'150000000000',
+    claimablePrincipalRaw:'0',claimableRewardRaw:'0',claimableTotalRaw:'0',actionableClaimRaw:'0',
+  };
+  const fusionCards=Array.from({length:10},(_,i)=>
+    card('qc_'+String(0x110+i).padStart(12,'0'),'T1'));
+  const stakeCard=card('qc_000000000101','T2');
+  const saleCard=card('qc_000000000102','T2');
+  const buyerCards=[stakeCard,saleCard,...fusionCards,card('qc_000000000201','T2')];
+  const sellerCard=card('qc_000000000301','T2',seller);
+  const listing={
+    listingId:'qcl_000000000001',tier:'T2',askA9Raw:'100000000000',faceValueRaw:QUEST_CARD_TIERS.T2.faceValueRaw,
+    cardId:sellerCard.cardId,status:'OPEN',sellerUserId:seller,sellerWalletKey:seller,sellerWalletAddress:seller,
+    buyerWalletKey:null,buyerWalletAddress:null,orderMemo:null,buyerUserId:null,
+    paymentSubmitted:false,reconcileStatus:null,createdAt:now-10,updatedAt:now-10,
+  };
+  const orderId='ab'.repeat(16);
+  const bronze={...CHEST_MALL_CATALOG.chest_bronze};
+  const pendingOrder={
+    orderId:'cd'.repeat(16),walletKey:wallet,walletAddress:wallet,network:'mainnet',
+    skuId:bronze.skuId,status:'PENDING_PAYMENT',inboundTxHash:null,payoutTxHash:null,refundTonNano:'0',
+    payTonNano:bronze.totalPayNano,totalA9Raw:bronze.baseA9Raw,memo:'buy:'+'cd'.repeat(16),
+  };
+  const state={
+    surface,writeEnabled,config,rounds,cards:structuredClone(buyerCards),tickets:[structuredClone(claimTicket)],
+    listings:[structuredClone(listing)],sellerCards:[structuredClone(sellerCard)],orders:[pendingOrder],
+    pendingStakeIntents:[],pendingIntents:[],requests:[],submissions:[],signingActions:[],
+    exitTicket:structuredClone(exitTicket),orderTemplate:structuredClone(pendingOrder),
+    listingTemplate:structuredClone(listing),loggedIn:false,seq:0,orderId,
+  };
+  return state;
+}
+
+function publicMine(state) {
+  const summaryByTier=Object.fromEntries(Object.keys(QUEST_CARD_TIERS).map(tier=>[
+    tier,{owned:state.cards.filter(item=>item.tier===tier&&item.status==='OWNED').length},
+  ]));
+  return {cards:structuredClone(state.cards),summaryByTier,pendingStakeIntents:structuredClone(state.pendingStakeIntents)};
+}
+
+function apiResponse(route,data,status=200) {
+  const requestOrigin=route.request().headers().origin;
+  return route.fulfill({status,contentType:'application/json',headers:{
+    'access-control-allow-origin':requestOrigin||'*',
+    ...(requestOrigin?{'access-control-allow-credentials':'true'}:{}),
+  },
+    body:JSON.stringify(status<400?{ok:true,data}:{ok:false,error:data})});
+}
+
+async function openCandidate(t,surface,{writeEnabled=true,viewport}={}) {
+  const dir=await mkdtemp(join(tmpdir(),'a9-candidate-ui-'));
+  const out=join(dir,surface);
+  const browser=await chromium.launch({
+    executablePath:process.env.A9_CHROMIUM_EXECUTABLE,
+    args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND'],
+  });
+  t.after(async()=>{await browser.close();await rm(dir,{recursive:true,force:true});});
+  await transactions({out,surface});
+  const origin=surface==='web'?'https://a9.lat':'https://app.a9.lat';
+  const page=await browser.newPage({
+    viewport:viewport||(surface==='web'?{width:1280,height:900}:{width:320,height:568}),
+    hasTouch:surface==='mini',serviceWorkers:'block',reducedMotion:'reduce',
+  });
+  page.setDefaultTimeout(5000);
+  const state=fixture({surface,writeEnabled});
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
+  page.on('requestfailed',request=>errors.push('request failed '+request.url()));
+  await page.exposeFunction('candidateConnect',async payload=>{
+    state.loggedIn=true;
+    return {
+      account:{address:wallet,chain:'-239',publicKey:'11'.repeat(32),walletStateInit:'te6ccgEBAQEAAgAAAA=='},
+      connectItems:{tonProof:{proof:{payload}}},
+    };
+  });
+  await page.exposeFunction('candidateSend',tx=>{
+    state.submissions.push(tx);
+    return {boc:'offline-demo-boc'};
+  });
+  const built=async name=>readFile(join(out,name));
+  const responseFor=async(route,method,path,url,body)=>{
+    const now=Math.floor(Date.now()/1000);
+    if (method==='GET'&&path==='/api/config') return apiResponse(route,state.config);
+    if (method==='GET'&&path==='/api/rounds') return apiResponse(route,state.rounds);
+    if (method==='POST'&&path==='/api/auth/ton-proof/payload') {
+      return apiResponse(route,{payload:'candidate-proof',expiresAt:now+300,...(surface==='mini'?{attemptToken:body.attempt}:{})});
+    }
+    if (method==='POST'&&path==='/api/auth/ton-proof/verify') {
+      const transport=surface==='mini'?'bearer':'cookie';
+      const data={walletKey:wallet,network:'-239',transport,
+        ...(surface==='mini'?{bearerToken:'ab'.repeat(32),expiresAt:now+600}:{})};
+      const requestOrigin=route.request().headers().origin;
+      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,data}),
+        headers:{'access-control-allow-origin':requestOrigin||'*','access-control-allow-credentials':'true',
+          ...(surface==='web'?{'set-cookie':'a9sid=candidate; Path=/; Secure; SameSite=Lax'}:{})}});
+    }
+    if (method==='GET'&&path==='/api/auth/session') {
+      const transport=surface==='mini'?'bearer':'cookie';
+      return apiResponse(route,{authenticated:state.loggedIn,walletKey:wallet,transport,network:'-239'});
+    }
+    if (method==='POST'&&path==='/api/auth/logout') return apiResponse(route,{loggedOut:true});
+    if (method==='GET'&&path==='/api/me') {
+      return apiResponse(route,{walletKey:wallet,network:'-239',purpose:surface==='mini'?'bearer':'cookie',referralCode:'CAND01'});
+    }
+    if (method==='GET'&&path.startsWith('/api/rounds/')) {
+      const id=Number(path.split('/').at(-1));
+      return apiResponse(route,state.rounds.find(item=>item.roundId===id));
+    }
+    if (method==='GET'&&path.startsWith('/api/user/')) {
+      const params=url.searchParams,from=Number(params.get('fromRound')||1),to=Number(params.get('toRound')||2);
+      return apiResponse(route,{
+        walletAddress:wallet,protocolVersion:'v17.5',privateDataVisible:true,balanceAvailable:true,
+        ticketsAvailable:true,jettonWallet,a9BalanceRaw:'1100000000000',lockedRaw:'1000000000000',
+        claimableRaw:'1000000000123',ticketRange:{fromRound:from,toRound:to,currentRoundId:2},
+        tickets:structuredClone(state.tickets.filter(item=>item.roundId>=from&&item.roundId<=to)),
+      });
+    }
+    if (method==='GET'&&path==='/api/cards/mine') return apiResponse(route,publicMine(state));
+    if (method==='POST'&&path==='/api/cards/stake-intent') {
+      const chosen=state.cards.filter(item=>body.cardIds.includes(item.cardId));
+      const total=chosen.reduce((sum,item)=>sum+BigInt(item.faceValueRaw),0n).toString();
+      const intentId='qsi_000000000001';
+      const order={intentId,walletKey:wallet,walletAddress:wallet,roundId:body.roundId,cardIds:[...body.cardIds],
+        cardVerified:false,status:'PENDING',reconciliationStatus:'PENDING',
+        stakeQueryId:BigInt('0x'+intentId.slice(4)).toString(),totalFaceRaw:total,requiredStakeA9Raw:total,
+        expiresAt:now+900};
+      state.pendingStakeIntents=[order];
+      return apiResponse(route,order);
+    }
+    if (method==='POST'&&/^\/api\/cards\/stake-intent\/[^/]+\/signing-prepare$/.test(path)) {
+      const order=state.pendingStakeIntents[0];
+      return apiResponse(route,{intentId:order.intentId,prepared:true,expiresAt:order.expiresAt});
+    }
+    if (method==='POST'&&path==='/api/cards/stake-verify') {
+      const order=state.pendingStakeIntents.find(item=>item.intentId===body.intentId);
+      state.pendingStakeIntents=[];
+      state.cards=state.cards.filter(item=>!order.cardIds.includes(item.cardId));
+      if (!state.tickets.some(item=>item.roundId===2)) state.tickets.push(structuredClone(state.exitTicket));
+      return apiResponse(route,{...order,status:'VERIFIED',cardVerified:true,stakeTxHash:'34'.repeat(32)});
+    }
+    if (method==='GET'&&path===('/api/presale/orders/'+encodeURIComponent(wallet))) {
+      return apiResponse(route,structuredClone(state.orders));
+    }
+    if (method==='POST'&&/^\/api\/presale\/orders\/[a-f0-9]{32}\/cancel$/.test(path)) {
+      const id=path.split('/')[4],order=state.orders.find(item=>item.orderId===id);
+      order.status='CANCELLED';
+      return apiResponse(route,{...order,status:'CANCELLED'});
+    }
+    if (method==='POST'&&path==='/api/presale/intent') {
+      const sku=skus.find(item=>item.skuId===body.skuId);
+      const order={...state.orderTemplate,orderId:state.orderId,skuId:sku.skuId,memo:'buy:'+state.orderId,
+        payTonNano:sku.totalPayNano,totalA9Raw:sku.baseA9Raw,baseA9Raw:sku.baseA9Raw,
+        cardQuotaA9Raw:String(sku.cardQuotaA9Raw),tonNano:String(sku.priceNano),
+        deliveryFeeNano:String(sku.deliveryFeeNano),refundPolicyVersion:'return-gas-minimum-v1',
+        refundFeeNano:'30000000',userFaultFeeNano:null,openMode:'INSTANT',quoteState:'LOCKED',
+        paymentAvailable:true,checkoutQuoteVersion:2,chestRewardVersion:sku.chestRewardVersion,
+        bonusA9Raw:'0',payTo:hot,expiresAt:now+600,cardDeliveryStatus:'PENDING'};
+      state.orders.unshift(order);
+      return apiResponse(route,order);
+    }
+    if (method==='GET'&&path==='/api/cards/payment-intents') {
+      return apiResponse(route,{items:structuredClone(state.pendingIntents)});
+    }
+    if (method==='POST'&&path==='/api/cards/payment-intents') {
+      const id='qpi_'+String(0x123456+state.seq++).padStart(24,'0');
+      const recipe=FUSION_RECIPES[body.tier];
+      const intent={intentId:id,kind:body.kind,tier:body.tier,requiredCount:recipe.requiredCount,
+        recipeVersion:'v3',amountRaw:recipe.feeA9Raw,recipient:team,
+        memo:'fuse:'+body.tier+':'+BigInt('0x'+id.slice(4)).toString(),expiresAt:now+300,
+        status:'PENDING',cardIds:[...body.cardIds]};
+      state.pendingIntents.unshift(intent);
+      state.cards=state.cards.map(item=>body.cardIds.includes(item.cardId)?{...item,status:'LOCKED_FOR_FUSION'}:item);
+      return apiResponse(route,intent);
+    }
+    if (method==='POST'&&/^\/api\/cards\/payment-intents\/qpi_[a-f0-9]+\/confirm$/.test(path)) {
+      const id=path.split('/').at(-2),intent=state.pendingIntents.find(item=>item.intentId===id);
+      const fromTier=intent.tier,toTier=FUSION_RECIPES[fromTier].toTier;
+      const output=card('qc_000000000401',toTier);
+      state.cards=state.cards.filter(item=>!intent.cardIds.includes(item.cardId)).concat(output);
+      state.pendingIntents=state.pendingIntents.filter(item=>item.intentId!==id);
+      return apiResponse(route,{outputCard:output});
+    }
+    if (method==='GET'&&path==='/api/market/listings') {
+      return apiResponse(route,{items:structuredClone(state.listings.filter(item=>item.status==='OPEN')),nextCursor:null});
+    }
+    if (method==='POST'&&path==='/api/market/listings') {
+      const source=state.cards.find(item=>item.cardId===body.cardId);
+      const listingId='qcl_'+String(0x500000+state.seq++).padStart(12,'0');
+      const created={...state.listingTemplate,listingId,cardId:source.cardId,tier:source.tier,askA9Raw:body.askA9Raw,
+        faceValueRaw:source.faceValueRaw,status:'OPEN',sellerUserId:wallet,sellerWalletKey:wallet,
+        sellerWalletAddress:wallet,buyerWalletKey:null,buyerWalletAddress:null,orderMemo:null,
+        paymentSubmitted:false,reconcileStatus:null,lockedAt:null,lockUntil:null,createdAt:now,updatedAt:now};
+      state.listings.push(created);
+      return apiResponse(route,created);
+    }
+    if (method==='PATCH'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+$/.test(path)) {
+      const listingItem=state.listings.find(item=>item.listingId===path.split('/').at(-1));
+      listingItem.askA9Raw=body.askA9Raw;
+      return apiResponse(route,{...listingItem});
+    }
+    if (method==='POST'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+\/cancel$/.test(path)) {
+      const listingItem=state.listings.find(item=>item.listingId===path.split('/')[4]);
+      listingItem.status='CANCELLED';
+      return apiResponse(route,{listingId:listingItem.listingId,status:'CANCELLED'});
+    }
+    if (method==='POST'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+\/lock$/.test(path)) {
+      const listingItem=state.listings.find(item=>item.listingId===path.split('/')[4]);
+      const fee=BigInt(listingItem.askA9Raw)*400n/10000n,sellerNet=BigInt(listingItem.askA9Raw)-fee;
+      const memo='A9MKT:'+listingItem.listingId+':'+'12ab34cd';
+      Object.assign(listingItem,{status:'LOCKED',buyerUserId:wallet,buyerWalletKey:wallet,
+        buyerWalletAddress:wallet,orderMemo:memo,feeBps:400,teamFeeA9Raw:fee.toString(),
+        sellerNetA9Raw:sellerNet.toString(),paymentSubmitted:false,reconcileStatus:null,
+        lockedAt:now,lockUntil:now+180,updatedAt:now});
+      return apiResponse(route,{listing:{...listingItem},appliedVoucherId:null,
+        frontendCountdownSec:120,backendLockSec:180,dualTransferPlan:{
+          memo,sellerTransfer:{to:seller,a9AmountRaw:sellerNet.toString(),memo},
+          teamFeeTransfer:{to:team,a9AmountRaw:fee.toString(),memo},
+        }});
+    }
+    if (method==='POST'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+\/payment-prepare$/.test(path)) {
+      const listingItem=state.listings.find(item=>item.listingId===path.split('/')[4]);
+      listingItem.reconcileStatus='PAYMENT_PREPARED_BOUNDED';
+      return apiResponse(route,{prepared:true,listingId:listingItem.listingId,expiresAt:listingItem.lockUntil});
+    }
+    if (method==='POST'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+\/confirm$/.test(path)) {
+      const listingItem=state.listings.find(item=>item.listingId===path.split('/')[4]);
+      const moved=state.sellerCards.find(item=>item.cardId===listingItem.cardId);
+      Object.assign(listingItem,{status:'FILLED',paymentSubmitted:true,reconcileStatus:null,
+        buyTxHash:'56'.repeat(32),feeTxHash:'78'.repeat(32),updatedAt:now});
+      if (moved) state.cards.push({...moved,ownerUserId:wallet,ownerWalletKey:wallet});
+      return apiResponse(route,{listing:{...listingItem},card:moved});
+    }
+    if (method==='GET'&&path==='/api/market/orders/mine') {
+      const items=state.listings.map(item=>({
+        ...item,role:item.sellerWalletKey===wallet?'seller':item.buyerWalletKey===wallet?'buyer':null,
+      })).filter(item=>item.role);
+      return apiResponse(route,{items:structuredClone(items),nextCursor:null});
+    }
+    if (method==='GET'&&path==='/api/chests/me') return apiResponse(route,{freeChests:[]});
+    if (method==='GET'&&path==='/api/me/notifications') return apiResponse(route,{tgUserId:null,settlementPush:false});
+    if (method==='POST'&&path==='/api/wallet/signing-review') {
+      state.signingActions.push(body.action);
+      if (body.action==='presale') {
+        const order=state.orders.find(item=>item.orderId===body.refId);
+        Object.assign(order,{status:'COMPLETED',inboundTxHash:'90'.repeat(32),payoutTxHash:'91'.repeat(32),
+          cardDeliveryStatus:'DONE'});
+      }
+      return apiResponse(route,{
+        intentId:body.action==='presale'?'web17-pay:'+body.refId:'review_'+state.seq++,
+        expiresAt:body.transaction.validUntil,
+      });
+    }
+    throw Error('Unhandled candidate API '+method+' '+path);
+  };
+  await page.route('**/*',async route=>{
+    const request=route.request(),url=new URL(request.url());
+    if(![origin,'https://api.a9.lat'].includes(url.origin)) return route.abort();
+    const path=url.pathname;
+    if(path.startsWith('/api/')) {
+      if(request.method()==='OPTIONS') {
+        return route.fulfill({status:204,headers:{
+          'access-control-allow-origin':request.headers().origin||origin,
+          'access-control-allow-credentials':'true',
+          'access-control-allow-headers':'content-type,authorization,x-idempotency-key',
+          'access-control-allow-methods':'GET,POST,PATCH,OPTIONS',
+        }});
+      }
+      const body=request.postData()?JSON.parse(request.postData()):null;
+      state.requests.push({method:request.method(),path,body});
+      try {return await responseFor(route,request.method(),path,url,body);}
+      catch(error) {return apiResponse(route,{code:'TEST_UNHANDLED',message:error.message},500);}
+    }
+    if(path==='/wallet.js') {
+      return route.fulfill({contentType:'text/javascript',body:
+        'export function walletProvider(onChange){let account;return {'+
+        'async connect(payload){const r=await window.candidateConnect(payload);account=r.account;onChange?.(account);return r},'+
+        'current:()=>account,send:tx=>window.candidateSend(tx),'+
+        'async disconnect(){account=null;onChange?.(null)}}}'});
+    }
+    const name=path==='/'?'index.html':path.slice(1);
+    try {return route.fulfill({contentType:mime[name.split('.').at(-1)]||'application/octet-stream',body:await built(name)});}
+    catch {return route.abort();}
+  });
+  await page.goto(origin+'/?lang=en&theme=dark#/market');
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const login=async()=>{
+    try {await page.locator('[data-chest]').first().waitFor();}
+    catch (error) {
+      throw new Error('Candidate market did not load: '+JSON.stringify({
+        text:(await page.locator('body').innerText()).slice(0,500),
+        errors,requests:state.requests.map(item=>item.method+' '+item.path),
+      }),{cause:error});
+    }
+    await page.locator('[data-wallet]').click();
+    try {await page.locator('[data-wallet]').filter({hasText:/0:333…3333/}).waitFor();}
+    catch (error) {
+      throw new Error('Candidate wallet did not sign in: '+JSON.stringify({
+        text:await page.locator('[data-wallet]').innerText(),message:await page.locator('.tx-status').innerText(),
+        errors,requests:state.requests.map(item=>item.method+' '+item.path),
+      }),{cause:error});
+    }
+  };
+  const expectNoOverflow=async label=>{
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth
+      &&document.body.scrollWidth<=innerWidth),true,label);
+  };
+  return {page,state,errors,button,login,expectNoOverflow,origin};
+}
+
+async function waitUntil(check,label,timeout=5000) {
+  const deadline=Date.now()+timeout;
+  while(Date.now()<deadline) {
+    if (check()) return;
+    await new Promise(resolve=>setTimeout(resolve,20));
+  }
+  assert.fail('Timed out waiting for '+label);
+}
+
+test('full candidate web · stake, claims, chest, market, fusion, vault, language, theme and 320px layout',async t=>{
+  const {page,state,errors,button,login,expectNoOverflow,origin}=
+    await openCandidate(t,'web',{writeEnabled:true});
+  await login();
+
+  await page.locator('header nav a[href="#/round"]').click();
+  await page.locator('select').first().waitFor();
+  await page.locator('select').first().selectOption('qc_000000000101');
+  await button('Review stake').click();
+  assert.match(await page.locator('.tx-dialog').innerText(),/1,000 A9/);
+  await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  try {await page.locator('.tx-status').filter({hasText:'Deposit and ticket confirmed'}).waitFor();}
+  catch (error) {
+    throw new Error('Stake submit did not confirm: '+JSON.stringify({
+      status:await page.locator('.tx-status').innerText(),
+      requests:state.requests.slice(-8).map(item=>item.method+' '+item.path),
+      errors,
+    }),{cause:error});
+  }
+  await button('Claim unlocked A9').click();
+  await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  await page.locator('.tx-status').filter({hasText:'Submitted to wallet'}).waitFor();
+  await button('Exit early').click();
+  await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  await page.locator('.tx-status').filter({hasText:'Submitted to wallet'}).waitFor();
+
+  await page.locator('header nav a[href="#/market"]').click();
+  await page.locator('[data-chest="chest_bronze"]').click();
+  await button('Create order').click();
+  assert.match(await page.locator('.tx-dialog').innerText(),/1\.05 GRAM/);
+  await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  await page.locator('.tx-status').filter({hasText:'Received · Cards issued'}).waitFor();
+
+  await page.locator('.m-tabs a[href$="trade"]').click();
+  await page.locator('.m-subtabs a[href$="view=buy"]').click();
+  await button('Reserve and review').click();
+  assert.match(await page.locator('.tx-dialog').innerText(),/Review both transfers/);
+  assert.match(await page.locator('.tx-dialog').innerText(),/96 A9/);
+  assert.match(await page.locator('.tx-dialog').innerText(),/4 A9/);
+  await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  await page.locator('.tx-status').filter({hasText:'Trade completed'}).waitFor();
+
+  await page.locator('.m-tabs a[href$="fusion"]').click();
+  await button('Select first 10').click();
+  await button('Review fusion').click();
+  assert.match(await page.locator('.tx-dialog').innerText(),/5 A9/);
+  await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+  try {await page.locator('.tx-status').filter({hasText:'Verified and issued T2'}).waitFor();}
+  catch (error) {
+    throw new Error('Fusion submit did not confirm: '+JSON.stringify({
+      status:await page.locator('.tx-status').innerText(),
+      requests:state.requests.slice(-8).map(item=>item.method+' '+item.path),
+      errors,
+    }),{cause:error});
+  }
+
+  await page.locator('.m-tabs a[href$="trade"]').click();
+  await page.locator('.m-subtabs a[href$="view=sell"]').click();
+  const price=page.locator('.tx-list input').first();
+  await price.fill('0.5');
+  await button('Preview listing').first().click();
+  await page.getByText('Enter at least 1 A9 with up to 9 decimal places.').waitFor();
+  await price.fill('120.5');
+  await button('Preview listing').first().click();
+  await button('Confirm listing').click();
+  await page.getByText('Listed',{exact:true}).waitFor();
+  await page.locator('.m-subtabs a[href$="view=orders"]').click();
+  await button('Cancel listing').click();
+  await page.getByText('Cancelled',{exact:true}).waitFor();
+
+  await page.locator('header nav a[href="#/rewards"]').click();
+  await page.getByRole('heading',{name:'My vault'}).waitFor();
+  assert.match(await page.locator('.tx-list').innerText(),/Received · Cards issued/);
+  assert.match(await page.locator('.tx-list').innerText(),/1,500 A9/);
+  await button('I have not paid · Cancel').click();
+  await page.getByText('Cancelled',{exact:true}).waitFor();
+
+  await page.locator('[data-action=language]').click();
+  assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN');
+  await page.getByRole('heading',{name:'我的金库'}).waitFor();
+  await page.locator('[data-action=theme]').click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+  assert.match(page.url(),/lang=zh/);
+  assert.match(page.url(),/theme=light/);
+
+  await page.setViewportSize({width:320,height:568});
+  for(const hash of ['#/market','#/market?tab=trade&view=buy','#/market?tab=fusion','#/rewards']){
+    await page.goto(origin+'/'+hash);
+    await page.locator('header').waitFor();
+    await page.waitForTimeout(50);
+    await expectNoOverflow('candidate '+hash+' at 320px');
+  }
+  await page.locator('header nav a[href="#/market"]').click();
+  await page.locator('[data-chest="chest_bronze"]').click();
+  const sheet=await page.locator('#modal .sheet').boundingBox();
+  assert.ok(sheet&&sheet.x>=0&&sheet.x+sheet.width<=320.5,'candidate chest dialog fits 320px viewport');
+
+  assert.deepEqual(state.signingActions,['stake','claim','early_exit','presale','card_market','card_fuse']);
+  assert.equal(state.submissions.length,6);
+  assert.ok(state.requests.some(item=>item.path==='/api/market/listings'&&item.method==='POST'));
+  assert.ok(state.requests.some(item=>item.path.endsWith('/cancel')&&item.method==='POST'));
+  assert.deepEqual(errors,[]);
+});
+
+test('candidate mini keeps new payments read-only while existing tickets, vault cancellation and preferences work',async t=>{
+  const {page,state,errors,button,login,expectNoOverflow}=
+    await openCandidate(t,'mini',{writeEnabled:true,viewport:{width:320,height:568}});
+  await login();
+
+  await page.locator('[data-chest="chest_bronze"]').click();
+  assert.equal(await button('Create order').count(),0);
+  assert.match(await page.locator('#modal').innerText(),/Ordering unavailable\. Do not send funds/);
+  await page.keyboard.press('Escape');
+
+  await page.locator('.m-tabs a[href$="trade"]').click();
+  await page.locator('.m-subtabs a[href$="view=buy"]').click();
+  await page.getByText('View only. New transactions are unavailable.').first().waitFor();
+  assert.equal(await button('Reserve and review').count(),0);
+  await page.getByText('qc_000000000301',{exact:true}).waitFor();
+
+  await page.locator('.m-tabs a[href$="fusion"]').click();
+  await page.getByText('View only. New transactions are unavailable.').first().waitFor();
+  assert.equal(await button('Review fusion').count(),0);
+  assert.equal(await button('Select first 10').count(),0);
+
+  await page.locator('header nav a[href="#/rewards"]').click();
+  await button('I have not paid · Cancel').click();
+  await page.getByText('Cancelled',{exact:true}).waitFor();
+
+  await page.locator('[data-action=language]').click();
+  assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN');
+  assert.match(await page.getByRole('heading',{name:'我的金库'}).innerText(),/我的金库/);
+  await page.locator('[data-action=theme]').click();
+  assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
+  await expectNoOverflow('mini vault at 320px');
+
+  await page.locator('header nav a[href="#/round"]').click();
+  await page.locator('.tx-list').waitFor();
+  state.tickets.push(structuredClone(state.exitTicket));
+  await button('刷新状态').click();
+  await button('普通领取').waitFor();
+  await button('提前解押').waitFor();
+
+  await button('普通领取').click();
+  await page.locator('.tx-dialog').getByRole('button',{name:'复核并打开钱包',exact:true}).click();
+  await waitUntil(()=>state.signingActions.includes('claim'),'mini ordinary claim signing review');
+  await page.locator('.tx-status').filter({hasText:'已向钱包提交'}).waitFor();
+
+  await button('提前解押').click();
+  await page.locator('.tx-dialog').getByRole('button',{name:'复核并打开钱包',exact:true}).click();
+  await waitUntil(()=>state.signingActions.includes('early_exit'),'mini early exit signing review');
+  await page.locator('.tx-status').filter({hasText:'已向钱包提交'}).waitFor();
+
+  assert.equal(state.submissions.length,2);
+  assert.deepEqual(state.signingActions,['claim','early_exit']);
+  assert.deepEqual(errors,[]);
+});
+
+test('disabled candidate web keeps new payments closed while records, cancellations and existing tickets still work',async t=>{
+  const {page,state,errors,button,login,expectNoOverflow}=
+    await openCandidate(t,'web',{writeEnabled:false});
+  await login();
+
+  await page.locator('[data-chest="chest_bronze"]').click();
+  assert.equal(await button('Create order').count(),0);
+  assert.match(await page.locator('#modal').innerText(),/Ordering unavailable\. Do not send funds/);
+  await page.keyboard.press('Escape');
+
+  await page.locator('.m-tabs a[href$="trade"]').click();
+  await page.getByText('View only. New transactions are unavailable.').first().waitFor();
+  assert.equal(await button('Reserve and review').count(),0);
+  await page.locator('.m-tabs a[href$="fusion"]').click();
+  assert.equal(await button('Review fusion').count(),0);
+  assert.equal(await button('Select first 10').count(),0);
+
+  await page.locator('header nav a[href="#/rewards"]').click();
+  await button('I have not paid · Cancel').click();
+  await page.getByText('Cancelled',{exact:true}).waitFor();
+  await expectNoOverflow('disabled candidate vault');
+
+  await page.locator('header nav a[href="#/round"]').click();
+  await page.locator('.tx-list').first().waitFor();
+  state.tickets.push(structuredClone(state.exitTicket));
+  await button('Refresh').click();
+  for (const name of ['Claim unlocked A9','Exit early']) {
+    const before=state.signingActions.length;
+    await button(name).click();
+    await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
+    await waitUntil(()=>state.signingActions.length===before+1,name+' signing review');
+    await page.locator('.tx-status').filter({hasText:'Submitted to wallet'}).waitFor();
+  }
+  assert.equal(state.submissions.length,2);
+  assert.deepEqual(state.signingActions,['claim','early_exit']);
+  assert.equal(state.requests.some(item=>item.method==='POST'&&[
+    '/api/presale/intent','/api/cards/payment-intents','/api/market/listings','/api/cards/stake-intent',
+  ].includes(item.path)),false,'disabled web must not open a new payment or stake intent');
+  assert.deepEqual(errors,[]);
+});

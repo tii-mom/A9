@@ -570,12 +570,6 @@ export function createApiRouter({
       return err('ORIGIN_FORBIDDEN', 'request origin is not allowed', 403);
     }
     try {
-    if (env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5' && method === 'POST' &&
-        (pathname === '/api/wallet/signing-review' || pathname === '/api/cards/stake-intent' ||
-         /^\/api\/cards\/stake-intent\/[^/]+\/signing-prepare$/.test(pathname)) &&
-        (browserOrigin !== 'https://a9.lat' || auth.transport !== 'cookie')) {
-      return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放签名', 403);
-    }
     if (env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5'
         && ['POST','PATCH'].includes(method) && (newCheckout(pathname, body?.action)
           || (method === 'PATCH' && pathname.startsWith('/api/market/listings/')))) {

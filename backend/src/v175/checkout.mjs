@@ -11,8 +11,11 @@ export function checkoutPolicy(env) {
 export function newCheckout(path, action) {
   return path === '/api/presale/intent' || path === '/api/cards/payment-intents'
     || path === '/api/cards/fuse' || path === '/api/market/official-cap'
+    || path === '/api/cards/stake-intent'
+    || /^\/api\/cards\/stake-intent\/[^/]+\/signing-prepare$/.test(path)
     || path === '/api/market/listings' || /^\/api\/market\/listings\/[^/]+\/(lock|payment-prepare)$/.test(path)
-    || (path === '/api/wallet/signing-review' && ['card_fuse','card_market','official_cap','presale'].includes(action));
+    || (path === '/api/wallet/signing-review'
+      && ['card_fuse','card_market','official_cap','presale','stake'].includes(action));
 }
 
 // Only run for new risk, not for order lookup, existing payments or refunds.
