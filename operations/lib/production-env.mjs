@@ -1,0 +1,492 @@
+#!/usr/bin/env node
+// Offline generator for the private A9 v17.5 production Wrangler draft.
+// Reads only reviewed repository files, writes no files, and never handles secrets/network.
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { normalizeTonAddress, parseTonAddress } from '../../backend/src/ton-address.mjs';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const TEMPLATE_PATH = resolve(REPO_ROOT, 'backend/wrangler.toml');
+const ROLES_PATH = resolve(REPO_ROOT, 'operations/config/mainnet.roles.v175.json');
+const MIGRATION_PATH = resolve(REPO_ROOT, 'backend/db/release/0001_a9_v175_bootstrap.sql');
+
+export const PRODUCTION_NAMES = Object.freeze({
+  workerName: 'a9-v175-prod-api',
+  d1Name: 'a9-v175-prod-ledger',
+  pagesName: 'a9-v175-prod-web',
+});
+
+export const BOOTSTRAP_MIGRATION = Object.freeze({
+  path: 'backend/db/release/0001_a9_v175_bootstrap.sql',
+  source: ['backend/db/baseline.sql', 'backend/db/seed.sql'],
+  name: '0001_a9_v175_bootstrap.sql',
+  sha256: 'b66a2d70f6beaccc4f5bb64a556c67c698bcb1ef384f05615fa49fdac705a586',
+  bytes: 58022,
+});
+
+export const REQUIRED_CLOSED_GATES = Object.freeze([
+  'A9_WEB_CHECKOUT_APPROVED',
+  'A9_TELEGRAM_GRAM_CHECKOUT_APPROVED',
+  'A9_PRESALE_OPEN',
+  'A9_CHEST_OPEN_ENABLED',
+  'A9_BROADCAST_ENABLED',
+  'A9_CARD_MARKET_ENABLED',
+  'A9_CARD_FUSE_ENABLED',
+  'A9_CARD_OFFICIAL_CAP_ENABLED',
+  'A9_CARD_STAKE_ENABLED',
+]);
+
+export const EXPECTED_PRODUCTION_VARS = Object.freeze({
+  A9_ENVIRONMENT: 'production',
+  A9_PROTOCOL_VERSION: 'v17.5',
+  A9_NETWORK: 'mainnet',
+  A9_PUBLIC_READ_ONLY: '1',
+  A9_PILOT_MODE: 'allowlist',
+  A9_PILOT_ALLOWLIST_WALLETS: '',
+  A9_REQUIRE_RUNNER_HEARTBEAT: '1',
+  A9_PUBLIC_ORIGIN: 'https://app.a9.lat',
+  A9_API_ORIGIN: 'https://api.a9.lat',
+  A9_TON_PROOF_DOMAINS: 'app.a9.lat,a9.lat,www.a9.lat',
+  A9_ALLOWED_ORIGINS: 'https://app.a9.lat,https://a9.lat,https://www.a9.lat',
+  A9_TG_BOT_HANDLE: 'A9_TonBot',
+});
+
+export const PENDING_CONTRACT_PLACEHOLDERS = Object.freeze({
+  jettonMaster: 'REPLACE_AFTER_V175_JETTON_MASTER_DEPLOY',
+  roundController: 'REPLACE_AFTER_V175_ROUND_CONTROLLER_DEPLOY',
+});
+
+// Public legacy deployment targets observed in A9mini and v17.4 C. Matching uses
+// normalized raw addresses, so EQ/UQ/kQ and raw spellings of the same account
+// are all rejected.
+export const LEGACY_CONTRACT_ADDRESSES = Object.freeze([
+  'EQDyBUBbZ40uzMoLd5LU-WJsn4H1dbHoVNSMXvAsN7PNCsI2',
+  'EQDzru935Cka4LC7dmDF4BKXsljlyLGjjf7GlXubHEgv0zPO',
+  'kQAUb5IE_8UdFGElDOAP3T8cEqFOUGzRLhb_gS_LeYcNpxIX',
+  'kQC6r-aA3gUf0v3LshgTUg4idr1jsYl7K92xr6hNLXB12u4K',
+  'kQAaIzJIm5SDksAPh3GtGV7WnGRxGXfZUUjxLD17SVeTgNNw',
+  'kQBUhcSGhT-VNrkQP8DlmDWbdDt2YM6RpFdR0uONtBgqMCTk',
+  'kQAnND8KPFP-xrptHGM96USFK6s3iOtn14s5KTQ2ZH5NuALX',
+  'kQATmN9HAT0j5WRVdcNkbrwL54y2s5bPbOZt4Wu8pQ40Sw7X',
+]);
+
+export const LEGACY_RESOURCE_NAMES = Object.freeze([
+  'a9mini-v15-worker-production',
+  'a9mini-v15-worker',
+  'a9-mini-app',
+  'a9-official-web',
+  'a9-unconfigured',
+]);
+
+const LEGACY_CONTRACT_KEYS = new Set(
+  LEGACY_CONTRACT_ADDRESSES.map(address => normalizeTonAddress(address)).filter(Boolean),
+);
+const ROLE_NAMES = Object.freeze([
+  'deployer', 'treasury', 'presaleHotWallet', 'teamWallet',
+  'keeper', 'roundOpener', 'multisig',
+]);
+const RESOURCE_NAME = /^a9(?:-[a-z0-9]+){2,}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NIL_UUID = /^0{8}-0{4}-0{4}-0{4}-0{12}$/;
+const UNSAFE_RESOURCE_WORD = /(?:a9[-_]?mini|official-web|unconfigured|legacy|testnet|staging|replace|placeholder)/i;
+
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+const sameArray = (left, right) => left.length === right.length && left.every((value, i) => value === right[i]);
+
+function mainnetFriendly(value) {
+  if (typeof value !== 'string' || value !== value.trim() || !/^[A-Za-z0-9+/_-]{48}$/.test(value)) return false;
+  const parsed = parseTonAddress(value);
+  return Boolean(parsed && parsed.workchain === 0 && parsed.testOnly === false);
+}
+
+function resourceNameErrors(label, value) {
+  if (typeof value !== 'string' || !value || value !== value.trim()) return [`${label} must be a non-empty string`];
+  const errors = [];
+  if (!RESOURCE_NAME.test(value) || value.length > 63) errors.push(`${label} must match a9-* with lowercase resource tokens and be <=63 chars`);
+  if (UNSAFE_RESOURCE_WORD.test(value)) errors.push(`${label} must not reuse an old a9mini, legacy, testnet or placeholder name`);
+  if (LEGACY_RESOURCE_NAMES.includes(value)) errors.push(`${label} is a forbidden legacy resource name: ${value}`);
+  return errors;
+}
+
+export function validateResourceNames({
+  workerName = PRODUCTION_NAMES.workerName,
+  d1Name = PRODUCTION_NAMES.d1Name,
+  pagesName = PRODUCTION_NAMES.pagesName,
+} = {}) {
+  const errors = [
+    ...resourceNameErrors('workerName', workerName),
+    ...resourceNameErrors('d1Name', d1Name),
+    ...resourceNameErrors('pagesName', pagesName),
+  ];
+  if (new Set([workerName, d1Name, pagesName]).size !== 3) {
+    errors.push('workerName, d1Name and pagesName must be three distinct resource names');
+  }
+  return errors;
+}
+
+export function validateD1Id(value) {
+  if (typeof value !== 'string' || value !== value.trim() || !UUID.test(value) || NIL_UUID.test(value)) {
+    return ['d1Id must be the UUID returned by creating the NEW production D1 (all-zero placeholder rejected)'];
+  }
+  return [];
+}
+
+export function validateRolesConfig(cfg) {
+  const errors = [];
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return ['roles config must be a JSON object'];
+  if (cfg.schema !== 'a9-mainnet-roles/1') errors.push('roles config schema must be a9-mainnet-roles/1');
+  if (cfg.network !== 'mainnet') errors.push('roles config network must be mainnet');
+  if (cfg.protocolVersion !== 'v17.5') errors.push('roles config protocolVersion must be v17.5');
+  if (cfg.metadataUri !== 'https://app.a9.lat/a9.json') errors.push('roles config metadataUri must remain https://app.a9.lat/a9.json');
+
+  const roles = cfg.roles && typeof cfg.roles === 'object' ? cfg.roles : {};
+  if (!sameArray(Object.keys(roles).sort(), [...ROLE_NAMES].sort())) {
+    errors.push(`roles config must contain exactly: ${ROLE_NAMES.join(', ')}`);
+  }
+  const normalized = new Map();
+  for (const name of ROLE_NAMES) {
+    const value = roles[name];
+    if (!mainnetFriendly(value)) {
+      errors.push(`role ${name} must be a friendly basechain mainnet TON address`);
+      continue;
+    }
+    const key = normalizeTonAddress(value);
+    if (!key) errors.push(`role ${name} cannot be normalized`);
+    else normalized.set(name, key);
+  }
+
+  const governance = ['keeper', 'roundOpener', 'multisig'].map(name => normalized.get(name));
+  if (governance.some(Boolean) && !governance.every(value => value && value === governance[0])) {
+    errors.push('keeper, roundOpener and multisig must be the same 2/3 multisig contract address');
+  }
+  const uniqueWallets = ['deployer', 'treasury', 'presaleHotWallet', 'teamWallet'].map(name => normalized.get(name));
+  if (uniqueWallets.some(Boolean) && new Set(uniqueWallets.filter(Boolean)).size !== uniqueWallets.filter(Boolean).length) {
+    errors.push('deployer, treasury, presaleHotWallet and teamWallet must be four distinct wallets');
+  }
+  const multisigKey = normalized.get('multisig');
+  if (multisigKey && uniqueWallets.includes(multisigKey)) {
+    errors.push('multisig contract must be distinct from the four operational wallets');
+  }
+
+  const multisig = cfg.multisig && typeof cfg.multisig === 'object' ? cfg.multisig : {};
+  if (multisig.scheme !== '2-of-3') errors.push('multisig scheme must be 2-of-3');
+  if (Number(multisig.threshold) !== 2) errors.push('multisig threshold must be 2');
+  if (multisig.address !== roles.multisig) errors.push('multisig.address must equal roles.multisig');
+  const signers = Array.isArray(multisig.signers) ? multisig.signers : [];
+  if (signers.length !== 3) errors.push('multisig.signers must contain exactly three wallets');
+  const signerKeys = signers.map(value => {
+    if (!mainnetFriendly(value)) {
+      errors.push('every multisig signer must be a friendly basechain mainnet TON address');
+      return null;
+    }
+    return normalizeTonAddress(value);
+  });
+  if (signerKeys.filter(Boolean).length !== new Set(signerKeys.filter(Boolean)).size) {
+    errors.push('multisig signers must be three distinct wallets');
+  }
+  for (const name of ['treasury', 'teamWallet']) {
+    const key = normalized.get(name);
+    if (key && !signerKeys.includes(key)) errors.push(`${name} must remain one of the three multisig signers`);
+  }
+  return errors;
+}
+
+function contractAddressErrors(label, value, roleKeys) {
+  const errors = [];
+  if (typeof value !== 'string' || value !== value.trim()) return [`${label} must be a mainnet friendly TON address`];
+  if (!mainnetFriendly(value)) return [`${label} must be a friendly Basechain mainnet TON address (EQ.../UQ...)`];
+  const normalized = normalizeTonAddress(value);
+  if (!normalized) return [`${label} cannot be normalized`];
+  if (LEGACY_CONTRACT_KEYS.has(normalized)) errors.push(`${label} is a forbidden legacy v17/v17.4/testnet contract address`);
+  if (roleKeys.has(normalized)) errors.push(`${label} must not reuse an operational wallet or multisig address`);
+  return errors;
+}
+
+function prodVarsSection(lines) {
+  const start = lines.findIndex(line => line.trim() === '[env.production.vars]');
+  if (start < 0) return null;
+  let end = lines.length;
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^\s*\[/.test(lines[i])) { end = i; break; }
+  }
+  return { start, end };
+}
+
+function lineValue(block, key) {
+  const matches = [];
+  for (const line of block) {
+    const match = line.match(/^\s*([A-Z0-9_]+)\s*=\s*"([^"]*)"\s*$/);
+    if (match?.[1] === key) matches.push(match[2]);
+  }
+  return matches;
+}
+
+function replaceUnique(lines, from, to, label) {
+  const hits = [];
+  for (let i = 0; i < lines.length; i += 1) if (lines[i] === from) hits.push(i);
+  if (hits.length !== 1) throw new Error(`${label} expected exactly one reviewed template line`);
+  lines[hits[0]] = to;
+}
+
+function replaceProdVar(lines, from, to, label) {
+  const section = prodVarsSection(lines);
+  if (!section) throw new Error('template missing [env.production.vars]');
+  const hits = [];
+  for (let i = section.start + 1; i < section.end; i += 1) {
+    if (lines[i] === from) hits.push(i);
+  }
+  if (hits.length !== 1) throw new Error(`${label} expected exactly one production variable line`);
+  lines[hits[0]] = to;
+}
+
+function validateTemplateBlock(lines, errors) {
+  const section = prodVarsSection(lines);
+  if (!section) {
+    errors.push('Wrangler template is missing [env.production.vars]');
+    return;
+  }
+  const block = lines.slice(section.start + 1, section.end);
+  for (const key of REQUIRED_CLOSED_GATES) {
+    const values = lineValue(block, key);
+    if (values.length !== 1 || values[0] !== '0') errors.push(`Wrangler template production gate ${key} must exist once with value "0"`);
+  }
+  for (const [key, expected] of Object.entries(EXPECTED_PRODUCTION_VARS)) {
+    if (key === 'A9_PUBLIC_READ_ONLY') continue;
+    const values = lineValue(block, key);
+    if (values.length !== 1 || values[0] !== expected) {
+      errors.push(`Wrangler template production ${key} must be ${JSON.stringify(expected)}`);
+    }
+  }
+  const readOnly = lineValue(block, 'A9_PUBLIC_READ_ONLY');
+  if (readOnly.length > 1) errors.push('Wrangler template production A9_PUBLIC_READ_ONLY must not be duplicated');
+}
+
+/**
+ * Pure builder: same inputs always produce byte-identical TOML and metadata.
+ * With pending contract sentinels this intentionally returns draft-only output.
+ */
+export function buildProductionDraft({
+  templateText,
+  rolesConfig,
+  d1Id,
+  workerName = PRODUCTION_NAMES.workerName,
+  d1Name = PRODUCTION_NAMES.d1Name,
+  pagesName = PRODUCTION_NAMES.pagesName,
+  jettonMaster = null,
+  roundController = null,
+  allowPendingContracts = false,
+} = {}) {
+  const errors = [];
+  const warnings = [];
+  if (typeof templateText !== 'string' || !templateText.trim()) errors.push('templateText is required');
+  errors.push(...validateResourceNames({ workerName, d1Name, pagesName }));
+  errors.push(...validateD1Id(d1Id));
+  errors.push(...validateRolesConfig(rolesConfig));
+
+  const templateLines = typeof templateText === 'string' ? templateText.replaceAll('\r\n', '\n').split('\n') : [];
+  if (templateLines.length) validateTemplateBlock(templateLines, errors);
+
+  const roleKeys = new Set();
+  for (const role of Object.values(rolesConfig?.roles || {})) {
+    const key = normalizeTonAddress(role);
+    if (key) roleKeys.add(key);
+  }
+  for (const signer of rolesConfig?.multisig?.signers || []) {
+    const key = normalizeTonAddress(signer);
+    if (key) roleKeys.add(key);
+  }
+
+  const pendingJetton = jettonMaster == null || jettonMaster === '';
+  const pendingController = roundController == null || roundController === '';
+  if ((pendingJetton || pendingController) && !allowPendingContracts) {
+    errors.push('v17.5 JettonMaster and RoundController addresses are required unless --allow-pending-contracts is explicit');
+  }
+  const resolvedJetton = pendingJetton ? PENDING_CONTRACT_PLACEHOLDERS.jettonMaster : jettonMaster;
+  const resolvedController = pendingController ? PENDING_CONTRACT_PLACEHOLDERS.roundController : roundController;
+  if (!pendingJetton) errors.push(...contractAddressErrors('jettonMaster', jettonMaster, roleKeys));
+  if (!pendingController) errors.push(...contractAddressErrors('roundController', roundController, roleKeys));
+  if (!pendingJetton && !pendingController && normalizeTonAddress(jettonMaster) === normalizeTonAddress(roundController)) {
+    errors.push('JettonMaster and RoundController must be two distinct contract addresses');
+  }
+  if (pendingJetton || pendingController) {
+    warnings.push('pending-contract sentinels make this an offline DRAFT only; it must not be deployed or pass production preflight');
+  }
+
+  const lines = [...templateLines];
+  let templateHasReadOnly = false;
+  let toml = null;
+  try {
+    replaceUnique(lines, 'name = "a9-unconfigured"', `name = "${workerName}"`, 'production Worker name');
+    replaceUnique(lines, 'database_name = "REPLACE_NEW_A9_D1"', `database_name = "${d1Name}"`, 'production D1 name');
+    replaceUnique(lines, 'database_id = "REPLACE_NEW_A9_D1_ID"', `database_id = "${d1Id}"`, 'production D1 id');
+    replaceProdVar(lines, 'A9_PRESALE_HOT_WALLET_ADDRESS = ""',
+      `A9_PRESALE_HOT_WALLET_ADDRESS = "${rolesConfig?.roles?.presaleHotWallet || ''}"`,
+      'A9_PRESALE_HOT_WALLET_ADDRESS');
+    replaceProdVar(lines, 'A9_TEAM_WALLET_ADDRESS = ""',
+      `A9_TEAM_WALLET_ADDRESS = "${rolesConfig?.roles?.teamWallet || ''}"`,
+      'A9_TEAM_WALLET_ADDRESS');
+    replaceProdVar(lines, 'A9_JETTON_MASTER_ADDRESS = ""',
+      `A9_JETTON_MASTER_ADDRESS = "${resolvedJetton}"`,
+      'A9_JETTON_MASTER_ADDRESS');
+    replaceProdVar(lines, 'A9_ROUND_CONTROLLER_ADDRESS = ""',
+      `A9_ROUND_CONTROLLER_ADDRESS = "${resolvedController}"`,
+      'A9_ROUND_CONTROLLER_ADDRESS');
+
+    let section = prodVarsSection(lines);
+    if (!section) throw new Error('template missing [env.production.vars]');
+    const readOnlyHits = [];
+    for (let i = section.start + 1; i < section.end; i += 1) {
+      if (/^\s*A9_PUBLIC_READ_ONLY\s*=/.test(lines[i])) readOnlyHits.push(i);
+    }
+    if (readOnlyHits.length > 1) throw new Error('production A9_PUBLIC_READ_ONLY is duplicated');
+    if (readOnlyHits.length === 1) {
+      templateHasReadOnly = true;
+      lines[readOnlyHits[0]] = 'A9_PUBLIC_READ_ONLY = "1"';
+    } else {
+      section = prodVarsSection(lines);
+      lines.splice(section.start + 1, 0, 'A9_PUBLIC_READ_ONLY = "1"');
+      warnings.push('reviewed template lacks A9_PUBLIC_READ_ONLY; draft injects "1", and current exact-match preflight must reject until the template/preflight are separately updated');
+    }
+
+    const rendered = lines.join('\n');
+    const renderedLines = rendered.split('\n');
+    const finalSection = prodVarsSection(renderedLines);
+    const finalBlock = renderedLines.slice(finalSection.start + 1, finalSection.end);
+    for (const key of [...REQUIRED_CLOSED_GATES, ...Object.keys(EXPECTED_PRODUCTION_VARS)]) {
+      const expected = EXPECTED_PRODUCTION_VARS[key] ?? '0';
+      const values = lineValue(finalBlock, key);
+      if (values.length !== 1 || values[0] !== expected) errors.push(`generated production ${key} must be exactly ${JSON.stringify(expected)}`);
+    }
+    if (errors.length === 0) toml = rendered;
+  } catch (error) {
+    errors.push(`cannot render reviewed template: ${error.message}`);
+  }
+
+  const gates = Object.fromEntries(REQUIRED_CLOSED_GATES.map(key => [key, 0]));
+  const pendingContracts = pendingJetton || pendingController;
+  return {
+    ok: errors.length === 0,
+    errors,
+    warnings,
+    toml,
+    tomlSha256: toml ? sha256(toml) : null,
+    names: { workerName, d1Name, pagesName },
+    initialReadOnly: true,
+    gates,
+    templateHasReadOnly,
+    draftOnly: pendingContracts,
+    readyForReviewedDeploy: errors.length === 0 && !pendingContracts && templateHasReadOnly,
+    contracts: { jettonMaster: resolvedJetton, roundController: resolvedController },
+    migration: { ...BOOTSTRAP_MIGRATION },
+  };
+}
+
+export function renderProductionWrangler(options) {
+  const draft = buildProductionDraft(options);
+  if (!draft.ok) throw new Error(draft.errors.join('; '));
+  return draft.toml;
+}
+
+export function migrationErrors(sql) {
+  const bytes = Buffer.from(sql);
+  const errors = [];
+  if (bytes.length !== BOOTSTRAP_MIGRATION.bytes) {
+    errors.push(`bootstrap migration byte length ${bytes.length} does not match reviewed ${BOOTSTRAP_MIGRATION.bytes}`);
+  }
+  if (sha256(bytes) !== BOOTSTRAP_MIGRATION.sha256) {
+    errors.push(`bootstrap migration SHA-256 does not match reviewed ${BOOTSTRAP_MIGRATION.sha256}`);
+  }
+  return errors;
+}
+
+async function runCli() {
+  const { values, positionals } = parseArgs({
+    strict: true,
+    allowPositionals: false,
+    options: {
+      'd1-id': { type: 'string', multiple: true },
+      'worker-name': { type: 'string', multiple: true },
+      'd1-name': { type: 'string', multiple: true },
+      'pages-name': { type: 'string', multiple: true },
+      'jetton-master': { type: 'string', multiple: true },
+      'round-controller': { type: 'string', multiple: true },
+      'allow-pending-contracts': { type: 'boolean', default: false },
+      json: { type: 'boolean', default: false },
+      help: { type: 'boolean', default: false },
+    },
+  });
+  if (positionals.length) throw new Error('positional arguments are not accepted');
+  const once = name => {
+    const value = values[name];
+    if (value == null) return undefined;
+    if (!Array.isArray(value) || value.length !== 1) throw new Error(`--${name} must be supplied exactly once`);
+    return value[0];
+  };
+  if (values.help) {
+    console.log([
+      'Usage: node operations/lib/production-env.mjs --d1-id <NEW_D1_UUID> [options]',
+      '  --jetton-master <EQ...> --round-controller <EQ...>',
+      '  --allow-pending-contracts  emit a non-deployable draft with explicit sentinels',
+      '  --worker-name / --d1-name / --pages-name  override approved defaults',
+      '  --json  include metadata and the TOML draft as JSON',
+      'Offline only: prints to stdout, writes no files, reads no secrets and makes no network calls.',
+    ].join('\n'));
+    return;
+  }
+  const d1Id = once('d1-id');
+  if (!d1Id) throw new Error('--d1-id <NEW_D1_UUID> is required');
+  const [templateText, rolesText, migrationSql] = await Promise.all([
+    readFile(TEMPLATE_PATH, 'utf8'),
+    readFile(ROLES_PATH, 'utf8'),
+    readFile(MIGRATION_PATH, 'utf8'),
+  ]);
+  const rolesConfig = JSON.parse(rolesText);
+  const draft = buildProductionDraft({
+    templateText,
+    rolesConfig,
+    d1Id,
+    workerName: once('worker-name') ?? PRODUCTION_NAMES.workerName,
+    d1Name: once('d1-name') ?? PRODUCTION_NAMES.d1Name,
+    pagesName: once('pages-name') ?? PRODUCTION_NAMES.pagesName,
+    jettonMaster: once('jetton-master') ?? null,
+    roundController: once('round-controller') ?? null,
+    allowPendingContracts: values['allow-pending-contracts'],
+  });
+  draft.errors.push(...migrationErrors(migrationSql));
+  draft.ok = draft.errors.length === 0;
+  if (!draft.ok) throw new Error(draft.errors.join('; '));
+
+  const metadata = {
+    ok: true,
+    draftOnly: draft.draftOnly,
+    readyForReviewedDeploy: draft.readyForReviewedDeploy,
+    warnings: draft.warnings,
+    names: draft.names,
+    initialReadOnly: draft.initialReadOnly,
+    gates: draft.gates,
+    contracts: draft.contracts,
+    migration: draft.migration,
+    templateSha256: sha256(templateText),
+    rolesSha256: sha256(rolesText),
+    tomlSha256: draft.tomlSha256,
+  };
+  if (values.json) {
+    console.log(JSON.stringify({ ...metadata, toml: draft.toml }, null, 2));
+  } else {
+    for (const warning of draft.warnings) console.error(`WARNING: ${warning}`);
+    process.stdout.write(draft.toml);
+    if (!draft.toml.endsWith('\n')) process.stdout.write('\n');
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    await runCli();
+  } catch (error) {
+    console.error(`production-env: ${error.message}`);
+    process.exitCode = 1;
+  }
+}

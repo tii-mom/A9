@@ -549,6 +549,8 @@ test('nullable getters: get_pending_deposit / get_pending_ticket_confirm / get_f
 test('get_pending_role_update returns null or decodes PendingRoleUpdate from cell<...>', async () => {
   assert.equal(decodeGetPendingRoleUpdateStack([['null']]), null);
   assert.equal(decodeGetPendingRoleUpdateStack([['num', '0']]), null);
+  // Real TON testnet TonCenter v2 response for an empty nullable Cell.
+  assert.equal(decodeGetPendingRoleUpdateStack([['list', { '@type': 'tvm.list', elements: [] }]]), null);
   const bits = rawAddressBits(ADDR.A) + rawAddressBits(ADDR.B) + rawAddressBits(ADDR.C) + (1700000000n).toString(2).padStart(64, '0') + '1';
   const parsed = decodeGetPendingRoleUpdateStack([await cellItem(bits)]);
   assert.deepEqual(parsed, { keeper: ADDR.A, roundOpener: ADDR.B, teamWallet: ADDR.C, executeAfter: 1700000000n, newOpenerAccepted: true });
@@ -753,15 +755,18 @@ test('deriveTicketAddress matches manual v17.5 StakeTicket StateInit (1018-bit i
   await assert.rejects(() => deriveTicketAddress({ ...args, ticketCode: null }), (e) => e.code === 'INVALID_CODE');
 });
 
-test('deriveJettonWalletAddress matches manual v17.5 TEP-74 WalletStorage StateInit (538-bit init data)', async () => {
+test('deriveJettonWalletAddress matches sharded v17.5 TEP-74 WalletStorage StateInit', async () => {
   assert.equal(JETTON_WALLET_STORAGE_INIT_BITS, 538);
   const args = { owner: ADDR.B, jettonMaster: ADDR.C, jettonWalletCode: BUILDS.JettonWallet };
   const bits = jettonWalletStorageInitBits(args);
   assert.equal(bits.length, 538);
   assert.equal(bits, '0000' + rawAddressBits(ADDR.B) + rawAddressBits(ADDR.C));
   const [codeRoot] = parseBoc(BUILDS.JettonWallet.code_boc64);
-  const stateInit = cellFromBits('00110', [codeRoot, cellFromBits(bits)]);
-  const expected = `0:${await stateInit.hashHex()}`;
+  const stateInit = cellFromBits('1010000110', [codeRoot, cellFromBits(bits)]);
+  const stateHash = Uint8Array.from(await stateInit.hash());
+  const ownerHash = parseTonAddress(ADDR.B).hash;
+  stateHash[0] = ownerHash[0];
+  const expected = `0:${Array.from(stateHash, b => b.toString(16).padStart(2, '0')).join('')}`;
   const derived = await deriveJettonWalletAddress(args);
   assert.equal(derived, expected);
   assert.equal(await deriveJettonWalletAddress(args), derived);
@@ -773,4 +778,14 @@ test('deriveJettonWalletAddress matches manual v17.5 TEP-74 WalletStorage StateI
   assert.equal(await resolvedCode.hashHex(), await codeRoot.hashHex());
   await assert.rejects(() => deriveJettonWalletAddress({ ...args, jettonMaster: 'bad' }), (e) => e.code === 'INVALID_ADDRESS');
   await assert.rejects(() => deriveJettonWalletAddress({ ...args, jettonWalletCode: {} }), (e) => e.code === 'INVALID_CODE');
+
+  // Real v17.5 TON testnet deployment (2026-12-18): master getter returned this wallet.
+  assert.equal(
+    await deriveJettonWalletAddress({
+      owner: '0:21b8f1547690278a24b081f61a94f0a2ee7e927cbd7370740c9cae699a93425d',
+      jettonMaster: '0:da0454c395cd691204bfd27ed5c98c4dcbae9f88d2a43903cd515bca12b95438',
+      jettonWalletCode: BUILDS.JettonWallet,
+    }),
+    '0:21d9ac39376ad60066af46aeb2286c1d72fbefa8476cb1fb4a16e03f3c9aea15',
+  );
 });

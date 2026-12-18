@@ -631,6 +631,16 @@ async function decodeControllerStorage(dataBoc, { expectedMaster = null, expecte
     jettonMaster,
     treasury,
     ...(e1 ? { economics } : {}),
+    ...(e1 ? {
+      auxFlags: {
+        nextPayoutId: Number(auxCell.readBits(523, 32)),
+        pendingRoleUpdate: auxCell.readBits(555, 1) === 1n,
+        inFlightPayouts: auxCell.readBits(556, 1) === 1n,
+        failedPayouts: auxCell.readBits(557, 1) === 1n,
+        pendingTicketConfirms: auxCell.readBits(558, 1) === 1n,
+        pendingDepositRecords: hasPending,
+      },
+    } : {}),
     timing,
     walletCodeCell: codesCell.refs[0],
     ticketCodeCell: codesCell.refs[1],

@@ -37,6 +37,9 @@ export async function checkWranglerGates(path) {
     if (!m) issues.push(`wrangler.toml production missing ${key}`);
     else if (m[1] !== '0') issues.push(`wrangler.toml production ${key} must default to "0"`);
   }
+  if (!/^A9_PUBLIC_READ_ONLY\s*=\s*"1"/m.test(prod)) {
+    issues.push('wrangler.toml production must default to A9_PUBLIC_READ_ONLY="1"');
+  }
   if (!/^A9_REQUIRE_RUNNER_HEARTBEAT\s*=\s*"1"/m.test(prod)) issues.push('wrangler.toml production must set A9_REQUIRE_RUNNER_HEARTBEAT="1"');
   if (/^A9_PILOT_ALLOWLIST_WALLETS\s*=\s*"[^"]+"/m.test(prod)) issues.push('wrangler.toml production allowlist must default empty');
   return issues;

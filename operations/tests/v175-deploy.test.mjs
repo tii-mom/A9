@@ -1,0 +1,241 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseBoc } from '../../backend/src/ton-cell.mjs';
+import { formatTonAddress, normalizeTonAddress, parseTonAddress } from '../../backend/src/ton-address.mjs';
+import { deriveJettonWalletAddress } from '../../backend/src/v175/address.mjs';
+import {
+  buildDropMinterAdminBody,
+  buildMintOnceBody,
+  buildOnchainMetadataCell,
+  buildTopUpPoolBody,
+  buildTopUpPoolTransferBody,
+  buildV175DeploymentPlan,
+  V175_FIXED_MAINNET,
+  validateV175Roles,
+} from '../lib/v175-deployment.mjs';
+import {
+  createV175DeploymentPlan,
+  loadV175DeploymentInputs,
+} from '../lib/v175-deployment-files.mjs';
+
+const REPO = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const CLI = join(REPO, 'operations/deploy-v175.mjs');
+const roles = JSON.parse(await readFile(
+  join(REPO, 'operations/config/mainnet.roles.v175.json'), 'utf8',
+));
+
+function sha256(data) {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function equalsIgnoringHash(value) {
+  const copy = structuredClone(value);
+  delete copy.planHash;
+  return copy;
+}
+
+test('deployment bundle is deterministic and contains the complete unsigned plan', async () => {
+  const first = await createV175DeploymentPlan();
+  const second = await createV175DeploymentPlan();
+  assert.deepEqual(first, second);
+  assert.equal(first.schema, 'a9-v175-deployment-plan/1');
+  assert.equal(first.mode, 'UNSIGNED_PLAN_ONLY');
+  assert.equal(first.network, 'mainnet');
+  assert.equal(first.protocolVersion, 'v17.5');
+  assert.deepEqual(first.executionPolicy, {
+    dryRun: true, signing: false, broadcast: false, networkAccess: false, walletRequired: false,
+  });
+  assert.equal(first.inputs.metadataUri, 'https://app.a9.lat/a9.json');
+  assert.equal(first.roles.deployer, normalizeTonAddress(roles.roles.deployer));
+  assert.equal(first.roles.multisig, first.multisig.raw);
+  assert.equal(first.multisig.threshold, 2);
+  assert.equal(first.multisig.scheme, '2-of-3');
+  assert.equal(first.planHash, sha256(JSON.stringify(equalsIgnoringHash(first))));
+  assert.equal(first.contracts.jettonMaster.address.raw,
+    '0:221bd2e60d8946e7456ec50d0e75d28e7c9c253cc832ec5b47b30d97609a1912');
+  assert.equal(first.contracts.roundController.address.raw,
+    '0:ab7d0068b7fe14155da90291bccea8ba0cf600ae821ba883f8aee9a01f428022');
+
+  for (const key of ['jettonMaster', 'roundController']) {
+    const contract = first.contracts[key];
+    assert.match(contract.codeHash, /^[0-9a-f]{64}$/);
+    assert.match(contract.data.cellHash, /^[0-9a-f]{64}$/);
+    assert.equal(contract.stateInit.bits, 5);
+    assert.equal(contract.stateInit.refs, 2);
+    const stateInit = parseBoc(contract.stateInit.boc64)[0];
+    assert.equal(contract.address.raw, `0:${await stateInit.hashHex()}`);
+    assert.equal(contract.address.friendly.startsWith('EQ'), true);
+  }
+  const masterCode = parseBoc(first.contracts.jettonMaster.codeBoc64)[0];
+  const controllerCode = parseBoc(first.contracts.roundController.codeBoc64)[0];
+  assert.equal(await masterCode.hashHex(), first.contracts.jettonMaster.codeHash);
+  assert.equal(await controllerCode.hashHex(), first.contracts.roundController.codeHash);
+});
+
+test('initial data cells match the frozen v17.5 contract layouts', async () => {
+  const plan = await createV175DeploymentPlan();
+  const inputs = await loadV175DeploymentInputs();
+  const masterData = parseBoc(plan.contracts.jettonMaster.data.boc64)[0];
+  assert.equal(masterData.bits, 273);
+  assert.equal(masterData.refs.length, 1);
+  assert.equal(masterData.readBits(0, 4), 0n);
+  assert.equal(masterData.readBits(4, 2), 0b10n);
+  assert.equal(masterData.readBits(271, 2), 0n);
+  const metadata = masterData.refs[0];
+  assert.equal(plan.contracts.jettonMaster.data.cellHash,
+    '078be7a28914c46d0e47008e4cc90a6260dd0625549746a765364d4b8af117d9');
+  assert.equal(await metadata.hashHex(),
+    '6f8d03a147be7c909c1e8c92210bc507aee7c3e58ffa9d307fc74d357cbc07df');
+  assert.equal(await buildOnchainMetadataCell('https://app.a9.lat/a9.json').hashHex(),
+    '6f8d03a147be7c909c1e8c92210bc507aee7c3e58ffa9d307fc74d357cbc07df');
+  assert.equal(metadata.bits, 9);
+  assert.equal(metadata.refs.length, 1);
+  assert.equal(metadata.readBits(0, 8), 0n);
+  assert.equal(metadata.readBits(8, 1), 1n);
+  const dictRoot = metadata.refs[0];
+  assert.equal(dictRoot.bits, 267);
+  assert.equal(dictRoot.refs.length, 1);
+  const uriValue = dictRoot.refs[0];
+  assert.equal(uriValue.bits, 8);
+  assert.equal(uriValue.refs.length, 1);
+  assert.equal(uriValue.refs[0].bits, Buffer.byteLength('https://app.a9.lat/a9.json') * 8);
+
+  const controllerData = parseBoc(plan.contracts.roundController.data.boc64)[0];
+  assert.equal(plan.contracts.roundController.data.cellHash,
+    '633ce5b994206dee8ec7849e8bd835969fe17e322feee4f091e21997d5ee066f');
+  assert.equal(controllerData.bits, 978);
+  assert.equal(controllerData.refs.length, 2);
+  const config = controllerData.refs[0];
+  assert.equal(config.bits, 801);
+  assert.equal(config.refs.length, 3);
+  assert.equal(config.refs[0].bits, 523);
+  assert.equal(config.refs[1].bits, 208);
+  assert.equal(config.refs[2].bits, 0);
+  assert.equal(config.refs[2].refs.length, 2);
+  const aux = controllerData.refs[1];
+  assert.equal(aux.bits, 559);
+  assert.equal(aux.refs.length, 0);
+
+  const mw = await deriveJettonWalletAddress({
+    owner: plan.roles.treasury,
+    jettonMaster: plan.addresses.jettonMaster.raw,
+    jettonWalletCode: inputs.artifacts.JettonWallet.code_boc64,
+  });
+  const cw = await deriveJettonWalletAddress({
+    owner: plan.addresses.roundController.raw,
+    jettonMaster: plan.addresses.jettonMaster.raw,
+    jettonWalletCode: inputs.artifacts.JettonWallet.code_boc64,
+  });
+  assert.equal(plan.addresses.treasuryJettonWallet.raw, mw);
+  assert.equal(plan.addresses.controllerJettonWallet.raw, cw);
+});
+
+test('operation bodies have exact opcodes, bit layouts and attach budgets', async () => {
+  const mint = buildMintOnceBody({
+    recipient: roles.roles.treasury,
+    queryId: V175_FIXED_MAINNET.mintQueryId,
+  });
+  assert.equal(mint.bits, 504);
+  assert.equal(mint.refs.length, 0);
+  assert.equal(mint.readBits(0, 32), 0x15n);
+  assert.equal(await mint.hashHex(),
+    '2d661fc129684f576f4ac95f71ff691368f581daa9c943ce3efdc4032f62e143');
+
+  const drop = buildDropMinterAdminBody();
+  assert.equal(drop.bits, 96);
+  assert.equal(drop.refs.length, 0);
+  assert.equal(drop.readBits(0, 32), 0x7431f221n);
+  assert.equal(await drop.hashHex(),
+    'f8bd29fdb1fd5bf880d38fe4767aafe8e254498afcbb3efd3ef04dde6fd8c26f');
+
+  const topUp = buildTopUpPoolBody();
+  assert.equal(topUp.bits, 288);
+  assert.equal(topUp.refs.length, 0);
+  assert.equal(topUp.readBits(0, 32), 0x52540011n);
+  assert.equal(await topUp.hashHex(),
+    '647da917f5d86c265e92c85cd70bc7449a3eed7cae89e3d566deb5ca8c9fe961');
+
+  const transfer = buildTopUpPoolTransferBody({
+    transferRecipient: '0:ab7d0068b7fe14155da90291bccea8ba0cf600ae821ba883f8aee9a01f428022',
+    sendExcessesTo: roles.roles.treasury,
+    topUpBody: topUp,
+  });
+  assert.equal(transfer.bits, 736);
+  assert.equal(transfer.refs.length, 1);
+  assert.equal(transfer.readBits(0, 32), 0x0f8a7ea5n);
+  assert.equal(await transfer.hashHex(),
+    '644d66bb5b4333de1d9237efb40ffb8a38bbb6550fb55c10842b66ea8999a8e8');
+
+  const plan = await createV175DeploymentPlan();
+  assert.equal(plan.operations.mintOnce.budget.minimumAttachedNano, '500000000');
+  assert.equal(plan.operations.mintOnce.budget.recommendedAttachedNano, '1000000000');
+  assert.equal(plan.operations.dropMinterAdmin.budget.minimumAttachedNano, '50000000');
+  assert.equal(plan.operations.topUpPool.delivery.budget.minimumAttachedNano, '400000000');
+  assert.equal(plan.operations.topUpPool.delivery.budget.forwardTonAmountNano, '150000000');
+  assert.equal(plan.operations.mintOnce.body.bits, 504);
+  assert.equal(plan.operations.dropMinterAdmin.body.bits, 96);
+  assert.equal(plan.operations.topUpPool.body.bits, 288);
+  assert.equal(plan.operations.topUpPool.delivery.body.bits, 736);
+});
+
+test('role validation rejects wrong networks, duplicates, test-only addresses and stale instances', async () => {
+  assert.equal(validateV175Roles(roles).ok, true);
+
+  const cases = [
+    (c) => { c.network = 'testnet'; },
+    (c) => { c.protocolVersion = 'v17.4'; },
+    (c) => { c.metadataUri = 'https://example.com/a9.json'; },
+    (c) => { c.roles.treasury = c.roles.deployer; },
+    (c) => { c.roles.keeper = c.roles.deployer; },
+    (c) => { c.multisig.threshold = 1; },
+    (c) => { c.multisig.signers[1] = c.multisig.signers[0]; },
+    (c) => { c.roles.teamWallet = '0:' + 'f'.repeat(64); },
+    (c) => {
+      const parsed = parseTonAddress(c.roles.teamWallet);
+      c.roles.teamWallet = formatTonAddress(0, parsed.hash, { testOnly: true });
+    },
+  ];
+  for (const mutate of cases) {
+    const copy = structuredClone(roles);
+    mutate(copy);
+    assert.equal(validateV175Roles(copy).ok, false);
+  }
+
+  const inputs = await loadV175DeploymentInputs();
+  const stale = structuredClone(inputs.rolesConfig);
+  stale.contractInstances.jettonMaster = 'EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5';
+  await assert.rejects(
+    buildV175DeploymentPlan({
+      rolesConfig: stale,
+      rolesSha256: inputs.rolesSha256,
+      artifacts: inputs.artifacts,
+    }),
+    /does not match|INVALID_ROLES|OLD_OR_MISMATCHED/,
+  );
+});
+
+test('CLI is dry-run by default, writes optional output, and forbids execution flags', async () => {
+  const ok = spawnSync(process.execPath, [CLI], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  const plan = JSON.parse(ok.stdout);
+  assert.equal(plan.mode, 'UNSIGNED_PLAN_ONLY');
+  assert.equal(plan.executionPolicy.signing, false);
+
+  const dir = await mkdtemp(join(tmpdir(), 'a9-v175-plan-'));
+  const out = join(dir, 'plan.json');
+  const written = spawnSync(process.execPath, [CLI, '--out', out], { cwd: REPO, encoding: 'utf8' });
+  assert.equal(written.status, 0, written.stderr);
+  assert.equal(await readFile(out, 'utf8'), written.stdout);
+
+  for (const flag of ['--execute', '--sign', '--broadcast', '--send']) {
+    const denied = spawnSync(process.execPath, [CLI, flag], { cwd: REPO, encoding: 'utf8' });
+    assert.equal(denied.status, 2, `${flag} must be rejected`);
+    assert.match(denied.stderr, /forbidden|unsigned offline plan/);
+  }
+});

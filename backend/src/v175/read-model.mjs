@@ -20,7 +20,12 @@ export class V175ReadModelError extends Error {
 const fail = (message) => { throw new V175ReadModelError('INVALID_GETTER_STACK', message); };
 
 const isNullSlot = (item) => item === null || item === undefined || item === 0 || item === 0n || item === '0'
-  || item === '0x0' || (Array.isArray(item) && (item[0] === 'null' || (item[0] === 'num' && /^-?0x0$|^0$/.test(String(item[1] ?? '').trim()))));
+  || item === '0x0'
+  || (Array.isArray(item) && (
+    item[0] === 'null'
+    || (item[0] === 'num' && /^-?0x0$|^0$/.test(String(item[1] ?? '').trim()))
+    || (item[0] === 'list' && Array.isArray(item[1]?.elements) && item[1].elements.length === 0)
+  ));
 
 function parseUnsignedRaw(item, bits, label) {
   let n;

@@ -30,6 +30,7 @@ crons = ["*/1 * * * *"]
 
 [env.production.vars]
 A9_PILOT_MODE = "allowlist"
+A9_PUBLIC_READ_ONLY = "1"
 # 灰度白名单唯一开关：逗号分隔的钱包地址（friendly / raw 均可，空白与尾随逗号会被忽略）。
 # 生产默认留空 = 拒绝全部受保护写操作；获对应波次授权后再填已核验地址。
 # 出现无法解析的非空条目会让整个部署配置校验失败（PILOT_ALLOWLIST_INVALID）。

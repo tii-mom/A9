@@ -7,7 +7,9 @@
 //   = 1018 bits，无引用；StateInit = '00110' + refs [ticketCode, data]。
 // - JettonWallet: contracts/jetton/storage.tolk calcDeployedJettonWallet()
 //   = jettonBalance:coins(0)= '0000' + ownerAddress(267) + minterAddress(267) = 538 bits，无引用；
-//   StateInit = '00110' + refs [jettonWalletCode, data]。
+//   StateInit sets split_depth=8: '1'+5-bit depth+'0110' + refs [code, data]；the
+//   address then takes its first 8 hash bits from the owner shard and the remaining
+//   248 from StateInit, matching AutoDeployAddress.toShard.
 // 旧 v17.4 C / v17.3 的代码哈希与地址均不可复用；测试用 contracts/v17.5/build/*.json 的当前产物校验。
 import { cellFromBits, parseBoc, Cell } from '../ton-cell.mjs';
 import { parseTonAddress } from '../ton-address.mjs';
@@ -16,6 +18,10 @@ import { encodeAddressBits } from './codec.mjs';
 
 export const TICKET_STORAGE_INIT_BITS = 1018;
 export const JETTON_WALLET_STORAGE_INIT_BITS = 538;
+export const JETTON_WALLET_SHARD_DEPTH = 8;
+const JETTON_WALLET_STATEINIT_PREFIX = '1'
+  + JETTON_WALLET_SHARD_DEPTH.toString(2).padStart(5, '0')
+  + '0110';
 
 export class V175AddressError extends Error {
   constructor(code, message) {
@@ -91,6 +97,19 @@ async function deriveAddress(code, dataBits) {
   return `0:${await stateInit.hashHex()}`;
 }
 
+async function deriveShardedWalletAddress(code, dataBits, owner) {
+  const ownerParsed = parseTonAddress(owner);
+  if (!ownerParsed || ownerParsed.workchain !== 0) {
+    throw new V175AddressError('INVALID_ADDRESS', 'owner is not a valid Basechain TON address');
+  }
+  const data = cellFromBits(dataBits);
+  const stateInit = cellFromBits(JETTON_WALLET_STATEINIT_PREFIX, [code, data]);
+  const mixed = Uint8Array.from(await stateInit.hash());
+  mixed[0] = ownerParsed.hash[0];
+  const hex = Array.from(mixed, byte => byte.toString(16).padStart(2, '0')).join('');
+  return `0:${hex}`;
+}
+
 /** 派生 StakeTicket 票据地址。ticketCode 必须使用 v17.5 构建产物 StakeTicket.code_boc64。 */
 export async function deriveTicketAddress({ rc, owner, roundId, ticketCode }) {
   const code = resolveCodeCell(ticketCode, 'ticketCode');
@@ -100,7 +119,11 @@ export async function deriveTicketAddress({ rc, owner, roundId, ticketCode }) {
 /** 派生 A9 JettonWallet 地址。jettonWalletCode 必须与 JettonMaster 内嵌钱包代码一致。 */
 export async function deriveJettonWalletAddress({ owner, jettonMaster, jettonWalletCode }) {
   const code = resolveCodeCell(jettonWalletCode, 'jettonWalletCode');
-  return deriveAddress(code, jettonWalletStorageInitBits({ owner, jettonMaster }));
+  return deriveShardedWalletAddress(
+    code,
+    jettonWalletStorageInitBits({ owner, jettonMaster }),
+    owner,
+  );
 }
 
 /** Derive from the reviewed code commitment without shipping compiler artifacts inside the Worker. */
@@ -108,4 +131,8 @@ function codeReference(hash, depth) {
   return { depth: () => depth, hash: () => Uint8Array.from(hash.match(/../g), hex => parseInt(hex, 16)) };
 }
 export const pinnedTicketAddress = args => deriveAddress(codeReference(V175_CODE.stakeTicket, 7), ticketStorageInitBits(args));
-export const pinnedWalletAddress = args => deriveAddress(codeReference(V175_CODE.jettonWallet, 6), jettonWalletStorageInitBits(args));
+export const pinnedWalletAddress = args => deriveShardedWalletAddress(
+  codeReference(V175_CODE.jettonWallet, 6),
+  jettonWalletStorageInitBits(args),
+  args.owner,
+);
