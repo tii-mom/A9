@@ -1,0 +1,371 @@
+// A9 Protocol v17.3 — 宝箱商城 (/api/presale/*)、免费/助力宝箱 (/api/chests/*) 与退役旧推广查询路由模块。
+import {
+  CHEST_MALL_CATALOG,
+  FREE_CHEST_CHAIN,
+  summarizeUserChestHoldings,
+} from '../chest-engine.mjs';
+import { FREE_CHEST_CARD_REWARDS } from '../quest-card-engine.mjs';
+import { addressKey } from '../ton-address.mjs';
+import { BRONZE_LAUNCH_SKU_ID } from '../presale-hotwallet.mjs';
+
+export async function handleChestPresaleRoutes(ctx) {
+  const {
+    method, pathname, query, body, headers, nowSec,
+    env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine,
+    chestEngine, questCardEngine, budgetLedger, identityStore, walletSessions,
+    runnerHeartbeatReader, walletStateResolver, auth, walletAccount, resolveReferrer,
+    resolveUpcomingWarmupRoundId, broadcaster, ok, err, pilotAllows, pilotDenied,
+    safeDecodeParam, sanitizePublicChest, sanitizePublicErrorMessage,
+    runWithIdempotency, checkRunnerHeartbeatGate, resolveRequestedChestSku,
+    extractHeader,
+  } = ctx;
+  if (
+    !pathname.startsWith('/api/promo/') &&
+    !pathname.startsWith('/api/presale/') &&
+    !pathname.startsWith('/api/chests/')
+  ) {
+    return null;
+  }
+
+  const bronzeLaunchOnly = env?.A9_BRONZE_LAUNCH_ONLY === '1' || presaleEngine?.bronzeLaunchOnly === true;
+
+  // 青铜首发白名单门禁：只开放付费 chest_bronze + INSTANT，免费/助力宝箱等写入口一律硬拒绝。
+  if (
+    bronzeLaunchOnly &&
+    (pathname === '/api/chests' || pathname.startsWith('/api/chests/')) &&
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    method !== 'OPTIONS'
+  ) {
+    return err('CHEST_WRITE_DISABLED', '青铜首发期间暂未开放免费/助力宝箱写操作', 403);
+  }
+
+  // Promo hot-wallet retired: enforce auth first, then return 410 PROMO_A9_RETIRED (keep read-only balance/claim queries below)
+  if (method === 'POST' && pathname === '/api/promo/intent') {
+    await walletAccount(body?.walletAddress || null);
+    return err('PROMO_A9_RETIRED', '推广奖励已升级为冲关卡，发放后可在金库查看', 410);
+  }
+
+  const claimMatch = method === 'GET' && pathname.match(/^\/api\/promo\/claim\/([a-f0-9]+)$/i);
+  if (claimMatch) {
+    if (!promoEngine) return err('PROMO_DISABLED', 'promo hot wallet not configured', 503);
+    const { binding } = await walletAccount();
+    const c = await promoEngine.getClaim(claimMatch[1].toLowerCase());
+    if (!c || addressKey(c.walletAddress) !== binding.walletKey) return err('NOT_FOUND', 'claim not found', 404);
+    return ok({ ...c, payTo: null, payable: false });
+  }
+
+  const balMatch = method === 'GET' && pathname.match(/^\/api\/promo\/balance\/(.+)$/);
+  if (balMatch) {
+    if (!promoEngine) return err('PROMO_DISABLED', 'promo hot wallet not configured', 503);
+    const { walletAddress } = await walletAccount(safeDecodeParam(balMatch[1], 'wallet'));
+    return ok(await promoEngine.getBalance(walletAddress));
+  }
+
+  // Presale hot-wallet (A9 fixed-rate exchange; real entry stays closed in the UI)
+  const pqMatch = method === 'GET' && pathname.match(/^\/api\/presale\/quota\/(.+)$/);
+  if (pqMatch) {
+    if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
+    const { walletAddress } = await walletAccount(safeDecodeParam(pqMatch[1], 'wallet'));
+    return ok(await presaleEngine.getQuota(walletAddress, nowSec));
+  }
+
+  if (method === 'POST' && pathname === '/api/presale/intent') {
+    if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
+    const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
+    if (!pilotAllows(env, identity.accountId)) return pilotDenied();
+    const skuId = body?.skuId ? String(body.skuId).trim() : null;
+    const openMode = body?.openMode ? String(body.openMode).trim().toUpperCase() : undefined;
+    const amount = body?.tonAmount ?? body?.gramAmount;
+    if (bronzeLaunchOnly) {
+      if ((openMode || 'INSTANT') !== 'INSTANT') {
+        return err('OPEN_MODE_NOT_OPEN', '青铜首发仅支持 INSTANT 模式', 403);
+      }
+      if (!skuId || skuId !== BRONZE_LAUNCH_SKU_ID) {
+        return err('SKU_NOT_OPEN', `青铜首发仅开放 ${BRONZE_LAUNCH_SKU_ID}`, 403);
+      }
+    }
+    if (!skuId && (amount === undefined || amount === null || amount === '')) {
+      return err('SKU_REQUIRED', 'skuId is required; only the 6 valid Chest Mall SKUs are accepted', 400);
+    }
+    const idempotencyKey = extractHeader(headers, 'x-idempotency-key') || null;
+    const ref = await resolveReferrer(body?.referrerId, identity.network);
+    const previousRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
+    const existing = await presaleEngine.getIdempotentOrder(walletAddress, {
+      idempotencyKey, skuId, amount, openMode,
+      referrerId: socialStore ? (previousRef || ref) : null,
+      implicitReferral: !String(body?.referrerId ?? '').trim(),
+    });
+    if (existing) return ok(existing);
+    let inventorySnapshot = null;
+    if (presaleEngine.open) {
+      const matchedSku = resolveRequestedChestSku(skuId, amount);
+      const reqA9Raw = matchedSku
+        ? BigInt(matchedSku.baseA9Raw) + BigInt(matchedSku.maxBoostA9Raw || '0')
+        : BigInt(env.A9_PRESALE_MIN_A9_RAW || '2500000000000');
+      const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000');
+      const hb = await checkRunnerHeartbeatGate(['presale', 'payout_daemon', 'daemon'], env, runnerHeartbeatReader, nowSec, {
+        flow: 'presale',
+        requiredA9Raw: reqA9Raw,
+        minGramNano,
+      });
+      if (!hb.ok) return err(hb.code || 'PAYOUT_RUNNER_OFFLINE', sanitizePublicErrorMessage(hb.code || 'PAYOUT_RUNNER_OFFLINE', hb.reason), 503);
+      if (hb.inventory && hb.inventory.presale && Number(hb.inventory.presale.fetchedAt || 0) > 0) {
+        inventorySnapshot = hb.inventory;
+      }
+    }
+    if (socialStore && ref) await socialStore.bindReferral(walletAddress, ref, nowSec);
+    const effectiveRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
+    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey }));
+  }
+
+  // 自助取消本人未付款订单（需钱包会话）；已入账或已过期订单拒绝。
+  const cancelMatch = method === 'POST' && pathname.match(/^\/api\/presale\/orders\/([a-f0-9]{32})\/cancel$/i);
+  if (cancelMatch) {
+    if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
+    const { walletAddress } = await walletAccount(body?.walletAddress || null);
+    try {
+      return ok(await presaleEngine.cancelUnpaidOrder(walletAddress, cancelMatch[1].toLowerCase(), nowSec));
+    } catch (e) {
+      if (e?.code === 'ORDER_NOT_FOUND') return err(e.code, 'order not found', 404);
+      if (e?.code === 'ORDER_NOT_CANCELLABLE') return err(e.code, '该订单已入账或已失效，无法取消', 409);
+      throw e;
+    }
+  }
+
+  const poMatch = method === 'GET' && pathname.match(/^\/api\/presale\/orders\/(.+)$/);
+  if (poMatch) {
+    if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
+    const { walletAddress } = await walletAccount(safeDecodeParam(poMatch[1], 'wallet'));
+    return ok(await presaleEngine.listOrders(walletAddress));
+  }
+
+  if (method === 'GET' && pathname === '/api/chests/me') {
+    if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
+    const id = await auth.wallet();
+    const binding = id;
+    // 幂等补建该用户已确认（COMPLETED）但因瞬态故障尚未生成的商城膨胀箱
+    if (env.A9_PUBLIC_READ_ONLY !== '1' && presaleEngine && typeof presaleEngine.ensureShopBoostChests === 'function' && binding?.walletAddress) {
+      try {
+        await presaleEngine.ensureShopBoostChests(binding.walletAddress, nowSec);
+      } catch (_) {
+        // 补建失败不阻断列表读取，下次查询继续幂等重试
+      }
+    }
+    const lists = await chestEngine.listUserChests(id.accountId);
+    // 合并已成交商城订单（含 INSTANT 直接开箱与 BOOST 膨胀箱，按 orderId 去重），确保 5 种宝箱持有统计口径一致
+    let completedShopOrders = [];
+    if (presaleEngine && binding?.walletAddress && typeof presaleEngine.listOrders === 'function') {
+      try {
+        const orders = await presaleEngine.listOrders(binding.walletAddress);
+        completedShopOrders = (Array.isArray(orders) ? orders : []).filter((o) => o?.status === 'COMPLETED');
+      } catch (_) {
+        completedShopOrders = [];
+      }
+    }
+    const chestHoldings = summarizeUserChestHoldings({
+      freeChests: lists.freeChests,
+      shopChests: lists.shopChests,
+      completedShopOrders,
+    });
+    return ok({
+      catalog: Object.values(CHEST_MALL_CATALOG),
+      freeTiers: questCardEngine ? FREE_CHEST_CHAIN.map((tier) => ({ ...tier, rewardCards: FREE_CHEST_CARD_REWARDS[tier.tier] })) : FREE_CHEST_CHAIN,
+      ...lists,
+      freeChests: questCardEngine ? lists.freeChests.map((chest) => ({ ...chest, rewardCards: FREE_CHEST_CARD_REWARDS[chest.tier] })) : lists.freeChests,
+      chestHoldings,
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/chests/starter') {
+    if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
+    const id = await auth.wallet();
+    if (!pilotAllows(env, id.accountId)) return pilotDenied();
+    return await runWithIdempotency({
+      scope: 'POST:/api/chests/starter',
+      userId: id.accountId,
+      headers,
+      payload: body || {},
+      nowSec,
+      run: async () => ok(
+        await chestEngine.claimStarterBronzeChests(
+          { userId: id.accountId, walletAddress: id?.walletAddress || null },
+          nowSec,
+        ),
+      ),
+    });
+  }
+
+  if (method === 'POST' && pathname === '/api/chests/open-all') {
+    if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
+    if (env.A9_CHEST_OPEN_ENABLED !== '1') {
+      return err('CHEST_OPEN_DISABLED', '当前真实模式处于只读验收阶段，宝箱开箱入账暂未开放', 403);
+    }
+    const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
+    if (!pilotAllows(env, identity.accountId)) return pilotDenied();
+    return ok(
+      await chestEngine.openAllChests(
+        {
+          userId: identity.accountId,
+          walletAddress,
+          tier: body?.tier ? String(body.tier).trim().toLowerCase() : null,
+          promoEngine,
+          budgetLedger,
+        },
+        nowSec,
+      ),
+    );
+  }
+
+  const chestAssistMatch = method === 'POST' && pathname.match(/^\/api\/chests\/([^/]+)\/assist$/);
+  if (chestAssistMatch) {
+    if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
+    const chestId = safeDecodeParam(chestAssistMatch[1], 'chestId');
+    const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
+    if (!pilotAllows(env, identity.accountId)) return pilotDenied();
+    if (!walletStateResolver) {
+      return err('WALLET_STATE_UNAVAILABLE', '链上钱包状态核验服务未配置', 503);
+    }
+    let walletState;
+    try {
+      walletState = await walletStateResolver(walletAddress);
+    } catch (e) {
+      return err('WALLET_STATE_UNAVAILABLE', `无法核验钱包链上状态：${e?.message || 'RPC error'}`, 503);
+    }
+    // TonCenterClient.fetchWalletAccountState 返回 { state: 'active' | 'uninitialized' | 'frozen', codeBoc }
+    const walletActive = walletState?.state === 'active';
+    const assistRes = await chestEngine.assistChest(
+      {
+        chestId,
+        helperUserId: identity.accountId,
+        helperWalletAddress: walletAddress,
+        walletActive,
+      },
+      nowSec,
+    );
+    if (broadcaster && typeof broadcaster.notifyChestAssistProgress === 'function' && assistRes?.chest) {
+      try {
+        await broadcaster.notifyChestAssistProgress({ chest: assistRes.chest, paidBoost: false, addedAssists: 1, nowSec });
+      } catch (_) {
+        // 提醒推送失败不影响助力成功返回
+      }
+    }
+    return ok(assistRes);
+  }
+
+  const chestOpenMatch = method === 'POST' && pathname.match(/^\/api\/chests\/([^/]+)\/open$/);
+  if (chestOpenMatch) {
+    if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
+    // 独立开箱入账门禁：必须显式设置 A9_CHEST_OPEN_ENABLED=1（与 A9_PRESALE_OPEN 购箱开关完全解耦）
+    if (env.A9_CHEST_OPEN_ENABLED !== '1') {
+      return err('CHEST_OPEN_DISABLED', '当前真实模式处于只读验收阶段，宝箱开箱入账暂未开放', 403);
+    }
+    const chestId = safeDecodeParam(chestOpenMatch[1], 'chestId');
+    const tgId = await auth.wallet();
+    if (!pilotAllows(env, tgId.accountId)) return pilotDenied();
+    const targetChest = typeof chestEngine.getChest === 'function' ? await chestEngine.getChest(chestId) : null;
+    if (targetChest && targetChest.source === 'WARMUP_ROUND') {
+      const binding = tgId;
+      const warmupConfig = (socialStore && typeof socialStore.getWarmupRoundConfig === 'function' && targetChest.roundId)
+        ? await socialStore.getWarmupRoundConfig(targetChest.roundId).catch(() => null)
+        : null;
+      return ok(
+        await chestEngine.openChest(
+          {
+            chestId,
+            userId: tgId.accountId,
+            walletAddress: binding?.walletAddress || null,
+            promoEngine,
+            predictionEngine,
+            budgetLedger,
+            questCardEngine,
+            warmupConfig,
+          },
+          nowSec,
+        ),
+      );
+    }
+    const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
+    let teamVolumeNano = 0n;
+    let teamTgMemberCount = 0;
+    if (socialStore && presaleEngine) {
+      const selfKey = addressKey(walletAddress);
+      const wallets = new Set([walletAddress]);
+      const directRefKeys = new Set([selfKey]);
+      const minCreatedAtByWallet = new Map();
+      if (typeof socialStore.listDirectReferees === 'function') {
+        const refs = await socialStore.listDirectReferees([identity.accountId, walletAddress]);
+        for (const r of refs) {
+          wallets.add(r);
+          directRefKeys.add(addressKey(r));
+          if (/^\d{1,20}$/.test(String(r)) && identityStore) {
+            const refWallet = typeof identityStore.getCurrentWalletAddress === 'function'
+              ? await identityStore.getCurrentWalletAddress(String(r))
+              : (await identityStore.getBinding?.(String(r), nowSec))?.walletAddress;
+            if (refWallet) {
+              wallets.add(refWallet);
+              directRefKeys.add(addressKey(refWallet));
+            }
+          }
+        }
+      }
+      // M-1: 严格隔离免费箱战队业绩归属——仅队长可计入战队 TG 群人数与成员入队后成交额；普通成员仅计本人与直推
+      const myTeam = await socialStore.getTeamByWallet(walletAddress);
+      const isCaptain = Boolean(myTeam && addressKey(myTeam.captainWallet) === selfKey);
+      if (isCaptain) {
+        if (myTeam.bindStatus === 'bound') teamTgMemberCount = Number(myTeam.tgMemberCount || 0);
+        if (typeof socialStore.listTeamMembersWithJoinTime === 'function') {
+          const members = await socialStore.listTeamMembersWithJoinTime(myTeam.teamId);
+          for (const m of members) {
+            if (!m?.walletAddress) continue;
+            wallets.add(m.walletAddress);
+            const mk = addressKey(m.walletAddress);
+            if (!directRefKeys.has(mk)) {
+              minCreatedAtByWallet.set(mk, Number(m.joinedAt || 0));
+            }
+          }
+        } else if (typeof socialStore.listTeamMemberWallets === 'function') {
+          const members = await socialStore.listTeamMemberWallets(myTeam.teamId);
+          for (const m of members) wallets.add(m);
+        }
+      }
+      if (typeof presaleEngine.sumCompletedVolumeNano === 'function') {
+        teamVolumeNano = await presaleEngine.sumCompletedVolumeNano([...wallets], { minCreatedAtByWallet });
+      }
+    }
+    return ok(
+      await chestEngine.openChest(
+        {
+          chestId,
+          userId: identity.accountId,
+          walletAddress,
+          teamVolumeNano,
+          teamTgMemberCount,
+          promoEngine,
+          predictionEngine,
+          budgetLedger,
+          questCardEngine,
+        },
+        nowSec,
+      ),
+    );
+  }
+
+  if (method === 'GET' && pathname === '/api/chests/crit-feed') {
+    if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
+    const list = typeof chestEngine.listRecentCritFeed === 'function'
+      ? await chestEngine.listRecentCritFeed({ limit: Number(query.limit) || 12 })
+      : [];
+    return ok({ items: list });
+  }
+
+  const chestGetMatch = method === 'GET' && pathname.match(/^\/api\/chests\/([^/]+)$/);
+  if (chestGetMatch) {
+    if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
+    const chest = await chestEngine.getChest(safeDecodeParam(chestGetMatch[1], 'chestId'));
+    if (!chest) return err('CHEST_NOT_FOUND', 'chest not found', 404);
+    return ok(sanitizePublicChest(chest));
+  }
+
+  return null;
+}
