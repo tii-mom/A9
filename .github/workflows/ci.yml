@@ -83,7 +83,14 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: .github/ci-tools/package.json
+      - name: Install pinned ops test tools (@ton/ton, @ton/crypto for offline signer tests)
+        run: pnpm --dir .github/ci-tools install --frozen-lockfile --ignore-scripts
       - name: Preflight, ops/runner tests, secret scan
+        env:
+          NODE_PATH: ${{ github.workspace }}/.github/ci-tools/node_modules
         run: |
           node operations/preflight.mjs --config operations/config/mainnet.example.json
           node --test --test-concurrency=1 operations/tests/*.test.mjs runner/tests/*.test.mjs tests/*.test.mjs

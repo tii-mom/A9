@@ -4,6 +4,8 @@
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "dependencies": {
+    "@ton/crypto": "4.0.1",
+    "@ton/ton": "16.3.0",
     "@tonconnect/ui": "6.2.1",
     "esbuild": "0.28.2",
     "miniflare": "4.20260730.0",

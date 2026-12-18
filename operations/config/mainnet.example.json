@@ -26,13 +26,49 @@
     "A9_REQUIRE_RUNNER_HEARTBEAT": "1"
   },
   "roles": {
-    "deployer": { "address": "0:1111111111111111111111111111111111111111111111111111111111111111", "placeholder": true, "minTonGram": "1.2", "alertBelowGram": "0.3" },
-    "treasury": { "address": "0:2222222222222222222222222222222222222222222222222222222222222222", "placeholder": true, "minTonGram": "1.0", "alertBelowGram": "0.2" },
-    "multisig": { "address": "0:3333333333333333333333333333333333333333333333333333333333333333", "placeholder": true, "minTonGram": "1.0", "alertBelowGram": "0.2", "scheme": "2-of-3" },
-    "presaleHotWallet": { "address": "0:4444444444444444444444444444444444444444444444444444444444444444", "placeholder": true, "minTonGram": "0.2", "alertBelowGram": "0.1" },
-    "teamWallet": { "address": "0:5555555555555555555555555555555555555555555555555555555555555555", "placeholder": true, "minTonGram": "0", "alertBelowGram": "0" },
-    "keeper": { "address": "0:6666666666666666666666666666666666666666666666666666666666666666", "placeholder": true, "minTonGram": "0.5", "alertBelowGram": "0.1" },
-    "roundOpener": { "address": "0:7777777777777777777777777777777777777777777777777777777777777777", "placeholder": true, "minTonGram": "0.5", "alertBelowGram": "0.1" }
+    "deployer": {
+      "address": "0:1111111111111111111111111111111111111111111111111111111111111111",
+      "placeholder": true,
+      "minTonGram": "2.2",
+      "alertBelowGram": "0.1"
+    },
+    "treasury": {
+      "address": "0:2222222222222222222222222222222222222222222222222222222222222222",
+      "placeholder": true,
+      "minTonGram": "1.1",
+      "alertBelowGram": "0.2"
+    },
+    "multisig": {
+      "address": "0:3333333333333333333333333333333333333333333333333333333333333333",
+      "placeholder": true,
+      "minTonGram": "1.0",
+      "alertBelowGram": "0.2",
+      "scheme": "2-of-3"
+    },
+    "presaleHotWallet": {
+      "address": "0:4444444444444444444444444444444444444444444444444444444444444444",
+      "placeholder": true,
+      "minTonGram": "0.2",
+      "alertBelowGram": "0.1"
+    },
+    "teamWallet": {
+      "address": "0:5555555555555555555555555555555555555555555555555555555555555555",
+      "placeholder": true,
+      "minTonGram": "0",
+      "alertBelowGram": "0"
+    },
+    "keeper": {
+      "address": "0:3333333333333333333333333333333333333333333333333333333333333333",
+      "placeholder": true,
+      "minTonGram": "0",
+      "alertBelowGram": "0"
+    },
+    "roundOpener": {
+      "address": "0:3333333333333333333333333333333333333333333333333333333333333333",
+      "placeholder": true,
+      "minTonGram": "0",
+      "alertBelowGram": "0"
+    }
   },
   "economics": {
     "p0UsdE8": "116000",
@@ -61,10 +97,19 @@
     "artifactsDir": "contracts/v17.5",
     "requireArtifactsMatch": true,
     "expected": {
-      "JettonMaster": { "version": "16.3.0" },
-      "JettonWallet": { "version": "16.3.0" },
-      "RoundController": { "version": "17.5.0" },
-      "StakeTicket": { "version": "17.5.0" }
+      "JettonMaster": {
+        "version": "16.3.0"
+      },
+      "JettonWallet": {
+        "version": "16.3.0"
+      },
+      "RoundController": {
+        "version": "17.5.0"
+      },
+      "StakeTicket": {
+        "version": "17.5.0"
+      }
     }
-  }
+  },
+  "_budgetNote": "v17.5 canonical GRAM budget (示例地址)：deployer 2.2, treasury 1.1, 共享 2/3 多签 1.0（keeper/roundOpener 与其同址只计一次）, presaleHotWallet 0.2。"
 }

@@ -296,8 +296,20 @@ test('emergency runbooks are plans only and cover key incidents', () => {
 test('launch budget computes minimum GRAM and full launch sequence', async () => {
   const cfg = JSON.parse(await readFile(EXAMPLE, 'utf8'));
   const budget = computeBudget(cfg);
-  assert.equal(budget.minTotalGram, 1.2 + 1.0 + 1.0 + 0.2 + 0 + 0.5 + 0.5);
-  assert.ok(budget.recommendedTotalGram > budget.minTotalGram);
+  assert.equal(budget.planRequirement.totalRecommendedGram, '4.5');
+  assert.equal(budget.execution.senders.deployer.minimumStartNano, '2121579413');
+  assert.equal(budget.execution.senders.deployer.recommendedStartNano, '2200000000');
+  assert.equal(budget.execution.senders.treasury.minimumStartNano, '1050979810');
+  assert.equal(budget.execution.senders.treasury.recommendedStartNano, '1100000000');
+  assert.equal(budget.execution.deployment.netCostNano, '2577433336');
+  assert.equal(budget.execution.deployment.feesBurnedNano, '28264052');
+  assert.equal(budget.execution.deployment.retainedInNewAccountsNano, '2549169284');
+  // 多签/keeper/roundOpener 同址只计一次
+  const shared = budget.addressPlan.find((a) => a.roles.includes('multisig'));
+  assert.deepEqual(shared.roles.sort(), ['keeper', 'multisig', 'roundOpener']);
+  assert.equal(shared.requiredStartNano, '1000000000');
+  assert.equal(budget.addressPlan.filter((a) => a.roles.includes('keeper')).length, 1);
+  assert.equal(budget.addressPlan.every((a) => a.configMatchesBudget), true);
   assert.equal(LAUNCH_SEQUENCE.length, 11);
   assert.ok(LAUNCH_SEQUENCE[0][0].includes('本地候选'));
 });

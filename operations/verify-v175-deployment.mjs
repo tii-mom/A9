@@ -3,6 +3,7 @@
 // Read-only: this tool never signs, sends messages, or mutates chain/Cloudflare state.
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -26,6 +27,7 @@ import { verifyV174CodeHash } from '../backend/src/v174-chain-reader.mjs';
 import { TonCenterClient } from '../backend/src/toncenter.mjs';
 import {
   V175_DEPLOYMENT_SCHEMA,
+  V175_DEPLOYMENT_SCHEMA_V1,
   V175_FIXED_MAINNET,
   V175_MAINNET_METADATA_URI,
   buildJettonMasterData,
@@ -36,7 +38,12 @@ import {
   buildStateInit,
   buildTopUpPoolBody,
   buildTopUpPoolTransferBody,
+  buildV175StepRecords,
 } from './lib/v175-deployment.mjs';
+import {
+  V175_MAINNET_EXECUTION,
+  computeExecutionBudget,
+} from './lib/v175-economics.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const TOTAL_SUPPLY_RAW = '10000000000000000000';
@@ -325,7 +332,13 @@ async function readArtifactsForVerifier(contractsDir) {
 
 async function verifyBundlePayload(loadedBundle, normalized, contractsDir, report) {
   const errorsBefore = report.errors.length;
-  const payloadOk = loadedBundle.schema === V175_DEPLOYMENT_SCHEMA
+  // v2 is the five-step mainnet plan.  v1 is accepted only as historical
+  // testnet evidence (docs/77); it must never be used for a mainnet broadcast.
+  const isV2Mainnet = loadedBundle.schema === V175_DEPLOYMENT_SCHEMA && normalized.network === 'mainnet';
+  const isV2Testnet = loadedBundle.schema === V175_DEPLOYMENT_SCHEMA && normalized.network === 'testnet';
+  const isV2 = isV2Mainnet || isV2Testnet;
+  const isLegacyTestnet = loadedBundle.schema === V175_DEPLOYMENT_SCHEMA_V1 && normalized.network === 'testnet';
+  const payloadOk = (isV2 || isLegacyTestnet)
     && loadedBundle.mode === 'UNSIGNED_PLAN_ONLY'
     && isRecord(loadedBundle.executionPolicy)
     && loadedBundle.executionPolicy.dryRun === true
@@ -339,7 +352,7 @@ async function verifyBundlePayload(loadedBundle, normalized, contractsDir, repor
   addCheck(report, 'bundle.planSchemaAndPolicy', payloadOk);
   if (!payloadOk) {
     recordError(report, 'BUNDLE_PLAN_SCHEMA_MISMATCH',
-      'bundle must be a complete unsigned v17.5 plan with the fixed metadata URI and closed execution policy');
+      'bundle must be a complete unsigned v17.5 plan (v2 mainnet or legacy v1 testnet evidence) with the fixed metadata URI and closed execution policy');
   }
 
   const hashCopy = { ...loadedBundle };
@@ -539,6 +552,76 @@ async function verifyBundlePayload(loadedBundle, normalized, contractsDir, repor
   if (!deploymentOrderOk && !report.errors.some((error) => error.code === 'BUNDLE_DEPLOYMENT_ORDER_MISMATCH')) {
     recordError(report, 'BUNDLE_DEPLOYMENT_ORDER_MISMATCH',
       'deployment order must contain the two exact deployer-sent v17.5 StateInit deployments');
+  }
+
+  if (isV2) {
+    let expectedSteps = null;
+    try {
+      expectedSteps = await buildV175StepRecords({
+        roles,
+        masterRaw,
+        controllerRaw,
+        treasuryWalletRaw,
+        controllerWalletRaw,
+        masterStateInit: masterInit,
+        controllerStateInit: controllerInit,
+        mintBody,
+        dropBody,
+        topUpBody,
+        topUpTransferBody,
+        metadataCellHash: await buildOnchainMetadataCell(normalized.metadataUri).hashHex(),
+        walletCodeHash: PINNED_CODE_HASH.JettonWallet.toLowerCase(),
+        ticketCodeHash: PINNED_CODE_HASH.StakeTicket.toLowerCase(),
+        params: V175_FIXED_MAINNET,
+      });
+    } catch (error) {
+      recordError(report, 'BUNDLE_STEPS_BUILD_FAILED', `cannot rebuild expected five steps: ${error.message}`);
+    }
+    const steps = Array.isArray(loadedBundle.steps) ? loadedBundle.steps : [];
+    let stepsOk = Boolean(expectedSteps) && steps.length === 5;
+    if (stepsOk) {
+      for (let i = 0; i < 5; i += 1) {
+        if (!isDeepStrictEqual(steps[i], expectedSteps[i])) {
+          stepsOk = false;
+          recordError(report, 'BUNDLE_STEPS_MISMATCH',
+            `steps[${i}] must equal the independently rebuilt step ${expectedSteps[i].step} (${expectedSteps[i].id})`);
+          break;
+        }
+      }
+    } else if (Boolean(expectedSteps)) {
+      recordError(report, 'BUNDLE_STEPS_MISMATCH', 'mainnet v2 plan must contain exactly the five ordered steps');
+    }
+    addCheck(report, 'bundle.steps', stepsOk, { count: steps.length });
+
+    const expectedExecution = {
+      schema: V175_MAINNET_EXECUTION.schema,
+      network: normalized.network,
+      globalId: normalized.network === 'testnet' ? -3 : V175_MAINNET_EXECUTION.globalId,
+      perSendBalanceReserveNano: V175_MAINNET_EXECUTION.perSendBalanceReserveNano,
+      steps: V175_MAINNET_EXECUTION.steps.map((item) => ({ ...item, dependsOn: [...item.dependsOn] })),
+    };
+    const executionOk = isDeepStrictEqual(loadedBundle.parameters?.execution, expectedExecution);
+    addCheck(report, 'bundle.executionParameters', executionOk);
+    if (!executionOk) {
+      recordError(report, 'BUNDLE_EXECUTION_PARAMETERS_MISMATCH',
+        'parameters.execution must equal the canonical v17.5 mainnet execution parameter set');
+    }
+    const expectedBudget = computeExecutionBudget(normalized.network === 'testnet'
+      ? { ...V175_MAINNET_EXECUTION, network: 'testnet', globalId: -3 }
+      : V175_MAINNET_EXECUTION);
+    const budgetOk = isDeepStrictEqual(loadedBundle.budget, JSON.parse(JSON.stringify(expectedBudget)));
+    addCheck(report, 'bundle.executionBudget', budgetOk);
+    if (!budgetOk) {
+      recordError(report, 'BUNDLE_EXECUTION_BUDGET_MISMATCH',
+        'budget must equal the reproducible budget derived from the canonical execution parameters');
+    }
+  } else {
+    // Legacy v1 testnet evidence never carries the five-step mainnet records.
+    const legacyHasMainnetSteps = Array.isArray(loadedBundle.steps) && loadedBundle.steps.length > 0;
+    addCheck(report, 'bundle.legacyTestnetOnly', !legacyHasMainnetSteps && !isV2Mainnet);
+    if (legacyHasMainnetSteps) {
+      recordError(report, 'BUNDLE_LEGACY_HAS_STEPS', 'legacy testnet evidence must not contain mainnet execution steps');
+    }
   }
 }
 

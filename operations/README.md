@@ -13,7 +13,13 @@
 | `reconcile.mjs` | 订单状态机、出账记录、钱包借记、退款、发卡任务、滞留/歧义/待复核检查；只读 SQLite，异常退出 1 | `node operations/reconcile.mjs --db app.sqlite --json` |
 | `monitor.mjs` | 心跳/对账/库存/角色 TON/待确认入金/票据确认/失败出账/备份时效告警，告警去重与恢复通知，可选 Webhook | `node operations/monitor.mjs --config operations/config/mainnet.json --db app.sqlite --chain-state chain.json --state output/monitor-state.json --send` |
 | `emergency.mjs` | 输出可直接照抄的应急步骤：暂停/恢复/重启 runner/入金卡住/确认丢失/出账滞留/补库存 | `node operations/emergency.mjs --action pause-new-orders` |
-| `launch-budget.mjs` | 计算各角色最低 GRAM/缓冲与上线顺序 | `node operations/launch-budget.mjs --config operations/config/mainnet.json` |
+| `launch-budget.mjs` | canonical v17.5 预算：部署（逐笔实测）、运营浮存（按地址去重）、库存（A9）分开计算；可接链上余额快照算净补 | `node operations/launch-budget.mjs --config operations/config/mainnet.json --balances output/mainnet-wallet-state-20261218.json` |
+| `deploy-v175.mjs` | 生成未签名 v2 五步主网计划（禁止签名/广播参数） | `node operations/deploy-v175.mjs --out output/v175-mainnet-deployment-plan.json` |
+| `verify-v175-deployment.mjs` | 离线/RPC 验收计划与真实链上状态（只读） | `node operations/verify-v175-deployment.mjs --bundle output/v175-mainnet-deployment-plan.json` |
+| `mainnet-wallet-state.mjs` | 只读主网角色钱包状态/余额/版本快照（验证 global_id=-239） | `node operations/mainnet-wallet-state.mjs --config operations/config/mainnet.json --out output/mainnet-wallet-state-20261218.json` |
+| `v175-mainnet-exec.mjs` | 五步主网逐笔：status / prepare / sign（离线）/ authorize / submit --broadcast / receipt / recover；默认只读，写前日志防重复广播 | 见 `docs/81-主网五步执行与签名手册-v175.md` |
+| `lib/v175-economics.mjs` | canonical 参数 + 测试网逐笔实测账目（唯一预算来源） | 由预算/计划/验收器引用 |
+| `lib/ton-wallet-signer.mjs` | 离线 TON 钱包派生与 external-in 签名（v4R2/v5R1/v3R2）；需 `.github/ci-tools` 的 `@ton/ton`、`@ton/crypto` | `node --test operations/tests/ton-wallet-signer.test.mjs` |
 
 ## 配置
 

@@ -2,7 +2,9 @@
 
 A9 是基于 TON 的「涨价解锁 / Price-Unlock」协议。本仓库是 A9 的**独立正式候选**：v17.5 四合约、Pulse 双端（官网 + Telegram 小程序）、Cloudflare Worker/D1 后端、Mac 发货 Runner、运营与恢复工具，均可脱离旧的 `A9mini` 单独安装、构建、测试和运维。
 
-**状态（2026-12-18）：本地候选已验收；生产配置未核验、主网小额联验未通过、未对公众开放。所有业务开关默认关闭，未执行任何 GitHub 公开推送、Cloudflare 远端变更、密钥注入、真实主网签名/铸币/注资/弃权、真实资金测试或业务开放。**
+**状态（2026-12-18）：本地候选已验收；生产配置未核验、主网小额联验未通过、未对公众开放。所有业务开关默认关闭，未执行任何 Cloudflare 远端变更、密钥注入、真实主网签名/铸币/注资/弃权、真实资金测试或业务开放。**
+
+**2026-12-18 晚主网部署前修复**：canonical 参数/预算（`docs/20`）、五步计划 v2（新 planHash 见 `docs/02`）、逐笔签名/授权/提交/回执工具（`operations/v175-mainnet-exec.mjs`，手册 `docs/81`）、Cloudflare 清理执行单（`docs/78`）与运营审计（`docs/79`）。真实主网仍未签名/广播，充值/签名/删除/部署都需单独授权。
 
 ## 1. 从零安装
 
@@ -64,6 +66,8 @@ node backend/db/init-local.mjs --out output/new.sqlite   # 新文件必须不存
 node backend/db/init-local.mjs --prepare                 # 只生成首迁移，不执行远端变更
 node operations/emergency.mjs --action pause-new-orders
 node operations/launch-budget.mjs --config operations/config/mainnet.example.json
+node operations/mainnet-wallet-state.mjs --config operations/config/mainnet.json --out output/mainnet-wallet-state.json   # 只读主网余额/状态
+node operations/v175-mainnet-exec.mjs status                      # 只读五步主网状态；签名/广播见 docs/81
 node runner/a9-runner.mjs status
 bash contracts/v17.5/verify.sh --long
 
@@ -78,6 +82,7 @@ node operations/preflight.mjs --production --config operations/config/mainnet.js
 3. `docs/20-上线顺序与最低GRAM预算.md`、`docs/70-GitHub与Cloudflare上线准备.md`。
 4. `docs/30-单人运营值班与应急预案.md`、`docs/60-安全边界与残余风险.md`。
 5. `docs/50-验收与测试证据.md`：测试、独立审查、截图与未覆盖项。
+6. `docs/78-Cloudflare清理执行单-20261218.md`、`docs/79-单人运营与全功能上线验收审计-20261218.md`、`docs/81-主网五步执行与签名手册-v175.md`：本轮清理准备、运营审计与逐笔签名手册。
 6. `docs/80-依赖来源与许可证.md`：锁定依赖的来源、版本和许可证。
 
 ## 6. 边界

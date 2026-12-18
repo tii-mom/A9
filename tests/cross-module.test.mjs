@@ -55,10 +55,10 @@ test('ops config gates are all closed by default and economics match owner decis
 test('minimum GRAM plan and launch sequence are concrete', async () => {
   const cfg = JSON.parse(await readFile(join(REPO, 'operations/config/mainnet.example.json'), 'utf8'));
   const b = computeBudget(cfg);
-  assert.ok(b.rows.some(r => r.role === 'deployer' && r.minTonGram === 1.2));
-  assert.ok(b.rows.some(r => r.role === 'treasury' && r.minTonGram === 1.0));
+  assert.ok(b.rows.some(r => r.role === 'deployer' && r.minTonGram === 2.2));
+  assert.ok(b.rows.some(r => r.role === 'treasury' && r.minTonGram === 1.1));
   assert.ok(b.rows.some(r => r.role === 'presaleHotWallet' && r.minTonGram === 0.2));
-  assert.ok(b.recommendedTotalGram >= 2.4);
+  assert.equal(b.planRequirement.totalRecommendedGram, '4.5');
   assert.equal(LAUNCH_SEQUENCE[0][0].startsWith('0.'), true);
   assert.ok(LAUNCH_SEQUENCE.at(-1)[1].includes('reconcile'));
 });

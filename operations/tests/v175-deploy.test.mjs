@@ -44,7 +44,7 @@ test('deployment bundle is deterministic and contains the complete unsigned plan
   const first = await createV175DeploymentPlan();
   const second = await createV175DeploymentPlan();
   assert.deepEqual(first, second);
-  assert.equal(first.schema, 'a9-v175-deployment-plan/1');
+  assert.equal(first.schema, 'a9-v175-deployment-plan/2');
   assert.equal(first.mode, 'UNSIGNED_PLAN_ONLY');
   assert.equal(first.network, 'mainnet');
   assert.equal(first.protocolVersion, 'v17.5');
@@ -57,6 +57,28 @@ test('deployment bundle is deterministic and contains the complete unsigned plan
   assert.equal(first.multisig.threshold, 2);
   assert.equal(first.multisig.scheme, '2-of-3');
   assert.equal(first.planHash, sha256(JSON.stringify(equalsIgnoringHash(first))));
+  assert.equal(first.steps.length, 5);
+  assert.deepEqual(first.steps.map((s) => s.id), [
+    'deploy-jetton-master', 'mint-once', 'drop-minter-admin', 'deploy-round-controller', 'top-up-pool',
+  ]);
+  assert.deepEqual(first.steps.map((s) => s.attachNano), [
+    '500000000', '500000000', '50000000', '1500000000', '400000000',
+  ]);
+  assert.deepEqual(first.steps.map((s) => s.fromRole ?? s.senderRole), [
+    'deployer', 'treasury', 'treasury', 'deployer', 'treasury',
+  ]);
+  assert.equal(first.steps[1].forwardNano, '250000000');
+  assert.equal(first.steps[1].totalTonNano, '500000000');
+  assert.equal(first.steps[1].body.fields.tonAmountNano, '250000000');
+  assert.equal(first.steps[4].forwardNano, '150000000');
+  assert.equal(first.steps[0].stateInit.bits, 5);
+  assert.equal(first.steps[3].stateInit.refs, 2);
+  assert.equal(first.steps[1].stateInit, null);
+  assert.deepEqual(first.steps[4].dependsOn, ['deploy-round-controller']);
+  assert.equal(first.steps[1].from, first.roles.treasury);
+  assert.equal(first.steps[0].to.raw, first.addresses.jettonMaster.raw);
+  assert.equal(first.steps[4].to.raw, first.addresses.treasuryJettonWallet.raw);
+  assert.equal(first.steps[4].expected.controllerJettonWallet.balanceRaw, '8200000000000000000');
   assert.equal(first.contracts.jettonMaster.address.raw,
     '0:221bd2e60d8946e7456ec50d0e75d28e7c9c253cc832ec5b47b30d97609a1912');
   assert.equal(first.contracts.roundController.address.raw,
@@ -145,7 +167,7 @@ test('operation bodies have exact opcodes, bit layouts and attach budgets', asyn
   assert.equal(mint.refs.length, 0);
   assert.equal(mint.readBits(0, 32), 0x15n);
   assert.equal(await mint.hashHex(),
-    '2d661fc129684f576f4ac95f71ff691368f581daa9c943ce3efdc4032f62e143');
+    'b8ea1fb7c3c0a3e5b18080bfd73e504045dc9339c452f7066c4dfb1ff444a209');
 
   const drop = buildDropMinterAdminBody();
   assert.equal(drop.bits, 96);
@@ -174,7 +196,7 @@ test('operation bodies have exact opcodes, bit layouts and attach budgets', asyn
 
   const plan = await createV175DeploymentPlan();
   assert.equal(plan.operations.mintOnce.budget.minimumAttachedNano, '500000000');
-  assert.equal(plan.operations.mintOnce.budget.recommendedAttachedNano, '1000000000');
+  assert.equal(plan.operations.mintOnce.budget.recommendedAttachedNano, '500000000');
   assert.equal(plan.operations.dropMinterAdmin.budget.minimumAttachedNano, '50000000');
   assert.equal(plan.operations.topUpPool.delivery.budget.minimumAttachedNano, '400000000');
   assert.equal(plan.operations.topUpPool.delivery.budget.forwardTonAmountNano, '150000000');
