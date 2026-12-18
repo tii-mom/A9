@@ -1,0 +1,28 @@
+# A9 Operations 工具
+
+所有脚本默认只读/只打印计划，不触网、不修改 Cloudflare、不签名；需要外部授权的动作只输出命令或清单，由持有人人工执行。
+
+| 脚本 | 用途 | 示例 |
+|---|---|---|
+| `preflight.mjs` | 校验 v17.5 产物哈希（含固定审计哈希）、Ops 配置（开关全关、1.5x 目标、池金额、角色地址/占位符）与 `backend/wrangler.toml` 生产开关 | `node operations/preflight.mjs --config operations/config/mainnet.json --production --manifest-out output/candidate-manifest.json` |
+| `secret-scan.mjs` | 扫描已跟踪文件中的 Bot Token/助记词/私钥模式 | `node operations/secret-scan.mjs --git` |
+| `backup.mjs` | 本地 SQLite 一致性快照（VACUUM INTO）+ 结构 SQL + SHA-256 元数据；`--remote-plan` 只输出 D1 导出命令 | `node operations/backup.mjs --db app.sqlite --out backups/2026-12-18` |
+| `restore.mjs` | 校验 SHA-256/结构/行数后还原到全新文件（拒绝覆盖） | `node operations/restore.mjs --backup backups/2026-12-18 --to /tmp/restore.sqlite` |
+| `reconcile.mjs` | 订单状态机、出账记录、钱包借记、退款、发卡任务、滞留/歧义/待复核检查；只读 SQLite，异常退出 1 | `node operations/reconcile.mjs --db app.sqlite --json` |
+| `monitor.mjs` | 心跳/对账/库存/角色 TON/待确认入金/票据确认/失败出账/备份时效告警，告警去重与恢复通知，可选 Webhook | `node operations/monitor.mjs --config operations/config/mainnet.json --db app.sqlite --chain-state chain.json --state output/monitor-state.json --send` |
+| `emergency.mjs` | 输出可直接照抄的应急步骤：暂停/恢复/重启 runner/入金卡住/确认丢失/出账滞留/补库存 | `node operations/emergency.mjs --action pause-new-orders` |
+| `launch-budget.mjs` | 计算各角色最低 GRAM/缓冲与上线顺序 | `node operations/launch-budget.mjs --config operations/config/mainnet.json` |
+
+## 配置
+
+- `operations/config/mainnet.example.json`：示例配置（占位地址，`exampleOnly: true`），预检会警告并拒绝 `--production`。
+- 上线前复制为 `operations/config/mainnet.json`（`.gitignore` 已排除）并填真实角色地址、去掉 `exampleOnly`/`placeholder`；配置中不允许出现密钥类字段（预检会报错）。
+- 真实密钥只放 Cloudflare/密钥管理或 Mac 本地 `~/.config/a9/a9-runner.env`（权限 600），不入库。
+
+## 演练与验证
+
+```sh
+node --test --test-concurrency=1 operations/tests/*.test.mjs runner/tests/*.test.mjs tests/*.test.mjs
+```
+
+覆盖：预检/配置拒绝错误开关与目标倍数、产物篡改检测、备份还原与拒绝覆盖/哈希不匹配、对账正常与异常、监控告警/去重/恢复/Webhook 失败重试、密钥扫描、应急手册与预算计算、Runner 计划不自动执行。

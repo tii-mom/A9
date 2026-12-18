@@ -1,0 +1,88 @@
+name: A9 CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Setup Acton 1.1.0
+        run: |
+          mkdir -p "$RUNNER_TEMP/acton"
+          curl -fsSL "https://github.com/ton-blockchain/acton/releases/download/v1.1.0/acton-x86_64-unknown-linux-gnu.tar.gz" -o "$RUNNER_TEMP/acton/acton.tgz"
+          echo "c2e640eacbb5b6ece1c343cab2ab6d2db74643d0706777aad181ed7e6e1bfc16  $RUNNER_TEMP/acton/acton.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/acton/acton.tgz" -C "$RUNNER_TEMP/acton"
+          ACTON_BIN="$(find "$RUNNER_TEMP/acton" -type f -name acton | head -n 1)"
+          chmod +x "$ACTON_BIN"
+          echo "$(dirname "$ACTON_BIN")" >> "$GITHUB_PATH"
+          "$ACTON_BIN" --version
+      - name: Verify v17.5 artifacts, ABI and full contract tests
+        run: bash contracts/v17.5/verify.sh
+
+  pulse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: .github/ci-tools/package.json
+      - name: Install pinned build/test tools (esbuild, miniflare, playwright)
+        run: |
+          pnpm --dir .github/ci-tools install --frozen-lockfile --ignore-scripts
+          .github/ci-tools/node_modules/.bin/playwright install chromium
+      - name: Build, demo, release and test both surfaces
+        env:
+          NODE_PATH: ${{ github.workspace }}/.github/ci-tools/node_modules
+        run: |
+          node packages/pulse/build.mjs
+          node packages/pulse/build.mjs --check
+          node packages/pulse/demo.mjs mini output/pulse-demo-mini
+          node packages/pulse/demo.mjs web output/pulse-demo-web
+          node packages/pulse/release.mjs --network mainnet --surface mini --out output/pulse-mainnet-mini
+          node packages/pulse/release.mjs --network mainnet --surface web --out output/pulse-mainnet-web
+          node --test --test-concurrency=1 packages/pulse/*.test.mjs
+
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: .github/ci-tools/package.json
+      - name: Install test tools
+        run: pnpm --dir .github/ci-tools install --frozen-lockfile --ignore-scripts
+      - name: Worker syntax + baseline schema + backend tests
+        env:
+          NODE_PATH: ${{ github.workspace }}/.github/ci-tools/node_modules
+          MINIFLARE_MODULE: ${{ github.workspace }}/.github/ci-tools/node_modules/miniflare
+        run: |
+          node --check backend/src/server.mjs
+          node --check backend/src/cf-worker.mjs
+          node --test --test-concurrency=1 backend/tests/*.test.mjs
+
+  operations:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '24' }
+      - name: Preflight, ops/runner tests, secret scan
+        run: |
+          node operations/preflight.mjs --config operations/config/mainnet.example.json
+          node --test --test-concurrency=1 operations/tests/*.test.mjs runner/tests/*.test.mjs tests/*.test.mjs
+          node operations/secret-scan.mjs --git

@@ -1,0 +1,68 @@
+{
+  "schema": "a9-ops-config/1",
+  "network": "mainnet",
+  "protocolVersion": "v17.5",
+  "exampleOnly": true,
+  "_note": "占位配置：roles 为示例地址（0: 开头的 raw 地址，placeholder=true），仅用于 preflight 自检与文档。上线前复制为 operations/config/mainnet.json（已在 .gitignore 忽略）并填入真实地址、去掉 exampleOnly/placeholder。",
+  "routes": {
+    "web": "https://a9.lat",
+    "www": "https://www.a9.lat",
+    "app": "https://app.a9.lat",
+    "api": "https://api.a9.lat",
+    "metadataUri": "https://app.a9.lat/a9.json"
+  },
+  "gates": {
+    "liveFundsEnabled": false,
+    "A9_PRESALE_OPEN": "0",
+    "A9_CHEST_OPEN_ENABLED": "0",
+    "A9_BROADCAST_ENABLED": "0",
+    "A9_CARD_MARKET_ENABLED": "0",
+    "A9_CARD_FUSE_ENABLED": "0",
+    "A9_CARD_OFFICIAL_CAP_ENABLED": "0",
+    "A9_CARD_STAKE_ENABLED": "0",
+    "A9_PILOT_MODE": "public",
+    "A9_REQUIRE_RUNNER_HEARTBEAT": "1"
+  },
+  "roles": {
+    "deployer": { "address": "0:1111111111111111111111111111111111111111111111111111111111111111", "placeholder": true, "minTonGram": "1.2", "alertBelowGram": "0.3" },
+    "treasury": { "address": "0:2222222222222222222222222222222222222222222222222222222222222222", "placeholder": true, "minTonGram": "1.0", "alertBelowGram": "0.2" },
+    "multisig": { "address": "0:3333333333333333333333333333333333333333333333333333333333333333", "placeholder": true, "minTonGram": "1.0", "alertBelowGram": "0.2", "scheme": "2-of-3" },
+    "presaleHotWallet": { "address": "0:4444444444444444444444444444444444444444444444444444444444444444", "placeholder": true, "minTonGram": "0.2", "alertBelowGram": "0.1" },
+    "teamWallet": { "address": "0:5555555555555555555555555555555555555555555555555555555555555555", "placeholder": true, "minTonGram": "0", "alertBelowGram": "0" },
+    "keeper": { "address": "0:6666666666666666666666666666666666666666666666666666666666666666", "placeholder": true, "minTonGram": "0.5", "alertBelowGram": "0.1" },
+    "roundOpener": { "address": "0:7777777777777777777777777777777777777777777777777777777777777777", "placeholder": true, "minTonGram": "0.5", "alertBelowGram": "0.1" }
+  },
+  "economics": {
+    "p0UsdE8": "116000",
+    "targetMultiplierBps": 15000,
+    "firstTargetUsdE8": "174000",
+    "rewardPoolRaw": "7000000000000000000",
+    "teamPoolRaw": "1200000000000000000",
+    "scheduledRounds": 2435,
+    "maxRewardMultiplierBps": 50000,
+    "immediateBps": 2000,
+    "vestingSeconds": 1209600
+  },
+  "inventory": {
+    "initialChestA9Raw": "10000000000000000",
+    "hardStopA9Raw": "1000000000000000",
+    "lowInventoryA9Raw": "3000000000000000"
+  },
+  "alerts": {
+    "webhookEnv": "A9_ALERT_WEBHOOK_URL",
+    "runnerHeartbeatMaxStaleSec": 120,
+    "backupMaxAgeHours": 24,
+    "depositPendingRetryAfterSec": 30,
+    "stuckPayoutAfterSec": 900
+  },
+  "contracts": {
+    "artifactsDir": "contracts/v17.5",
+    "requireArtifactsMatch": true,
+    "expected": {
+      "JettonMaster": { "version": "16.3.0" },
+      "JettonWallet": { "version": "16.3.0" },
+      "RoundController": { "version": "17.5.0" },
+      "StakeTicket": { "version": "17.5.0" }
+    }
+  }
+}

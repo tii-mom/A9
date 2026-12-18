@@ -1,0 +1,47 @@
+# Dependencies & tooling caches
+node_modules/
+.github/ci-tools/node_modules/
+.acton/
+.pnpm-store/
+
+# Build / local outputs (release trees are produced into new directories under output/)
+output/
+build/
+gen/
+.wrangler/
+.wrangler.toml.bak
+coverage/
+coverage.txt
+*.log
+
+# Local databases & backups
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+backups/
+
+# Secrets, environment & wallets (never commit real values)
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+*.pem
+*.key
+*.p12
+*.keystore
+*wallets.toml
+*.secret.json
+runner.local.json
+config/mainnet.local.json
+
+# OS & editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+.playwright-cli/

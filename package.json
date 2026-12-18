@@ -1,0 +1,24 @@
+{
+  "name": "a9",
+  "version": "17.5.0",
+  "private": true,
+  "type": "module",
+  "description": "A9 Protocol v17.5 — Price-Unlock on TON: Pulse dual-end frontend, Cloudflare Worker/D1 backend, contracts, Mac runner and operations tools.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "verify": "node operations/preflight.mjs --config operations/config/mainnet.example.json && node --test --test-concurrency=1 operations/tests/*.test.mjs runner/tests/*.test.mjs tests/*.test.mjs",
+    "contracts:verify": "bash contracts/v17.5/verify.sh",
+    "contracts:verify:long": "bash contracts/v17.5/verify.sh --long",
+    "pulse:build": "node packages/pulse/build.mjs",
+    "pulse:check": "node packages/pulse/build.mjs --check",
+    "pulse:test": "node --test --test-concurrency=1 packages/pulse/*.test.mjs",
+    "backend:test": "node --test --test-concurrency=1 backend/tests/*.test.mjs",
+    "backend:baseline": "node backend/db/init-local.mjs --file backend/db/baseline.sql --out output/local-d1.sqlite",
+    "runner:status": "node runner/a9-runner.mjs status",
+    "runner:recover": "node runner/a9-runner.mjs recover",
+    "ops:preflight": "node operations/preflight.mjs --config operations/config/mainnet.example.json",
+    "ops:reconcile": "node operations/reconcile.mjs --help"
+  }
+}
