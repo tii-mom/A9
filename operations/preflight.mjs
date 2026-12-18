@@ -72,6 +72,10 @@ export async function preflight({ configPath, contractsDir, requireProduction = 
   for (const issue of gateIssues) report.errors.push(issue);
   if (gateIssues.length) report.ok = false;
 
+  let dependencies = null;
+  try {
+    dependencies = JSON.parse(await readFile(join(repoRoot, '.github/ci-tools/package.json'), 'utf8')).dependencies || null;
+  } catch { /* optional for minimal checkouts */ }
   const manifest = {
     schema: 'a9-preflight/1',
     generatedAt: new Date().toISOString(),
@@ -79,6 +83,8 @@ export async function preflight({ configPath, contractsDir, requireProduction = 
     protocolVersion: cfg?.protocolVersion ?? null,
     gitCommit: gitCommit(),
     node: process.version,
+    toolchain: { acton: '1.1.0', node: process.version, packageManager: 'pnpm@11.25.0' },
+    dependencies,
     contracts: Object.fromEntries(Object.entries(artifacts.contracts || {}).map(([k, v]) => [k, { codeHash: v.codeHash ?? null, version: v.version ?? null }])),
     configSha256: cfg ? createHash('sha256').update(JSON.stringify(cfg)).digest('hex') : null,
     ok: false,
