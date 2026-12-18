@@ -44,15 +44,33 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
 
   const orders = all(db, 'SELECT * FROM presale_orders');
   const inbound = new Map(all(db, 'SELECT * FROM presale_inbound_txs').map(i => [i.tx_hash, i]));
-  const payouts = all(db, 'SELECT payout_id, order_id, inbound_tx_hash, recipient, kind, amount, status, attempts, ambiguous, tx_hash, updated_at FROM presale_payouts');
+  const payouts = all(db, 'SELECT payout_id, order_id, inbound_tx_hash, recipient, kind, amount, status, attempts, ambiguous, tx_hash, updated_at FROM presale_payouts ORDER BY payout_id');
   const debits = db.prepare('SELECT tx_hash FROM hot_wallet_payout_debits WHERE network = ?').all(network);
   const debitSet = new Set(debits.map(d => d.tx_hash));
   const payoutByOrder = new Map();
   const refundByInbound = new Map();
+  const payoutIdsByOrder = new Map();
+  const refundIdsByInbound = new Map();
   const tracked = new Set();
   for (const p of payouts) {
-    if (p.kind === 'A9' && p.order_id) payoutByOrder.set(p.order_id, p);
-    if (p.kind === 'REFUND' && p.inbound_tx_hash) refundByInbound.set(p.inbound_tx_hash, p);
+    if (p.kind === 'A9' && p.order_id) {
+      if (!payoutByOrder.has(p.order_id)) payoutByOrder.set(p.order_id, p);
+      const ids = payoutIdsByOrder.get(p.order_id) || [];
+      ids.push(p.payout_id);
+      payoutIdsByOrder.set(p.order_id, ids);
+    }
+    if (p.kind === 'REFUND' && p.inbound_tx_hash) {
+      if (!refundByInbound.has(p.inbound_tx_hash)) refundByInbound.set(p.inbound_tx_hash, p);
+      const ids = refundIdsByInbound.get(p.inbound_tx_hash) || [];
+      ids.push(p.payout_id);
+      refundIdsByInbound.set(p.inbound_tx_hash, ids);
+    }
+  }
+  for (const [orderId, ids] of payoutIdsByOrder) {
+    if (ids.length > 1) add('PAYOUT_DUPLICATE_ORDER', `multiple A9 payout rows reference the same order: ${ids.join(',')}`, orderId);
+  }
+  for (const [inboundTxHash, ids] of refundIdsByInbound) {
+    if (ids.length > 1) add('REFUND_DUPLICATE_INBOUND', `multiple refund rows reference the same inbound: ${ids.join(',')}`, inboundTxHash);
   }
 
   const ordersByStatus = {};
@@ -90,9 +108,14 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
       const final = o.status === 'COMPLETED' || (returning && o.status !== 'REFUND_PENDING' && o.status !== 'REFUND_SENT');
       const sent = ['PAYOUT_SENT', 'REFUND_SENT'].includes(o.status);
       const p = delivery ? payoutByOrder.get(o.order_id) : refundByInbound.get(o.inbound_tx_hash);
+      const duplicateIds = delivery
+        ? (payoutIdsByOrder.get(o.order_id) || [])
+        : (refundIdsByInbound.get(o.inbound_tx_hash) || []);
       const amount = delivery ? a9 : refund;
       if (p) {
-        tracked.add(p.payout_id);
+        // Every payout row linked to this obligation is marked tracked so the
+        // obligation is counted exactly once, never once per order and again per payout.
+        for (const id of duplicateIds) tracked.add(id);
         if (p.order_id !== o.order_id || !o.inbound_tx_hash || o.inbound_tx_hash !== p.inbound_tx_hash ||
             (delivery && addressKey(p.recipient) !== addressKey(o.wallet_address))) {
           add('PAYOUT_BINDING_MISMATCH', 'payout belongs to a different order, inbound or recipient', o.order_id);
@@ -102,7 +125,11 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
         if (!final && p.status === 'CONFIRMED') add('ORDER_PAYOUT_STATE_MISMATCH', 'order not finalized', o.order_id);
       }
       if ((final || sent) && !o.payout_tx_hash) add('ORDER_MISSING_PAYOUT_TX', 'missing payout hash', o.order_id);
-      if (o.payout_tx_hash && p?.tx_hash !== o.payout_tx_hash) add('ORDER_PAYOUT_TX_MISMATCH', 'transaction hash differs', o.order_id);
+      // A9 delivery stores the buyer's receipt hash on the order and the hot
+      // wallet debit hash on the payout; both are independently verified above.
+      if (o.payout_tx_hash && p && !(delivery && p.kind === 'A9') && p.tx_hash !== o.payout_tx_hash) {
+        add('ORDER_PAYOUT_TX_MISMATCH', 'transaction hash differs', o.order_id);
+      }
       if (!p && returning) add('REFUND_RECORD_MISSING', 'missing refund for inbound transaction', o.order_id);
       if (!p && delivery && o.status !== 'PAYMENT_CONFIRMED') add('ORDER_PAYOUT_RECORD_MISSING', 'missing delivery', o.order_id);
       if (final && (!p?.tx_hash || p.status !== 'CONFIRMED')) {
@@ -145,7 +172,9 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
     }
     if (p.kind === 'A9' && !tracked.has(p.payout_id)) add('PAYOUT_ORDER_MISMATCH', 'delivery without matching order', p.payout_id);
     if (p.status === 'SENT' && !p.tx_hash) add('PAYOUT_SENT_MISSING_TX', 'missing sent transaction', p.payout_id);
-    if (!tracked.has(p.payout_id) && p.status !== 'CONFIRMED') {
+    const duplicateNonCanonical = (p.kind === 'A9' && p.order_id && payoutByOrder.get(p.order_id)?.payout_id !== p.payout_id)
+      || (p.kind === 'REFUND' && p.inbound_tx_hash && refundByInbound.get(p.inbound_tx_hash)?.payout_id !== p.payout_id);
+    if (!tracked.has(p.payout_id) && p.status !== 'CONFIRMED' && !duplicateNonCanonical) {
       const inFlight = ['BROADCASTING','SENT'].includes(p.status) || Number(p.ambiguous) === 1;
       const bucket = p.kind === 'A9' ? (inFlight ? 'inFlightOrderA9Raw' : 'pendingOrderA9Raw')
         : (inFlight ? 'inFlightRefundNano' : 'pendingRefundNano');
@@ -164,10 +193,20 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
   }
 
   // Orders paid but whose chest job never materialised are reported (card delivery tracked separately).
-  const jobsByOrder = new Map(all(db, 'SELECT order_id, status FROM quest_card_chest_jobs').map(j => [j.order_id, j]));
+  const jobRows = all(db, 'SELECT order_id, status, last_error FROM quest_card_chest_jobs ORDER BY order_id');
+  const jobsByOrder = new Map(jobRows.map(j => [j.order_id, j]));
+  const ordersById = new Map(orders.map(o => [o.order_id, o]));
+  for (const job of jobRows) {
+    if (job.status === 'DEAD_LETTER') {
+      add('CHEST_JOB_DEAD_LETTER', `card job dead-lettered${job.last_error ? ': ' + job.last_error : ''}`, job.order_id);
+    } else if (job.status === 'NEEDS_REVIEW') {
+      add('CHEST_JOB_NEEDS_REVIEW', `card job needs review${job.last_error ? ': ' + job.last_error : ''}`, job.order_id);
+    }
+    if (!ordersById.has(job.order_id)) add('CHEST_JOB_ORPHAN', 'card job has no matching order', job.order_id);
+  }
   for (const o of orders) {
     const job = jobsByOrder.get(o.order_id);
-    if (o.status === 'COMPLETED' && job && job.status !== 'DONE') {
+    if (o.status === 'COMPLETED' && job && job.status === 'PENDING') {
       add('CHEST_JOB_NOT_DONE', `card job status ${job.status}`, o.order_id);
     }
     if (o.status === 'COMPLETED' && !job) {
@@ -196,11 +235,13 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     return i >= 0 ? process.argv[i + 1] : fallback;
   };
   const dbPath = arg('--db');
-  if (!dbPath) { console.error('usage: node operations/reconcile.mjs --db <sqlite file> [--now <ms>] [--stuck-sec 900] [--json]'); process.exit(2); }
+  if (!dbPath) { console.error('usage: node operations/reconcile.mjs --db <sqlite file> [--now <ms>] [--stuck-sec 900] [--network mainnet|testnet] [--json]'); process.exit(2); }
+  const network = arg('--network', 'mainnet');
+  if (!['mainnet', 'testnet'].includes(network)) { console.error('--network must be mainnet or testnet'); process.exit(2); }
   const db = openReadOnly(resolve(dbPath));
   const nowMs = arg('--now') ? Number(arg('--now')) : Date.now();
   const stuckSec = Number(arg('--stuck-sec') || 900);
-  const report = reconcile(db, { nowMs, stuckSec });
+  const report = reconcile(db, { nowMs, stuckSec, network });
   db.close();
   if (process.argv.includes('--json')) console.log(JSON.stringify(report, null, 2));
   else {

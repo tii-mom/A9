@@ -99,7 +99,7 @@ function minimalDb() {
     CREATE TABLE presale_payouts (payout_id TEXT PRIMARY KEY, order_id TEXT, inbound_tx_hash TEXT, kind TEXT, recipient TEXT, amount TEXT, query_id TEXT, status TEXT, attempts INTEGER DEFAULT 0, ambiguous INTEGER DEFAULT 0, tx_hash TEXT, created_at INTEGER, updated_at INTEGER);
     CREATE TABLE hot_wallet_payout_debits (network TEXT, jetton_master TEXT, jetton_wallet TEXT, tx_hash TEXT, debit_lt TEXT);
     CREATE TABLE presale_order_reservations (order_id TEXT PRIMARY KEY);
-    CREATE TABLE quest_card_chest_jobs (order_id TEXT, status TEXT);
+    CREATE TABLE quest_card_chest_jobs (order_id TEXT, status TEXT, last_error TEXT);
     CREATE TABLE runner_heartbeats (runner_id TEXT PRIMARY KEY, role TEXT, network TEXT, last_seen_at INTEGER, meta_json TEXT);
   `);
   return db;
@@ -111,7 +111,7 @@ test('reconcile clean vs anomalies', () => {
   db.exec(`INSERT INTO presale_orders VALUES ('o1','w','1000000000','100000000000','COMPLETED','in1','tx1','0',1,1);
             INSERT INTO presale_payouts VALUES ('a9:o1','o1','in1','A9','w','100000000000','q1','CONFIRMED',1,0,'tx1',1,1);
             INSERT INTO hot_wallet_payout_debits VALUES ('mainnet','m','w','tx1','1');
-            INSERT INTO quest_card_chest_jobs VALUES ('o1','DONE');`);
+            INSERT INTO quest_card_chest_jobs VALUES ('o1','DONE',NULL);`);
   db.exec(`INSERT INTO presale_inbound_txs VALUES ('in1','o1','w','1000000009','CONFIRM',NULL,NULL);
     ALTER TABLE presale_orders ADD COLUMN checkout_quote_json TEXT;
     ALTER TABLE presale_orders ADD COLUMN wallet_key TEXT DEFAULT 'w';

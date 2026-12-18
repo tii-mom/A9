@@ -4,7 +4,9 @@
 
 | 脚本 | 用途 | 示例 |
 |---|---|---|
-| `preflight.mjs` | 校验 v17.5 产物哈希（含固定审计哈希）、Ops 配置（开关全关、1.5x 目标、池金额、角色地址/占位符）与 `backend/wrangler.toml` 生产开关 | `node operations/preflight.mjs --config operations/config/mainnet.json --production --manifest-out output/candidate-manifest.json` |
+| `preflight.mjs` | 校验 v17.5 产物哈希（含固定审计哈希）、Ops 配置（开关全关、1.5x 目标、池金额、角色地址/占位符）与 `backend/wrangler.toml` 生产模板/私有 Wrangler 一致性；仅本地格式检查，不能证明线上资源归属 | `node operations/preflight.mjs --production --config operations/config/mainnet.json --wrangler backend/wrangler.production.toml --manifest-out output/candidate-manifest.json` |
+| `daily-report.mjs` | 单人运营日报：当日订单/收入、库存与待履约、钱包与退款准备金、轮次行情、心跳、备份、异常队列与审计；默认只打印，`--send` 才发 Telegram/Webhook | `node operations/daily-report.mjs --config operations/config/mainnet.json --db app.sqlite --chain-state chain.json --last-backup backups/2026-12-18` |
+| `drill-flow.mjs` | 离线全链路演练：空库→模拟下单→付款→发货→发卡→对账→故障恢复→备份还原→日报；不触网/不签名 | `node operations/drill-flow.mjs --json` |
 | `secret-scan.mjs` | 扫描已跟踪文件中的 Bot Token/助记词/私钥模式 | `node operations/secret-scan.mjs --git` |
 | `backup.mjs` | 本地 SQLite 一致性快照（VACUUM INTO）+ 结构 SQL + SHA-256 元数据；`--remote-plan` 只输出 D1 导出命令 | `node operations/backup.mjs --db app.sqlite --out backups/2026-12-18` |
 | `restore.mjs` | 校验 SHA-256/结构/行数后还原到全新文件（拒绝覆盖） | `node operations/restore.mjs --backup backups/2026-12-18 --to /tmp/restore.sqlite` |

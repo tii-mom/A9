@@ -5,7 +5,7 @@
 - **测试**：`cd backend && NODE_PATH=<A9>/.github/ci-tools/node_modules node --test --test-concurrency=1 tests/*.test.mjs`（或回退使用 `A9mini/.github/ci-tools/node_modules`；不在仓库提交 `node_modules`）。默认套件包含资金/安全/路由/会话/租约/订单/库存/审计/管理端/Cron/限流/备份恢复及 v17.5 适配测试；仅依赖旧测试网/bronze-lab/旧 a9-mini-app 前端/旧 v17.4 实验模块的用例归档在 `tests/legacy/`（见其 README）。
 - **全新 D1 基线**：新库直接执行 `db/baseline.sql`（由 `node db/build-baseline.mjs` 从 `migrations/0001..0046` 生成，78 表/115 索引/14 触发器，全部 `IF NOT EXISTS` 幂等，不含种子数据）；`migrations/` 保留为历史升级审计，未来变更新增 `migrations/0047_*.sql` 等。校验/演练：`node db/check-schema.mjs --drill`；详见 `db/README.md`。
 - **v17.5 合约适配层**：`src/v175/`（零第三方依赖 ESM）：ABI 对照常量、消息编解码、getter 只读模型解析、`depositId`、运维重试参数校验、StateInit 地址派生；接入点清单见 `src/v175/README.md`，测试 `tests/v175-contract.test.mjs`。
-- **部署配置占位**：`wrangler.toml` Worker 名已改为 `a9-prod`；生产/候选业务开关保持关闭且无真实凭据。`database_name` / `database_id` 仍为旧仓库示例占位，上线前必须替换为新仓库实际 D1；`A9_PROTOCOL_VERSION` 默认仍为 `v17`，接入 v17.5 时再显式切换（示例注释见 `wrangler.toml`）。
+- **部署配置占位**：`wrangler.toml` 生产段 Worker 名为 `a9-unconfigured`，D1 名称/ID 为 `REPLACE_NEW_A9_D1`/`REPLACE_NEW_A9_D1_ID`，合约地址为空占位；业务开关保持关闭且无真实凭据。`A9_PROTOCOL_VERSION` 默认已是 `v17.5`。上线前复制模板为私有 `backend/wrangler.production.toml` 并替换 Worker/D1/地址（预检会逐行比对模板与私有文件）。
 - **旧路径说明**：`src/vendor/` 保存从旧 `a9-mini-app/js` 复制并被 `src/` 实际引用的 `v15-tx.js` / `v15-constants.js` / `ton-address.js`；`tests/helpers/ops/` 保存默认测试仍需要的旧 ops 本地 fixture 工具（已改写为新仓库路径）。
 
 以下为旧仓库 README 原文，其中 `../a9-pulse`、`../ops`、`../docs` 等相对链接属于 A9mini 历史布局，仅作领域说明保留：

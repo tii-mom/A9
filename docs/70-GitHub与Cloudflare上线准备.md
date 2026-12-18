@@ -28,7 +28,7 @@
 
 ## 4. 新生产环境建设（需授权 + 密钥注入由持有人完成）
 
-1. 新建 D1（名称/区域由业主定，写入 `backend/wrangler.toml` 的 production）；执行 `backend/db/baseline.sql` 初始化；用 `backend/db` 与测试验证空库/重复初始化/升级/还原。
+1. 新建 D1（名称/区域由业主定，写入私有 `backend/wrangler.production.toml`，不要直接改仓库模板）；在本地用 `node backend/db/init-local.mjs --prepare` 生成首迁移 `backend/db/release/0001_a9_v175_bootstrap.sql`（只写首迁移，不执行远端变更）；本地验证用 `node backend/db/init-local.mjs --out output/new.sqlite`（目标文件必须不存在）；再用 `backend/db` 与测试验证空库/重复初始化/升级/还原。
 2. 新建 Worker（`api.a9.lat` 自定义域）、Pages（`a9.lat`/`www.a9.lat`/`app.a9.lat`）、队列、Cron（`*/1 * * * *`）与告警通道。
 3. 密钥注入（在 Cloudflare 控制台/wrangler secret 中手工注入，绝不入库）：Telegram Bot Token、Webhook Secret、管理员会话/操作员 allowlist 相关配置、TonCenter/行情数据源 Key（如有）、D1 绑定等；核对 `A9_REQUIRE_LATEST_MIGRATION=1`、共享限流 `A9_SHARED_RATE_LIMIT_D1=1`。
 4. 保持 7 个业务开关为 `"0"`、`liveFundsEnabled=false`、`A9_REQUIRE_RUNNER_HEARTBEAT=1`、`A9_PILOT_MODE=allowlist` 或 `public`（按业主决定，但名单默认空/受控）。
@@ -36,7 +36,7 @@
 
 ## 5. 主网合约与资金（需逐项授权）
 
-- 依 `docs/20` 第 5–9 步执行；部署前运行 `node operations/preflight.mjs --config operations/config/mainnet.json --production --manifest-out output/candidate-manifest.json` 并固化 commit 与哈希。
+- 依 `docs/20` 第 5–9 步执行；部署前运行 `node operations/preflight.mjs --production --config operations/config/mainnet.json --wrangler backend/wrangler.production.toml --manifest-out output/candidate-manifest.json` 并固化 commit 与哈希。没有私有配置文件时应失败；预检只是本地格式检查，不能证明线上资源归属，部署地址派生、资金池与治理角色仍需按链上实况单独核对。
 - 部署时用最终 `contracts/v17.5/build` 的代码与 ABI；禁止复用任何旧地址/字节；`metadataUri` 最终化后重新派生地址。
 - 铸币/弃权/注资/加池/划转库存/开轮/开开关均单独授权与记录；链上动作不可靠回退代码撤销。
 

@@ -49,10 +49,17 @@ node operations/preflight.mjs --config operations/config/mainnet.example.json
 node operations/secret-scan.mjs --git
 node operations/reconcile.mjs --db <本地 sqlite> --json
 node operations/monitor.mjs --config operations/config/mainnet.example.json --db <库> --chain-state <快照> --state output/monitor-state.json
+node operations/daily-report.mjs --config operations/config/mainnet.example.json --db <本地 sqlite> --chain-state <快照> --last-backup <备份目录>
+node operations/drill-flow.mjs
+node backend/db/init-local.mjs --out output/new.sqlite   # 新文件必须不存在
+node backend/db/init-local.mjs --prepare                 # 只生成首迁移，不执行远端变更
 node operations/emergency.mjs --action pause-new-orders
 node operations/launch-budget.mjs --config operations/config/mainnet.example.json
 node runner/a9-runner.mjs status
 bash contracts/v17.5/verify.sh --long
+
+# 生产预检（需要私有配置；缺失时失败；只是本地格式检查，不证明线上资源归属）
+node operations/preflight.mjs --production --config operations/config/mainnet.json --wrangler backend/wrangler.production.toml
 ```
 
 ## 5. 阅读顺序

@@ -2069,7 +2069,9 @@ export class D1QuestCardEngine {
       intentId: row.intent_id, walletAddress: row.wallet_address, roundId: Number(row.round_id),
       amountRaw: row.total_face_raw, createdAt: Number(row.signing_prepared_at),
     });
-    if (deposit?.verified) throw new QuestCardError('STAKE_PAYMENT_UNRESOLVED', '已发现锁仓入账，不能按无付款释放', 409);
+    if (deposit?.verified || deposit?.pending || deposit?.rejected) {
+      throw new QuestCardError('STAKE_PAYMENT_UNRESOLVED', '已发现锁仓链上记录，不能按无付款释放', 409);
+    }
     const proof = await this.noPaymentVerifier({ senderAddress: row.wallet_address, minUtime: Number(row.created_at), expiresAt: deadline, stake: true, stakeIntentId: row.intent_id });
     if (proof?.state !== 'FINAL_NO_PAYMENT' || Number(proof.coveredThrough) <= deadline) {
       throw new QuestCardError('STAKE_PAYMENT_UNRESOLVED', '链上付款状态仍无法确认，不能释放冲关卡', 409);
@@ -2168,6 +2170,16 @@ export class D1QuestCardEngine {
         txHashHint: txHashClean || null,
       });
       if (!proof?.verified || !proof.txHash) {
+        if (proof?.pending) {
+          throw new QuestCardError('ONCHAIN_TX_PENDING', '链上入金已受理，待票据确认（ACK）完成', 409, {
+            proofStatus: proof.status || 'ACK_PENDING', reason: proof.reason || null,
+          });
+        }
+        if (proof?.rejected) {
+          throw new QuestCardError('ONCHAIN_TX_PENDING', '链上入金被退回或未成功，未核销冲关卡', 409, {
+            proofStatus: proof.status || 'REJECTED', reason: proof.reason || null,
+          });
+        }
         throw new QuestCardError('ONCHAIN_TX_PENDING', '本次锁仓入账尚未确认', 409);
       }
       txHashClean = proof.txHash;

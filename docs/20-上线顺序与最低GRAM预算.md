@@ -24,11 +24,11 @@
 
 | 步骤 | 内容 | 关键校验 | 授权 |
 |---|---|---|---|
-| 0 | 本地候选冻结 | `node operations/preflight.mjs --config operations/config/mainnet.json --production`；`bash contracts/v17.5/verify.sh --long`；`verify` 全量测试；`output/candidate-manifest.json` | 无需外部授权 |
+| 0 | 本地候选冻结 | `node operations/preflight.mjs --production --config operations/config/mainnet.json --wrangler backend/wrangler.production.toml`；`bash contracts/v17.5/verify.sh --long`；`verify` 全量测试；`output/candidate-manifest.json`（预检仅本地格式检查，不能证明线上资源归属） | 无需外部授权 |
 | 1 | GitHub 公开推送 | 只推核定 commit；不强推、不合并 main；推后全新克隆复验 | 业主公开推送授权 |
 | 2 | 旧 A9 资源备份 | 逐库 `wrangler d1 export --remote`、记录书签、SHA-256、隔离还原并 `reconcile`；列 Resource ID 清单 | 备份授权（清单见 `docs/70`） |
 | 3 | 旧 A9 资源清理 | 仅删旧 A9 专属；保留 a9.lat 域名区、@A9_TonBot、非 A9 资源；`test.a9.lat` 下线 | 删除授权 |
-| 4 | 新生产环境（开关全关） | 新建 D1 并执行 `backend/db/baseline.sql`；部署 Worker/Pages/队列/Cron；注入密钥；核对 HTTPS/CORS/ton_proof/限流/备份 | 建资源+密钥注入授权 |
+| 4 | 新生产环境（开关全关） | 新建 D1；`node backend/db/init-local.mjs --prepare` 只生成首迁移 `backend/db/release/0001_a9_v175_bootstrap.sql`（baseline+seed），再按授权应用首迁移（不执行远端变更）；本地新建库用 `node backend/db/init-local.mjs --out output/new.sqlite`（文件必须不存在）；部署 Worker/Pages/队列/Cron；注入密钥；核对 HTTPS/CORS/ton_proof/限流/备份 | 建资源+密钥注入授权 |
 | 5 | 主网合约部署 | 按 `contracts/v17.5/build` 重新派生四合约与全部钱包/票据地址；硬校验 `codes.jettonWalletCode === master.get_jetton_data().jettonWalletCode`、`codes.ticketCode === build("StakeTicket")`；metadata URI 最终化；逐笔核对回执 | 真实签名+部署授权 |
 | 6 | 铸币/弃权/注资/加池 | 铸币 100 亿 A9；永久弃权；国库按池注资：70 亿 A9 冲关奖励池 + 12 亿 A9 团队池（raw: 7,000,000,000,000,000,000 / 1,200,000,000,000,000,000）；按业主决定划转商城库存（≤10,000,000 A9）与 STON.fi 初始池资金；逐步核对总量/余额 | 分别授权（铸币/弃权/注资/资金转移） |
 | 7 | 双端只读验收 | 发布只读包到 `a9.lat`/`www.a9.lat`/`app.a9.lat`；核对数据来自新 API 且无签名入口 | 域名切换授权 |

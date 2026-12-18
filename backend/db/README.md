@@ -15,7 +15,7 @@
 
 ## 使用策略
 
-1. **新库初始化**：对空 D1/SQLite 执行 `db/baseline.sql` 一次即可；不再需要从 0001 逐条回放。
+1. **新库初始化**：本地新建 SQLite 用 `node db/init-local.mjs --out output/new.sqlite`（目标文件必须不存在；同时生成 `d1_migrations` 首条记录）；给远端 D1 准备首迁移用 `node db/init-local.mjs --prepare`，它只在 `db/release/` 生成 `0001_a9_v175_bootstrap.sql`（baseline+seed），不执行任何远端变更。也可对空 D1/SQLite 执行 `db/baseline.sql`（再加 `seed.sql`）一次；不再需要从 0001 逐条回放。
 2. **已有库升级**：继续按序应用 `migrations/0047_*.sql`、`0048_*.sql` …；新增变更后运行 `node db/build-baseline.mjs` 重新生成基线（并提交新的基线文件）。
 3. **幂等**：baseline 使用 `CREATE TABLE/INDEX/TRIGGER IF NOT EXISTS`，重复执行不会删除/覆盖数据；重复启动脚本可安全重跑。测试同时锁定「空库一次成功」「重复执行不改结构、不丢数据」「已由迁移+种子数据初始化的库重跑 baseline 仍保留数据」。
 4. **不含种子数据**：baseline 只导出结构。历史上由迁移写入的 4 张表种子行（`promo_budget_ledger` 6 行、`quest_card_promo_quotas` 18 行、`quest_card_batch_caps` 6 行、`quest_card_transparency_state` 1 行）不会出现在 baseline 中。若业务要求初始配额/预算桶，需在结构初始化后另行导入种子（或对空库走旧迁移链）；全量备份/还原演练已锁定这些种子行会随备份完整恢复。

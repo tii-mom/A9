@@ -1,3 +1,4 @@
+import { buildOperatorOverview, defaultOperatorSettings } from '../operator-overview.mjs';
 import { readTestnetReferrals } from '../mainnet-referrals.mjs';
 import { handleMainnetCardReview } from './mainnet-card-review.mjs';
 import { knownStakeCount } from '../round-stake-count.mjs';
@@ -127,6 +128,27 @@ export async function handleAdminRoutes(ctx) {
     const offset = Number(query?.offset || 0);
     if (!Number.isSafeInteger(offset) || offset < 0) return err('BAD_REQUEST', 'invalid offset', 400);
     return ok({ items: await listCardReviews(questCardEngine.db, { offset }) });
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/overview') {
+    const adm = await authorizeAdmin(headers, env, { allowReadOnly: true });
+    if (!adm.authorized) return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    const db = questCardEngine?.db || walletSessions?.db || env?.DB || null;
+    if (!db) return err('DATABASE_UNAVAILABLE', 'operator overview database unavailable', 503);
+    let protocolState = null, round = null;
+    try { protocolState = stateStore?.getProtocolState?.() || null; } catch { protocolState = null; }
+    try {
+      const roundId = Number(protocolState?.currentRoundId || 0);
+      if (roundId > 0 && typeof stateStore?.getRound === 'function') round = stateStore.getRound(roundId)?.round || null;
+    } catch { round = null; }
+    const chainState = (protocolState || round) ? {
+      generatedAt: protocolState?.syncedAt ? new Date(protocolState.syncedAt).toISOString() : null,
+      protocolState, round,
+    } : null;
+    return ok(await buildOperatorOverview({
+      db, settings: defaultOperatorSettings({ ...env, network: String(env?.A9_NETWORK || 'mainnet').trim().toLowerCase() }),
+      nowSec, chainState,
+    }));
   }
 
   if (method === 'GET' && pathname === '/api/admin/health') {

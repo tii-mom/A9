@@ -173,6 +173,72 @@ function readStandardAddress(cell, bitOffset) {
   return { address: `${workchain}:${hash}`, nextOffset: bitOffset + 267 };
 }
 
+const OP_TICKET_ADD_STAKE_V175 = 0x52540301;
+const OP_TICKET_ADD_STAKE_ACK_V175 = 0x52540302;
+const OP_TICKET_DEPOSIT_SETTLED_V175 = 0x52540309;
+
+function parseIndexedBodyCell(msg) {
+  try {
+    const roots = parseBoc(msg?.message_content?.body);
+    return roots.length === 1 ? roots[0] : null;
+  } catch {
+    return null;
+  }
+}
+
+// v17.5 TicketAddStake: op32 + queryId64 + depositId64 + roundId32 + amount64 + isEarly1 + owner267 = 524 bits.
+// Offsets are independent of the legacy v17.4 193-bit body.
+export function decodeV175TicketAddStake(bodyBocOrCell) {
+  try {
+    const cell = bodyBocOrCell && typeof bodyBocOrCell === 'object' && typeof bodyBocOrCell.readBits === 'function'
+      ? bodyBocOrCell : parseIndexedBodyCell({ message_content: { body: bodyBocOrCell } });
+    if (!cell || cell.exotic || cell.refs.length || cell.bits !== 524) return null;
+    if (Number(cell.readBits(0, 32)) !== OP_TICKET_ADD_STAKE_V175) return null;
+    const queryId = cell.readBits(32, 64);
+    const depositId = cell.readBits(96, 64);
+    const roundId = Number(cell.readBits(160, 32));
+    const amountRaw = cell.readBits(192, 64);
+    const isEarlyBit = cell.readBits(256, 1);
+    if (isEarlyBit !== 0n && isEarlyBit !== 1n) return null;
+    const owner = readStandardAddress(cell, 257);
+    if (!owner || owner.nextOffset !== 524) return null;
+    return { queryId, depositId, roundId, amountRaw, isEarly: isEarlyBit === 1n, owner: owner.address };
+  } catch {
+    return null;
+  }
+}
+
+// v17.5 TicketAddStakeAck: op32 + queryId64 + depositId64 + roundId32 + owner267 = 459 bits.
+export function decodeV175TicketAddStakeAck(bodyBocOrCell) {
+  try {
+    const cell = bodyBocOrCell && typeof bodyBocOrCell === 'object' && typeof bodyBocOrCell.readBits === 'function'
+      ? bodyBocOrCell : parseIndexedBodyCell({ message_content: { body: bodyBocOrCell } });
+    if (!cell || cell.exotic || cell.refs.length || cell.bits !== 459) return null;
+    if (Number(cell.readBits(0, 32)) !== OP_TICKET_ADD_STAKE_ACK_V175) return null;
+    const queryId = cell.readBits(32, 64);
+    const depositId = cell.readBits(96, 64);
+    const roundId = Number(cell.readBits(160, 32));
+    const owner = readStandardAddress(cell, 192);
+    if (!owner || owner.nextOffset !== 459) return null;
+    return { queryId, depositId, roundId, owner: owner.address };
+  } catch {
+    return null;
+  }
+}
+
+// v17.5 TicketDepositSettled: op32 + depositId64 = 96 bits.
+export function decodeV175TicketDepositSettled(bodyBocOrCell) {
+  try {
+    const cell = bodyBocOrCell && typeof bodyBocOrCell === 'object' && typeof bodyBocOrCell.readBits === 'function'
+      ? bodyBocOrCell : parseIndexedBodyCell({ message_content: { body: bodyBocOrCell } });
+    if (!cell || cell.exotic || cell.refs.length || cell.bits !== 96) return null;
+    if (Number(cell.readBits(0, 32)) !== OP_TICKET_DEPOSIT_SETTLED_V175) return null;
+    return { depositId: cell.readBits(32, 64) };
+  } catch {
+    return null;
+  }
+}
+
 /** Decode the upstream TEP-74 TransferNotification enough to prove the payer. */
 export function decodeTransferNotification(bodyBoc) {
   try {
@@ -1535,6 +1601,13 @@ export class TonCenterClient {
   async verifyQuestCardStake(roundController, { intentId, walletAddress, roundId, amountRaw, createdAt }, jettonMasterAddress = null, progressDb = null) {
     if (!/^qsi_[a-f0-9]{12}$/.test(intentId) || !roundController || !walletAddress) return { verified: false };
     if (!jettonMasterAddress || typeof this.fetchUserJettonWallet !== 'function') return { verified: false, reason: 'JETTON_MASTER_REQUIRED' };
+    const e1 = this.protocolVersion === 'v17.5';
+    const round = Number(roundId);
+    const amountStr = String(amountRaw);
+    if (e1 && (!Number.isSafeInteger(round) || round <= 0 || round > 0xffffffff
+        || !/^[1-9]\d{0,19}$/.test(amountStr) || BigInt(amountStr) > 0xffffffffffffffffn)) {
+      return { verified: false, reason: 'INVALID_STAKE_INTENT' };
+    }
     const queryId = BigInt(`0x${intentId.slice(4)}`);
     const controller = addressKey(roundController);
     const owner = addressKey(walletAddress);
@@ -1546,6 +1619,18 @@ export class TonCenterClient {
     const ticket = await this.fetchUserTicket(roundController, walletAddress, roundId);
     const ticketKey = addressKey(ticket?.ticketAddress || '');
     if (!/^0:[0-9a-f]{64}$/.test(ticketKey) || ticket.roundId !== roundId) return { verified: false };
+    if (e1) {
+      // Independent derivation from the pinned v17.5 StakeTicket code commitment:
+      // a lookalike ticket account must never be accepted as the user's ticket.
+      const expectedTicket = await pinnedTicketAddress({ rc: roundController, owner: walletAddress, roundId: round });
+      if (ticketKey !== expectedTicket
+          || (ticket.ticketAddressRaw && addressKey(ticket.ticketAddressRaw) !== expectedTicket)) {
+        return { verified: false, reason: 'TICKET_ADDRESS_MISMATCH' };
+      }
+      if ((ticket.rc && addressKey(ticket.rc) !== controller) || (ticket.owner && addressKey(ticket.owner) !== owner)) {
+        return { verified: false, reason: 'TICKET_IDENTITY_MISMATCH' };
+      }
+    }
     // The isolated C reader pins all three account states to one masterchain block.
     // Historical getters have no block ID and still require both finality flags.
     const throughBlock = ticket.snapshotSeqno === undefined ? Number.MAX_SAFE_INTEGER : ticket.snapshotSeqno;
@@ -1563,6 +1648,8 @@ export class TonCenterClient {
     const checkpoint = await openScanCheckpoint(progressDb, scanId, 'STAKE_PROOF_SCAN', owner);
     let after = checkpoint.value;
     const limit = 50;
+    let pendingProof = null;
+    let rejectedProof = null;
     for (let page = 0; page < 4; page += 1) {
       const params = new URLSearchParams({
         account: ticket.ticketAddress, start_utime: String(earliest), sort: 'asc',
@@ -1579,6 +1666,125 @@ export class TonCenterClient {
         throw new Error('Stake ticket history discontinuity');
       }
       for (const tx of rows) {
+        if (e1) {
+          // v17.5 E1 proof: TicketAddStake(524 bits) + matching TicketAddStakeAck
+          // delivered to and settled by the controller. Acceptance events alone
+          // never verify a stake.
+          if (addressKey(tx?.account) !== ticketKey || addressKey(tx?.in_msg?.source) !== controller) continue;
+          const cell = parseIndexedBodyCell(tx.in_msg);
+          const parsed = decodeV175TicketAddStake(cell);
+          if (!parsed || parsed.queryId !== queryId) continue;
+          const depositIdHigh = Number(parsed.depositId >> 32n);
+          const depositIdLow = parsed.depositId & 0xffffffffn;
+          const ownerMatches = /^0:[0-9a-f]{64}$/.test(addressKey(parsed.owner)) && addressKey(parsed.owner) === owner;
+          if (depositIdHigh !== round || parsed.roundId !== round || depositIdLow === 0n
+              || !ownerMatches || parsed.amountRaw !== BigInt(amountStr)) {
+            rejectedProof ??= { verified: false, rejected: true, status: 'REJECTED', reason: 'STAKE_MESSAGE_MISMATCH' };
+            continue;
+          }
+          if (!finalized(tx, ticketKey) || addressKey(tx.in_msg?.destination) !== ticketKey) {
+            rejectedProof ??= { verified: false, rejected: true, status: 'REJECTED', reason: 'STAKE_TICKET_FAILED' };
+            continue;
+          }
+          const messageHash = fullChainHash(tx.in_msg.hash);
+          if (!messageHash) throw new Error('Stake ticket message hash unavailable');
+          const lookup = new URLSearchParams({ msg_hash: messageHash, direction: 'out', limit: '2' });
+          const upstream = await this._requestV3(`/transactionsByMessage?${lookup}`);
+          const deposit = oneIndexedTransaction(upstream);
+          const outputs = Array.isArray(deposit?.out_msgs) ? deposit.out_msgs.filter(out => fullChainHash(out?.hash) === messageHash) : [];
+          const [out] = outputs;
+          const txHash = fullChainHash(tx.hash);
+          if (!finalized(deposit, controller) || fullChainHash(deposit.hash) === txHash
+              || fullChainHash(deposit.trace_id) !== fullChainHash(tx.trace_id)
+              || addressKey(deposit.in_msg.source) !== controllerJettonWallet || !fullChainHash(deposit.in_msg.hash)
+              || deposit.mc_block_seqno > tx.mc_block_seqno || deposit.now > tx.now || BigInt(deposit.lt) >= BigInt(tx.lt)
+              || outputs.length !== 1 || addressKey(out.source) !== controller || addressKey(out.destination) !== ticketKey
+              || out.bounced !== false || await transferBodyHash(out) !== await cell.hashHex()
+              || await transferBodyHash(tx.in_msg) !== await cell.hashHex()
+              || !await transferBodyHash(deposit.in_msg)) {
+            throw new Error('Stake controller message linkage unavailable');
+          }
+          const notification = decodeTransferNotification(deposit.in_msg.message_content?.body);
+          if (!notification) throw new Error('Stake controller payment payload unavailable');
+          if (notification.queryId !== queryId || notification.amountRaw !== amountStr
+              || addressKey(notification.transferInitiator) !== owner) continue;
+
+          const ackOuts = (Array.isArray(tx.out_msgs) ? tx.out_msgs : []).filter((candidate) => {
+            if (!candidate || addressKey(candidate.source) !== ticketKey
+                || addressKey(candidate.destination) !== controller || candidate.bounced !== false) return false;
+            const ack = decodeV175TicketAddStakeAck(parseIndexedBodyCell(candidate));
+            return Boolean(ack && ack.queryId === queryId && ack.depositId === parsed.depositId
+              && ack.roundId === round && addressKey(ack.owner) === owner);
+          });
+          const ackMsg = ackOuts.length === 1 ? ackOuts[0] : null;
+          const ackHash = fullChainHash(ackMsg?.hash);
+          if (!ackMsg || !ackHash) {
+            pendingProof ??= { verified: false, pending: true, status: 'ACK_PENDING', reason: 'ACK_NOT_FOUND',
+              ticketTxHash: txHash, depositId: parsed.depositId.toString() };
+            continue;
+          }
+          const ackParams = new URLSearchParams({ msg_hash: ackHash, direction: 'in', limit: '2' });
+          let ackEnvelope;
+          try { ackEnvelope = await this._requestV3(`/transactionsByMessage?${ackParams}`); }
+          catch (e) { throw new Error(`Stake ack index unavailable: ${e?.message || e}`); }
+          if (!ackEnvelope || ackEnvelope.error || ackEnvelope.ok === false || ackEnvelope.success === false
+              || (ackEnvelope.errors && (!Array.isArray(ackEnvelope.errors) || ackEnvelope.errors.length))
+              || Number(ackEnvelope.code) >= 400 || !Array.isArray(ackEnvelope.transactions)
+              || ackEnvelope.transactions.length > 2) {
+            throw new Error('Stake ack index unavailable');
+          }
+          if (ackEnvelope.transactions.length === 0) {
+            pendingProof ??= { verified: false, pending: true, status: 'ACK_PENDING', reason: 'ACK_DELIVERY_PENDING',
+              ticketTxHash: txHash, depositId: parsed.depositId.toString() };
+            continue;
+          }
+          const ackTx = oneIndexedTransaction(ackEnvelope);
+          if (!ackTx) throw new Error('Stake ack transaction unavailable');
+          const decodedAck = decodeV175TicketAddStakeAck(parseIndexedBodyCell(ackTx.in_msg));
+          const sameAckBody = Boolean(decodedAck && decodedAck.queryId === queryId
+            && decodedAck.depositId === parsed.depositId && decodedAck.roundId === round
+            && addressKey(decodedAck.owner) === owner);
+          const ackTxHash = fullChainHash(ackTx.hash);
+          if (!ackTxHash || !sameAckBody || addressKey(ackTx.account) !== controller
+              || addressKey(ackTx.in_msg?.source) !== ticketKey || addressKey(ackTx.in_msg?.destination) !== controller
+              || fullChainHash(ackTx.in_msg?.hash) !== ackHash) {
+            throw new Error('Stake ack linkage unavailable');
+          }
+          const ackBodyHash = await transferBodyHash(ackTx.in_msg);
+          const ackOutBodyHash = await transferBodyHash(ackMsg);
+          if (!ackBodyHash || !ackOutBodyHash || ackBodyHash !== ackOutBodyHash) {
+            throw new Error('Stake ack linkage unavailable');
+          }
+          const traceHash = fullChainHash(tx.trace_id);
+          if (!traceHash || fullChainHash(ackTx.trace_id) !== traceHash) {
+            throw new Error('Stake ack linkage unavailable');
+          }
+          if (!finalized(ackTx, controller) || ackTx.in_msg?.bounced !== false
+              || !/^[1-9]\d*$/.test(String(ackTx.lt || '')) || BigInt(ackTx.lt) <= BigInt(tx.lt)
+              || ackTx.mc_block_seqno < tx.mc_block_seqno || ackTx.now < tx.now
+              || ackTxHash === txHash) {
+            pendingProof ??= { verified: false, pending: true, status: 'ACK_PENDING', reason: 'ACK_TX_UNCONFIRMED',
+              ticketTxHash: txHash, depositId: parsed.depositId.toString() };
+            continue;
+          }
+          const settled = (Array.isArray(ackTx.out_msgs) ? ackTx.out_msgs : []).filter((candidate) => {
+            if (!candidate || addressKey(candidate.source) !== controller
+                || addressKey(candidate.destination) !== ticketKey || candidate.bounced !== false) return false;
+            const settledMsg = decodeV175TicketDepositSettled(parseIndexedBodyCell(candidate));
+            return Boolean(settledMsg && settledMsg.depositId === parsed.depositId);
+          });
+          if (settled.length !== 1) {
+            pendingProof ??= { verified: false, pending: true, status: 'ACK_PENDING', reason: 'ACK_NOT_PROCESSED',
+              ticketTxHash: txHash, depositId: parsed.depositId.toString() };
+            continue;
+          }
+          await checkpoint.clear();
+          return {
+            verified: true, txHash, ackTxHash, depositId: parsed.depositId.toString(), status: 'CONFIRMED',
+          };
+        }
+
+        // Legacy v17.4 193-bit TicketAddStake regression path (unchanged).
         if (!finalized(tx, ticketKey) || addressKey(tx.in_msg.source) !== controller) continue;
         let cell;
         try {
@@ -1617,6 +1823,8 @@ export class TonCenterClient {
         return { verified: true, txHash };
       }
       if (rows.length < limit) {
+        if (e1 && pendingProof) return pendingProof;
+        if (e1 && rejectedProof) return rejectedProof;
         await checkpoint.clear();
         return { verified: false };
       }
@@ -1628,10 +1836,14 @@ export class TonCenterClient {
       }
       after = { lt, hash };
       if (page === 3) {
+        if (e1 && pendingProof) return pendingProof;
+        if (e1 && rejectedProof) return rejectedProof;
         await checkpoint.save(after);
         throw Object.assign(new Error('Stake ticket scan incomplete'), { code: 'ONCHAIN_SCAN_INCOMPLETE' });
       }
     }
+    if (e1 && pendingProof) return pendingProof;
+    if (e1 && rejectedProof) return rejectedProof;
     return { verified: false };
   }
 
