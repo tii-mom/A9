@@ -1,5 +1,8 @@
 // A9 Protocol v15/v16 — Zero-dependency TonCenter v2/v3 HTTP client for live chain sync,
 // cursor-paginated inbound scanning & downstream payout verification.
+import { pinnedTicketAddress, pinnedWalletAddress } from './v175/address.mjs';
+import { roundFromV175Stack, decodeGetWalletDataStack } from './v175/read-model.mjs';
+import { V175_CODE } from './v175/constants.mjs';
 import { addressKey } from './ton-address.mjs';
 import { parseBoc } from './ton-cell.mjs';
 import { derivePayoutQueryId, derivePayoutCandidateQueryIds, MAX_PAYOUT_ATTEMPTS, fullChainHash } from './presale-hotwallet.mjs';
@@ -241,8 +244,9 @@ function assertV17RoundId(roundId) {
 }
 
 export class TonCenterClient {
-  constructor({ apiBase, v3ApiBase = null, apiKey = '', testnet = false, preferV3Inbound = null, fetchImpl = globalThis.fetch, minIntervalMs = null, maxRetries = 3, timeoutMs = 8000 } = {}) {
+  constructor({ apiBase, protocolVersion = null, v3ApiBase = null, apiKey = '', testnet = false, preferV3Inbound = null, fetchImpl = globalThis.fetch, minIntervalMs = null, maxRetries = 3, timeoutMs = 8000 } = {}) {
     if (!apiBase) throw new Error('TONCENTER_API_BASE is required');
+    this.protocolVersion = String(protocolVersion || '').trim().toLowerCase();
     this.apiBase = apiBase.replace(/\/+$/, '');
     this.v3ApiBase = v3ApiBase ? String(v3ApiBase).replace(/\/+$/, '') : deriveV3Base(this.apiBase);
     this.apiKey = apiKey;
@@ -400,6 +404,12 @@ export class TonCenterClient {
     if (!Array.isArray(s) || s.length < 3) {
       throw new Error(`get_jetton_data returned truncated stack (len=${s?.length ?? 0})`);
     }
+    if (this.protocolVersion === 'v17.5') {
+      const account = await this.fetchWalletAccountState(jettonMasterAddress);
+      if (account.state !== 'active' || s.length !== 5 || s[4]?.[0] !== 'cell') throw new Error('Invalid v17.5 master');
+      await verifyV174CodeHash(account.codeBoc, V175_CODE.jettonMaster, 'JettonMaster');
+      await verifyV174CodeHash(s[4][1]?.bytes ?? s[4][1], V175_CODE.jettonWallet, 'master.walletCode');
+    }
     const supply = TonCenterClient.parseStrictNum(s[0], { allowNegative: false });
     const mintableFlag = TonCenterClient.parseStrictNum(s[1], { allowNegative: true });
     if (supply === null || (mintableFlag !== 0n && mintableFlag !== -1n)) {
@@ -534,7 +544,10 @@ export class TonCenterClient {
   async fetchRound(roundControllerAddress, roundId, options = {}) {
     const strictV17 = options?.strictV17 === true;
     if (strictV17) assertV17RoundId(roundId);
+    const e1 = this.protocolVersion === 'v17.5' || options.protocolVersion === 'v17.5';
+    if (e1) assertV17RoundId(roundId);
     const s = await this.runGetMethod(roundControllerAddress, 'get_round', [['num', String(roundId)]]);
+    if (e1) return roundFromV175Stack(s);
     if (strictV17 && s?.length !== V17_ROUND_BITS.length) {
       throw new Error('get_round requires the 16-field v17 RoundView');
     }
@@ -1654,6 +1667,18 @@ export class TonCenterClient {
     if (!Array.isArray(s) || s.length < 1) {
       return { jettonWallet: null, a9BalanceRaw: null, balanceAvailable: false };
     }
+    if (this.protocolVersion === 'v17.5') {
+      const expected = await pinnedWalletAddress({ owner: ownerAddress, jettonMaster: jettonMasterAddress });
+      if (s.length !== 1 || v17Address(s[0], 'wallet') !== expected) throw new Error('v17.5 wallet address mismatch');
+      const account = await this.fetchWalletAccountState(expected);
+      if (account.state === 'uninitialized') return { jettonWallet: expected, a9BalanceRaw: '0', balanceAvailable: true };
+      if (account.state !== 'active') throw new Error('v17.5 wallet not active');
+      await verifyV174CodeHash(account.codeBoc, V175_CODE.jettonWallet, 'JettonWallet');
+      const wallet = decodeGetWalletDataStack(await this.runGetMethod(expected, 'get_wallet_data'));
+      if (wallet.ownerAddress !== addressKey(ownerAddress) || wallet.minterAddress !== addressKey(jettonMasterAddress)
+          || await wallet.jettonWalletCode.hashHex() !== V175_CODE.jettonWallet) throw new Error('v17.5 wallet identity mismatch');
+      return { jettonWallet: expected, a9BalanceRaw: wallet.jettonBalance.toString(), balanceAvailable: true };
+    }
     const jwAddr = decodeAddressFromStackItem(s[0], { testnet: this.testnet });
     if (!jwAddr) return { jettonWallet: null, a9BalanceRaw: null, balanceAvailable: false };
     try {
@@ -1693,8 +1718,12 @@ export class TonCenterClient {
    * - 校验票据代码哈希（1ee238d2...）与 10 字段 get_ticket_data 完整布局。
    */
   async fetchV174UserTicket(roundControllerAddress, ownerAddress, roundId, options = {}) {
+    return this.fetchScheduledTicket(roundControllerAddress, ownerAddress, roundId, options, false);
+  }
+
+  async fetchScheduledTicket(roundControllerAddress, ownerAddress, roundId, options, e1) {
     assertV17RoundId(roundId);
-    const derivedTicketAddr = await deriveV174TicketAddress({
+    const derivedTicketAddr = await (e1 ? pinnedTicketAddress : deriveV174TicketAddress)({
       rc: roundControllerAddress,
       owner: ownerAddress,
       roundId: Number(roundId),
@@ -1709,16 +1738,17 @@ export class TonCenterClient {
     }
     const onchainTicketAddr = v17Address(s[0], 'ticket');
     if (onchainTicketAddr !== derivedTicketAddr) {
+      if (e1) throw new Error('v17.5 ticket address does not match the E1 StateInit');
       throw new Error('get_ticket_address does not match 953-bit v17.4 C StateInit');
     }
     const friendlyTicketAddr = decodeAddressFromStackItem(s[0], { testnet: this.testnet }) || onchainTicketAddr;
-    if (options?.verifyCodeHash !== false) {
+    if (e1 || options?.verifyCodeHash !== false) {
       const info = await this.fetchWalletAccountState(derivedTicketAddr);
       if (info.state === 'uninitialized') return null;
       if (info.state !== 'active' || !info.codeBoc) {
-        throw new Error(`v17.4 C ticket account state invalid: ${info.state}`);
+        throw new Error(`${e1 ? 'v17.5' : 'v17.4 C'} ticket account state invalid: ${info.state}`);
       }
-      await verifyV174CodeHash(info.codeBoc, V174_TICKET_CODE_HASH, 'StakeTicket');
+      await verifyV174CodeHash(info.codeBoc, e1 ? V175_CODE.stakeTicket : V174_TICKET_CODE_HASH, 'StakeTicket');
     }
     try {
       const td = await this.runGetMethod(derivedTicketAddr, 'get_ticket_data');
@@ -1728,8 +1758,8 @@ export class TonCenterClient {
         roundId: Number(roundId),
       });
       return {
-        protocolVersion: 'v17.4-c',
-        protocolLayout: 'v17.4-10',
+        protocolVersion: e1 ? 'v17.5' : 'v17.4-c',
+        protocolLayout: e1 ? 'v17.5-10' : 'v17.4-10',
         rc: decoded.rc,
         owner: decoded.owner,
         ticketAddress: friendlyTicketAddr,
@@ -1755,6 +1785,9 @@ export class TonCenterClient {
 
   /** Resolve a user's StakeTicket address & on-chain state for a given roundId. */
   async fetchUserTicket(roundControllerAddress, ownerAddress, roundId, options = {}) {
+    if (this.protocolVersion === 'v17.5' || options?.protocolVersion === 'v17.5') {
+      return this.fetchScheduledTicket(roundControllerAddress, ownerAddress, roundId, options, true);
+    }
     if (isV174VersionFlag(options?.protocolVersion)) {
       return this.fetchV174UserTicket(roundControllerAddress, ownerAddress, roundId, options);
     }
@@ -1869,6 +1902,7 @@ export class TonCenterClient {
    * 链上未配置或请求失败时严格返回 null 与不可用标记，绝不将查询失败显示为余额 0。
    */
   async fetchUserPortfolio(ownerAddress, { jettonMasterAddress = null, roundControllerAddress = null, roundIds = [], strictV17 = false, protocolVersion = null, verifyTicketCode = true } = {}) {
+    const e1 = this.protocolVersion === 'v17.5' || protocolVersion === 'v17.5';
     const isV174 = isV174VersionFlag(protocolVersion);
     let jettonWallet = null;
     let a9BalanceRaw = null;
@@ -1900,7 +1934,7 @@ export class TonCenterClient {
             try {
               const t = await this.fetchUserTicket(roundControllerAddress, ownerAddress, rId, {
                 strictV17,
-                ...(isV174 ? { protocolVersion, verifyCodeHash: verifyTicketCode } : {}),
+                ...(e1 ? { protocolVersion: 'v17.5' } : isV174 ? { protocolVersion, verifyCodeHash: verifyTicketCode } : {}),
               });
               if (t && BigInt(t.amountRaw) > 0n) results[idx] = t;
             } catch {
@@ -1919,7 +1953,7 @@ export class TonCenterClient {
       (!roundControllerAddress || ticketsAvailable),
     );
     return {
-      ...(isV174 ? { protocolVersion: 'v17.4-c' } : {}),
+      ...(e1 ? { protocolVersion: 'v17.5' } : isV174 ? { protocolVersion: 'v17.4-c' } : {}),
       jettonWallet,
       a9BalanceRaw,
       balanceAvailable,

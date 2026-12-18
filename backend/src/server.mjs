@@ -127,6 +127,7 @@ let walletStateResolver = null;
 // Optional live TonCenter chain sync and Chest Mall payout runner
 if (process.env.TONCENTER_API_BASE && process.env.A9_ROUND_CONTROLLER_ADDRESS) {
   const tc = new TonCenterClient({
+    protocolVersion: process.env.A9_PROTOCOL_VERSION,
     apiBase: process.env.TONCENTER_API_BASE,
     v3ApiBase: process.env.TONCENTER_V3_API_BASE || null,
     apiKey: process.env.TONCENTER_API_KEY || '',
@@ -151,7 +152,15 @@ if (process.env.TONCENTER_API_BASE && process.env.A9_ROUND_CONTROLLER_ADDRESS) {
     if (syncInFlight) return;
     syncInFlight = true;
     try {
-      const ps = await tc.fetchProtocolState(rcAddr);
+      const snapshot = tc.protocolVersion === 'v17.5'
+        ? await (await import('./v175/chain-reader.mjs')).createV175ChainReader({
+            tonCenter: tc, network: process.env.A9_NETWORK, roundController: rcAddr, jettonMaster: jmAddr,
+          }).readProtocolAndPool() : null;
+      if (snapshot) await tc.fetchJettonMasterState(jmAddr);
+      const ps = snapshot ? { ...snapshot.protocolState, protocolVersion: snapshot.protocolVersion,
+        serviceVersion: snapshot.serviceVersion, controller: snapshot.controller, syncedAt: snapshot.syncedAt,
+        poolSchedule: snapshot.poolSchedule, rewardPoolBudget: snapshot.rewardPoolBudget,
+        codeHash: snapshot.codeHash, codeVerified: true } : await tc.fetchProtocolState(rcAddr);
       liveState.protocolState = { dataAvailable: true, ...ps };
       if (ps.currentRoundId > 0) {
         const startId = Math.max(1, ps.currentRoundId - 5);
@@ -165,8 +174,8 @@ if (process.env.TONCENTER_API_BASE && process.env.A9_ROUND_CONTROLLER_ADDRESS) {
             // 容忍最多 5 秒时钟漂移，避免 1 秒误差穿透终结轮缓存，同时保持 60 秒有界复查。
             if (existing && [2, 3, 4].includes(Number(existing.round?.status))
                 && Number(existing.chainFetchedAt) > 0 && age >= -5 && age <= 60) return existing;
-            const rd = await tc.fetchRound(rcAddr, rId);
-            return { roundId: rId, round: rd, candles: existing?.candles || [], chainFetchedAt: Math.floor(Date.now() / 1000) };
+            const rd = snapshot ? snapshot.controllerStorage.getRound(rId) : await tc.fetchRound(rcAddr, rId);
+            return { roundId: rId, round: rd, ...(snapshot ? { controller: rcAddr, protocolVersion: snapshot.protocolVersion } : {}), candles: existing?.candles || [], chainFetchedAt: Math.floor(Date.now() / 1000) };
           });
           for (const errEntry of roundErrors) {
             console.error(

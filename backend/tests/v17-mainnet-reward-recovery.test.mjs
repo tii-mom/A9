@@ -1,8 +1,8 @@
 // Synthetic chain, local sessions, real router and in-memory SQLite. No signing or RPC.
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { mainnetFixture, controller } from './helpers/mainnet-settlement.mjs';
 import { createApiRouter } from '../src/api.mjs';
 import { D1IdentityStore } from '../src/auth.mjs';
@@ -17,9 +17,7 @@ const pack = fields => serializeBoc(cellFromBits(fields.map(([n, bits]) =>
   BigInt(n).toString(2).padStart(bits, '0')).join('')));
 const stake = '10000000000000';
 const referral = 'stake-referral', airdrop = 'airdrop';
-const deployment = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8')
-  .split('[env.production.vars]')[1].split(/^\[/m)[0];
-const master = deployment.match(/^A9_JETTON_MASTER_ADDRESS\s*=\s*"([^"]+)"/m)[1];
+const master = 'EQDyBUBbZ40uzMoLd5LU-WJsn4H1dbHoVNSMXvAsN7PNCsI2'; // Historical route pin, isolated from the new production config.
 const operators = Object.fromEntries(['first', 'second', 'executor'].map((operatorId,i) =>
   [String(700000000 + i), { operatorId, scope:'admin:write' }]));
 
@@ -192,6 +190,8 @@ for (const first of [referral,airdrop]) {
 }
 
 test('production defaults stay closed and a review cannot transfer to a different action, payout type or release', async () => {
+  const deployment = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8')
+    .split('[env.production.vars]')[1].split(/^\[/m)[0];
   assert.doesNotMatch(deployment, /^A9_V17_(?:CARD_SETTLEMENT|RELEASE_SHA)\s*=/m);
   const f = await setup();
   const reviewed = await f.review(referral);

@@ -1,6 +1,6 @@
 // Liveness only proves the handler is running. Readiness also needs verified, fresh chain data.
 import { V174_RC_CODE_HASH, V174_SERVICE_VERSION } from './v174-chain-reader.mjs';
-import { V175_PROTOCOL_VERSION, V175_ROUND_CONTROLLER_VERSION } from './v175/constants.mjs';
+import { V175_CODE, V175_PROTOCOL_VERSION, V175_ROUND_CONTROLLER_VERSION } from './v175/constants.mjs';
 
 const READY_PROTOCOLS = new Set(['v17', 'v17.4', 'v17.4-c', V175_PROTOCOL_VERSION]);
 
@@ -64,16 +64,21 @@ export function buildReadiness({
   }).ok);
   const syncedAt = Number(ps?.syncedAt);
   const ageSec = syncedAt > 0 ? (nowSec * 1000 - syncedAt) / 1000 : null;
-  const v174CodeMismatch = isV174 && (
+  const e1 = protocolVersion === V175_PROTOCOL_VERSION;
+  const codeMismatch = e1 ? (
+    ps?.protocolMismatch === true || ps?.codeVerified !== true
+    || ps.protocolVersion !== protocolVersion || ps.serviceVersion !== serviceVersion
+    || ps.codeHash !== V175_CODE.roundController
+  ) : isV174 && (
     ps?.protocolMismatch === true
     || ps?.codeVerified === false
     || (typeof ps?.codeHash === 'string' && ps.codeHash.length > 0 && ps.codeHash.toLowerCase() !== V174_RC_CODE_HASH)
   );
   const chainOk = ps?.dataAvailable === true && Number.isSafeInteger(ps.currentRoundId) && ps.currentRoundId >= 0
-    && ageSec !== null && ageSec >= -5 && ageSec <= 60 && !chainError && !v174CodeMismatch;
+    && ageSec !== null && ageSec >= -5 && ageSec <= 60 && !chainError && !codeMismatch;
   const reasons = [];
   if (!['mainnet','testnet'].includes(network)) reasons.push('NETWORK_UNCONFIGURED');
-  if (!READY_PROTOCOLS.has(protocolVersion) || v174CodeMismatch) reasons.push('PROTOCOL_MISMATCH');
+  if (!READY_PROTOCOLS.has(protocolVersion) || codeMismatch) reasons.push('PROTOCOL_MISMATCH');
   if (!dbBound || !dbOk) reasons.push('DATABASE_UNAVAILABLE');
   for (const code of Array.isArray(missingMigrations) ? missingMigrations : []) {
     if (typeof code === 'string' && code && !reasons.includes(code)) reasons.push(code);
@@ -86,8 +91,8 @@ export function buildReadiness({
     state: chainOk ? (ps.currentRoundId === 0 ? 'NO_ROUND' : 'AVAILABLE') : 'UNAVAILABLE',
     syncedAt: syncedAt > 0 ? syncedAt : null,
     ageSec,
-    ...(isV174 && chainOk && ps?.poolSchedule ? { poolSchedule: ps.poolSchedule } : {}),
-    ...(isV174 && chainOk && ps?.rewardPoolBudget ? { rewardPoolBudget: ps.rewardPoolBudget } : {}),
+    ...((isV174 || e1) && chainOk && ps?.poolSchedule ? { poolSchedule: ps.poolSchedule } : {}),
+    ...((isV174 || e1) && chainOk && ps?.rewardPoolBudget ? { rewardPoolBudget: ps.rewardPoolBudget } : {}),
   };
   return { alive: true, ready: reasons.length === 0, network, protocolVersion, serviceVersion, phase, reasons,
     chain: chainInfo,

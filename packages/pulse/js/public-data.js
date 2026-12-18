@@ -6,7 +6,15 @@ const minimumHits = 8;
 function matchesProtocol(config) {
   const version = config.protocolVersion;
   if (config.stakeProtocolVersion !== version) return false;
-  if (version === 'v17') return config.network === 'testnet';
+  if (version === 'v17.5') {
+    return config.serviceVersion === '17.5.0' && config.ticketStorageBits === 1018
+      && config.ticketFieldCount === 10 && config.scheduledRounds === 2435
+      && typeof config.contracts?.roundController === 'string' && config.contracts.roundController.trim().length > 0
+      && config.contractCodeHashes?.roundController === '64df8bd5d023739db055679df7fbd951d7d8c68faa7c4d131daaf0abd24e129f'
+      && config.contractCodeHashes.stakeTicket === '512ee065d7533827a579224f6612902c9959379bb81c9420858df94e1c7cb057';
+  }
+  if (config.network !== 'testnet') return false;
+  if (version === 'v17') return true;
   return (version === 'v17.4-c' || version === 'v17.4') && config.serviceVersion === '17.4.0'
     && config.ticketStorageBits === 953 && config.ticketFieldCount === 10 && config.scheduledRounds === 2435
     && typeof config.contracts?.roundController === 'string' && config.contracts.roundController.trim().length > 0

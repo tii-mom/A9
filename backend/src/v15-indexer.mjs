@@ -1,7 +1,8 @@
 // A9 Protocol v17 — On-chain state mapper (RoundController v17 Price-Unlock -> a9-mini-app API view).
 
 import { isIsolatedFast } from './isolated-fast.mjs';
-import { V175_PROTOCOL_VERSION, V175_ROUND_CONTROLLER_VERSION } from './v175/constants.mjs';
+import { TICKET_STORAGE_INIT_BITS } from './v175/address.mjs';
+import { V175_CODE, V175_PROTOCOL_VERSION, V175_ROUND_CONTROLLER_VERSION } from './v175/constants.mjs';
 import {
   ticketPrincipal, earlyExitAmounts, missedRoundAmounts, settledTicketAmounts,
 } from './v17-ticket-rules.mjs';
@@ -70,7 +71,7 @@ export function resolveRoundImmediateBps(round, timing = {}) {
   const parsed = parseImmediateBps(round?.immediateBps);
   if (parsed.state === 'known') return { value: parsed.value, source: 'onchain' };
   if (parsed.state === 'invalid') return { value: null, source: 'unknown' };
-  if (isV174Protocol(timing?.protocolVersion)) {
+  if (usesPoolSchedule(timing?.protocolVersion)) {
     return { value: null, source: 'unknown' };
   }
   const statusCode = Number(round?.status);
@@ -155,7 +156,7 @@ export function mapV15RoundDetail(roundId, round, candles = [], nowSec = Math.fl
   const priceSampledAt = rawPriceSampledAt ?? lastConfirmedCandleAt;
 
   const immediateBpsResolved = resolveRoundImmediateBps(round, timing);
-  const isV174Round = isV174Protocol(timing?.protocolVersion);
+  const isV174Round = usesPoolSchedule(timing?.protocolVersion);
 
   return {
     roundId: Number(roundId),
@@ -229,6 +230,10 @@ export function isV174Protocol(rawValue) {
 /** v17.5 is the standalone A9 candidate; its ABI/read-model differ from v17.4 C. */
 export function isV175Protocol(rawValue) {
   return String(rawValue ?? '').trim().toLowerCase() === V175_PROTOCOL_VERSION;
+}
+
+export function usesPoolSchedule(version) {
+  return isV174Protocol(version) || isV175Protocol(version);
 }
 
 export function formatServiceProtocolVersion(rawValue, defaultVersion = 'v17') {
@@ -378,7 +383,8 @@ export function buildV15ConfigPayload(env = {}, protocolState = null) {
   const fast = isIsolatedFast(env);
   const A9 = 1_000_000_000n;
   const proto = resolveProtocolVersion(env.A9_PROTOCOL_VERSION, 'v17');
-  const isV174 = isV174Protocol(proto);
+  const isV174 = usesPoolSchedule(proto);
+  const e1 = isV175Protocol(proto);
   const maxRoundId = 4294967295;
   const ps = protocolState && typeof protocolState === 'object' ? protocolState : null;
   const dataAvailable = Boolean(
@@ -404,11 +410,11 @@ export function buildV15ConfigPayload(env = {}, protocolState = null) {
     : null;
   const v174Meta = isV174
     ? {
-        serviceVersion: V174_SERVICE_VERSION,
+        serviceVersion: e1 ? V175_ROUND_CONTROLLER_VERSION : V174_SERVICE_VERSION,
         scheduledRounds: V174_SCHEDULED_ROUNDS,
-        ticketStorageBits: V174_TICKET_STORAGE_BITS,
+        ticketStorageBits: e1 ? TICKET_STORAGE_INIT_BITS : V174_TICKET_STORAGE_BITS,
         ticketFieldCount: 10,
-        contractCodeHashes: {
+        contractCodeHashes: e1 ? V175_CODE : {
           roundController: V174_RC_CODE_HASH,
           stakeTicket: V174_TICKET_CODE_HASH,
         },

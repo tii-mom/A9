@@ -1,7 +1,6 @@
 // All identities, receipts, approvals and card records in this suite are local fixtures.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { createApiRouter } from '../src/api.mjs';
 import { D1IdentityStore } from '../src/auth.mjs';
 import { D1SocialStore } from '../src/d1-growth-store.mjs';
@@ -9,8 +8,7 @@ import { issueAdminSession } from '../src/admin-session.mjs';
 import { cellFromBits, serializeBoc } from '../src/ton-cell.mjs';
 import { controller, mainnetFixture } from './helpers/mainnet-settlement.mjs';
 
-const master = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8')
-  .split('[env.production.vars]')[1].split(/^\[/m)[0].match(/^A9_JETTON_MASTER_ADDRESS\s*=\s*"([^"]+)"/m)[1];
+const master = 'EQDyBUBbZ40uzMoLd5LU-WJsn4H1dbHoVNSMXvAsN7PNCsI2'; // Historical route pin, isolated from the new production config.
 const firstAt = 1700000100;
 const secondAt = firstAt + 100;
 const firstAmount = '10000000000000';

@@ -20,7 +20,7 @@
     "A9_CARD_FUSE_ENABLED": "0",
     "A9_CARD_OFFICIAL_CAP_ENABLED": "0",
     "A9_CARD_STAKE_ENABLED": "0",
-    "A9_PILOT_MODE": "public",
+    "A9_PILOT_MODE": "allowlist",
     "A9_REQUIRE_RUNNER_HEARTBEAT": "1"
   },
   "roles": {

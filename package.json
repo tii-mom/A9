@@ -15,7 +15,7 @@
     "pulse:check": "node packages/pulse/build.mjs --check",
     "pulse:test": "node --test --test-concurrency=1 packages/pulse/*.test.mjs",
     "backend:test": "node --test --test-concurrency=1 backend/tests/*.test.mjs",
-    "backend:baseline": "node backend/db/init-local.mjs --file backend/db/baseline.sql --out output/local-d1.sqlite",
+    "backend:baseline": "node backend/db/init-local.mjs --out output/local-d1.sqlite",
     "runner:status": "node runner/a9-runner.mjs status",
     "runner:recover": "node runner/a9-runner.mjs recover",
     "ops:preflight": "node operations/preflight.mjs --config operations/config/mainnet.example.json",

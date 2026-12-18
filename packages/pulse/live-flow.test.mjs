@@ -20,7 +20,7 @@ const endpoints = ['/api/config', '/api/rounds'];
 function snapshot(ms, network, id = 2) {
   const now = ms / 1000;
   const cTarget = network === 'mainnet'
-    ? { A9_PROTOCOL_VERSION:'v17.4-c', A9_ROUND_CONTROLLER_ADDRESS:'0:' + '1'.repeat(64) } : {};
+    ? { A9_PROTOCOL_VERSION:'v17.5', A9_ROUND_CONTROLLER_ADDRESS:'0:' + '1'.repeat(64) } : {};
   const config = buildV15ConfigPayload({ A9_NETWORK:network, A9_OBS_SECONDS:'60', ...cTarget }, {
     syncedAt:ms, currentRoundId:id, poolRemainingRaw:'5103000000000000000',
   });

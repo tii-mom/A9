@@ -1,12 +1,11 @@
-name = "a9-prod"
+name = "a9-local"
 main = "src/cf-worker.mjs"
 compatibility_date = "2026-11-01"
 compatibility_flags = ["nodejs_compat"]
 
 [vars]
-# 新仓库基线：Worker 名改为 a9-prod；协议版本默认仍保持 v17（本仓库现有业务逻辑未切换），
 # 独立 A9 仓库默认采用 contracts/v17.5 的 ABI；旧值 v17/v17.4-c 仅用于历史兼容检查。
-A9_NETWORK = "testnet"
+A9_NETWORK = "mainnet"
 A9_PROTOCOL_VERSION = "v17.5"
 A9_OBS_SECONDS = "43200"
 A9_VESTING_SECONDS = "1209600"
@@ -15,32 +14,16 @@ A9_PROMO_USER_FEE_NANO = "60000000"
 A9_PROMO_TRANSFER_GAS_NANO = "50000000"
 A9_PREDICTION_POOL_A9_RAW = "1000000000000000"
 
-[triggers]
-crons = ["*/1 * * * *"]
-
-[env.testnet.vars]
-A9_PROTOCOL_VERSION = "v17.5"
-A9_NETWORK = "testnet"
-A9_OBS_SECONDS = "60"
-A9_EARLY_WINDOW_SECONDS = "30"
-A9_VESTING_SECONDS = "600"
-A9_JETTON_MASTER_ADDRESS = "kQAUb5IE_8UdFGElDOAP3T8cEqFOUGzRLhb_gS_LeYcNpxIX"
-A9_ROUND_CONTROLLER_ADDRESS = "kQC6r-aA3gUf0v3LshgTUg4idr1jsYl7K92xr6hNLXB12u4K"
-A9_PROMO_HOT_WALLET_ADDRESS = "kQDNHik_ofaZns7ki5yuMYHMHODiRSs_lcTG9R5p2iyJwt4X"
-
-[env.testnet.triggers]
-crons = ["*/1 * * * *"]
-
 [env.production]
-routes = [
-  { pattern = "api.a9.lat", custom_domain = true }
-]
+# Set the approved Worker name and route only in the private deployment copy.
+name = "a9-unconfigured"
+workers_dev = false
 
 [[env.production.d1_databases]]
 binding = "DB"
-# 示例占位：database_name / database_id 为旧仓库示例值，上线前必须替换为新仓库实际创建的 D1 数据库。
-database_name = "a9mini-v15-prod"
-database_id = "a4bb4edf-1f3c-44a2-94d7-ec73aac60bcd"
+database_name = "REPLACE_NEW_A9_D1"
+database_id = "REPLACE_NEW_A9_D1_ID"
+migrations_dir = "db/release"
 
 [env.production.triggers]
 crons = ["*/1 * * * *"]
@@ -89,29 +72,13 @@ A9_TON_PROOF_DOMAINS = "app.a9.lat,a9.lat,www.a9.lat"
 A9_ALLOWED_ORIGINS = "https://app.a9.lat,https://a9.lat,https://www.a9.lat"
 A9_TG_BOT_HANDLE = "A9_TonBot"
 # 主网部署后填写合约与热钱包地址。
-A9_JETTON_MASTER_ADDRESS = "EQDyBUBbZ40uzMoLd5LU-WJsn4H1dbHoVNSMXvAsN7PNCsI2"
-A9_ROUND_CONTROLLER_ADDRESS = "EQDzru935Cka4LC7dmDF4BKXsljlyLGjjf7GlXubHEgv0zPO"
-A9_PROMO_HOT_WALLET_ADDRESS = "UQC4L819s6ENEWU51X1kAZ2lrFESvW670z_ziRa1sZyzQilQ"
-A9_PRESALE_HOT_WALLET_ADDRESS = "UQA0lNLvLrVVnmpwj6gkxOmKQX-TzGS5QrJZOYjOi4DWrCHG"
-A9_TEAM_WALLET_ADDRESS = "UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf"
+A9_JETTON_MASTER_ADDRESS = ""
+A9_ROUND_CONTROLLER_ADDRESS = ""
+A9_PROMO_HOT_WALLET_ADDRESS = ""
+A9_PRESALE_HOT_WALLET_ADDRESS = ""
+A9_TEAM_WALLET_ADDRESS = ""
 
-# ---------------------------------------------------------------------------
-# v17.3 共享候选测试网配置。仓库配置、实际部署和 v17.4 C 独立联调分别核对。
-# ---------------------------------------------------------------------------
-[env.candidate]
-# 沿用线上候选 Worker 名，保留既有 4 个 Secret 与 @A9_TestnetBot Webhook。
-name = "a9-v17-testnet-candidate"
-
-[[env.candidate.d1_databases]]
-binding = "DB"
-# 示例占位：上线/联调前必须替换为新仓库实际创建的候选 D1 数据库；严禁等于生产库。
-database_name = "a9mini-v17-candidate"
-database_id = "a408ed6c-01b7-4786-9019-7dd64f49c242"
-
-[env.candidate.triggers]
-# 真机钱包会话验收完成前保持 Cron 暂停；经单独授权后再恢复每分钟巡检。
-crons = []
-
+# Offline regression profile only. No database, route, scheduled trigger or live endpoint.
 [env.candidate.vars]
 A9_ENVIRONMENT = "candidate"
 A9_PROTOCOL_VERSION = "v17.5"
@@ -125,7 +92,7 @@ A9_EARLY_WINDOW_SECONDS = "30"
 A9_OBS_SECONDS = "60"
 A9_ABORT_TIMEOUT_SECONDS = "120"
 A9_VESTING_SECONDS = "600"
-TONCENTER_API_BASE = "https://testnet.toncenter.com/api/v2"
+TONCENTER_API_BASE = ""
 A9_PROMO_USER_FEE_NANO = "60000000"
 A9_PROMO_TRANSFER_GAS_NANO = "50000000"
 A9_PREDICTION_POOL_A9_RAW = "1000000000000000"
@@ -147,13 +114,12 @@ A9_PILOT_MODE = "allowlist"
 A9_PILOT_ALLOWLIST_WALLETS = ""
 # 候选环境必须使用独立测试 Bot 句柄；为空或等于正式句柄 A9_TonBot 时 Worker 显式返回 503（失败关闭）。
 A9_TG_BOT_HANDLE = "A9_TestnetBot"
-# 已 4/4 哈希核验通过的既有 E2E 冻结版 v17.3 测试网合约与对应团队钱包地址。
-A9_PUBLIC_ORIGIN = "https://a9-v17-testnet-candidate.pages.dev"
-A9_API_ORIGIN = "https://a9-v17-testnet-candidate.pages.dev"
-A9_TON_PROOF_DOMAINS = "a9-v17-testnet-candidate.pages.dev"
-A9_ALLOWED_ORIGINS = "https://a9-v17-testnet-candidate.pages.dev"
-A9_JETTON_MASTER_ADDRESS = "kQAaIzJIm5SDksAPh3GtGV7WnGRxGXfZUUjxLD17SVeTgNNw"
-A9_ROUND_CONTROLLER_ADDRESS = "kQBUhcSGhT-VNrkQP8DlmDWbdDt2YM6RpFdR0uONtBgqMCTk"
-A9_PROMO_HOT_WALLET_ADDRESS = "kQBhFPLiPKieziv4cyb1r9V2qrqfONi0GbgP7t4-UIOFmp3u"
-A9_PRESALE_HOT_WALLET_ADDRESS = "kQBL8tlXBXfvBwN_qobNXdM4tpMBpcomOtHre_JsmeXA7ExM"
-A9_TEAM_WALLET_ADDRESS = "kQB0IgvjnXY0wmuwwy_XVrCvxZenxENQTT3minXY0dGM3Gvr"
+A9_PUBLIC_ORIGIN = "https://offline.invalid"
+A9_API_ORIGIN = "https://offline.invalid"
+A9_TON_PROOF_DOMAINS = "offline.invalid"
+A9_ALLOWED_ORIGINS = "https://offline.invalid"
+A9_JETTON_MASTER_ADDRESS = ""
+A9_ROUND_CONTROLLER_ADDRESS = ""
+A9_PROMO_HOT_WALLET_ADDRESS = ""
+A9_PRESALE_HOT_WALLET_ADDRESS = ""
+A9_TEAM_WALLET_ADDRESS = ""

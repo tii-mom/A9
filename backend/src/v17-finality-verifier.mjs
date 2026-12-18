@@ -358,15 +358,23 @@ export function createTonCenterV17ChainReader({
   const lim = Math.max(1, Math.min(200, Math.floor(Number(pageLimit) || 100)));
   const maxP = Math.max(1, Math.floor(Number(maxPages) || 50));
 
+  const e1 = tonCenter.protocolVersion === 'v17.5';
   const reader = {
     timing: timing && Object.freeze({ candleCount: timing.candleCount, minQualifiedCandles: timing.minQualifiedCandles }),
     async getRound(rcAddr, roundId) {
-      return tonCenter.fetchRound(rcAddr, roundId, { strictV17: true });
+      const round = await tonCenter.fetchRound(rcAddr, roundId, { strictV17: true });
+      if (e1 && round?.pendingDeposits !== 0) {
+        throw new V17RewardError('ROUND_NOT_FINAL', 'v17.5 deposit status is pending or unavailable');
+      }
+      return round;
     },
 
     async getTicketData(rcAddr, owner, roundId) {
       const td = await tonCenter.fetchUserTicket(rcAddr, owner, roundId, { strictV17: true });
       if (!td) return null;
+      if (e1 && (td.protocolLayout !== 'v17.5-10' || td.pending !== false)) {
+        throw new V17RewardError('MISSING_CHAIN_EVIDENCE', 'v17.5 ticket not confirmed');
+      }
       if (addressKey(td.owner) !== addressKey(owner) || addressKey(td.rc) !== addressKey(rcAddr)) {
         throw new V17RewardError('CHAIN_EVIDENCE_MISMATCH', 'StakeTicket owner or controller mismatch');
       }
@@ -837,7 +845,7 @@ export async function buildVerifiedRoundFinalitySnapshot({
     const nowMs = Date.now();
     const budget = reviewBudgetMs(nowMs);
     if (budget <= 0) throw new V17RewardError('MAINNET_APPROVAL_REQUIRED','Review expired');
-    if (MAINNET_CLIENTS.get(chainReader).minimumRequestDelayMs(remaining * 2, nowMs) >= budget) {
+    if (MAINNET_CLIENTS.get(chainReader).minimumRequestDelayMs(remaining * (MAINNET_CLIENTS.get(chainReader).protocolVersion === 'v17.5' ? 3 : 2), nowMs) >= budget) {
       throw new V17RewardError('MAINNET_REVIEW_TIME_INSUFFICIENT','Insufficient time to read the remaining tickets');
     }
   } : null;

@@ -255,7 +255,7 @@ await test('createActonPromoBroadcaster passes --net and parses PROMO_PAYOUT_TX 
     attachedTonNano: '50000000',
   });
   assert.equal(captured.cmd, 'acton');
-  assert.deepEqual(captured.args, ['script', '--net', 'testnet', '../ops/tolk/promo_payout_v15.tolk']);
+  assert.deepEqual(captured.args, ['script', '--net', 'testnet', 'scripts/presale-transfer.tolk']);
   assert.equal(captured.env.A9_PAYOUT_RECIPIENT, 'EQ_USER_1');
   assert.equal(captured.env.A9_EXPECTED_HOT_WALLET_ADDRESS, 'kQ_EXPECTED_HOT');
   assert.equal(captured.env.TONCENTER_TESTNET_API_KEY, 'key_t_999');
@@ -2042,16 +2042,19 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
   const promoBc = createActonPromoBroadcaster({
     network: 'mainnet',
     hotWalletName: 'promoHot',
+    expectedHotWalletAddress: 'EQ_EXPECTED_HOT',
     jettonMasterAddress: MASTER,
     baseEnv: { OPS_CONFIRM: 'YES', OPS_CONFIRM_MAINNET: 'YES', CUSTOM_SENTINEL: 'ok',
       HOME: '/signer', PATH: '/bin', ACTON_WALLETS_FILE: '/signer/wallets.toml', ACTON_USE_PROXY: '1',
       TONCENTER_API_KEY: 'rpc-key', CLOUDFLARE_API_TOKEN: 'cf-secret', A9_BOT_TOKEN: 'bot-secret' },
     spawnImpl: fakeSpawn,
   });
+  await assert.rejects(promoBc({ recipient: BUYER, jettonAmountRaw: '1000' }), /query id/);
   await promoBc({ recipient: BUYER, jettonAmountRaw: '1000', queryId: '7' });
   const refundBc = createActonGramRefundBroadcaster({
     network: 'mainnet',
     hotWalletName: 'presaleHot',
+    expectedHotWalletAddress: 'EQ_EXPECTED_HOT',
     baseEnv: { OPS_CONFIRM: 'YES', OPS_CONFIRM_MAINNET: 'YES', CUSTOM_SENTINEL: 'ok',
       HOME: '/signer', PATH: '/bin', ACTON_WALLETS_FILE: '/signer/wallets.toml', ACTON_USE_PROXY: '1',
       TONCENTER_API_KEY: 'rpc-key', CLOUDFLARE_API_TOKEN: 'cf-secret', A9_BOT_TOKEN: 'bot-secret' },

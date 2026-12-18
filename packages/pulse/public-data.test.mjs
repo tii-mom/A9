@@ -41,12 +41,18 @@ test('mainnet only accepts C config and rounds from the same controller', async 
   config.network = 'mainnet';
   await assert.rejects(mainnet(), { code: 'PROTOCOL_MISMATCH' });
   const controller = '0:' + 'a'.repeat(64);
-  const protocolVersion = 'v17.4-c';
+  Object.assign(config, buildV15ConfigPayload({
+    A9_NETWORK: 'mainnet', A9_PROTOCOL_VERSION: 'v17.4-c', A9_ROUND_CONTROLLER_ADDRESS: controller,
+  }, { syncedAt: ms, currentRoundId: 2 }));
+  for (const item of rounds) Object.assign(item, { protocolVersion:'v17.4-c', network:'mainnet', controller });
+  await assert.rejects(mainnet(), {code:'PROTOCOL_MISMATCH'});
+  const protocolVersion = 'v17.5';
   Object.assign(config, buildV15ConfigPayload({
     A9_NETWORK: 'mainnet', A9_PROTOCOL_VERSION: protocolVersion, A9_ROUND_CONTROLLER_ADDRESS: controller, A9_OBS_SECONDS: '60',
   }, { syncedAt: ms, currentRoundId: 2, poolRemainingRaw: '5103000000000000000' }));
   await assert.rejects(mainnet(), { code: 'PROTOCOL_MISMATCH' });
   for (const item of rounds) Object.assign(item, { protocolVersion, network: 'mainnet', controller });
+  config.contractCodeHashes = structuredClone(config.contractCodeHashes);
   const result = await mainnet();
   assert.equal(result.protocolVersion, protocolVersion);
   assert.equal(result.poolRemainingRaw, 5103000000000000000n);

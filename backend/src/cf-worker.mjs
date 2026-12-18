@@ -1,4 +1,6 @@
-import { resolveProtocolVersion, isV174Protocol } from './v15-indexer.mjs';
+import { checkStandaloneD1 } from './v175/database.mjs';
+import { createV175ChainReader } from './v175/chain-reader.mjs';
+import { resolveProtocolVersion, isV174Protocol, isV175Protocol, usesPoolSchedule } from './v15-indexer.mjs';
 import { createV174ChainReader } from './v174-chain-reader.mjs';
 import { isIsolatedFast, fastBindingErrors } from './isolated-fast.mjs';
 import { stakeQueueIndexes, matchesStakeIndex } from './stake-queue-schema.mjs';
@@ -408,6 +410,7 @@ export function buildChainCacheKey(env = {}, pathname = '/api/rounds') {
     String(env?.TONCENTER_V3_API_BASE || '').trim(),
     String(env?.A9_ROUND_CONTROLLER_ADDRESS || '').trim(),
     String(env?.A9_JETTON_MASTER_ADDRESS || '').trim(),
+    String(env?.A9_TEAM_WALLET_ADDRESS || '').trim(),
     resolveD1Namespace(env),
     env.A9_PUBLIC_READ_ONLY === '1',
   ]);
@@ -636,7 +639,7 @@ export function validateCandidateEnv(env = {}) {
     }
     return { ok: true, missing: [], code: null };
   }
-  const isCandidate = envName === 'candidate' || rawProtoVer === 'v17' || rawProtoVer === 'v16' || isV174Protocol(rawProtoVer);
+  const isCandidate = envName === 'candidate' || rawProtoVer === 'v17' || rawProtoVer === 'v16' || usesPoolSchedule(rawProtoVer);
   if (isCandidate) {
     const missing = [...(networkError?.missing || [])];
     if (!env.DB) missing.push('DB');
@@ -1001,6 +1004,7 @@ export default {
 
     const tc = env.TONCENTER_API_BASE
       ? new TonCenterClient({
+          protocolVersion: env.A9_PROTOCOL_VERSION,
           apiBase: env.TONCENTER_API_BASE,
           v3ApiBase: env.TONCENTER_V3_API_BASE || null,
           apiKey: env.TONCENTER_API_KEY || '',
@@ -1035,40 +1039,42 @@ export default {
           const proto = isV174Protocol(env.A9_PROTOCOL_VERSION)
             ? resolveProtocolVersion(env.A9_PROTOCOL_VERSION, 'v17')
             : String(env.A9_PROTOCOL_VERSION || 'v17').trim().toLowerCase();
-          const useV174Chain = isV174Protocol(proto);
+          const useScheduledChain = usesPoolSchedule(proto);
           const d1Rounds = hasD1 ? await readCachedRoundsFromD1(env.DB, nowSec, { allowStale: true, expectedController: rcAddr }) : null;
           let nextPs;
           let nextRounds = [];
           let cacheWriteSucceeded = true;
-          const v174Reader = useV174Chain
-            ? createV174ChainReader({
+          const scheduleReader = useScheduledChain
+            ? (isV175Protocol(proto) ? createV175ChainReader : createV174ChainReader)({
                 provider: publicControllerProvider(env, url.pathname),
                 tonCenter: tc,
                 network: String(env.A9_NETWORK || 'testnet').trim().toLowerCase(),
                 roundController: rcAddr,
                 jettonMaster: jmAddr,
+                teamWallet: env.A9_TEAM_WALLET_ADDRESS,
               })
             : null;
           const [protocolResult, masterResult] = await Promise.allSettled([
-            useV174Chain ? v174Reader.readProtocolAndPool({ verifyNetwork: true }) : tc.fetchProtocolState(rcAddr),
+            useScheduledChain ? scheduleReader.readProtocolAndPool({ verifyNetwork: true }) : tc.fetchProtocolState(rcAddr),
             jmAddr ? tc.fetchJettonMasterState(jmAddr) : null,
           ]);
           if (protocolResult.status === 'rejected') throw protocolResult.reason;
+          if (isV175Protocol(proto) && masterResult.status === 'rejected') throw masterResult.reason;
           const jmState = masterResult.status === 'fulfilled' ? masterResult.value : null;
           const checkNowSec = Math.floor(Date.now() / 1000);
-          if (useV174Chain) {
-            const v174Snap = protocolResult.value;
+          if (useScheduledChain) {
+            const scheduledSnapshot = protocolResult.value;
             nextPs = {
               dataAvailable: true,
-              ...v174Snap.protocolState,
+              ...scheduledSnapshot.protocolState,
               protocolVersion: proto,
-              serviceVersion: v174Snap.serviceVersion,
-              controller: v174Snap.controller,
-              codeHash: v174Snap.codeHash,
-              codeVerified: v174Snap.codeVerified,
-              poolSchedule: v174Snap.poolSchedule,
-              rewardPoolBudget: v174Snap.rewardPoolBudget,
-              syncedAt: Date.now(),
+              serviceVersion: scheduledSnapshot.serviceVersion,
+              controller: scheduledSnapshot.controller,
+              codeHash: scheduledSnapshot.codeHash,
+              codeVerified: scheduledSnapshot.codeVerified,
+              poolSchedule: scheduledSnapshot.poolSchedule,
+              rewardPoolBudget: scheduledSnapshot.rewardPoolBudget,
+              syncedAt: scheduledSnapshot.syncedAt ?? Date.now(),
               adminRenounced: typeof jmState?.adminRenounced === 'boolean' ? jmState.adminRenounced : null,
             };
           } else {
@@ -1094,7 +1100,7 @@ export default {
             );
             // Unversioned D1 rows carry no controller. Keep their CAS timestamps,
             // but use only the target-scoped memory cache or chain for C rounds.
-            const d1RecentFresh = !useV174Chain && d1Rounds && d1Rounds.length > 0 && !hasOlderNonTerminalInD1
+            const d1RecentFresh = !useScheduledChain && d1Rounds && d1Rounds.length > 0 && !hasOlderNonTerminalInD1
               && recentIds.every((id) => {
                 const entry = d1ById.get(id);
                 return Boolean(entry && isFreshRound(entry.round?.status, entry.chainFetchedAt, checkNowSec));
@@ -1103,7 +1109,7 @@ export default {
               nextRounds = d1Rounds;
             } else {
               const cachedRoundsById = new Map();
-              for (const item of [...(useV174Chain ? [] : d1Rounds || []), ...(cached?.rounds || [])]) {
+              for (const item of [...(useScheduledChain ? [] : d1Rounds || []), ...(cached?.rounds || [])]) {
                 const id = Number(item.roundId);
                 if (!Number.isInteger(id) || id < 1 || id > currentRoundId) continue;
                 if (!cachedRoundsById.has(id) || Number(item.chainFetchedAt || 0) > Number(cachedRoundsById.get(id).chainFetchedAt || 0)) {
@@ -1120,7 +1126,7 @@ export default {
               }
               const refreshIds = [...new Set([...olderActiveIds, ...recentIds])].sort((a, b) => a - b);
               const minRoundId = Math.min(...refreshIds, ...(olderTerminalIds.length ? olderTerminalIds : [recentStartId]));
-              const candlesByRound = hasD1 && !useV174Chain ? await readCandlesFromD1(env.DB, minRoundId) : new Map();
+              const candlesByRound = hasD1 && !useScheduledChain ? await readCandlesFromD1(env.DB, minRoundId) : new Map();
               const criticalMinId = Math.max(1, currentRoundId - 1);
               const { results: batchResults } = await readRoundsInBatchesSettled(refreshIds, async (rId) => {
                 const cachedRound = cachedRoundsById.get(rId);
@@ -1133,13 +1139,13 @@ export default {
                 }
                 // The verified C storage already contains the round dictionary.
                 // Keep the three pool cross-checks and avoid a separate RPC per public round.
-                const snapshot = useV174Chain && shadowReadOnly ? protocolResult.value.controllerStorage : null;
+                const snapshot = useScheduledChain && (shadowReadOnly || isV175Protocol(proto)) ? protocolResult.value.controllerStorage : null;
                 const rd = snapshot ? snapshot.getRound(rId)
-                  : await tc.fetchRound(rcAddr, rId, useV174Chain ? { strictV17: true } : undefined);
+                  : await tc.fetchRound(rcAddr, rId, useScheduledChain ? { strictV17: true } : undefined);
                 if (snapshot && (!rd || BigInt(rd.earlyStakeRaw) > BigInt(rd.totalStakeRaw))) {
                   throw new Error('Invalid C round in controller snapshot');
                 }
-                const existingCandles = useV174Chain ? [] :
+                const existingCandles = useScheduledChain ? [] :
                   candlesByRound.get(rId) ||
                   d1ById.get(rId)?.candles ||
                   cachedRound?.candles ||
@@ -1149,9 +1155,9 @@ export default {
                     roundId: rId,
                     round: rd,
                     candles: existingCandles,
-                    chainFetchedAt: Math.floor(Date.now() / 1000),
+                    chainFetchedAt: Math.floor((isV175Protocol(proto) ? nextPs.syncedAt : Date.now()) / 1000),
                     expectedUpdatedAt: d1ById.get(rId)?.chainFetchedAt ?? null,
-                    ...(useV174Chain ? { controller: nextPs.controller, protocolVersion: proto } : {}),
+                    ...(useScheduledChain ? { controller: nextPs.controller, protocolVersion: proto } : {}),
                   },
                   fetchedFromChain: true,
                 };
@@ -1188,14 +1194,14 @@ export default {
             }
           }
           const readCompletedAtMs = Date.now();
-          nextPs.syncedAt = readCompletedAtMs;
+          if (!isV175Protocol(proto)) nextPs.syncedAt = readCompletedAtMs;
           const snapshot = { ps: nextPs, rounds: nextRounds };
           if (cacheWriteSucceeded) {
             commitChainCache(cacheKey, {
               expectedGeneration: startGen,
               readStartedAtMs,
               readSequence,
-              fetchedAtMs: readCompletedAtMs,
+              fetchedAtMs: nextPs.syncedAt,
               ps: nextPs,
               rounds: nextRounds,
             });
@@ -1218,7 +1224,7 @@ export default {
         } catch {
           chainError = true;
           // 仅允许在最大容忍窗口（60s）内短时降级读缓存，超时后绝不拿陈旧快照冒充实时状态
-          if (cached?.ps && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_STALE_MAX_SEC) {
+          if (!isV175Protocol(env.A9_PROTOCOL_VERSION) && cached?.ps && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_STALE_MAX_SEC) {
             ps = cached.ps;
             rounds = cached.rounds;
           } else {
@@ -1269,7 +1275,7 @@ export default {
                 canWrite = false;
               }
             }
-            const isC = isV174Protocol(env.A9_PROTOCOL_VERSION);
+            const isC = usesPoolSchedule(env.A9_PROTOCOL_VERSION);
             const round = await tc.fetchRound(rcAddr, detailId, isC ? { strictV17: true } : undefined);
             const candles = isC ? [] : hasD1 ? (await readCandlesFromD1(env.DB, detailId, { maxRoundId: detailId, strict: true })).get(detailId) || [] : existingDetail?.candles || [];
             const item = { roundId: detailId, round, candles, chainFetchedAt: Math.floor(Date.now() / 1000), expectedUpdatedAt };
@@ -1303,7 +1309,7 @@ export default {
       }
     }
 
-    if (hasD1 && !isV174Protocol(env.A9_PROTOCOL_VERSION) && request.method === 'GET' && (url.pathname === '/api/rounds' || /^\/api\/rounds\/\d+$/.test(url.pathname)) && rounds.length) {
+    if (hasD1 && !usesPoolSchedule(env.A9_PROTOCOL_VERSION) && request.method === 'GET' && (url.pathname === '/api/rounds' || /^\/api\/rounds\/\d+$/.test(url.pathname)) && rounds.length) {
       const requested = url.pathname === '/api/rounds' ? rounds : rounds.filter((item) => Number(item.roundId) === Number(url.pathname.split('/').at(-1)));
       if (requested.length) {
         try {
@@ -1595,6 +1601,8 @@ export default {
           }
           if (!present.has('d1_migrations')) {
             missingMigrations.push('MIGRATION_TRACKING_MISSING');
+          } else if (isV175Protocol(env.A9_PROTOCOL_VERSION)) {
+            missingMigrations.push(...await checkStandaloneD1(env.DB));
           } else {
             const migrationRecords = [
               ['0032_reconcile_genesis_card_counts.sql', '0032'],
@@ -1641,7 +1649,9 @@ export default {
       if (!staleIds.length) return portfolio;
       const { items, errors } = await readRoundsInBatchesSettled(staleIds, async (id) => {
         const previous = rounds.find((item) => Number(item.roundId) === id);
-        return { roundId: id, round: await tc.fetchRound(rcAddr, id), candles: previous?.candles || [],
+        return { roundId: id, round: await tc.fetchRound(rcAddr, id),
+          ...(usesPoolSchedule(env.A9_PROTOCOL_VERSION) ? { controller: rcAddr, protocolVersion: resolveProtocolVersion(env.A9_PROTOCOL_VERSION) } : {}),
+          candles: previous?.candles || [],
           chainFetchedAt: Math.floor(Date.now() / 1000) };
       });
       if (errors.length) throw new Error('Cannot refresh ticket rounds');
@@ -1678,7 +1688,7 @@ export default {
           }
           const p = tc.fetchUserPortfolio(wallet, {
             strictV17: protocol === 'v17',
-            protocolVersion: isV174Protocol(protocol) ? protocol : null,
+            protocolVersion: usesPoolSchedule(protocol) ? protocol : null,
             jettonMasterAddress: jmAddr,
             roundControllerAddress: rcAddr,
             roundIds,
@@ -1901,6 +1911,7 @@ export default {
       return;
     }
     const tc = new TonCenterClient({
+      protocolVersion: env.A9_PROTOCOL_VERSION,
       apiBase: env.TONCENTER_API_BASE,
       v3ApiBase: env.TONCENTER_V3_API_BASE || null,
       apiKey: env.TONCENTER_API_KEY || '',
@@ -2036,37 +2047,39 @@ export default {
         const cronProto = isV174Protocol(env.A9_PROTOCOL_VERSION)
           ? resolveProtocolVersion(env.A9_PROTOCOL_VERSION, 'v17')
           : String(env.A9_PROTOCOL_VERSION || 'v17').trim().toLowerCase();
-        const cronUseV174 = isV174Protocol(cronProto);
-        const cronV174Reader = cronUseV174
-          ? createV174ChainReader({
+        const cronUsesSchedule = usesPoolSchedule(cronProto);
+        const cronV174Reader = cronUsesSchedule
+          ? (isV175Protocol(cronProto) ? createV175ChainReader : createV174ChainReader)({
               tonCenter: tc,
               network: String(env.A9_NETWORK || 'testnet').trim().toLowerCase(),
               roundController: env.A9_ROUND_CONTROLLER_ADDRESS,
               jettonMaster: jmAddr,
+              teamWallet: env.A9_TEAM_WALLET_ADDRESS,
             })
           : null;
         const [protocolResult, masterResult] = await Promise.allSettled([
-          cronUseV174 ? cronV174Reader.readProtocolAndPool({ verifyNetwork: true }) : tc.fetchProtocolState(env.A9_ROUND_CONTROLLER_ADDRESS),
+          cronUsesSchedule ? cronV174Reader.readProtocolAndPool({ verifyNetwork: true }) : tc.fetchProtocolState(env.A9_ROUND_CONTROLLER_ADDRESS),
           jmAddr ? tc.fetchJettonMasterState(jmAddr) : null,
         ]);
         if (protocolResult.status === 'rejected') throw protocolResult.reason;
-        const v174CronSnap = cronUseV174 ? protocolResult.value : null;
-        const ps = cronUseV174
+        if (isV175Protocol(cronProto) && masterResult.status === 'rejected') throw masterResult.reason;
+        const cronSnapshot = cronUsesSchedule ? protocolResult.value : null;
+        const ps = cronUsesSchedule
           ? {
-              ...v174CronSnap.protocolState,
+              ...cronSnapshot.protocolState,
               protocolVersion: cronProto,
-              serviceVersion: v174CronSnap.serviceVersion,
-              controller: v174CronSnap.controller,
-              codeHash: v174CronSnap.codeHash,
-              codeVerified: v174CronSnap.codeVerified,
-              poolSchedule: v174CronSnap.poolSchedule,
-              rewardPoolBudget: v174CronSnap.rewardPoolBudget,
+              serviceVersion: cronSnapshot.serviceVersion,
+              controller: cronSnapshot.controller,
+              codeHash: cronSnapshot.codeHash,
+              codeVerified: cronSnapshot.codeVerified,
+              poolSchedule: cronSnapshot.poolSchedule,
+              rewardPoolBudget: cronSnapshot.rewardPoolBudget,
             }
           : protocolResult.value;
         const jmState = masterResult.status === 'fulfilled' ? masterResult.value : null;
         if (ps?.currentRoundId && ps.currentRoundId > 0) {
           const startId = Math.max(1, ps.currentRoundId - RECENT_CHAIN_REFRESH_WINDOW + 1);
-          const candlesByRound = hasD1 && !cronUseV174 ? await readCandlesFromD1(db, startId) : new Map();
+          const candlesByRound = hasD1 && !cronUsesSchedule ? await readCandlesFromD1(db, startId) : new Map();
           const roundIds = Array.from({ length: ps.currentRoundId - startId + 1 }, (_, index) => startId + index);
           let versions = null;
           if (hasD1) {
@@ -2086,10 +2099,11 @@ export default {
               ids,
               async (rId) => ({
                 roundId: rId,
-                round: await tc.fetchRound(env.A9_ROUND_CONTROLLER_ADDRESS, rId, cronUseV174 ? { strictV17: true } : undefined),
-                ...(cronUseV174 ? { controller: ps.controller, protocolVersion: cronProto } : {}),
+                round: isV175Protocol(cronProto) ? cronSnapshot.controllerStorage.getRound(rId)
+                  : await tc.fetchRound(env.A9_ROUND_CONTROLLER_ADDRESS, rId, cronUsesSchedule ? { strictV17: true } : undefined),
+                ...(cronUsesSchedule ? { controller: ps.controller, protocolVersion: cronProto } : {}),
                 candles: candlesByRound.get(rId) || [],
-                chainFetchedAt: Math.floor(Date.now() / 1000),
+                chainFetchedAt: Math.floor((isV175Protocol(cronProto) ? cronSnapshot.syncedAt : Date.now()) / 1000),
                 expectedUpdatedAt: versions?.get(rId) ?? null,
               }),
               {
@@ -2161,11 +2175,11 @@ export default {
               expectedGeneration: cronStartGen,
               readStartedAtMs: cronReadStartedAtMs,
               readSequence: cronReadSequence,
-              fetchedAtMs: readCompletedAtMs,
+              fetchedAtMs: isV175Protocol(cronProto) ? cronSnapshot.syncedAt : readCompletedAtMs,
               ps: {
                 dataAvailable: true,
                 ...ps,
-                syncedAt: readCompletedAtMs,
+                syncedAt: isV175Protocol(cronProto) ? cronSnapshot.syncedAt : readCompletedAtMs,
                 adminRenounced: typeof jmState?.adminRenounced === 'boolean' ? jmState.adminRenounced : null,
               },
               rounds: Array.from(mergedById.values()).sort((a, b) => Number(a.roundId) - Number(b.roundId)),

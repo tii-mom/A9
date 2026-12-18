@@ -2,6 +2,7 @@
 // 严格核验网络身份、主链区块一致性、合约代码哈希、977 位主控存储与 953 位票据 StateInit，
 // 任何缺值、限流、超时、过期、区块漂移或指纹冲突一律 fail-closed，绝不造假 0 或回退本地夹具。
 
+import { V175_CODE, V175_ROUND_CONTROLLER_VERSION } from './v175/constants.mjs';
 import { addressKey, formatTonAddress, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { cellFromBits, parseBoc, serializeBoc } from './ton-cell.mjs';
 import { decodePoolViews, validStakeTranche } from './v174-pool.mjs';
@@ -371,7 +372,7 @@ export function decodeV174RoundStack(stack) {
 }
 
 // HashmapE(uint32, RoundData) 解码（匹配 v17.4 C 432 位 RoundMeta：candleHash(256) + immediateBps(16) + stakeCount(32) + baseRewardRaw(128)）。
-function findV174RoundInDict(rootCell, roundId) {
+function findRoundInDict(rootCell, roundId, e1) {
   if (!rootCell) return null;
   let cell = rootCell;
   const path = roundId.toString(2).padStart(32, '0');
@@ -418,10 +419,10 @@ function findV174RoundInDict(rootCell, roundId) {
       };
       const data = readFields(cell, pos, [8, 128, 128, 64, 64, 64, 128, 128, 128, 8]);
       const metaCell = cell.refs[0];
-      if (!metaCell || metaCell.exotic || metaCell.bits !== 432 || metaCell.refs.length !== 0) {
-        fail('INVALID_ROUNDS_DICT', `v17.4 C RoundMeta 必须为 432 位 0 引用，实际=${metaCell?.bits}`, { retryable: false });
+      if (!metaCell || metaCell.exotic || metaCell.bits !== (e1 ? 496 : 432) || metaCell.refs.length !== 0) {
+        fail('INVALID_ROUNDS_DICT', `RoundMeta 必须为 ${e1 ? 496 : 432} 位 0 引用，实际=${metaCell?.bits}`, { retryable: false });
       }
-      const meta = readFields(metaCell, 0, [256, 16, 32, 128]);
+      const meta = readFields(metaCell, 0, e1 ? [256, 16, 32, 128, 32, 32] : [256, 16, 32, 128]);
       return { data, meta };
     }
     if (cell.bits !== pos || cell.refs.length !== 2) {
@@ -436,12 +437,17 @@ function findV174RoundInDict(rootCell, roundId) {
  * 严格解码 v17.4 C 主控 977 位存储（支持 TonCenter /getAddressInformation 与 Tonhub v4 同一区块直读）。
  * 同时校验 ProtocolConfig(801 位)、ProtocolTiming(208 位)、内嵌代码哈希与 decodePoolViews 三元组一致性。
  */
-export async function decodeV174ControllerStorage(dataBoc, { expectedMaster = null, expectedTiming = null, nowSec = null } = {}) {
+export const decodeV174ControllerStorage = (boc, options) => decodeControllerStorage(boc, options, false);
+export const decodeV175ControllerStorage = (boc, options) => decodeControllerStorage(boc, options, true);
+
+async function decodeControllerStorage(dataBoc, { expectedMaster = null, expectedTiming = null, nowSec = null } = {}, e1) {
   const state = parseSingleRootCell(dataBoc, 'controller.data');
   const hasRounds = state.readBits(0, 1) === 1n;
-  const expectedRefs = hasRounds ? 3 : 2;
-  if (state.bits !== V174_CONTROLLER_STORAGE_BITS || state.refs.length !== expectedRefs) {
-    fail('LEGACY_OR_INVALID_CONTROLLER_LAYOUT', `v17.4 C 主控存储必须为 ${V174_CONTROLLER_STORAGE_BITS} 位 ${expectedRefs} 引用，实际=${state.bits} 位 ${state.refs.length} 引用`, {
+  const width = e1 ? 978 : V174_CONTROLLER_STORAGE_BITS;
+  const hasPending = e1 && state.bits === width && state.readBits(961, 1) === 1n;
+  const expectedRefs = (hasRounds ? 3 : 2) + Number(hasPending);
+  if (state.bits !== width || state.refs.length !== expectedRefs) {
+    fail('LEGACY_OR_INVALID_CONTROLLER_LAYOUT', `主控存储必须为 ${width} 位 ${expectedRefs} 引用，实际=${state.bits} 位 ${state.refs.length} 引用`, {
       retryable: false,
     });
   }
@@ -454,7 +460,7 @@ export async function decodeV174ControllerStorage(dataBoc, { expectedMaster = nu
     });
   };
   const protoValues = readWidths(state, 1, [32, 32, 128, 128, 128, 128, 64, 64, 128, 128]);
-  const scheduledSettled = Number(state.readBits(961, 16));
+  const scheduledSettled = Number(state.readBits(e1 ? 962 : 961, 16));
   const currentRoundId = Number(protoValues[0]);
   if ((currentRoundId > 0) !== hasRounds) {
     fail('INVALID_CONTROLLER_STORAGE', 'currentRoundId 与 rounds 字典存在标志矛盾', { retryable: false });
@@ -474,7 +480,16 @@ export async function decodeV174ControllerStorage(dataBoc, { expectedMaster = nu
     fail('MASTER_MISMATCH', '主控配置中的 JettonMaster 与预期不匹配', { retryable: false });
   }
 
-  const [, timingCell, codesCell] = config.refs;
+  const [econCell, timingCell, codesCell] = config.refs;
+  let economics;
+  if (e1) {
+    if (!econCell || econCell.exotic || econCell.bits !== 523 || econCell.refs.length) {
+      fail('INVALID_CONTROLLER_STORAGE', 'ProtocolEcon 必须为 523 位 0 引用', { retryable: false });
+    }
+    const teamWallet = readStdAddress(econCell, 0);
+    if (!teamWallet) fail('INVALID_CONTROLLER_STORAGE', 'ProtocolEcon 团队钱包地址非法');
+    economics = { teamWallet, p0UsdE8: econCell.readBits(267, 128), minStakeRaw: econCell.readBits(395, 128) };
+  }
   if (!timingCell || timingCell.exotic || timingCell.bits !== 208 || timingCell.refs.length !== 0) {
     fail('INVALID_CONTROLLER_STORAGE', 'ProtocolTiming 必须为 208 位 0 引用', { retryable: false });
   }
@@ -514,14 +529,17 @@ export async function decodeV174ControllerStorage(dataBoc, { expectedMaster = nu
     codesCell.refs[0].hashHex(),
     codesCell.refs[1].hashHex(),
   ]);
-  if (embeddedWalletHash !== V174_WALLET_CODE_HASH || embeddedTicketHash !== V174_TICKET_CODE_HASH) {
+  if (embeddedWalletHash !== (e1 ? V175_CODE.jettonWallet : V174_WALLET_CODE_HASH)
+      || embeddedTicketHash !== (e1 ? V175_CODE.stakeTicket : V174_TICKET_CODE_HASH)) {
     fail('CODE_HASH_MISMATCH', '主控内嵌 JettonWallet 或 StakeTicket 代码哈希不匹配', { retryable: false });
   }
 
   const roundsDict = hasRounds ? state.refs[1] : null;
   const auxCell = state.refs[hasRounds ? 2 : 1];
-  if (!auxCell || auxCell.exotic || auxCell.bits !== 558) {
-    fail('INVALID_CONTROLLER_STORAGE', `ProtocolAux 必须为 558 位，实际=${auxCell?.bits}`, { retryable: false });
+  const auxBits = e1 ? 559 : 558;
+  if (!auxCell || auxCell.exotic || auxCell.bits !== auxBits || (e1 &&
+      auxCell.refs.length !== [555, 556, 557, 558].filter(i => auxCell.readBits(i, 1) === 1n).length)) {
+    fail('INVALID_CONTROLLER_STORAGE', `ProtocolAux 必须为 ${auxBits} 位，实际=${auxCell?.bits}`, { retryable: false });
   }
   const rewardFundedRaw = auxCell.readBits(0, 128);
   const teamFundedRaw = auxCell.readBits(128, 128);
@@ -530,13 +548,18 @@ export async function decodeV174ControllerStorage(dataBoc, { expectedMaster = nu
 
   const decodeRoundEntry = (roundId) => {
     const id = assertRoundId(roundId);
-    const found = findV174RoundInDict(roundsDict, id);
+    const found = findRoundInDict(roundsDict, id, e1);
     if (!found) {
       if (id <= currentRoundId) fail('MISSING_HISTORICAL_ROUND', `历史轮次 #${id} 缺失`, { retryable: false });
       return null;
     }
     const { data, meta } = found;
     const status = Number(data[0]);
+    if (e1 && (status < 1 || status > 4 || data[7] > data[6] || meta[1] > 10000n ||
+        meta[4] > meta[5] || (meta[4] > 0n && (status !== 1 || id !== currentRoundId)) ||
+        data.slice(3, 6).some(value => value > BigInt(Number.MAX_SAFE_INTEGER)))) {
+      fail('INVALID_ROUNDS_DICT', '轮次金额、时间或入金进度不一致');
+    }
     const rewardBudgetRaw = data[8];
     const immediateBps = Number(meta[1]);
     const lockedTotalRaw = status === 2
@@ -565,10 +588,14 @@ export async function decodeV174ControllerStorage(dataBoc, { expectedMaster = nu
       lockedTotalRaw: lockedTotalRaw.toString(),
       stakeCount: Number(meta[2]),
       baseRewardRaw: meta[3].toString(),
+      ...(e1 ? { pendingDeposits: Number(meta[4]) } : {}),
     };
   };
 
   const currentRound = currentRoundId > 0 ? decodeRoundEntry(currentRoundId) : null;
+  if (e1 && Boolean(currentRound?.pendingDeposits) !== hasPending) {
+    fail('INVALID_CONTROLLER_STORAGE', '待确认入金计数与字典存在标志不一致');
+  }
   const roundActive = Boolean(currentRound && currentRound.status === 1);
   const remainingSlots = V174_SCHEDULED_ROUNDS - scheduledSettled;
   const endAt = protoValues[7];
@@ -597,12 +624,13 @@ export async function decodeV174ControllerStorage(dataBoc, { expectedMaster = nu
   }
 
   return {
-    protocolVersion: 'v17.4-c',
-    serviceVersion: V174_SERVICE_VERSION,
+    protocolVersion: e1 ? 'v17.5' : 'v17.4-c',
+    serviceVersion: e1 ? V175_ROUND_CONTROLLER_VERSION : V174_SERVICE_VERSION,
     keeper,
     roundOpener,
     jettonMaster,
     treasury,
+    ...(e1 ? { economics } : {}),
     timing,
     walletCodeCell: codesCell.refs[0],
     ticketCodeCell: codesCell.refs[1],
@@ -809,6 +837,7 @@ function serializeBigInts(obj) {
  * 对已结算轮次经 quoteTicket 校验 10 字段票据与 4 字段预览，绝不推断未确认的钱包入账。
  */
 export function evaluateV174TicketView({
+  protocolVersion = 'v17.4-c',
   decoded,
   tuple,
   ticketAddress,
@@ -822,8 +851,8 @@ export function evaluateV174TicketView({
   receipts = null,
 }) {
   const base = {
-    protocolVersion: 'v17.4-c',
-    protocolLayout: 'v17.4-10',
+    protocolVersion,
+    protocolLayout: protocolVersion === 'v17.5' ? 'v17.5-10' : 'v17.4-10',
     network,
     controller,
     roundId: decoded.roundId,

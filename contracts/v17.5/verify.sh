@@ -16,7 +16,7 @@ results="$(mktemp -d "$PWD/output/v175-check.XXXXXXXX")"
 echo "Evidence $results"
 for name in candidate repeat; do
   mkdir "$results/$name"
-  cp -RL v17.5/{Acton.toml,contracts,tests,research} "$results/$name/"
+  cp -RL v17.5/{Acton.toml,contracts,tests,research,scripts} "$results/$name/"
   (
     cd "$results/$name"
     acton build > "../$name-build.log" 2>&1
@@ -32,6 +32,10 @@ cat "$results/candidate.sha256"
 node "$repo/v17.5/research/check-abi.mjs" "$results/candidate" | tee "$results/interface.log"
 (
   cd "$results/candidate"
+  for entry in presale-transfer presale-refund; do
+    env -i HOME="$HOME" PATH="$PATH" OPS_EXECUTE=false A9_NETWORK=testnet \
+      acton script "scripts/$entry.tolk" --color never | grep -F "DRY-RUN: $entry skipped."
+  done
   acton test tests --color never --coverage --coverage-format text > ../core.log 2>&1
 )
 grep -F '91 passed in 14 files' "$results/core.log"

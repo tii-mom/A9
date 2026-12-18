@@ -1,4 +1,5 @@
 // A9 operations — config loader/validator for mainnet preflight and monitors (zero dependencies).
+import { normalizeTonAddress, parseTonAddress } from '../../backend/src/ton-address.mjs';
 import { readFile } from 'node:fs/promises';
 
 const REQUIRED_GATE_OFF = [
@@ -6,19 +7,16 @@ const REQUIRED_GATE_OFF = [
   'A9_CARD_MARKET_ENABLED', 'A9_CARD_FUSE_ENABLED', 'A9_CARD_OFFICIAL_CAP_ENABLED', 'A9_CARD_STAKE_ENABLED',
 ];
 const REQUIRED_ROLES = ['deployer', 'treasury', 'multisig', 'presaleHotWallet', 'teamWallet', 'keeper', 'roundOpener'];
-const RAW_ADDRESS = /^(?:0|-1):[0-9a-f]{64}$/;
-// Friendly 48-char base64/base64url TON address (UQ/EQ/kQ/0Q prefixes cover bounceable/non-bounceable, test-only excluded).
-const FRIENDLY_ADDRESS = /^[EUkK]Q[A-Za-z0-9+/_-]{46}$/;
-
+const governance = new Set(['keeper', 'roundOpener', 'multisig']);
 export function isValidTonAddress(value, { allowRaw = true, allowFriendly = true } = {}) {
-  if (typeof value !== 'string') return false;
-  if (allowRaw && RAW_ADDRESS.test(value)) return true;
-  if (allowFriendly && FRIENDLY_ADDRESS.test(value)) return true;
-  return false;
+  if (typeof value !== 'string' || value !== value.trim()) return false;
+  const parsed = parseTonAddress(value);
+  if (!parsed || parsed.workchain !== 0 || parsed.testOnly) return false;
+  return parsed.testOnly === null ? allowRaw && value.startsWith('0:') : allowFriendly;
 }
 
 export function isFriendlyAddress(value) {
-  return typeof value === 'string' && FRIENDLY_ADDRESS.test(value);
+  return isValidTonAddress(value, { allowRaw: false });
 }
 
 export function normalizeRoleSet(roles) {
@@ -57,9 +55,13 @@ export function validateConfig(cfg) {
     const role = roles[name];
     if (!role) { errors.push(`role ${name} is missing`); continue; }
     if (!isValidTonAddress(role.address)) errors.push(`role ${name} has an invalid TON address`);
-    if (role.placeholder === true || !isFriendlyAddress(role.address)) placeholders += 1;
-    if (seen.has(role.address)) errors.push(`role ${name} duplicates address of ${seen.get(role.address)}`);
-    seen.set(role.address, name);
+    const key = normalizeTonAddress(role.address);
+    if (role.placeholder === true || !key || /^0:([0-9a-f])\1{63}$/.test(key)) placeholders += 1;
+    const previous = seen.get(key);
+    if (previous && !(governance.has(name) && governance.has(previous))) {
+      errors.push(`role ${name} duplicates address of ${previous}`);
+    }
+    if (key) seen.set(key, name);
     const min = Number(role.minTonGram ?? 0);
     const alert = Number(role.alertBelowGram ?? 0);
     if (!Number.isFinite(min) || min < 0) errors.push(`role ${name} minTonGram invalid`);
@@ -67,12 +69,6 @@ export function validateConfig(cfg) {
     if (alert > min) warnings.push(`role ${name} alertBelowGram exceeds minTonGram`);
   }
   if (roles.multisig && roles.multisig.scheme !== '2-of-3') errors.push('multisig scheme must be 2-of-3');
-  for (const name of ['deployer', 'presaleHotWallet', 'multisig']) {
-    if (roles[name] && roles.teamWallet && roles[name].address === roles.teamWallet.address && !roles[name].placeholder) {
-      warnings.push(`role ${name} shares the teamWallet address`);
-    }
-  }
-
   const routes = cfg.routes || {};
   for (const key of ['web', 'www', 'app', 'api', 'metadataUri']) {
     if (typeof routes[key] !== 'string' || !/^https:\/\//.test(routes[key])) errors.push(`routes.${key} must be https`);
@@ -85,17 +81,19 @@ export function validateConfig(cfg) {
   const p0 = BigInt(econ.p0UsdE8 ?? '0');
   const target = BigInt(econ.firstTargetUsdE8 ?? '0');
   const mult = BigInt(econ.targetMultiplierBps ?? '0');
-  if (p0 <= 0n) errors.push('economics.p0UsdE8 must be positive');
+  if (p0 !== 116000n || target !== 174000n) errors.push('first round must use 116000 / 174000 USD E8');
   if (mult !== 15000n) errors.push('targetMultiplierBps must be 15000 (1.5x per owner decision)');
   if (p0 > 0n && target !== (p0 * mult) / 10000n) errors.push('firstTargetUsdE8 must equal p0UsdE8 * 1.5');
   if (String(econ.rewardPoolRaw) !== '7000000000000000000') errors.push('rewardPoolRaw must be 7,000,000,000 A9 raw');
   if (String(econ.teamPoolRaw) !== '1200000000000000000') errors.push('teamPoolRaw must be 1,200,000,000 A9 raw');
   if (Number(econ.scheduledRounds) !== 2435) errors.push('scheduledRounds must be 2435');
-  if (BigInt(econ.initialChestA9Raw ?? cfg.inventory?.initialChestA9Raw ?? '0') > 10_000_000n * 10n ** 9n) {
-    errors.push('initial chest inventory must not exceed 10,000,000 A9 (treasury cap)');
-  }
-
   const inv = cfg.inventory || {};
+  const chest = BigInt(inv.initialChestA9Raw ?? '-1');
+  const pool = BigInt(inv.initialPoolA9Raw ?? '0');
+  if (chest < 0n || pool < 0n || chest + pool > 10_000_000n * 10n ** 9n ||
+      (econ.initialChestA9Raw != null && BigInt(econ.initialChestA9Raw) !== chest)) {
+    errors.push('combined initial chest and pool allocation invalid or over 10,000,000 A9');
+  }
   const hardStop = BigInt(inv.hardStopA9Raw ?? '0');
   const low = BigInt(inv.lowInventoryA9Raw ?? '0');
   if (hardStop < 0n || low < hardStop) errors.push('inventory thresholds invalid (lowInventory < hardStop)');

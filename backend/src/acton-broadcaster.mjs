@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const execFileAsync = promisify(execFile);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // 新仓库协议工程根：优先 A9_PROTOCOL_ROOT，默认指向 contracts/v17.5。
-// 注意：默认 scriptPath（../ops/tolk/*.tolk）属于旧仓库部署脚本，上线前需按新协议工程重新配置。
+// Both entry points resolve inside the independent v17.5 Acton project.
 const DEFAULT_PROTOCOL_ROOT = process.env.A9_PROTOCOL_ROOT
   ? resolve(process.env.A9_PROTOCOL_ROOT)
   : resolve(__dirname, '../../contracts/v17.5');
@@ -36,6 +36,13 @@ function withActonNetworkKeyEnv(network, baseEnv = process.env) {
     return { ...safeEnv, ...(k ? { TONCENTER_TESTNET_API_KEY: k } : {}) };
   }
   return safeEnv;
+}
+
+function requirePayoutBinding(network, expected, queryId) {
+  if (network !== 'mainnet') return;
+  if (!expected || !/^[1-9]\d{0,19}$/.test(String(queryId)) || BigInt(queryId) >= (1n << 64n)) {
+    throw Object.assign(new Error('Missing expected mainnet wallet or deterministic uint64 query id'), { notSent: true });
+  }
 }
 
 function normalizeFullTxHashHex(rawHex) {
@@ -91,7 +98,7 @@ export function createActonPromoBroadcaster({
   jettonMasterAddress = process.env.A9_JETTON_MASTER_ADDRESS,
   transferGasNano = process.env.A9_PROMO_TRANSFER_GAS_NANO || '50000000',
   projectRoot = DEFAULT_PROTOCOL_ROOT,
-  scriptPath = '../ops/tolk/promo_payout_v15.tolk',
+  scriptPath = 'scripts/presale-transfer.tolk',
   baseEnv = process.env,
   spawnImpl = null,
 } = {}) {
@@ -99,12 +106,13 @@ export function createActonPromoBroadcaster({
   if (network !== 'testnet' && network !== 'mainnet') throw new Error(`invalid network: ${network}`);
 
   return async function broadcastPromoPayout(payoutInstruction) {
+    requirePayoutBinding(network, expectedHotWalletAddress, payoutInstruction.queryId);
     const queryId = payoutInstruction.queryId ? String(payoutInstruction.queryId) : String(Date.now());
     const env = {
       ...withActonNetworkKeyEnv(network, baseEnv),
       OPS_EXECUTE: 'true',
       A9_NETWORK: network,
-      A9_PROMO_HOT_WALLET_NAME: hotWalletName,
+      A9_PRESALE_HOT_WALLET_NAME: hotWalletName,
       ...(expectedHotWalletAddress ? { A9_EXPECTED_HOT_WALLET_ADDRESS: expectedHotWalletAddress } : {}),
       A9_JETTON_MASTER_ADDRESS: jettonMasterAddress,
       A9_PAYOUT_RECIPIENT: payoutInstruction.recipient,
@@ -123,7 +131,7 @@ export function createActonPromoBroadcaster({
 }
 
 /**
- * GRAM native refund broadcaster backed by ops/tolk/gram_refund_v15.tolk.
+ * GRAM native refund broadcaster backed by scripts/presale-refund.tolk.
  * Strictly requires an explicit presale hot wallet name distinct from promoHotWallet.
  */
 export function createActonGramRefundBroadcaster({
@@ -131,7 +139,7 @@ export function createActonGramRefundBroadcaster({
   hotWalletName = process.env.A9_PRESALE_HOT_WALLET_NAME || '',
   expectedHotWalletAddress = process.env.A9_PRESALE_HOT_WALLET_ADDRESS || null,
   projectRoot = DEFAULT_PROTOCOL_ROOT,
-  scriptPath = '../ops/tolk/gram_refund_v15.tolk',
+  scriptPath = 'scripts/presale-refund.tolk',
   baseEnv = process.env,
   spawnImpl = null,
 } = {}) {
@@ -139,6 +147,7 @@ export function createActonGramRefundBroadcaster({
   if (network !== 'testnet' && network !== 'mainnet') throw new Error(`invalid network: ${network}`);
 
   return async function broadcastGramRefund(instruction) {
+    requirePayoutBinding(network, expectedHotWalletAddress, instruction.queryId);
     const tonNano = BigInt(instruction?.tonNano || 0);
     if (tonNano <= 0n || !instruction?.recipient) {
       throw new Error('invalid GRAM refund instruction (recipient and positive tonNano required)');

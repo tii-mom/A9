@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { makeCheckoutQuote } from '../../backend/src/presale-checkout-quote.mjs';
 import { preflight } from '../preflight.mjs';
 import { validateConfig } from '../lib/config.mjs';
 import { verifyArtifacts } from '../lib/contracts.mjs';
@@ -93,6 +94,7 @@ test('backup + restore roundtrip, tamper detection and no-overwrite', async () =
 function minimalDb() {
   const db = new DatabaseSync(':memory:');
   db.exec(`
+    CREATE TABLE presale_inbound_txs (tx_hash TEXT PRIMARY KEY, order_id TEXT, sender TEXT, value_nano TEXT, decision TEXT, anomaly_status TEXT, fee_nano TEXT);
     CREATE TABLE presale_orders (order_id TEXT PRIMARY KEY, wallet_address TEXT, ton_nano TEXT, a9_amount_raw TEXT, status TEXT, inbound_tx_hash TEXT, payout_tx_hash TEXT, refund_ton_nano TEXT DEFAULT '0', created_at INTEGER, updated_at INTEGER);
     CREATE TABLE presale_payouts (payout_id TEXT PRIMARY KEY, order_id TEXT, inbound_tx_hash TEXT, kind TEXT, recipient TEXT, amount TEXT, query_id TEXT, status TEXT, attempts INTEGER DEFAULT 0, ambiguous INTEGER DEFAULT 0, tx_hash TEXT, created_at INTEGER, updated_at INTEGER);
     CREATE TABLE hot_wallet_payout_debits (network TEXT, jetton_master TEXT, jetton_wallet TEXT, tx_hash TEXT, debit_lt TEXT);
@@ -110,6 +112,13 @@ test('reconcile clean vs anomalies', () => {
             INSERT INTO presale_payouts VALUES ('a9:o1','o1','in1','A9','w','100000000000','q1','CONFIRMED',1,0,'tx1',1,1);
             INSERT INTO hot_wallet_payout_debits VALUES ('mainnet','m','w','tx1','1');
             INSERT INTO quest_card_chest_jobs VALUES ('o1','DONE');`);
+  db.exec(`INSERT INTO presale_inbound_txs VALUES ('in1','o1','w','1000000009','CONFIRM',NULL,NULL);
+    ALTER TABLE presale_orders ADD COLUMN checkout_quote_json TEXT;
+    ALTER TABLE presale_orders ADD COLUMN wallet_key TEXT DEFAULT 'w';
+    ALTER TABLE presale_orders ADD COLUMN expires_at INTEGER DEFAULT 100;`);
+  const quote = makeCheckoutQuote({orderId:'o1',walletKey:'w',tonNano:'1000000000',a9AmountRaw:'100000000000',createdAt:1,expiresAt:100},
+    {network:'mainnet',jettonMasterAddress:'m',hotWalletAddress:'h',deliveryFeeNano:9n,refundFeeNano:1n,userFaultFeeNano:null});
+  db.prepare('UPDATE presale_orders SET checkout_quote_json=?').run(quote);
   const clean = reconcile(db, { nowMs: now, stuckSec: 900 });
   assert.equal(clean.ok, true, JSON.stringify(clean.anomalies));
   // missing debit -> anomaly
@@ -117,9 +126,9 @@ test('reconcile clean vs anomalies', () => {
   const bad = reconcile(db, { nowMs: now });
   assert.ok(bad.anomalies.some(a => a.code === 'PAYOUT_DEBIT_MISSING'));
   // stuck pending payout + refund without record + completed without chest job
-  db.exec(`INSERT INTO presale_orders VALUES ('o2','w','1000000000','100000000000','PAYMENT_CONFIRMED','in2',NULL,'0',1,1);
+  db.exec(`INSERT INTO presale_orders VALUES ('o2','w','1000000000','100000000000','PAYMENT_CONFIRMED','in2',NULL,'0',1,1,NULL,'w',100);
             INSERT INTO presale_payouts VALUES ('a9:o2','o2','in2','A9','w','100000000000','q2','BROADCASTING',1,1,NULL,1,1);
-            INSERT INTO presale_orders VALUES ('o3','w','1000000000','100000000000','REFUND_PENDING','in3',NULL,'30000000',1,1);`);
+            INSERT INTO presale_orders VALUES ('o3','w','1000000000','100000000000','REFUND_PENDING','in3',NULL,'30000000',1,1,NULL,'w',100);`);
   const report = reconcile(db, { nowMs: now, stuckSec: 900 });
   const codes = new Set(report.anomalies.map(a => a.code));
   assert.ok(codes.has('ORDER_STUCK_PENDING_PAYOUT'));
@@ -138,7 +147,7 @@ test('monitor: heartbeat, inventory, ton balances, deposit pending and dedupe/re
   const cfg = JSON.parse(await readFile(EXAMPLE, 'utf8'));
   const now = 1_800_000_000_000;
   const db = minimalDb();
-  db.exec("INSERT INTO runner_heartbeats VALUES ('r1','payout','mainnet',1799999900,NULL)"); // 100s ago (<120 ok)
+  db.exec("INSERT INTO runner_heartbeats VALUES ('r1','payout_daemon','mainnet',1799999900,'{\"executeLive\":true,\"status\":\"ok\"}')"); // 100s ago (<120 ok)
   const okAlerts = evaluateMonitor({ cfg, db, chainState: null, lastBackupAtMs: now - 3600_000, nowMs: now });
   assert.equal(okAlerts.length, 0, JSON.stringify(okAlerts));
   db.exec("UPDATE runner_heartbeats SET last_seen_at = 1799998000"); // 200s ago > 120
@@ -230,4 +239,26 @@ test('launch budget computes minimum GRAM and full launch sequence', async () =>
   assert.ok(budget.recommendedTotalGram > budget.minTotalGram);
   assert.equal(LAUNCH_SEQUENCE.length, 11);
   assert.ok(LAUNCH_SEQUENCE[0][0].includes('本地候选'));
+});
+
+test('refund must return to the actual sender even without an order', () => {
+  const db = minimalDb();
+  db.exec("INSERT INTO presale_payouts VALUES ('r',NULL,'in','REFUND','w','90','q','CONFIRMED',1,0,'tx',1,1)");
+  assert.equal(reconcile(db).ok,false);
+  db.exec("INSERT INTO presale_inbound_txs VALUES ('in',NULL,'w','100','ANOMALY','REFUND_QUEUED','10')");
+  assert.equal(reconcile(db).ok,true);
+  db.exec("UPDATE presale_payouts SET recipient='other'");
+  assert.equal(reconcile(db).ok,false);
+  db.close();
+});
+
+test('production rejects stripped example and unconfigured Worker', async () => {
+  const cfg = JSON.parse(await readFile(EXAMPLE,'utf8'));
+  delete cfg.exampleOnly;
+  for (const role of Object.values(cfg.roles)) delete role.placeholder;
+  const configPath = join(await tempDir(),'cfg.json');
+  await writeFile(configPath,JSON.stringify(cfg));
+  const result = await preflight({configPath,requireProduction:true,wranglerPath:join(REPO,'backend/wrangler.toml')});
+  assert.ok(result.errors.some(e=>e.includes('placeholder')));
+  assert.ok(result.errors.some(e=>e.includes('--wrangler')));
 });

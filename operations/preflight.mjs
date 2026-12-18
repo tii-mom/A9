@@ -6,7 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { loadConfig, validateConfig } from './lib/config.mjs';
+import { loadConfig, validateConfig, isValidTonAddress } from './lib/config.mjs';
+import { normalizeTonAddress } from '../backend/src/ton-address.mjs';
 import { verifyArtifacts } from './lib/contracts.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -26,9 +27,9 @@ export async function checkWranglerGates(path) {
   const issues = [];
   let text;
   try { text = await readFile(path, 'utf8'); } catch { return ['backend/wrangler.toml not readable']; }
-  const prodStart = text.indexOf('[env.production');
+  const prodStart = text.indexOf('[env.production.vars]');
   if (prodStart < 0) issues.push('wrangler.toml missing [env.production] section');
-  const prod = prodStart >= 0 ? text.slice(prodStart) : '';
+  const prod = prodStart >= 0 ? text.slice(prodStart).split(/\n\s*\[/, 1)[0] : '';
   for (const key of ['A9_PRESALE_OPEN', 'A9_CHEST_OPEN_ENABLED', 'A9_BROADCAST_ENABLED', 'A9_CARD_MARKET_ENABLED',
     'A9_CARD_FUSE_ENABLED', 'A9_CARD_OFFICIAL_CAP_ENABLED', 'A9_CARD_STAKE_ENABLED']) {
     const m = prod.match(new RegExp('^' + key + '\\s*=\\s*"([^"]*)"', 'm'));
@@ -40,7 +41,7 @@ export async function checkWranglerGates(path) {
   return issues;
 }
 
-export async function preflight({ configPath, contractsDir, requireProduction = false } = {}) {
+export async function preflight({ configPath, contractsDir, wranglerPath, requireProduction = false } = {}) {
   const report = { ok: true, errors: [], warnings: [], contracts: null, config: null, manifest: null };
   const artifactsDir = resolve(contractsDir || join(repoRoot, 'contracts/v17.5'));
   const artifacts = await verifyArtifacts(artifactsDir);
@@ -54,6 +55,7 @@ export async function preflight({ configPath, contractsDir, requireProduction = 
     report.ok = false;
     report.errors.push(`cannot load config: ${error.message}`);
   }
+  if (!cfg) { report.ok = false; report.errors.push('missing configuration'); }
   if (cfg) {
     const validated = validateConfig(cfg);
     report.config = validated;
@@ -61,6 +63,7 @@ export async function preflight({ configPath, contractsDir, requireProduction = 
     report.warnings.push(...validated.warnings);
     if (requireProduction) {
       if (cfg.exampleOnly === true) { report.ok = false; report.errors.push('production preflight requires a real (non-example) config'); }
+      if (validated.summary.placeholderRoles) { report.ok = false; report.errors.push('production configuration includes placeholder addresses'); }
       const roleNames = Object.keys(cfg.roles || {});
       for (const name of roleNames) {
         if (cfg.roles[name]?.placeholder === true) { report.ok = false; report.errors.push(`role ${name} is still a placeholder address`); }
@@ -68,6 +71,41 @@ export async function preflight({ configPath, contractsDir, requireProduction = 
     }
   }
   const gateIssues = await checkWranglerGates(join(repoRoot, 'backend/wrangler.toml'));
+  if (requireProduction) {
+    try {
+      if (!wranglerPath) throw new Error();
+      const file = await readFile(resolve(wranglerPath), 'utf8');
+      const template = await readFile(join(repoRoot, 'backend/wrangler.toml'), 'utf8');
+      // Only allow substitutions in the reviewed template, not arbitrary TOML overrides.
+      let expected = template;
+      const addresses = new Set();
+      const values = {
+        'a9-unconfigured': /^a9-(?!unconfigured)[a-z0-9-]+$/,
+        REPLACE_NEW_A9_D1: /^a9-[a-z0-9-]+$/,
+        REPLACE_NEW_A9_D1_ID: /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i,
+      };
+      const lines = file.split('\n');
+      const base = template.split('\n');
+      for (const [placeholder, pattern] of Object.entries(values)) {
+        const line = base.findIndex(l => l.endsWith('"'+placeholder+'"'));
+        const value = lines[line]?.split('"')[1];
+        if (!value || !pattern.test(value) || /^0[-0]+$/.test(value)) throw new Error();
+        expected = expected.replace('"'+placeholder+'"','"'+value+'"');
+      }
+      for (const [key, role] of Object.entries({JETTON_MASTER:null, ROUND_CONTROLLER:null, PRESALE_HOT_WALLET:'presaleHotWallet',TEAM_WALLET:'teamWallet'})) {
+        const field = 'A9_'+key+'_ADDRESS = "';
+        const address = lines[base.indexOf(field+'"')]?.split('"')[1];
+        const raw = normalizeTonAddress(address);
+        if (!isValidTonAddress(address) || /^0:([a-f0-9])\1{63}$/.test(raw) || addresses.has(raw)
+          || (role && raw !== normalizeTonAddress(cfg?.roles?.[role]?.address))) throw new Error();
+        addresses.add(raw);
+        expected = expected.replace(field+'"',field+address+'"');
+      }
+      if (file !== expected || cfg?.gates?.A9_PILOT_MODE !== 'allowlist') throw new Error();
+    } catch {
+      gateIssues.push('production requires --wrangler with reviewed template, real Worker, D1, contract and matching role addresses, closed allowlist');
+    }
+  }
   report.wranglerGateIssues = gateIssues;
   for (const issue of gateIssues) report.errors.push(issue);
   if (gateIssues.length) report.ok = false;
@@ -99,7 +137,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const contractsDir = arg('--contracts');
   const out = arg('--manifest-out');
   const requireProduction = process.argv.includes('--production');
-  const report = await preflight({ configPath, contractsDir, requireProduction });
+  const report = await preflight({ configPath, contractsDir, requireProduction, wranglerPath: arg('--wrangler') });
   if (out) {
     const { writeFile, mkdir } = await import('node:fs/promises');
     await mkdir(dirname(resolve(out)), { recursive: true });

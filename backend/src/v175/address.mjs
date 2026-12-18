@@ -11,6 +11,7 @@
 // 旧 v17.4 C / v17.3 的代码哈希与地址均不可复用；测试用 contracts/v17.5/build/*.json 的当前产物校验。
 import { cellFromBits, parseBoc, Cell } from '../ton-cell.mjs';
 import { parseTonAddress } from '../ton-address.mjs';
+import { V175_CODE } from './constants.mjs';
 import { encodeAddressBits } from './codec.mjs';
 
 export const TICKET_STORAGE_INIT_BITS = 1018;
@@ -101,3 +102,10 @@ export async function deriveJettonWalletAddress({ owner, jettonMaster, jettonWal
   const code = resolveCodeCell(jettonWalletCode, 'jettonWalletCode');
   return deriveAddress(code, jettonWalletStorageInitBits({ owner, jettonMaster }));
 }
+
+/** Derive from the reviewed code commitment without shipping compiler artifacts inside the Worker. */
+function codeReference(hash, depth) {
+  return { depth: () => depth, hash: () => Uint8Array.from(hash.match(/../g), hex => parseInt(hex, 16)) };
+}
+export const pinnedTicketAddress = args => deriveAddress(codeReference(V175_CODE.stakeTicket, 7), ticketStorageInitBits(args));
+export const pinnedWalletAddress = args => deriveAddress(codeReference(V175_CODE.jettonWallet, 6), jettonWalletStorageInitBits(args));

@@ -45,3 +45,8 @@ Thumbs.db
 *.swp
 *.swo
 .playwright-cli/
+
+# Private deployment input and generated first migration
+/operations/config/mainnet.json
+/backend/wrangler.production.toml
+/backend/db/release/

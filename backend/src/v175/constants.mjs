@@ -7,6 +7,13 @@ export const V175_ROUND_CONTROLLER_VERSION = '17.5.0';
 export const V175_STAKE_TICKET_VERSION = '17.5.0';
 export const V175_JETTON_VERSION = '16.3.0';
 export const V175_PROTOCOL_VERSION = 'v17.5';
+// TVM representation hashes and code depths, independently checked against the frozen E1 BOCs.
+export const V175_CODE = Object.freeze({
+  roundController: '64df8bd5d023739db055679df7fbd951d7d8c68faa7c4d131daaf0abd24e129f',
+  stakeTicket: '512ee065d7533827a579224f6612902c9959379bb81c9420858df94e1c7cb057',
+  jettonMaster: '1295f7ca239e4ae321ccc460c59b76a47886ea6c4634498facc3fceca301de64',
+  jettonWallet: '13b0a5e30d8c2cd3a21f1814f587614e95719e6478213d2a39c3ce95878abdda',
+});
 /** 控制器在 TEP-74 forward_payload 中写入的回执 marker（标签位 0 + 32 位）。 */
 export const A9_RECEIPT_REQUEST_OP = 0x6a9a0004;
 

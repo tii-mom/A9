@@ -224,6 +224,7 @@ export function createPayoutDaemon({
       }));
 
   const tc = tonCenter || new TonCenterClient({
+    protocolVersion: env.A9_PROTOCOL_VERSION,
     apiBase: env.TONCENTER_API_BASE,
     v3ApiBase: env.TONCENTER_V3_API_BASE || null,
     apiKey: env.TONCENTER_API_KEY || '',

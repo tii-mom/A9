@@ -4,7 +4,7 @@ import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './read
 import { reviewWalletTransaction } from './wallet-signing-review.mjs';
 // A9 Protocol v15 — Unified API router (compatible with Cloudflare Worker & Node HTTP).
 // Uses `await` on all storage/engine calls to support both sync in-memory engines and async D1 stores.
-import { buildV15ConfigPayload, mapV15RoundDetail, computeTicketClaimPreview, formatServiceProtocolVersion, isV174Protocol } from './v15-indexer.mjs';
+import { buildV15ConfigPayload, mapV15RoundDetail, computeTicketClaimPreview, formatServiceProtocolVersion, usesPoolSchedule } from './v15-indexer.mjs';
 import { decodeTicket } from './v174-ticket.mjs';
 import { evaluateV174TicketView } from './v174-chain-reader.mjs';
 import { knownStakeRaw, knownRoundScore } from './round-stake-count.mjs';
@@ -75,7 +75,7 @@ function ok(data, status = 200) {
 // updatedAt describes response assembly; it remains unchanged for old clients.
 function matchesRoundSource(item, env) {
   const expected = normalizeTonAddress(env.A9_ROUND_CONTROLLER_ADDRESS);
-  if (isV174Protocol(env.A9_PROTOCOL_VERSION)) {
+  if (usesPoolSchedule(env.A9_PROTOCOL_VERSION)) {
     return Boolean(expected && item?.controller && normalizeTonAddress(item.controller) === expected
       && item.protocolVersion === env.A9_PROTOCOL_VERSION.trim().toLowerCase());
   }
@@ -84,7 +84,7 @@ function matchesRoundSource(item, env) {
 
 function publicRoundRead(item, stateStore, nowSec, env) {
   // Legacy candle rows are keyed by round number only. C cannot use them as score evidence.
-  const isC = isV174Protocol(env.A9_PROTOCOL_VERSION);
+  const isC = usesPoolSchedule(env.A9_PROTOCOL_VERSION);
   const detail = mapV15RoundDetail(
     item.roundId,
     item.round,
@@ -95,6 +95,7 @@ function publicRoundRead(item, stateStore, nowSec, env) {
   if (isC) {
     if (Number(item.round.status) < 2) detail.qualifiedCandles = null;
     detail.protocolVersion = item.protocolVersion;
+    if (item.protocolVersion === 'v17.5') detail.pendingDeposits = item.round.pendingDeposits;
     detail.controller = env.A9_ROUND_CONTROLLER_ADDRESS;
     detail.network = env.A9_NETWORK;
   }
@@ -1267,7 +1268,7 @@ export function createApiRouter({
               const roundItem = t && stateStore?.getRound?.(t.roundId);
               const round = roundItem?.round;
               const isV174Ticket = Boolean(
-                t && (t.protocolLayout === 'v17.4-10' || isV174Protocol(t.protocolVersion) || isV174Protocol(env.A9_PROTOCOL_VERSION)),
+                t && (t.protocolLayout === 'v17.4-10' || usesPoolSchedule(t.protocolVersion) || usesPoolSchedule(env.A9_PROTOCOL_VERSION)),
               );
               if (isV174Ticket) {
                 try {
@@ -1279,6 +1280,7 @@ export function createApiRouter({
                   ];
                   const decoded = decodeTicket(tuple);
                   const view = evaluateV174TicketView({
+                    protocolVersion: env.A9_PROTOCOL_VERSION === 'v17.5' ? 'v17.5' : 'v17.4-c',
                     decoded,
                     tuple,
                     ticketAddress: t.ticketAddress,

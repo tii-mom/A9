@@ -6,6 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig } from './lib/config.mjs';
 import { openReadOnly } from './lib/db.mjs';
+import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from '../backend/src/readiness.mjs';
 import { reconcile } from './reconcile.mjs';
 
 const gwei = (v) => BigInt(v);
@@ -19,18 +20,16 @@ export function evaluateMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) 
   // 1. Runner heartbeat (any runner row older than max stale blocks new risk upstream).
   if (db) {
     try {
-      const row = db.prepare('SELECT MAX(last_seen_at) AS latest FROM runner_heartbeats').get();
-      const latest = Number(row?.latest || 0);
-      if (!latest) push('runner:heartbeat', 'critical', 'Runner 心跳缺失', 'runner_heartbeats 无记录：发货/退款进程可能从未启动，应暂停新增订单');
-      else {
-        const age = nowSec - (latest > 1e12 ? Math.floor(latest / 1000) : latest);
-        if (age > Number(alertsCfg.runnerHeartbeatMaxStaleSec || 120)) {
-          push('runner:heartbeat', 'critical', 'Runner 心跳过期', `最近心跳 ${age}s 前（阈值 ${alertsCfg.runnerHeartbeatMaxStaleSec}s）：暂停新增订单与出账，按手册重启 Mac runner`);
-        }
+      const maxAgeSec = resolveRunnerHeartbeatMaxAgeSec({ A9_RUNNER_HEARTBEAT_MAX_STALE_SEC: alertsCfg.runnerHeartbeatMaxStaleSec });
+      const rows = db.prepare('SELECT role, network, last_seen_at, meta_json FROM runner_heartbeats WHERE network = ? AND role = ?')
+        .all(cfg.network, 'payout_daemon');
+      if (!rows.some(row => evaluateRunnerHeartbeat(row, { expectedNetwork: cfg.network, nowSec, maxAgeSec }).ok)) {
+        push('runner:heartbeat', 'critical', '发货程序不可用',
+          `未找到 ${cfg.network} 最近 ${maxAgeSec} 秒的有效实盘心跳。暂停新单，检查 Mac 进程和未结订单`);
       }
     } catch (error) { push('db:heartbeat', 'critical', '心跳表不可读', String(error.message || error)); }
     try {
-      const report = reconcile(db, { nowMs, stuckSec: Number(alertsCfg.stuckPayoutAfterSec || 900) });
+      const report = reconcile(db, { nowMs, network: cfg.network, stuckSec: Number(alertsCfg.stuckPayoutAfterSec || 900) });
       if (report.schemaIncomplete?.length) push('db:schema', 'critical', '数据库缺表', report.schemaIncomplete.join(','));
       if (report.anomalies.length) {
         const codes = [...new Set(report.anomalies.map(a => a.code))].sort().join(', ');

@@ -204,6 +204,11 @@ export const decodeGetProtocolStateStack = (stack) => parseStructStack(stack, GE
 export const decodeGetRoundStack = (stack) => {
   const round = parseStructStack(stack, GETTER_LAYOUTS.get_round.fields, 'get_round');
   if (round.status > 4) fail(`get_round.status: unknown status ${round.status}`);
+  if (round.earlyStakeRaw > round.totalStakeRaw || round.immediateBps > 10000
+      || (round.status !== 1 && round.pendingDeposits !== 0)) fail('get_round: inconsistent stake or pending deposits');
+  for (const key of ['stakeOpenAt', 'stakeCloseAt', 'settledAt']) {
+    if (round[key] > BigInt(Number.MAX_SAFE_INTEGER)) fail('get_round: unsafe timestamp');
+  }
   return round;
 };
 export const decodeGetRewardPreviewStack = (stack) => parseStructStack(stack, GETTER_LAYOUTS.get_reward_preview.fields, 'get_reward_preview');
@@ -260,4 +265,19 @@ export function decodeGetterResult(methodName, stack) {
 /** 检查一个地址字符串是否为合法内部地址（供操作层复用）。 */
 export function isValidTonAddress(address) {
   return Boolean(parseTonAddress(address));
+}
+
+/** The API uses decimal strings for raw amounts, and safe integer seconds for timestamps. */
+export function roundFromV175Stack(stack) {
+  const view = decodeGetRoundStack(stack);
+  const result = {};
+  for (const [key, value] of Object.entries(view)) {
+    result[key] = typeof value === 'bigint' ? value.toString() : value;
+  }
+  return {
+    ...result, stakeOpenAt: Number(view.stakeOpenAt), stakeCloseAt: Number(view.stakeCloseAt),
+    settledAt: Number(view.settledAt), totalWeightRaw: result.totalStakeRaw,
+    candleHash: '0x' + view.candleHash.toString(16).padStart(64, '0'),
+    lockedSlices: 0, unlockedSlices: 0, burnedSlices: 0,
+  };
 }
