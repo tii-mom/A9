@@ -28,7 +28,13 @@ export async function isolatedCheckout(t) {
   const jettonWallet=await pinnedWalletAddress({owner:hot,jettonMaster:master});
   const recipientWallet=await pinnedWalletAddress({owner:wallet,jettonMaster:master});
   const vars=readFileSync(new URL('../../wrangler.toml',import.meta.url),'utf8').split('[env.production.vars]')[1].split(/^\[/m)[0];
-  const env={...Object.fromEntries([...vars.matchAll(/^(\w+) = "([^"]*)"/gm)].map(m=>[m[1],m[2]])),DB,
+  const prodVars=Object.fromEntries([...vars.matchAll(/^(\w+) = "([^"]*)"/gm)].map(m=>[m[1],m[2]]));
+  // D-01/D-02: this harness tests pre-stage feature behaviour by overriding individual
+  // gates; remove the new stage/live-funds pair so the env is a legacy (pre-stage) one.
+  // The stage matrix itself is covered by backend/tests/live-funds.test.mjs.
+  delete prodVars.A9_LAUNCH_STAGE;
+  delete prodVars.A9_LIVE_FUNDS_ENABLED;
+  const env={...prodVars,DB,
     // The production template defaults to read-only; this isolated harness explicitly tests live checkout.
     A9_PUBLIC_READ_ONLY:'0',
     A9_PRESALE_HOT_WALLET_ADDRESS:hot,A9_TEAM_WALLET_ADDRESS:addr('4'),A9_PILOT_ALLOWLIST_WALLETS:wallet,
@@ -73,7 +79,8 @@ export async function isolatedCheckout(t) {
   let sends=0;
   async function settle(order) {
     const tick=Math.floor(Date.now()/1000);
-    const transfer={txHash:'bc'.repeat(32),from:wallet,to:hot,valueNano:order.payTonNano,
+    // D-03: new orders pay teamWallet (the order quote's payTo), not the hot wallet.
+    const transfer={txHash:'bc'.repeat(32),from:wallet,to:order.payTo,valueNano:order.payTonNano,
       utime:tick,finality:'finalized',mcBlockSeqno:2,memo:order.memo};
     const tc={fetchInboundTransfersSince:async()=>({transfers:[transfer],scanComplete:true,reachedCursor:true}),
       fetchAccountBalanceNano:async()=>2000000000n,fetchHotWalletInventoryState:async()=>({

@@ -121,6 +121,8 @@ function orderActions(host,o,wallet) {
   const item = el('article','tx-item');
   item.append(el('h3','',orderState(o,t)));
   row(item,t('订单','Order'),o.orderId);
+  // 收款地址以订单报价快照 payTo 为准（新订单=teamWallet，旧单可能=presaleHotWallet）。
+  if (o.status === 'PENDING_PAYMENT' && !o.inboundTxHash && o.payTo) row(item,t('收款地址','Recipient'),o.payTo);
   row(item,t('应付','Amount due'),raw(o.payTonNano)+' GRAM');
   row(item,t('预期实收','Expected'),raw(o.totalA9Raw)+' A9');
   if (o.inboundTxHash) row(item,t('付款回执','Payment receipt'),o.inboundTxHash);

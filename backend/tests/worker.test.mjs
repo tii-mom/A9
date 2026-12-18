@@ -2537,6 +2537,8 @@ await test('W2-9: Final audit fixes (v3 cold/asc cursor advancement without dead
     A9_ROUND_CONTROLLER_ADDRESS: RC,
     A9_PROMO_HOT_WALLET_ADDRESS: PROMO,
     A9_PRESALE_HOT_WALLET_ADDRESS: HOT,
+    // D-03: new chest sales pay teamWallet, so production presale requires it.
+    A9_TEAM_WALLET_ADDRESS: '0:' + '51'.repeat(32),
     A9_PUBLIC_ORIGIN: 'https://app.a9.lat',
     A9_TON_PROOF_DOMAINS: 'app.a9.lat',
     A9_ALLOWED_ORIGINS: 'https://app.a9.lat',

@@ -1,6 +1,7 @@
 import { checkStandaloneD1 } from './v175/database.mjs';
 import { createV175ChainReader } from './v175/chain-reader.mjs';
 import { newCheckout } from './v175/checkout.mjs';
+import { validateLaunchStageEnv } from './live-funds.mjs';
 import { resolveProtocolVersion, isV174Protocol, isV175Protocol, usesPoolSchedule } from './v15-indexer.mjs';
 import { createV174ChainReader } from './v174-chain-reader.mjs';
 import { isIsolatedFast, fastBindingErrors } from './isolated-fast.mjs';
@@ -551,6 +552,10 @@ function checkDeployNetworkPair(env = {}) {
 export function validateCandidateEnv(env = {}) {
   const networkError = checkDeployNetworkPair(env);
   if (networkError?.code === 'DEPLOYMENT_NETWORK_MISMATCH') return networkError;
+  // D-02 runtime guard: launch stage, authoritative live-funds switch and raw gates
+  // must be consistent; a hand-edited/half-configured stage fails the whole worker closed.
+  const launchStageError = validateLaunchStageEnv(env);
+  if (launchStageError) return launchStageError;
   const fastErrors = fastBindingErrors(env);
   if (fastErrors.length) return { ok: false, missing: fastErrors, code: 'CANDIDATE_CONFIG_INCOMPLETE' };
   // 灰度白名单语法校验：非空非法条目属于部署配置错误，必须在入口直接拦截（fail-closed）。
@@ -578,6 +583,18 @@ export function validateCandidateEnv(env = {}) {
       code: 'HOT_WALLET_ISOLATION_VIOLATION',
     };
   }
+  // D-03 owner decision: new chest-sales GRAM must be received by teamWallet.
+  // An explicit sale-wallet override may only repeat the same address; any
+  // other value would silently move sales back to a non-team wallet.
+  const presaleSaleOverride = String(env.A9_PRESALE_SALE_WALLET_ADDRESS || '').trim();
+  const teamWalletConfigured = String(env.A9_TEAM_WALLET_ADDRESS || '').trim();
+  if (presaleSaleOverride && teamWalletConfigured && addressKey(presaleSaleOverride) !== addressKey(teamWalletConfigured)) {
+    return {
+      ok: false,
+      missing: ['A9_PRESALE_SALE_WALLET_ADDRESS=A9_TEAM_WALLET_ADDRESS'],
+      code: 'PRESALE_SALE_WALLET_MISMATCH',
+    };
+  }
   const envName = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
   const netName = String(env.A9_NETWORK || '').trim().toLowerCase();
   const rawProtoVer = String(env.A9_PROTOCOL_VERSION || '').trim().toLowerCase();
@@ -597,6 +614,10 @@ export function validateCandidateEnv(env = {}) {
     if (env.A9_PRESALE_OPEN === '1') {
       if (!String(env.A9_PRESALE_HOT_WALLET_ADDRESS || '').trim() && !missing.includes('A9_PRESALE_HOT_WALLET_ADDRESS')) {
         missing.push('A9_PRESALE_HOT_WALLET_ADDRESS');
+      }
+      // 销售款进 teamWallet：开卖必须显式配置团队钱包（销售收款地址默认取它）。
+      if (!String(env.A9_TEAM_WALLET_ADDRESS || '').trim() && !missing.includes('A9_TEAM_WALLET_ADDRESS')) {
+        missing.push('A9_TEAM_WALLET_ADDRESS');
       }
 
       if (!String(env.A9_PUBLIC_ORIGIN || '').trim() && !String(env.A9_TON_PROOF_DOMAINS || '').trim()) {
@@ -620,6 +641,7 @@ export function validateCandidateEnv(env = {}) {
       'A9_ROUND_CONTROLLER_ADDRESS',
       'A9_PROMO_HOT_WALLET_ADDRESS',
       'A9_PRESALE_HOT_WALLET_ADDRESS',
+      'A9_PRESALE_SALE_WALLET_ADDRESS',
       'A9_TEAM_WALLET_ADDRESS',
     ]) {
       const val = String(env[addrKey] || '').trim();
@@ -1483,10 +1505,14 @@ export default {
 
     // 兑换业务必须显式配置独立热钱包，不再静默回退到推广热钱包；默认关闭，须显式设置 A9_PRESALE_OPEN=1 才开启。
     const presaleHotAddr = env.A9_PRESALE_HOT_WALLET_ADDRESS || null;
+    // D-03 业主决定：新宝箱销售 GRAM 进团队钱包（teamWallet）；presaleHotWallet
+    // 只保留发货/退款 gas 职责。显式覆盖只允许与 teamWallet 相同（validateCandidateEnv 已校验）。
+    const presaleSaleAddr = String(env.A9_PRESALE_SALE_WALLET_ADDRESS || env.A9_TEAM_WALLET_ADDRESS || '').trim() || null;
     const presaleEngine = (needPresaleEngine && presaleHotAddr)
       ? (() => {
           const presaleOpts = {
             hotWalletAddress: presaleHotAddr,
+            saleWalletAddress: presaleSaleAddr || undefined,
             promoHotWalletAddress: env.A9_PROMO_HOT_WALLET_ADDRESS || null,
             network: env.A9_NETWORK || null,
             jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS || null,

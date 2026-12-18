@@ -421,6 +421,11 @@ export class PresaleEngine {
   constructor({
     repo,
     hotWalletAddress,
+    // Owner decision (2026-12-18): new chest-sales GRAM must be paid to
+    // teamWallet. The hot wallet keeps fulfilment/refund gas duties. Explicit
+    // production wiring passes teamWallet here; omitting it keeps the legacy
+    // hot-wallet sales behaviour for isolated callers/tests.
+    saleWalletAddress = null,
     promoHotWalletAddress = null,
     network = null,
     jettonMasterAddress = null,
@@ -453,6 +458,7 @@ export class PresaleEngine {
     if (!hotWalletAddress) throw new PresaleError('CONFIG_MISSING', 'presale hotWalletAddress required');
     this.repo = repo;
     this.hotWalletAddress = hotWalletAddress;
+    this._configuredSaleWalletAddress = saleWalletAddress || null;
     this.promoHotWalletAddress = promoHotWalletAddress || promoEngine?.hotWalletAddress || null;
     this.network = network ? String(network).trim().toLowerCase() : null;
     this.jettonMasterAddress = jettonMasterAddress ? String(jettonMasterAddress).trim() : null;
@@ -485,6 +491,15 @@ export class PresaleEngine {
     this.refundFeeNano = BigInt(refundFeeNano ?? REFUND_GAS_FEE_NANO);
     this.userFaultFeeNano = userFaultFeeNano === null || userFaultFeeNano === undefined || userFaultFeeNano === '' ? null : BigInt(userFaultFeeNano);
     this.userQuotaNano = new Map(); // walletKey -> bigint (ops override, memory only)
+  }
+
+  /** New-order sales recipient. Falls back to the hot wallet only for legacy callers. */
+  get saleWalletAddress() {
+    return this._configuredSaleWalletAddress || this.hotWalletAddress;
+  }
+
+  get saleWalletIsLegacyHotWallet() {
+    return addressKey(this.saleWalletAddress) === addressKey(this.hotWalletAddress);
   }
 
   /** Exact total from the stored checkout quote; no evidence means no amount to request. */
@@ -533,7 +548,7 @@ export class PresaleEngine {
       availQuotaTon: unlimitedQuota ? null : Number(avail / TON_NANO),
       minOrderTon: Number(this.minOrderNano / TON_NANO),
       maxOrderTon: Number(this.maxOrderNano / TON_NANO),
-      payTo: this.hotWalletAddress,
+      payTo: this.saleWalletAddress,
     };
   }
 
@@ -945,7 +960,13 @@ export class PresaleEngine {
     if (requireIndexedTime && !fullChainHash(tx.txHash)) return { action: 'REJECT', reason: 'bad_tx_hash_encoding' };
     if (tx.finality !== 'finalized') return { action: 'REJECT', reason: 'not_finalized' };
     if (tx.aborted === true || tx.bounced === true) return { action: 'REJECT', reason: 'tx_not_successful' };
-    if (addressKey(tx.to) !== addressKey(this.hotWalletAddress)) return { action: 'REJECT', reason: 'wrong_destination' };
+    // Scan results may target either the sales wallet (new orders) or the hot
+    // wallet (legacy orders). Anything else is not ours. Per-order recipient
+    // matching below still requires tx.to == that order's immutable quote payTo.
+    const toKey = addressKey(tx.to);
+    if (![this.hotWalletAddress, this.saleWalletAddress].some(a => toKey === addressKey(a))) {
+      return { action: 'REJECT', reason: 'wrong_destination' };
+    }
     if (await this.repo.getInbound(tx.txHash)) return { action: 'REPLAY', reason: 'already_processed' };
     const { exact, hex } = inboundHashKeys(tx.txHash);
     // A mixed alphabet or non-zero padding bits must never create an extra key.
@@ -991,6 +1012,11 @@ export class PresaleEngine {
     }
     if (!quote) return anomaly('quote_review_required', !expiredUnpaid);
     if (!checkoutSourceAvailable(quote, this)) return anomaly('quote_source_unavailable', !expiredUnpaid);
+    // 支付验证的硬条件：入账必须到达该订单报价快照里的 payTo。
+    // 新订单快照 payTo=销售钱包（teamWallet）→ 付到旧 hotWallet 不确认、不发货；
+    // 旧订单快照 payTo=presaleHotWallet → 仍只认旧地址，付到新销售钱包同样不确认。
+    // 记 ANOMALY 而不动订单状态，资金可人工核对/原路退回，订单仍可按快照正确支付。
+    if (toKey !== addressKey(quote.payTo)) return anomaly('recipient_mismatch', false);
     if (receivedNano !== this.expectedPayNano(order)) return anomaly('amount_mismatch', !expiredUnpaid);
 
     const expiresAt = Number(order.expiresAt || 0);

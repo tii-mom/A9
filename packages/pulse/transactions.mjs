@@ -6,6 +6,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {collectAssets,compactStyle,writeTree} from './release.mjs';
+import { writeReleaseManifest } from './release-manifest.mjs';
 const root = fileURLToPath(new URL('.',import.meta.url));
 const deps = resolve(root,'../../.github/ci-tools/node_modules');
 const {build} = createRequire(import.meta.url)(deps+'/esbuild');
@@ -45,7 +46,10 @@ export async function transactions({surface,out}) {
     .replace("object-src 'none'", "object-src 'none'; frame-ancestors "+(web?"'none'":"https://web.telegram.org https://*.telegram.org"));
   if(!worker.includes('"/wallet.js"') || !worker.includes('frame-ancestors') || !worker.includes(connect)) throw Error('Review Pages policy');
   files.set('_worker.js',worker);
-  return writeTree(files,out,network,surface);
+  const result = await writeTree(files,out,network,surface);
+  // D-02: deterministic per-package version/hash manifest next to (not inside) the tree.
+  const { manifest, manifestPath } = await writeReleaseManifest({ dir: resolve(out), kind: `transactions-${surface}`, network, surface });
+  return { ...result, version: manifest.version, treeSha256: manifest.treeSha256, manifest: manifestPath };
 }
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const {values}=parseArgs({options:{surface:{type:'string'},out:{type:'string'}}});

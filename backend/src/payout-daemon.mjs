@@ -25,6 +25,7 @@ import { TelegramBroadcaster, D1BroadcastLog } from './tg-broadcaster.mjs';
 import { runTestnetOrder, testnetOrderScope } from './testnet-order.mjs';
 import { PresalePayoutRunner } from './presale-runner.mjs';
 import { resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
+import { resolveInventoryHardStop, resolvePresaleMinA9Raw } from './live-funds.mjs';
 import { createActonPromoBroadcaster, createActonGramRefundBroadcaster } from './acton-broadcaster.mjs';
 import { addressKey, parseTonAddress } from './ton-address.mjs';
 import { isV174Protocol } from './v15-indexer.mjs';
@@ -281,6 +282,10 @@ export function createPayoutDaemon({
   const presaleEngine = new D1PresaleStore({
     db: ledger,
     hotWalletAddress: cfg.presaleAddr,
+    // D-03 owner decision: new chest-sales GRAM goes to teamWallet. The Runner's
+    // inbound scan and quote verification must know the same sale wallet as the
+    // Worker; presaleHotWallet stays the fulfilment/refund gas wallet.
+    saleWalletAddress: String(env.A9_PRESALE_SALE_WALLET_ADDRESS || env.A9_TEAM_WALLET_ADDRESS || '').trim() || undefined,
     network: cfg.network,
     jettonMasterAddress: cfg.jettonMasterAddress,
     rateA9PerTon: BigInt(env.A9_PRESALE_RATE_A9_PER_TON || '2002'),
@@ -367,7 +372,15 @@ export function createPayoutDaemon({
     if (!shouldProbe) return null;
 
     const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'); // 0.10 GRAM gas floor
-    const minPresaleA9Raw = BigInt(env.A9_PRESALE_MIN_A9_RAW || '2500000000000'); // 2,500 A9 (1 Bronze max payout)
+    // D-05: this is the Runner's executable/shippable floor (2,500 A9), NOT the
+    // business stop-new-orders line. The business hard stop (A9_HARD_STOP_A9_RAW,
+    // 1,000,000 A9) is enforced by the Worker's unified new-checkout gate from this
+    // snapshot's a9AvailableRaw; the daemon must keep fulfilling paid orders and
+    // refunds even when the hard stop is breached. We publish both values for
+    // operator visibility (belowHardStop) without changing inventory.presale.ok.
+    const minPresaleA9Raw = resolvePresaleMinA9Raw(env);
+    const hardStop = resolveInventoryHardStop(env);
+    const hardStopA9Raw = hardStop.ok ? hardStop.value : null;
 
     const readInventoryState = async (owner, previous) => {
       if (typeof tc.fetchHotWalletInventoryState !== 'function') {
@@ -567,6 +580,9 @@ export function createPayoutDaemon({
           a9AvailableRaw: a9AvailableRaw.toString(),
           reservedA9Raw: reservedA9.toString(),
           reservedGramNano: reservedGram.toString(),
+          minPresaleA9Raw: minPresaleA9Raw.toString(),
+          hardStopA9Raw: hardStopA9Raw != null ? hardStopA9Raw.toString() : null,
+          belowHardStop: hardStopA9Raw != null ? a9AvailableRaw < hardStopA9Raw : null,
           reason: ok ? null : (gramAvailableNano < minGramNano ? 'LOW_GRAM_GAS' : 'LOW_A9_INVENTORY'),
         };
       } catch (e) {

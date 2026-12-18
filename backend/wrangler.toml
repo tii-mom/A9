@@ -29,6 +29,11 @@ migrations_dir = "db/release"
 crons = ["*/1 * * * *"]
 
 [env.production.vars]
+# 开放阶段（D-01）：closed=默认全关只读；pilot=受控最小联验；public=正式公开。
+# 必须与 operations/config 的 launch.stage、预检及生成器一致；模板默认永远为 closed。
+A9_LAUNCH_STAGE = "closed"
+# 资金总闸（D-01/D-02 接口）：closed 为 "0"；pilot/public 为 "1"，并与 config 的 gates.liveFundsEnabled 一致。
+A9_LIVE_FUNDS_ENABLED = "0"
 A9_PILOT_MODE = "allowlist"
 A9_PUBLIC_READ_ONLY = "1"
 # 灰度白名单唯一开关：逗号分隔的钱包地址（friendly / raw 均可，空白与尾随逗号会被忽略）。
@@ -53,6 +58,17 @@ A9_PREDICTION_POOL_A9_RAW = "1000000000000000"
 A9_PRESALE_RATE_A9_PER_TON = "2002"
 A9_PRESALE_MIN_ORDER_TON = "5"
 A9_PRESALE_MAX_ORDER_TON = "500"
+# D-05 库存阈值（用途不同，不得混用）：
+# A9_PRESALE_MIN_A9_RAW=2,500 A9：Runner 单笔可执行/可发货运行下限；payout-daemon 用它
+#   计算 inventory.presale.ok，低于它 Runner 无法发货（不是业务停单线）。
+# A9_HARD_STOP_A9_RAW=1,000,000 A9：Worker 统一新支付前闸的业务硬停线；库存快照
+#   a9AvailableRaw < 它时拒绝所有新付费入口（503 HOT_WALLET_BELOW_HARD_STOP）。
+# 两者与 per-SKU requiredA9Raw 为 AND 关系：库存 1,000,000~1,025,000 A9 时普通档仍可
+# 下单，传说箱（单笔 1,025,000 A9）被单笔需求门槛拒绝，不会绕过。
+# 调参：同时改此处（生成器 / EXPECTED_PRODUCTION_VARS）与 operations/config 的
+#   inventory.hardStopA9Raw；pilot/public 必须显式且 hardStop >= 2,500 A9、<= lowInventoryA9Raw。
+A9_PRESALE_MIN_A9_RAW = "2500000000000"
+A9_HARD_STOP_A9_RAW = "1000000000000000"
 A9_PRESALE_OPEN = "0"
 A9_WEB_CHECKOUT_APPROVED = "0"
 A9_TELEGRAM_GRAM_CHECKOUT_APPROVED = "0"

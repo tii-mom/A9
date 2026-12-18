@@ -3,7 +3,10 @@
   "network": "mainnet",
   "protocolVersion": "v17.5",
   "exampleOnly": true,
-  "_note": "占位配置：roles 为示例地址（0: 开头的 raw 地址，placeholder=true），仅用于 preflight 自检与文档。上线前复制为 operations/config/mainnet.json（已在 .gitignore 忽略）并填入真实地址、去掉 exampleOnly/placeholder。",
+  "launch": {
+    "stage": "closed"
+  },
+  "_note": "占位配置：roles 为示例地址（0: 开头的 raw 地址，placeholder=true），仅用于 preflight 自检与文档。launch.stage 省略或为 closed 时默认全关；pilot/public 需显式 stage、approvalRef 与 requiredSecrets（只填密钥名称，不含值），规则见 docs/83。上线前复制为 operations/config/mainnet.json（已在 .gitignore 忽略）并填入真实地址、去掉 exampleOnly/placeholder。",
   "routes": {
     "web": "https://a9.lat",
     "www": "https://www.a9.lat",
@@ -23,6 +26,8 @@
     "A9_CARD_OFFICIAL_CAP_ENABLED": "0",
     "A9_CARD_STAKE_ENABLED": "0",
     "A9_PILOT_MODE": "allowlist",
+    "A9_PILOT_ALLOWLIST_WALLETS": "",
+    "A9_BRONZE_LAUNCH_ONLY": "0",
     "A9_REQUIRE_RUNNER_HEARTBEAT": "1"
   },
   "roles": {
@@ -43,7 +48,14 @@
       "placeholder": true,
       "minTonGram": "1.0",
       "alertBelowGram": "0.2",
-      "scheme": "2-of-3"
+      "scheme": "2-of-3",
+      "threshold": 2,
+      "signerCount": 3,
+      "signers": [
+        "0:6666666666666666666666666666666666666666666666666666666666666666",
+        "0:2222222222222222222222222222222222222222222222222222222222222222",
+        "0:5555555555555555555555555555555555555555555555555555555555555555"
+      ]
     },
     "presaleHotWallet": {
       "address": "0:4444444444444444444444444444444444444444444444444444444444444444",

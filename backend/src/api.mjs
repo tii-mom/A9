@@ -10,6 +10,7 @@ import { evaluateV174TicketView } from './v174-chain-reader.mjs';
 import { knownStakeRaw, knownRoundScore } from './round-stake-count.mjs';
 import { PromoError } from './promo-hotwallet.mjs';
 import { checkoutPolicy, checkoutStateFresh, hasUnresolvedReceipts, newCheckout } from './v175/checkout.mjs';
+import { resolveInventoryHardStop, resolvePresaleMinA9Raw } from './live-funds.mjs';
 import { PresaleError, BRONZE_LAUNCH_ALLOWED_SKUS, validateInventorySnapshot } from './presale-hotwallet.mjs';
 import { BudgetError } from './promo-budget.mjs';
 import {
@@ -341,7 +342,7 @@ function resolveTicketRoundRange(query = {}, stateStore = null) {
   return { fromRound, toRound, currentRoundId, roundIds };
 }
 
-async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n } = {}) {
+async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n, hardStopA9Raw = null } = {}) {
   if (env?.A9_REQUIRE_RUNNER_HEARTBEAT !== '1') return { ok: true };
   if (typeof runnerHeartbeatReader !== 'function') {
     return { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'runner heartbeat reader unavailable' };
@@ -382,6 +383,10 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
       if (inv?.ok !== true || !digits(inv.gramAvailableNano) || !digits(inv.a9AvailableRaw)
           || !Number.isFinite(Number(inv.fetchedAt)) || Number(inv.fetchedAt) <= 0) {
         stop = unavailable;
+      } else if (hardStopA9Raw != null && BigInt(inv.a9AvailableRaw) < BigInt(hardStopA9Raw)) {
+        // D-05: business hard stop. Checked before the per-SKU required amount so a
+        // balance below the reviewed floor always reports the explicit hard-stop code.
+        stop = { ok: false, code: 'HOT_WALLET_BELOW_HARD_STOP', reason: '热钱包可用 A9 库存低于业务硬停线，暂停新增交易' };
       } else if (BigInt(inv.gramAvailableNano) < minGramNano || BigInt(inv.a9AvailableRaw) < requiredA9Raw) {
         stop = { ok: false, code: 'HOT_WALLET_LOW_INVENTORY', reason: '热钱包库存或手续费暂不足，请稍后再试' };
       }
@@ -406,6 +411,16 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
     };
   }
   return { ok: true, lastSeenAt: newestOkAt, inventory: newestMeta?.inventory || null };
+}
+
+function inventoryGateMessage(code) {
+  switch (code) {
+    case 'HOT_WALLET_BELOW_HARD_STOP': return '热钱包可用库存低于业务硬停线，暂停新增交易';
+    case 'HOT_WALLET_LOW_INVENTORY': return '热钱包库存或手续费暂不足，请稍后再试';
+    case 'INVENTORY_SNAPSHOT_UNAVAILABLE': return '库存数据暂不可用，请稍后重试';
+    case 'PAYOUT_RUNNER_OFFLINE': return 'Runner 心跳或发货服务不可用，暂停新增交易';
+    default: return '热钱包库存待核实，暂停新增交易';
+  }
 }
 
 function resolveRequestedChestSku(skuId, amount) {
@@ -587,13 +602,47 @@ export function createApiRouter({
       if (await hasUnresolvedReceipts(dbHandle, String(env.A9_NETWORK || '').trim().toLowerCase())) {
         return err('RECONCILIATION_REQUIRED', '账目待核对，暂停新增交易', 503);
       }
-      if (pathname === '/api/wallet/signing-review' && body.action === 'presale') {
-        const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec,
-          { flow:'presale', minGramNano:BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000') });
-        if (!health.ok || !health.inventory) return err(health.code || 'PAYOUT_RUNNER_OFFLINE', '发货服务待核实', 503);
-        validateInventorySnapshot(health.inventory, { nowSec, maxStaleSec:resolveRunnerHeartbeatMaxAgeSec(env),
-          expectedNetwork:'mainnet', expectedJettonMaster:env.A9_JETTON_MASTER_ADDRESS,
-          expectedPresaleWallet:env.A9_PRESALE_HOT_WALLET_ADDRESS });
+      // D-05/D-06: EVERY new-risk checkout path shares one Runner heartbeat + fresh
+      // inventory gate, not just presale. Card/fuse/market/stake do not pay out through
+      // the Runner, but we still refuse new risk while the Runner is stale, the
+      // inventory snapshot is unusable, or available A9 is below the business hard stop
+      // (conservative policy). Existing orders, claims, exits, refunds and order lookup
+      // are not newCheckout paths and stay available.
+      const hardStop = resolveInventoryHardStop(env);
+      if (!hardStop.ok) return err(hardStop.code, '库存硬停线配置无效，暂停新增交易', 503);
+      const presaleMinRaw = resolvePresaleMinA9Raw(env);
+      let requiredA9Raw = 0n;
+      if (pathname === '/api/presale/intent') {
+        // Exact per-SKU A9 requirement (base + max boost); the hard-stop floor is an
+        // additional AND condition, never a replacement for this check.
+        const sku = resolveRequestedChestSku(body?.skuId, body?.tonAmount ?? body?.gramAmount);
+        requiredA9Raw = sku ? BigInt(sku.baseA9Raw) + BigInt(sku.maxBoostA9Raw || '0') : presaleMinRaw;
+      } else if (pathname === '/api/wallet/signing-review' && body?.action === 'presale') {
+        // The signing-review route verifies the exact order/SKU; keep the Runner's
+        // executable floor as the minimum bound here (inventory.presale.ok uses it too).
+        requiredA9Raw = presaleMinRaw;
+      }
+      const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec, {
+        flow: 'presale',
+        requiredA9Raw,
+        minGramNano: BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'),
+        hardStopA9Raw: hardStop.value,
+      });
+      if (!health.ok) {
+        return err(health.code || 'PAYOUT_RUNNER_OFFLINE', inventoryGateMessage(health.code), 503);
+      }
+      if (!health.inventory) return err('INVENTORY_SNAPSHOT_UNAVAILABLE', '库存数据暂不可用，请稍后重试', 503);
+      try {
+        validateInventorySnapshot(health.inventory, {
+          nowSec, maxStaleSec: resolveRunnerHeartbeatMaxAgeSec(env),
+          expectedNetwork: 'mainnet', expectedJettonMaster: env.A9_JETTON_MASTER_ADDRESS,
+          expectedPresaleWallet: env.A9_PRESALE_HOT_WALLET_ADDRESS,
+        });
+      } catch (error) {
+        if (error instanceof PresaleError) {
+          return err(error.code || 'INVENTORY_SNAPSHOT_UNAVAILABLE', '热钱包库存快照待核实，暂停新增交易', 503);
+        }
+        throw error;
       }
     }
     const resolveUpcomingWarmupRoundId = () => {
@@ -781,6 +830,17 @@ export function createApiRouter({
               launchOnly: bronzeLaunchOnly,
               allowedSkus,
             };
+        // D-03：新购箱 GRAM 的权威收款地址来自报价快照 payTo，当前配置的销售钱包
+        // 是 teamWallet（presaleHotWallet 地址仅用于旧订单快照核验与退款/发货 gas）。
+        // 前端以订单 quote.payTo 为准，不得把 hot wallet 硬编码为收款人。
+        base.presaleSaleWallet = presaleEngine
+          ? {
+              address: presaleEngine.saleWalletAddress,
+              legacyHotWalletAddress: presaleEngine.hotWalletAddress,
+              sameAsHotWallet: presaleEngine.saleWalletIsLegacyHotWallet === true,
+              note: 'New chest sales pay to this address (teamWallet). presaleHotWallet is kept for legacy order verification, fulfilment and refunds.',
+            }
+          : { address: null, legacyHotWalletAddress: null, sameAsHotWallet: false };
         base.chestMall = {
           enabled: Boolean(chestEngine),
           openEnabled: !bronzeLaunchOnly && env.A9_CHEST_OPEN_ENABLED === '1',

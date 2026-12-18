@@ -3,6 +3,7 @@ import {reader, withReadingLinks} from './reader.mjs';
 import {policyPage} from './policy.mjs';
 import {addIllustratedPaper, illustratedAssets} from './illustrated/build.mjs';
 import {mainnetDocument} from './c-docs.mjs';
+import { writeReleaseManifest } from './release-manifest.mjs';
 // Build a self-contained Cloudflare Pages directory. No deployment or runtime credentials.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -414,5 +415,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const options = Object.fromEntries(['out', 'network', 'surface'].map(k => [k, {type:'string', multiple:true}]));
   const {values} = parseArgs({options});
   if (Object.keys(options).some(k => values[k]?.length !== 1)) throw new Error('Supply --out, --network and --surface exactly once');
-  console.log(JSON.stringify(await release(Object.fromEntries(Object.entries(values).map(([k,v]) => [k,v[0]])))));
+  const args = Object.fromEntries(Object.entries(values).map(([k,v]) => [k,v[0]]));
+  const result = await release(args);
+  const kind = args.network === 'testnet' ? 'readonly-testnet' : (args.surface === 'mini' ? 'readonly-mini' : 'readonly-web');
+  const { manifest, manifestPath } = await writeReleaseManifest({ dir: resolve(args.out), kind, network: args.network, surface: args.surface });
+  console.log(JSON.stringify({ ...result, version: manifest.version, treeSha256: manifest.treeSha256, manifest: manifestPath }));
 }

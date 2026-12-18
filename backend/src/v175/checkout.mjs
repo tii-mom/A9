@@ -1,11 +1,15 @@
 import { quotedRefundDue } from '../operator-overview.mjs';
 import { addressKey } from '../ton-address.mjs';
+import { liveFundsAllows } from '../live-funds.mjs';
 
 // No payment authority is derived from URL parameters or a client-supplied surface.
 // Browser origin is an additional channel restriction, never a substitute for authentication.
 export function checkoutPolicy(env) {
+  // D-02: the single authoritative live-funds switch is required in addition to
+  // each channel's approval; without it BOTH checkout channels are closed.
   const ready = env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5'
-    && env.A9_REQUIRE_RUNNER_HEARTBEAT === '1' && env.A9_PUBLIC_READ_ONLY !== '1';
+    && env.A9_REQUIRE_RUNNER_HEARTBEAT === '1' && env.A9_PUBLIC_READ_ONLY !== '1'
+    && liveFundsAllows(env);
   return {
     web: ready && env.A9_WEB_CHECKOUT_APPROVED === '1',
     mini: ready && env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED === '1',

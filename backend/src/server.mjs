@@ -102,6 +102,8 @@ const presaleHotAddr = process.env.A9_PRESALE_HOT_WALLET_ADDRESS || null;
 const presaleEngine = presaleHotAddr
   ? new PresaleHotWalletEngine({
       hotWalletAddress: presaleHotAddr,
+      // D-03：新宝箱销售 GRAM 进 teamWallet；presaleHotWallet 只负责发货/退款 gas。
+      saleWalletAddress: String(process.env.A9_PRESALE_SALE_WALLET_ADDRESS || process.env.A9_TEAM_WALLET_ADDRESS || '').trim() || undefined,
       rateA9PerTon: BigInt(process.env.A9_PRESALE_RATE_A9_PER_TON || '2002'),
       minOrderTon: BigInt(process.env.A9_PRESALE_MIN_ORDER_TON || '5'),
       maxOrderTon: BigInt(process.env.A9_PRESALE_MAX_ORDER_TON || '500'),

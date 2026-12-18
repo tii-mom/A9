@@ -12,10 +12,22 @@ export function checkoutAvailable(config, channel, current = Date.now()) {
 }
 export function verifyOrder(o,sku,config,wallet,channel = 'web') {
   const hot = config.presaleHotWallet;
+  // The order snapshot (o.payTo) is authoritative. New orders are paid to the
+  // configured sale wallet (teamWallet); orders pending from before the D-03
+  // switch may still be paid to presaleHotWallet. Never assume hot wallet alone.
+  const sale = config.presaleSaleWallet;
+  const saleAddress = sale?.address || hot?.address;
+  const legacyHotAddress = sale?.legacyHotWalletAddress || hot?.address;
+  const payToAllowed = address => {
+    try {
+      const key = mainnetKey(address);
+      return [saleAddress, legacyHotAddress].some(item => item && mainnetKey(item) === key);
+    } catch { return false; }
+  };
   requireThat(checkoutAvailable(config, channel) &&
     hot?.enabled && hot.open && hot.allowedSkus?.includes(sku.skuId) &&
     o?.skuId === sku.skuId && o.network === 'mainnet' && mainnetKey(o.walletAddress) === wallet &&
-    mainnetKey(o.payTo) === mainnetKey(hot.address) && mainnetKey(o.payTo) !== wallet &&
+    payToAllowed(o.payTo) && mainnetKey(o.payTo) !== wallet &&
     /^[a-f0-9]{32}$/.test(o.orderId) && o.memo === 'buy:'+o.orderId && o.openMode === 'INSTANT' &&
     o.quoteState === 'LOCKED' && o.status === 'PENDING_PAYMENT' && o.paymentAvailable === true &&
     o.checkoutQuoteVersion === 2 && !o.inboundTxHash && !o.payoutTxHash &&
