@@ -1,0 +1,22 @@
+/* The public catalog uses the same metal atlas and grid as the v9 market. */
+.m-live .m-wallet { font-size: 14px; gap: 7px; color: var(--muted); }
+.m-live .m-top { justify-content: flex-start; }
+.m-live .m-wallet svg { flex: none; }
+.m-live .m-caption { flex-wrap: wrap; gap: 0 16px; margin-block: 13px 16px; min-height: 0; }
+.m-live .m-caption p:first-child { color: var(--ink); font-weight: 500; }
+.m-live .m-live-empty { text-align: center; margin-top: 16px; line-height: 1.6; }
+.m-live-empty > p { max-width: 38ch; text-wrap: balance; }
+.m-live .m-title, .m-live .m-sku-info > b, .m-live .m-foot > span:first-child,
+.m-live-detail .m-sku-info > b, .m-live-detail strong { overflow-wrap: anywhere; min-width: 0; }
+.m-live .m-sku-info > span > span, .m-live-detail .m-sku-info > span > span { white-space: normal; }
+.m-live .m-sku:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.m-live-detail .bill-row, .m-live-detail .price-total { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+.m-live-detail .bill-row strong, .m-live-detail .price-total strong { margin-left: auto; text-align: right; }
+.m-live-detail .m-payment p { font-size: 13px; color: var(--muted); margin-top: 4px; }
+.m-live-detail .m-note { margin: 14px 0 7px; }
+@media (max-width: 760px) {
+  .m-live .m-wallet { font-size: 13px; }
+  .m-live .m-caption { display: block; margin: 10px 1px 12px; }
+  .m-live .m-caption p + p { font-size: 13px; }
+  .m-live-detail .price-total { font-size: 14px; }
+}

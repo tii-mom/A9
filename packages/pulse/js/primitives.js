@@ -1,0 +1,165 @@
+import { icon as originalIcon } from './icons.js';
+import { raw } from './money.js';
+const custom = {
+  book: '<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>',
+  play:'<path d="M6 4L20 12L6 20Z" fill="currentColor"/>',
+  pause:'<path d="M8 5v14M16 5v14" stroke-width="4"/>',
+  edit:'<path d="m15 5 4 4M4 16l-1 5 5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0Z"/>',
+  share:'<path d="M12 3v12m-5-7 5-5 5 5M5 11H3v10h18V11h-2"/>',
+  download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
+  link:'<path d="m9 15 6-6m-5 9-1 1a4.95 4.95 0 0 1-7-7l4-4a5 5 0 0 1 6-1m2-2 1-1a5 5 0 0 1 7 7l-4 4a5 5 0 0 1-6 1"/>',
+  eye:'<path d="M2 12C7 3 17 3 22 12C17 21 7 21 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+  concealed:'<path d="M2 12C7 3 17 3 22 12C17 21 7 21 2 12ZM3 3l18 18"/>',
+  upRight: '<path d="M5 19 19 5M5 5h14v14"/>',
+  vault: '<rect x="3" y="3" width="18" height="17" rx="4"/><path d="M6 20v1m12-1v1M3 9h1m-1 5h1"/><circle cx="13" cy="11.5" r="3.5"/><path d="m15 9 2-2m-2 7 2 2m-7-2-2 2m2-7L8 7"/>',
+  bag: '<path d="M6 7h12a2 2 0 0 1 2 2l1 10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2L4 9a2 2 0 0 1 2-2ZM8 10V6a4 4 0 0 1 8 0v4"/>',
+  flag: '<path d="M5 22V4c5-5 9 4 15-1v11c-5 5-10-4-15 1"/><path d="M5 4q2-1.8 5-.8v5.5q-3-1-5 .8Zm5 4.7q2.5.8 5 1v5.5q-2.5-.2-5-1Zm5-4.5q3 1 5-1.2v5.5q-2 2-5 1.2Z" fill="currentColor" stroke="none"/>',
+  history: '<path d="M3 11a9 9 0 1 1 2 7M3 4v7h6M12 7v5l3 2"/>',
+  trend: '<path d="m2 17 7-7 4 4 8-9m-7 0h7v7"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1" fill="currentColor"/>',
+  timer: '<path d="M9 2h6m-3 0v3m7 1 1-1m-8 8 3-4"/><circle cx="12" cy="13.5" r="8.5"/>',
+  help: '<circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 4.5 2.6c-1.1.5-1.5 1.1-1.5 2.4M12 17h.01"/>',
+  line: '<path d="M3 3v17h18M6 14l5-6 4 4 6-8"/>',
+  minus:'<path d="M5 12h14"/>',
+  cards:'<rect x="8" y="4" width="13" height="17" rx="2"/><path d="M5 18 2 5a2 2 0 0 1 2-2l7-1m1 14h5"/>',
+  coins:'<ellipse cx="9" cy="6" rx="7" ry="3"/><path d="M2 6v9c0 2 4 3 6 3m8-12v3M2 10c0 2 3 3 6 3"/><circle cx="16" cy="16" r="6"/><path d="M16 14v4"/>'
+};
+export function icon(name, size=20) {
+  return custom[name] ? `<svg class="a9-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${custom[name]}</svg>` : originalIcon(name, size);
+}
+export function cardFace(tier, valueRaw) {
+  const tiers = ['T1','T2','T3','T4','T5'];
+  const i = tiers.indexOf(tier);
+  if (i < 0) return '';
+  return `<span class="pass pass-${i+1}" style="--rank:${i+1}">
+    <i></i><span class="pass-tier">${tier}</span><span class="stamp"></span>
+    <span class="emblem"></span>
+    <b>${raw(valueRaw)} A9</b>
+  </span>`;
+}
+
+// Reading preferences travel with the link. No account data is included.
+export function paperPath(t, page='greenpaper') {
+  const day = document.documentElement.dataset.theme === 'light';
+  const variant=day ? t('light','en-light') : t('','en');
+  if(variant)return '/'+page+'/'+variant+'/';
+  return page==='greenpaper'?'/greenpaper/':'/'+page+'.html';
+}
+export function policyLinks(t) {
+  return `<a data-document="terms" href="${paperPath(t,'terms')}">${t('使用条款','Terms of Use')}</a>
+    <a data-document="privacy" href="${paperPath(t,'privacy')}">${t('隐私政策','Privacy Policy')}</a>`;
+}
+export function paperLink(t) {
+  return `<a class="book-link" href="${paperPath(t)}" aria-label="${t('绿皮书','Greenpaper')}">${icon('book',18)}<span>${t('绿皮书','Greenpaper')}</span></a>`;
+}
+
+export const reduce=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+
+// Market navigation is rebuilt on every route. Follow the visible marker across
+// renders, including a second tap while the first move is still in progress.
+export function captureNavigation() {
+  if (reduce?.matches || document.hidden || !Element.prototype.animate) return;
+  const before = [];
+  for (const selector of ['.top nav', '.m-tabs', '.m-subtabs']) {
+    const current = document.querySelector(selector+' a[aria-current]');
+    if (!current) continue;
+    const marker = current.parentElement.querySelector('.nav-glide');
+    const box = (marker || current).getBoundingClientRect();
+    before.push({selector, hash:current.hash, center:box.left+box.width/2});
+  }
+  return () => {
+    for (const {selector,hash,center} of before) {
+      const next = document.querySelector(selector+' a[aria-current]');
+      if (!next || next.hash === hash) continue;
+      const nav = next.parentElement;
+      const box = next.getBoundingClientRect();
+      const x = box.left + box.width/2;
+      const dx = center - x;
+      nav.querySelector('.nav-glide')?.remove();
+      if (!box.width || Math.abs(dx) < 1) continue;
+      const mark = document.createElement('span');
+      mark.className = 'nav-glide';
+      mark.setAttribute('aria-hidden','true');
+      mark.style.left = (x - nav.getBoundingClientRect().left)+'px';
+      mark.style.setProperty('--tab-width',box.width+'px');
+      nav.append(mark);
+      const move = mark.animate([
+        {transform:`translateX(${dx}px)`},
+        {transform:`translateX(${dx*.42}px) scaleX(${selector==='.m-tabs'?1.06:1.45})`,offset:.34},
+        {transform:'none'}
+      ],{duration:240,easing:'cubic-bezier(.25,.72,.22,1)'});
+      move.onfinish = move.oncancel = () => mark.remove();
+    }
+  };
+}
+
+// Only the handle drags. Keep scrolling available over the sheet's contents.
+export function bindSheet(modal,dismissSheet) {
+  let drag;
+  function reset() {
+    drag=null;
+    modal.style.removeProperty('transform');
+    modal.getAnimations().forEach(a=>a.cancel());
+  }
+  // Consecutive Escape presses may produce a non-cancelable native close.
+  // Handle the key here and keep the cancel event for platform back gestures.
+  const backOne=e=>{
+    const back=modal.querySelector('.return');
+    if(back && e.cancelable){e.preventDefault();back.click()}
+  };
+  modal.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented)backOne(e)});
+  modal.addEventListener('cancel',backOne);
+  modal.addEventListener('click',e=>{
+    if(e.target!==modal)return;
+    const box=modal.getBoundingClientRect();
+    if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)dismissSheet();
+  });
+  const phone=matchMedia('(max-width:760px)');
+  modal.addEventListener('pointerdown',e=>{
+    if (!phone.matches || !e.isPrimary || e.button!==0 || !e.target.closest('.sheet-head') || e.target.closest('button'))return;
+    reset();
+    drag={id:e.pointerId,y:e.clientY,start:e.timeStamp,dy:0};
+    modal.setPointerCapture(e.pointerId);
+  });
+  modal.addEventListener('pointermove',e=>{
+    if (!drag || drag.id!==e.pointerId) return;
+    drag.dy=Math.max(0,e.clientY-drag.y);
+    if(!reduce.matches)modal.style.transform='translateY('+drag.dy+'px)';
+  });
+  function settle(e){
+    if(!drag||drag.id!==e.pointerId)return;
+    const {dy,start}=drag;
+    drag=null;
+    const dismiss=e.type==='pointerup' && (dy>Math.min(112,modal.clientHeight*.24) || (dy>40 && dy/Math.max(1,e.timeStamp-start)>.65));
+    modal.style.removeProperty('transform');
+    if(dismiss){
+      if(reduce.matches)return dismissSheet();
+      const slide=modal.animate([{transform:'translateY('+dy+'px)'},{transform:'translateY(104%)'}],{duration:135,easing:'ease-out'});
+      slide.onfinish=dismissSheet;
+      return;
+    }
+    if(dy && !reduce.matches) modal.animate([{transform:'translateY('+dy+'px)'},{transform:'translateY(0)'}],{duration:210,easing:'cubic-bezier(.18,.78,.18,1)'});
+  }
+  for(const key of ['pointerup','pointercancel','lostpointercapture'])modal.addEventListener(key,settle);
+  return reset;
+}
+
+// The two builds share the ticket frame only. The caller supplies all round data and actions.
+export function questHeading(t,name,shortcut='',inSheet=false) {
+  return `<div class="${inSheet?'round-tools':'quest-heading'}">
+    ${inSheet?'':`<h1><span class="quest-name">${name} </span>${t('冲关','Quest')}</h1>`}
+    ${shortcut}
+    <button data-action="rules" aria-label="${t('玩法规则','Rules')}">${icon('help',18)}${t('规则','Rules')}</button>
+    <a href="#/team">${icon('team',19)}${t('战队','Squad')}</a>
+  </div>`;
+}
+
+export function ticketArt(name,phase,caption,time,action,art) {
+  return `<div class="ticket-hero quest-art">
+    <button class="ticket-info status" ${action} aria-haspopup="dialog">
+      <span class="ticket-phase"> <i></i>${phase} ${icon('chevronRight',15)}</span>
+      <strong>${name}</strong>
+      ${time?`<span class="ticket-caption">${caption}</span><b id="timer">${time}</b>`:''}
+    </button>${art}
+  </div>`;
+}

@@ -1,0 +1,10 @@
+{
+  "name": "a9-web",
+  "surface": "web",
+  "entry": "https://a9.lat",
+  "source": "packages/pulse",
+  "content": "packages/protocol",
+  "domain": "a9.lat",
+  "build": "node packages/pulse/release.mjs --network mainnet --surface web --out <new-dir>",
+  "demo": "node packages/pulse/demo.mjs web <new-dir>"
+}

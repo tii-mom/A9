@@ -1,0 +1,15 @@
+{
+  "name": "A9",
+  "symbol": "A9",
+  "decimals": "9",
+  "description": "A9 is a token on the TON blockchain used in the Price-Unlock protocol. Participants can lock A9 to enter price-challenge rounds and may receive rewards according to the protocol rules.",
+  "image": "https://app.a9.lat/assets/token/a9-token-2048.png",
+  "websites": [
+    "https://a9.lat",
+    "https://app.a9.lat"
+  ],
+  "social": [
+    "https://t.me/a9lat",
+    "https://x.com/A9_Ton"
+  ]
+}

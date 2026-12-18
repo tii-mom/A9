@@ -1,0 +1,101 @@
+import { icon } from './primitives.js';
+import { raw } from './money.js';
+
+const html = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;')
+  .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+const tradeRoute = '#/market?tab=trade&amp;view=';
+const chestArt = sku => `<span class="m-chest-art" data-metal="${html(sku.tier)}" aria-hidden="true"></span>`;
+const row = (label, text) => `<div class="bill-row"><span>${label}</span><strong>${html(text)}</strong></div>`;
+const gram = value => raw(value) + ' GRAM';
+const guaranteed = (sku, t) => t(sku.guaranteedCardsZh, sku.guaranteedCardsEn);
+
+function choices(items, selected, route, label, cls) {
+  return `<nav class="${cls}" aria-label="${label}">${items.map(([key,text]) =>
+    `<a href="${route}${key}"${key === selected ? ' aria-current="page"' : ''}>${text}</a>`).join('')}</nav>`;
+}
+
+function readOnly(text, t, showCatalog = true) {
+  return `<div class="m-empty m-live-empty">
+    ${icon('eye', 28)}
+    <p>${text}</p>
+    ${showCatalog ? `<a class="btn" href="#/market?tab=chests">${t('浏览宝箱','Browse chests')} ${icon('arrowRight',16)}</a>` : ''}
+  </div>`;
+}
+
+function chestCard(sku, t) {
+  const name = html(t(sku.zh, sku.en));
+  const total = gram(sku.totalPayNano);
+  const cards = guaranteed(sku,t);
+  return `<button type="button" class="m-sku" data-chest="${html(sku.skuId)}" data-metal="${html(sku.tier)}" aria-haspopup="dialog">
+    <strong class="m-title">${name}</strong>
+    <span class="m-plinth">${chestArt(sku)}</span>
+    <span class="m-sku-info">
+      <b>${raw(sku.baseA9Raw)} <small>A9</small></b>
+      <span>${cards ? `${t('固定送','Incl.')} <span>${html(cards)}</span>` : t('赠卡待核实','Cards unverified')}</span>
+    </span>
+    <span class="m-foot"><span><span class="m-pay">${t('合计','Total')}</span> <b>${total}</b></span>
+      <span class="m-circle">${icon('arrowRight',21)}</span>
+    </span>
+  </button>`;
+}
+
+function chests(skus, t) {
+  if (!skus.length) return readOnly(t('暂时无法获取宝箱和价格。', 'Chests and prices are unavailable.'), t, false);
+  return `<div class="m-caption">
+    <p>${t('A9 到钱包，冲关卡入金库。','A9 to wallet · Cards to Vault')}</p>
+    <p>${t('含配送费，钱包网络费另计。','Delivery included. Network fees extra.')}</p>
+  </div>
+  <div class="m-grid">${skus.map(sku => chestCard(sku,t)).join('')}</div>`;
+}
+
+function trade(view,t) {
+  const tabs = [['buy',t('买卡','Buy')],['sell',t('卖卡','Sell')],['orders',t('订单','Orders')]];
+  const selected = ['sell','orders'].includes(view) ? view : 'buy';
+  const links = choices(tabs, selected, tradeRoute, t('交易选项','Trading options'), 'm-subtabs');
+  const messages = {
+    buy: t('暂不能查看在售卡或买卡。','Listings and purchases are unavailable.'),
+    sell: t('暂不能查看持卡或寄售。','Your cards and listing tools are unavailable.'),
+    orders: t('暂不能查单或撤单。','Order history and cancellations are unavailable.'),
+  };
+  return links + readOnly(messages[selected],t);
+}
+
+export function market(data, t, query = {}) {
+  const tab = query.tab === 'trade' ? 'trade' : ['fuse','fusion'].includes(query.tab) ? 'fusion' : 'chests';
+  const tabs = [['chests',t('宝箱','Chests')],['trade',t('交易','Trade')],['fusion',t('合成','Fusion')]];
+  return `<section class="m-page m-live">
+    <div class="m-top">
+      <h1>${t('市场','Market')}</h1>
+      ${choices(tabs, tab, '#/market?tab=', t('市场分类','Market categories'), 'm-tabs')}
+      ${tab === 'chests' ? `<div class="m-wallet">${icon('eye',18)} ${t('暂不能下单','Ordering unavailable')}</div>` : ''}
+    </div>
+    ${tab === 'chests' ? chests(data.skus,t) : tab === 'trade' ? trade(query.view,t) :
+      readOnly(t('暂不能合成冲关卡。','Card fusion is unavailable.'),t)}
+  </section>`;
+}
+
+export function chestDetail(sku,t) {
+  const cards = guaranteed(sku,t);
+  const unknown = t('待核实','Unverified');
+  return `<div class="m-live-detail">
+    <div class="m-unbox" data-metal="${html(sku.tier)}">
+      ${chestArt(sku)}
+      <div class="m-sku-info">
+        <span>${sku.maxBoostA9Raw > 0n ? t('发至钱包的基础数量','Base amount to wallet') : t('固定发至钱包','Fixed amount to wallet')}</span>
+        <b>${raw(sku.baseA9Raw)} <small>A9</small></b>
+        <span>${cards ? t('金库固定赠卡','Fixed cards in Vault') : t('赠卡','Cards')} <span>${html(cards || unknown)}</span></span>
+      </div>
+    </div>
+    ${sku.maxBoostA9Raw > 0n ? row(t('额外 A9 上限','Maximum bonus'), raw(sku.maxBoostA9Raw) + ' A9') : ''}
+    ${row(t('累计冲关额度','Total entry capacity'),cards ? raw(sku.cardQuotaA9Raw) + ' A9' : unknown)}
+    ${row(t('箱价','Chest'),gram(sku.priceNano))}
+    ${row(t('配送费','Delivery'),gram(sku.deliveryFeeNano))}
+    <div class="m-payment">
+      <div class="price-total">${t('合计（含配送费）','Total including delivery')}<strong>${gram(sku.totalPayNano)}</strong></div>
+      <p>${t('钱包网络费另计。','Wallet network fees are extra.')}</p>
+    </div>
+    <p class="m-note">${t('每轮最多 3 张卡，需自备与卡面总额相同的 A9 本金。购买后自动开箱，无法撤销。',
+      'Use up to 3 cards per round. Supply A9 equal to their total face value. Chests open automatically. All sales are final.')}</p>
+    <p class="m-final">${icon('shieldAlert',17)}${t('暂不能下单，请勿转账。','Ordering unavailable. Do not send funds.')}</p>
+  </div>`;
+}

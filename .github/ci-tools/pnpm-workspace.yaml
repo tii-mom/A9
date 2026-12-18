@@ -1,0 +1,5 @@
+# CI tools use the platform packages already pinned in pnpm-lock.yaml.
+# No dependency lifecycle scripts are needed to run the local baseline.
+allowBuilds:
+  esbuild: false
+  workerd: false

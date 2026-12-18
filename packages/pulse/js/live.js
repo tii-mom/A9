@@ -1,0 +1,545 @@
+import './route-metadata.js';
+import {installGuide} from './install.js';
+import {loadPublicData} from './public-data.js';
+import {fullAmount, raw, roundAmount, scale, usd} from './money.js';
+import {bindSheet, captureNavigation, cardFace, icon, paperLink, paperPath, policyLinks, questHeading, ticketArt} from './primitives.js';
+import {roundGuide} from './round-guide.js';
+import {market, chestDetail} from './live-market.js';
+
+const app = document.querySelector('#app');
+const header = document.querySelector('#header');
+const modal = document.querySelector('#modal');
+const root = document.documentElement;
+const network = __A9_NETWORK__;
+root.dataset.surface = __A9_SURFACE__;
+const preferences = new URLSearchParams(location.search);
+if (preferences.get('lang') === 'en') root.lang = 'en';
+if (preferences.get('theme') === 'light') root.dataset.theme = 'light';
+const route = () => globalThis.__A9_ROUTE_METADATA__.matchRouteMeta(location.hash);
+const t = (zh,en) => root.lang === 'en' ? en : zh;
+const roundName = id => t(`第 ${id} 轮`,`Round ${id}`);
+const label = state => ({
+  STAKING_OPEN:t('锁仓期','Staking'), OBSERVING:t('冲价期','Price challenge'),
+  UNOPENED:t('未开放','Pending'), SUCCEEDED:t('已通关','Passed'),
+  FAILED_PERMANENT:t('未通关','Failed'), TECHNICAL_ABORTED:t('技术中止','Aborted'),
+  NO_ROUND:t('等待开轮','Pending')
+})[state];
+const date = ms => ms ? new Date(ms + 28800000).toISOString().slice(0,19).replace('T',' ') : '—';
+const row = (name,value) => `<div class="bill-row"><span>${name}</span><strong>${value}</strong></div>`;
+const navItems = () => [
+  ['round','flag',t('冲关','Quest')],['rewards','vault',t('金库','Vault')],['market','bag',t('市场','Market')]
+];
+let data, error, pending, nextRead, refreshAt, expiry, received;
+let onTeam = route().route.tab === 'team';
+let chartMode = 'qualified';
+let staleRetries = 0;
+const isAborted = r => r.state === 'TECHNICAL_ABORTED';
+const refundNote = () => t('有效本金可申请全额退回。','You can claim a full refund of eligible principal.');
+const isActive = r => ['STAKING_OPEN','OBSERVING','UNOPENED'].includes(r.state);
+const now = () => data.serverTime + performance.now() - received;
+
+function head(tab) {
+  const index = Math.max(0,navItems().findIndex(([id]) => id === tab));
+  const theme = root.dataset.theme === 'dark' ? 'sun' : 'moon';
+  document.querySelector('meta[name="theme-color"]').content = theme === 'sun' ? '#03090c' : '#f4f7f4';
+  const net = network === 'testnet' ? t('测试网','Testnet') : t('主网','Mainnet');
+  header.innerHTML = `<div class="top container">
+    <div class="brand-row"><a class="brand" href="#/round" aria-label="A9"><img src="mark.svg" alt="A9" width="44" height="44"></a>${paperLink(t)}</div>
+    <nav style="--active:${index}" aria-label="${t('主导航','Main')}">${navItems().map(([id,key,title],i)=>
+      `<a href="#/${id}" ${index === i ? 'aria-current="page"' : ''}>${icon(key,19)} ${title}</a>`).join('')}</nav>
+    <div class="tools">
+      <button data-action="language" class="locale" aria-label="${t('Switch to English','切换中文')} ${t('EN','中')}">${icon('globe',18)}${t('EN','中')}</button>
+      <button data-action="theme" class="circle" aria-label="${t('切换主题','Change theme')}">${icon(theme,19)}</button>
+      <button data-action="network" class="account">${net} · ${t('只读','Read only')}</button>
+    </div></div>`;
+}
+
+function clock(r) {
+  const end = r.state === 'STAKING_OPEN' ? r.stakeCloseAt : r.state === 'OBSERVING' ? r.observationEndAt : null;
+  if (!end) return '—';
+  const secs = Math.max(0,Math.ceil((end - now()) / 1000));
+  if (secs === 0) return t('待核验','Pending');
+  return [Math.floor(secs / 3600),Math.floor(secs / 60) % 60,secs % 60].map(v=>String(v).padStart(2,'0')).join(':');
+}
+
+function fan() {
+  return `<div class="fan" aria-hidden="true">${[['T1',100n],['T3',10000n],['T2',1000n]].map(([tier,n])=>cardFace(tier,n*scale)).join('')}</div>`;
+}
+
+function publicTicket(r) {
+  const active = r.state === 'STAKING_OPEN' || r.state === 'OBSERVING';
+  const caption = r.state === 'STAKING_OPEN' ? t('锁仓剩余','Staking ends in') : t('冲价剩余','Time left');
+  const open=t('开轮基准价','Opening price');
+  const action=`data-round="${r.roundId}"`;
+  const figures = [
+    [t('本轮锁仓','Staked'),raw(r.totalAcceptedStakeRaw)],
+    [t('未分配奖池','Unallocated pool'),raw(data.poolRemainingRaw)]
+  ];
+  return `<section class="participate public-ticket">
+    ${ticketArt(roundName(r.roundId),label(r.state),active ? caption : '',active ? clock(r) : '',action,fan())}
+    <button class="price-pair" ${action} aria-haspopup="dialog">
+      <span>${open}<b>${usd(r.roundBasePriceUsdE8)}</b></span>${icon('arrowRight',16)}
+      <span>${t('目标价','Target price')}<b>${usd(r.targetPriceUsdE8)}</b></span>
+    </button>
+    <button class="round-summary" ${action} aria-haspopup="dialog">
+      ${icon('layers',17)}${t('查看本轮锁仓和奖池','View stakes and pool')}${icon('chevronRight',16)}
+    </button>
+    <div class="quest-facts">${figures.map(([title,value])=>
+      `<button class="tile" ${action} aria-haspopup="dialog"><span>${title}</span><span><strong>${value}</strong> A9</span></button>`
+    ).join('')}</div>
+    ${publicRules()}
+  </section>`;
+}
+
+function publicRules(){
+  return `<div class="public-rules">
+    <p>${t('暂未开放 · 自备等额 A9，另备 GRAM','Closed · Match the stake in A9 and allow GRAM for fees.')}</p>
+    <button class="btn primary" data-action="rules" aria-haspopup="dialog">${t('查看规则与风险','Rules and risks')} ${icon('arrowRight',18)}</button>
+    <div class="entry-risk"><small>${t('未通关损失本金 <b>5% 或 10%</b> · 提前解押损失 <b>15%</b>','Principal loss · Failure <b>5% or 10%</b> · Early exit <b>15%</b>')}</small></div>
+  </div>`;
+}
+
+// Only aggregate counts are public. Do not infer hourly order or draw artificial price points.
+function chart(r) {
+  const counts = chartMode === 'qualified';
+  const rounds = data.rounds.slice(-6);
+  const max = counts ? 12n : rounds.reduce((a,b)=>a > b.totalAcceptedStakeRaw ? a : b.totalAcceptedStakeRaw,1n);
+  const value = item => counts ? item.qualifiedCandles : item.totalAcceptedStakeRaw;
+  const formatted = item => value(item) == null ? '—' : counts ? String(value(item)) : roundAmount(value(item)).replace('<','&lt;');
+  const aborted = counts && isAborted(r);
+  const waiting = counts && r.qualifiedCandles == null;
+  const phase = r.state === 'STAKING_OPEN' ? t('等待冲价','Awaiting challenge') : t('达标次数待核验','Results pending');
+  const figure = aborted
+    ? `<b>${label(r.state)}</b><small>${refundNote()}</small>`
+    : waiting
+    ? `<b>${t('12 段中至少 8 段','8 of 12 needed')}</b><small>${t('均价达到目标价','with averages at or above target')}</small>`
+    : `${formatted(r)} <small>${counts ? '/ 12' : 'A9'}</small>`;
+  return `<section class="chart panel public-chart">
+    <div class="between"><h2>${aborted ? t('成绩不适用','Score N/A') : waiting ? phase : counts ? t('达标次数','Qualifying intervals') : t('各轮锁仓','Stake by round')}</h2>
+    <div class="ranges">${[['qualified',t('达标','Hits')],['stake',t('锁仓','Stake')]].map(([mode,text])=>
+      `<button data-chart="${mode}" aria-pressed="${chartMode === mode}">${text}</button>`).join('')}</div></div>
+    <button class="public-figure${waiting?' threshold':''}" data-round="${r.roundId}">${figure}${counts&&!waiting?`<small class="goal">${t('至少 8 段达标，冲价结束后结算','8 required · Settled after the challenge')}</small>`:''}</button>
+    <div class="public-bars${counts?' counts':''}">${rounds.map(item => {
+      const v = value(item);
+      const pct = v == null ? 0 : Number(BigInt(v)*10000n/max)/100;
+      const detail = counts && isAborted(item) ? label(item.state) : v == null ? t('待核验','Pending') : counts ? v+' / 12' : fullAmount(v)+' A9';
+      return `<button data-round="${item.roundId}" aria-label="${roundName(item.roundId)} · ${detail}">
+        <i style="--height:${pct}%" class="${v == null ? 'unknown' : counts && v < 8 ? 'below' : ''}"><b>${counts ? formatted(item) : ''}</b></i>
+        <span>#${item.roundId}</span></button>`;
+    }).join('')}</div></section>`;
+}
+
+function historyRows(items) {
+  return items.map(item=>`<button class="history-item public-row" data-round="${item.roundId}">
+    <span>${roundName(item.roundId)}</span><span>${label(item.state)}</span>
+    <b>${isAborted(item) ? t('不适用','N/A') : `${item.qualifiedCandles ?? '—'}<span> / 12</span>`}</b>${icon('chevronRight',16)}</button>`).join('') ||
+    `<p>${t('暂无已核验的往期数据','No verified history available')}</p>`;
+}
+
+function participation(loading=false) {
+  return `<section class="participate public-ticket">
+    <div class="quest-art ticket-hero waiting-art"><h2>${t('通关解锁 A9','Unlock A9')}</h2>${fan()}</div>
+    ${loading?'<div class="ticket-reserve" aria-hidden="true"></div>':''}
+    ${publicRules()}
+  </section>`;
+}
+
+function loadingQuest() {
+  return `${questHeading(t,'')}
+    <div class="quest-grid public-grid" data-pending>
+      ${participation(true)}
+      <section class="chart panel public-chart awaiting" role="status">
+        <h2>${t('正在核对本轮数据','Checking round data')}</h2>
+        <p>${t('确认后显示轮次和锁仓量。可先查看规则与风险。','Round and stake figures will appear after verification. You can read the rules now.')}</p>
+      </section>
+      <section class="panel past"><h2>${t('往期战报','Past rounds')}</h2></section>
+    </div>`;
+}
+
+function quest() {
+  const r = data;
+  if (!r.roundId) return questNotice(t('等待开轮','Waiting for a round'),
+    t('新一轮开放后，这里会显示锁仓信息。','Staking details will appear here.'),true);
+  const previous = r.rounds.slice(0,-1).reverse();
+  return `${questHeading(t,roundName(r.roundId))}
+    <div class="quest-grid public-grid">
+    ${publicTicket(r)}${chart(r)}
+    <section class="panel past"><div class="between"><h2>${t('往期战报','Past rounds')}</h2>
+      <button class="arrow" data-action="history" aria-label="${t('全部往期战报','All past rounds')}">${icon('upRight')}</button></div>
+      ${historyRows(previous.slice(0,3))}</section>
+    </div>`;
+}
+
+const schedule = () => t('通关结算后，可申请领回全部本金 + 个人奖金的 20%。其余 80% 从结算起分 14 天逐秒解锁。','Once a successful round settles, you can claim your principal and 20% of your reward. The remaining 80% unlocks every second over 14 days.');
+function duration(seconds) {
+  if (seconds % 3600 === 0) return seconds/3600 + t(' 小时',' h');
+  if (seconds % 60 === 0) return seconds/60 + t(' 分钟',' min');
+  return seconds + t(' 秒',' s');
+}
+
+function testPeriods() {
+  if (!data?.timing) return t('测试网周期待核验。下方为正式规则。','Testnet timing is unverified. Standard rules follow.');
+  const {stakeSeconds, earlySeconds, observationSeconds, vestingSeconds} = data.timing;
+  return `<b>${roundName(data.roundId)} · ${t('测试网','Testnet')}</b>
+    ${t(`锁仓 ${duration(stakeSeconds)}，冲价 ${duration(observationSeconds)}。开轮后不足 ${duration(earlySeconds)} 入账，未通关损失 5%；刚好满 ${duration(earlySeconds)} 起入账，损失 10%。通关后剩余 80% 奖金分 ${duration(vestingSeconds)} 解锁。`,
+        `Staking lasts ${duration(stakeSeconds)}, followed by a ${duration(observationSeconds)} challenge. Failure costs 5% if principal is credited less than ${duration(earlySeconds)} after opening, and 10% if credited at ${duration(earlySeconds)} or later. On a pass, the remaining 80% unlocks over ${duration(vestingSeconds)}.`)}`;
+}
+const periods = () => network === 'testnet' ? `<aside class="test-periods">${testPeriods()}</aside>
+  <h3 class="standard-label">${t('正式规则','Standard rules')}</h3>` : '';
+
+function rules() {
+  return `<div class="public-copy">${periods()}
+    ${roundGuide(t,row)}
+    <details><summary>${t('奖金怎么算？谁来结算？','How are rewards and results determined?')}</summary>
+    <p>${t('奖金按锁仓份额分配，受本轮预算限制。均价在链下计算，合约依据治理方提交的达标次数结算。','Rewards depend on your share of the total stake and the round budget. Prices are calculated off-chain. The contract settles using the count submitted by governance.')}</p></details>
+    <a class="btn wide" href="${paperPath(t)}">${t('阅读绿皮书','Read the Greenpaper')} ${icon('upRight',16)}</a></div>`;
+}
+
+function vault() {
+  return `<div class="page-head"><h1>${t('我的金库','My vault')}</h1></div>
+    <div class="vault vault-preview">
+      <section class="panel funds">
+        <h2>${t('金库仅供预览','Vault preview')}</h2>
+        <picture><source type="image/avif" srcset="foil/mint.avif"><img class="mint" src="./foil/mint.webp" alt="" width="348" height="395"></picture>
+        <p>${t('暂不能查询余额或领取 A9。','Balances and claims are unavailable here.')}</p>
+      </section>
+      <section class="panel claim-guide"><h2>${t('通关后怎么领？','How do I claim?')}</h2>
+        ${periods()}
+        <div class="unlock-split" aria-hidden="true"><span>20%</span><span>80%</span></div>
+        ${row(t('结算后可申请','At settlement'),t('本金 + 20% 个人奖金','Principal + 20% of your reward'))}
+        ${row(t('14 天逐秒解锁','Over 14 days'),t('其余 80% 奖金','Remaining 80%, every second'))}
+        <p>${t('上图仅指奖金。本金另计，通关结算后可一起申请领取。奖金取决于本轮预算和锁仓占比，实际到账以钱包记录为准。','The split applies to rewards only. You can also claim your principal at settlement. Rewards depend on the budget and your stake share. Check your wallet to confirm receipt.')}</p>
+        <button class="btn" data-action="rules">${t('查看规则与风险','Rules and risks')} ${icon('upRight',16)}</button>
+      </section>
+    </div>`;
+}
+
+function prepFacts(){
+  const rows = [
+    [t('周期','Timing'), t('锁仓 24 小时，随后冲价 12 小时（12 段，每段 1 小时）。','24 h staking, then a 12 h challenge in 12 one-hour intervals.')],
+    [t('通关门槛','Pass mark'), t('12 段中至少 8 段均价达到目标价。','8 of 12 intervals at or above target.')],
+    [t('奖励','Rewards'), t('通关后可申请本金与 20% 奖金，其余 80% 分 14 天逐秒解锁。','Claim principal and 20% of the reward; the remaining 80% unlocks over 14 days.')],
+    [t('未通关','Failure'), t('开轮后不足 6 小时入账损失 5%，刚好满 6 小时及之后入账损失 10%；锁仓期内提前解押损失 15%。','Principal credited less than 6 hours after the round opens loses 5%; credited at hour 6 or later loses 10%. Early exit during staking loses 15%.')],
+  ];
+  return `<dl class="prep-facts">${rows.map(([name,value])=>`<div><dt>${name}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
+}
+
+function questNotice(title,details,empty=false,prep=false) {
+  const actions = prep
+    ? `<button class="btn primary" data-action="refresh">${t('重试','Retry')}</button>
+       <button class="btn" data-action="rules">${t('查看规则与风险','Rules and risks')}</button>
+       <a class="btn" href="${paperPath(t)}">${t('阅读绿皮书','Read the Greenpaper')} ${icon('upRight',16)}</a>`
+    : `<button class="btn primary" data-action="refresh">${empty ? t('刷新','Refresh') : t('重试','Retry')}</button>`;
+  return `<div class="quest-heading"><h1>${title}</h1><a href="#/team">${icon('team',18)}${t('战队','Squad')}</a></div>
+    <div class="quest-grid quest-notice"><section class="panel public-info" role="status">
+      <p>${details}</p>${prep ? prepFacts() : ''}<div class="notice-actions">${actions}</div>
+    </section>${participation()}</div>`;
+}
+
+function squad() {
+  return `<section class="panel public-info public-squad">
+    <h1>${t('战队','Squad')}</h1>
+    <p>${t('当前仅供查看，暂不能查询成员、邀请和卡片奖励记录。','Member lists, referrals and card rewards are private and unavailable in read-only mode.')}</p>
+    <h2>${t('邀请何时生效？','When does an invite count?')}</h2>
+    <p>${t('以合约确认锁仓到账的时间为准。此前或同一秒已绑定邀请人，本笔才计入。之后绑定，从下一笔有效锁仓起计算，不补发历史奖励。','The contract’s stake receipt sets the cutoff. An invite must be linked before or in the same second as the receipt. Later links count from the next eligible stake. Past rewards are not credited retroactively.')}</p>
+    <h2>${t('通关后奖励到哪里？','Where do rewards go?')}</h2>
+    <p>${t('符合条件的邀请奖励以冲关卡发到邀请人的金库，受发卡额度限制。空投单独核算。','Eligible referral rewards are Quest Cards in the inviter’s vault, subject to issuance limits. Airdrops are calculated separately.')}</p>
+    <a class="btn" href="#/round">${icon('arrowLeft',17)}${t('返回冲关','Back to Quest')}</a>
+  </section>`;
+}
+
+function message(title,details,retry=false) {
+  return `<section class="panel public-info" role="status"><h1>${title}</h1><p>${details}</p>
+    ${retry ? `<button class="btn primary" data-action="refresh">${t('重试','Retry')}</button>
+        <button class="btn" data-action="rules">${t('查看规则与风险','Rules and risks')}</button>`
+      : `<a class="btn" href="#/round">${icon('arrowLeft',17)}${t('返回冲关','Back to Quest')}</a>`}</section>`;
+}
+
+// Separate a service that is not configured yet from transport failures. Never
+// ask the visitor to check their network when the server is closed.
+function errorView(code) {
+  if (code === 'SERVICE_NOT_READY') return {prep:true,
+    title:network === 'mainnet' ? t('主网筹备中','Mainnet preparation') : t('服务筹备中','Service preparation'),
+    details:network === 'mainnet'
+      ? t('实时轮次尚未开放。规则、风险说明与绿皮书仍可阅读；开放后这里会显示真实轮次和锁仓数据，不展示任何模拟余额。',
+        'Live rounds are not open yet. Rules, risk disclosures and the Greenpaper remain available. Real round and stake data will appear here once the service opens; no simulated balances are shown.')
+      : t('实时轮次尚未开放。规则与风险说明仍可阅读；恢复后这里会显示真实轮次和锁仓数据。',
+        'Live rounds are not open yet. Rules and risk disclosures remain available. Real round and stake data will appear once the service recovers.')};
+  if (code === 'OFFLINE') return {title:t('网络已断开','You are offline'),
+    details:t('恢复网络连接后，页面会自动重新读取。','Reconnect and the page will retry automatically.')};
+  if (code === 'TIMEOUT') return {title:t('读取超时','Read timed out'),
+    details:t('服务暂未响应，请稍后重试。','The service did not respond. Please retry later.')};
+  if (code === 'NETWORK_MISMATCH' || code === 'PROTOCOL_MISMATCH') return {title:t('数据版本不符','Version mismatch'),
+    details:t('已停止展示与当前规则不一致的数据，请稍后重试。','Data that does not match the current rules is not shown. Please retry later.')};
+  if (code === 'STALE_ROUND' || code === 'STALE_CONFIG') return {title:t('数据已过期','Data expired'),
+    details:t('正在重新核对最新数据，过期数值已清除。','Re-checking the latest data. Expired values have been cleared.')};
+  if (code === 'ROUND_MISMATCH') return {title:t('轮次正在切换','Round changing'),
+    details:t('轮次正在同步，请稍后重试。','The round is changing. Please retry.')};
+  return {title:t('服务暂不可用','Service unavailable'),
+    details:t('暂时无法读取最新数据，服务恢复后会自动更新。','The latest data is temporarily unavailable. It will update automatically once the service recovers.')};
+}
+
+function body({route:r,query}) {
+  if (r.path === '/rules') return `<section class="panel public-info"><h1>${t('玩法规则','Rules')}</h1>${rules()}</section>`;
+  if (r.tab === 'team') return squad();
+  if (r.path === '/rewards') return vault();
+  if (r.path === '/404') return message(t('找不到页面','Page not found'),t('请从冲关页重新进入。','Open Quest to continue.'));
+  if (r.path !== '/round' && r.tab !== 'market') return message(t('仅限查看','Read only'),t('当前未开放钱包登录，不能查看个人记录、提交订单或签名。','Wallet login, personal records, orders and signing are unavailable.'));
+  if (error) {
+    const view = errorView(error);
+    return r.path === '/round' ? questNotice(view.title,view.details,false,view.prep) : message(view.title,view.details,true);
+  }
+  if (!data && r.path === '/round') return loadingQuest();
+  if (!data) return `<div class="loading" role="status" aria-label="${t('读取中','Loading')}"><i></i><i></i><i></i></div>`;
+  if (r.tab === 'market') return market(data,t,r.path === '/market/history' ? {tab:'trade',view:'orders'} : query);
+  return quest();
+}
+
+function render() {
+  const match = route();
+  const focused = document.activeElement?.closest('nav a');
+  head(match.route.tab);
+  const name = navItems().find(([key])=>key === match.route.tab)?.[2] ?? t('战队','Squad');
+  const netSuffix = network === 'testnet' ? t(' · 测试网',' · Testnet') : '';
+  document.title = `A9 · ${name} · ${t('涨价解锁协议','Price-Unlock on TON')}${netSuffix}`;
+  // Retain the already decoded art and the focused rules button during the first public read.
+  const pendingRules = data?.roundId && app.querySelector('[data-pending] .public-rules');
+  const pendingFan = pendingRules && app.querySelector('[data-pending] .fan');
+  const restoreFocus = pendingRules && pendingRules.contains(document.activeElement);
+  app.innerHTML = body(match) + `<footer class="links">
+    <a href="${paperPath(t)}">${t('绿皮书','Greenpaper')}</a>${policyLinks(t)}
+    <button data-action="network">${icon('eye',16)} ${t('数据来源','Data source')}</button>
+  </footer>`;
+  if (focused) {
+    const group = focused.parentElement.className;
+    const links = group ? app.querySelectorAll('nav a') : header.querySelectorAll('nav a');
+    [...links].find(link=>link.href===focused.href)?.focus({preventScroll:true});
+  }
+  if (pendingRules) {
+    app.querySelector('.public-rules')?.replaceWith(pendingRules);
+    if (pendingFan) app.querySelector(".ticket-hero .fan")?.replaceWith(pendingFan);
+    if (restoreFocus) pendingRules.querySelector('button').focus({preventScroll:true});
+  }
+}
+
+const resetSheet = bindSheet(modal,()=>modal.close());
+modal.addEventListener('close',()=>{if(!modal.open)resetSheet()});
+function show(title,html,back='') {
+  resetSheet();
+  modal.innerHTML = `<div class="sheet"><div class="sheet-head">
+    ${back ? `<button class="circle return" data-action="history" data-restore="${back}" aria-label="${t('返回往期战报','Back to past rounds')}">${icon('arrowLeft',19)}</button>` : ''}
+    <h2 id="modal-title">${title}</h2>
+    <button class="circle" data-action="close" aria-label="${t('关闭','Close')}">${icon('x')}</button></div>${html}</div>`;
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+  modal.querySelector('button').focus({preventScroll:true});
+}
+
+function score(r) {
+  if (isAborted(r)) return `<section class="public-score pending">
+    <div class="between"><b>${label(r.state)}</b><span>${t('达标成绩不适用','Score not applicable')}</span></div>
+    <p>${refundNote()}</p></section>`;
+  const n = r.qualifiedCandles;
+  const pending = n == null;
+  const text = pending ? t('达标次数待核验','Results pending')
+    : n < 8 ? t(`距门槛差 ${8-n} 段`,`${8-n} short of target`)
+    : n === 8 ? t('刚好达到门槛','Target met') : t(`超过门槛 ${n-8} 段`,`${n-8} above target`);
+  return `<section class="public-score ${pending?'pending':n>=8?'reached':'short'}">
+    <div class="between"><span>${t('累计达标','Qualifying intervals')}</span><b>${label(r.state)}</b></div>
+    <strong>${pending?'—':n} <small>/ 12</small></strong>
+    <div class="score-track" aria-hidden="true">${pending?'':`<i style="width:${n*100/12}%"></i>`}</div>
+    <div class="between"><span>${text}</span><span>${t('门槛 8 段','Target 8')}</span></div></section>`;
+}
+
+function report(r,fromList) {
+  const events = [[t('锁仓开始','Staking opens'),r.stakeOpenAt]];
+  if (isAborted(r)) {
+    events.push([t('中止时间','Aborted at'),r.settledAt]);
+  } else {
+    events.push([t('锁仓结束','Staking closes'),r.stakeCloseAt],
+      [t('冲价结束','Challenge ends'),r.observationEndAt],
+      [t('结算','Settlement'),r.settledAt]);
+  }
+  const at = now();
+  show(roundName(r.roundId) + ' · ' + t('战报','Report'),
+    score(r) + '<div class="round-ledger">' +
+    row(t('本轮锁仓','Staked'),fullAmount(r.totalAcceptedStakeRaw)+' A9') +
+    (r === data ? row(t('未分配奖池','Unallocated pool'),fullAmount(data.poolRemainingRaw)+' A9') : '') +
+    row(t('目标价','Target price'),usd(r.targetPriceUsdE8)) +
+    row(t('开轮基准价','Opening price'),usd(r.roundBasePriceUsdE8)) +
+    `</div><section class="round-times"><h3 class="between">${t('轮次时间线','Timeline')}<small>UTC+8</small></h3>
+    ${events.map(([name,ms])=>`<div class="between${ms && ms<=at?' elapsed':''}"><span>${name}</span><b>${date(ms)}</b></div>`).join('')}</section>
+    <p class="live-note">${t('开轮基准价仅供对照，暂无实时行情。','The opening price is a reference. Live pricing is unavailable.')}</p>`,fromList ? r.roundId : '');
+}
+
+document.addEventListener('click',e=>{
+  const button = e.target.closest('button');
+  if (!button) return;
+  const {action,chart:mode,round,chest,restore} = button.dataset;
+  if (action === 'close') modal.close();
+  if (action === 'language') { root.lang = t('en','zh-CN'); render(); header.querySelector('[data-action=language]').focus({preventScroll:true}); }
+  if (action === 'theme') {
+    root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
+    head(route().route.tab);
+    for(const link of app.querySelectorAll('a[href^="/greenpaper/"],a[data-document]')) link.href=paperPath(t,link.dataset.document);
+    header.querySelector('[data-action=theme]').focus({preventScroll:true});
+  }
+  if (action === 'language' || action === 'theme') {
+    const url = new URL(location.href);
+    url.searchParams.set('lang',t('zh','en'));
+    url.searchParams.set('theme',root.dataset.theme);
+    history.replaceState(history.state,'',url);
+  }
+  if (action === 'rules') {
+    const origin = location.hash;
+    const section = button.closest('.participate') ? '.participate' :
+      button.closest('.quest-heading') ? '.quest-heading' : button.closest('.claim-guide') ? '.claim-guide' : '.public-info';
+    show(t('玩法规则','Rules'),rules());
+    // Native dialog focus restoration cannot find a button replaced by a fresh round.
+    modal.addEventListener('close',()=>{
+      const lostFocus = document.activeElement === document.body || modal.contains(document.activeElement);
+      if (!button.isConnected && !modal.open && origin === location.hash && lostFocus) {
+        app.querySelector(section + ' [data-action=rules]')?.focus({preventScroll:true});
+      }
+    },{once:true});
+  }
+  if (action === 'network') show(t('数据来源','Data source'),
+    row(t('网络','Network'), 'TON · '+network) + row(t('最近读链','Chain read'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
+    `<p class="live-note">${t('本页仅展示已核验的公开数据，不连接钱包或提交交易。','Public data only. Wallet connection and transactions are disabled.')}</p>
+      <button class="btn wide" data-action="refresh">${t('刷新','Refresh')}</button>${installGuide(t)}`);
+  if (onTeam && (action === 'refresh' || (action === 'network' && !data))) {
+    if (!pending) refresh(false,true);
+    return;
+  }
+  if (action === 'refresh') { modal.close(); refresh(true); }
+  if (!data) return;
+  if (mode && mode !== chartMode) {
+    chartMode = mode;
+    button.closest('.public-chart').outerHTML=chart(data);
+    app.querySelector('[data-chart][aria-pressed=true]').focus({preventScroll:true});
+  }
+  if (action === 'history') {
+    show(t('往期战报','Past rounds'),historyRows(data.rounds.slice(0,-1).reverse()));
+    if(restore) modal.querySelector(`[data-round="${restore}"]`)?.focus();
+  }
+  if (round) {
+    const item = data.rounds.find(r=>String(r.roundId) === round);
+    if (item) report(item.roundId === data.roundId ? data : item,modal.contains(button));
+  }
+  if (chest) {
+    const sku = data.skus.find(s=>s.skuId === chest);
+    if (sku) show(t(sku.zh,sku.en),chestDetail(sku,t));
+  }
+});
+
+function clear(code) {
+  clearTimeout(expiry);
+  data = null;
+  error = code;
+  if (code && onTeam && modal.open && modal.querySelector('[data-read]')) {
+    modal.querySelector('[data-read]').textContent = t('待核验','Pending');
+    return;
+  }
+  if (modal.open) modal.close();
+  modal.replaceChildren();
+  if (!onTeam) render();
+}
+function stop() {
+  clearTimeout(nextRead);
+  pending?.abort();
+  clear();
+}
+async function refresh(reset = false, manual = false) {
+  if (document.hidden || (onTeam && !manual)) return;
+  clearTimeout(nextRead);
+  pending?.abort();
+  const current = pending = new AbortController();
+  if (reset) clear();
+  try {
+    const update = await loadPublicData({expectedNetwork:network,signal:current.signal});
+    if (current.signal.aborted) return;
+    const duration = Math.min(update.syncedAt + 60000,
+      ...update.rounds.map(item=>item.chainReadAt + (isActive(item) ? 15000 : 60000))) - Date.now();
+    if (duration <= 0) throw Object.assign(new Error('Expired'), {code:'STALE_ROUND'});
+    const changed = !data || data.roundId !== update.roundId || data.state !== update.state ||
+      data.poolRemainingRaw !== update.poolRemainingRaw ||
+      JSON.stringify([data.rounds,data.skus],signature) !== JSON.stringify([update.rounds,update.skus],signature);
+    staleRetries = 0;
+    data = update;
+    received = performance.now() - update.roundAgeMs;
+    error = null;
+    if (changed && !onTeam) {
+      if (!modal.open || !modal.querySelector('.public-copy')) {
+        modal.close();
+        modal.replaceChildren();
+      }
+      const timing = modal.querySelector('.test-periods');
+      if (timing) timing.innerHTML = testPeriods();
+      render();
+    } else if (modal.open && modal.querySelector('[data-action=refresh]')) {
+      modal.querySelector('[data-read]').textContent = date(data.chainReadAt)+' UTC+8';
+    }
+    clearTimeout(expiry);
+    expiry = setTimeout(()=>clear('STALE_ROUND'),duration);
+    const delay = Math.min(isActive(data) ? 8000 : 30000, Math.max(1000,duration - 4500));
+    refreshAt = Date.now() + delay;
+    if (!onTeam) nextRead = setTimeout(refresh,delay);
+  } catch (err) {
+    if (current.signal.aborted) return;
+    const stale = err.code === 'STALE_ROUND' || err.code === 'STALE_CONFIG';
+    // An expired read can trigger a background refresh upstream. Do not
+    // synchronize every retry with the active round's 15-second lifetime.
+    // A closed service is polled slowly instead of once per 15 seconds.
+    const wait = err.code === 'SERVICE_NOT_READY' ? 60000
+      : stale ? [1500, 3500, 7500][staleRetries] ?? 15000 : 15000;
+    staleRetries = stale ? Math.min(3, staleRetries + 1) : 0;
+    clear(err.code || 'API_UNAVAILABLE');
+    if (!onTeam) nextRead = setTimeout(refresh,wait);
+  } finally {
+    if (pending === current) pending = null;
+  }
+}
+function signature(key,value) {
+  if (key === "serverTime" || key === "chainReadAt" || key === 'secondsRemaining') return undefined;
+  return typeof value === 'bigint' ? value.toString() : value;
+}
+
+window.addEventListener('hashchange',()=>{
+  const glide = captureNavigation();
+  modal.close();
+  const wasTeam = onTeam;
+  onTeam = route().route.tab === 'team';
+  if (onTeam) {
+    clearTimeout(nextRead);
+    pending?.abort();
+  }
+  // A quick detour keeps the original deadline. Never paint expired data on return.
+  if (wasTeam && !onTeam) {
+    const remaining = refreshAt - Date.now();
+    if (!data || remaining <= 0) {
+      data = null;
+      error = null;
+    }
+    if (!pending || pending.signal.aborted) {
+      if (data) nextRead = setTimeout(refresh,remaining);
+      else refresh();
+    }
+  }
+  render();
+  glide?.();
+  window.scrollTo(0,0);
+});
+document.addEventListener('visibilitychange',()=>document.hidden ? stop() : refresh(true));
+window.addEventListener('offline',()=>{ stop(); clear('OFFLINE'); });
+window.addEventListener('online',()=>refresh(true));
+window.addEventListener('pagehide',stop);
+window.addEventListener('pageshow',e=>{ if (e.persisted) refresh(true); });
+setInterval(()=>{
+  const timer = document.getElementById('timer');
+  if (timer && data) {
+    const next=clock(data);
+    if(timer.textContent!==next)timer.textContent=next;
+  }
+},500);
+render();
+refresh();

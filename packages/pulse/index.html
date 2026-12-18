@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#03090c">
+  <meta name="robots" content="noindex">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'none'; worker-src 'none'; manifest-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>A9 · Quest</title>
+  <link rel="icon" href="mark.svg">
+  <link rel="modulepreload" href="./bundle/boot.js">
+  <link rel="preload" href="./fonts/rubik-ui.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css?v=9">
+  <link rel="modulepreload" href="./bundle/main.js">
+  <link rel="modulepreload" href="./bundle/shared-chunk.js">
+</head>
+<body>
+  <header id="header"><div class="top container" aria-hidden="true"><span class="brand"><img crossorigin alt="" src="mark.svg" width="44" height="44"></span></div></header>
+  <main id="app" tabindex="-1"><div class="loading" role="status" aria-label="A9"><i></i><i></i><i></i></div></main>
+  <dialog id="modal" aria-labelledby="modal-title"></dialog>
+  <div id="notice" role="status"></div>
+  <script type="module" src="./bundle/boot.js"></script>
+</body>
+</html>

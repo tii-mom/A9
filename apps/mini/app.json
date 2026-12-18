@@ -1,0 +1,11 @@
+{
+  "name": "a9-mini",
+  "surface": "mini",
+  "entry": "Telegram Mini App",
+  "metadataOrigin": "https://app.a9.lat",
+  "webOrigin": "https://a9.lat",
+  "source": "packages/pulse",
+  "content": "packages/protocol",
+  "build": "node packages/pulse/release.mjs --network mainnet --surface mini --out <new-dir>",
+  "demo": "node packages/pulse/demo.mjs mini <new-dir>"
+}

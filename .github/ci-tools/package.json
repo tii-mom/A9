@@ -1,0 +1,11 @@
+{
+  "name": "a9-ci-tools",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@11.25.0",
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "miniflare": "4.20260730.0",
+    "playwright": "1.65.1"
+  }
+}

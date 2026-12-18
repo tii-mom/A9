@@ -1,0 +1,11 @@
+.install-guide{margin:12px 0;border-radius:18px;background:var(--well,var(--bg));padding:0 16px}
+.sheet .account-links .install-guide{margin:0;padding:0;background:none;border-radius:0}
+.install-guide summary{min-height:48px;display:flex;gap:14px;align-items:center;cursor:pointer;font-size:15px;font-weight:500;list-style:none}
+.install-guide summary::-webkit-details-marker{display:none}
+.install-guide summary svg:first-child{color:var(--accent)}
+.install-guide summary svg:last-child{margin-left:auto}
+.install-guide[open] summary svg:last-child{transform:rotate(90deg)}
+.install-guide p{margin:0;padding-bottom:12px;font-size:14px;line-height:1.6;color:var(--muted)}
+.install-guide button{margin-bottom:14px}
+.install-guide button[hidden]{display:none}
+@media (min-width:761px) and (pointer:fine), (display-mode:standalone){.install-guide{display:none}}
