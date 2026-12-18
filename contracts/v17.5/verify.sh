@@ -6,11 +6,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 repo="$PWD"
-frozen_v173=3163609bf1c7cdc4e9c02000c908705e07d2872e
-frozen_v174=4450b61fb1b239010de94909c13ba1e9cb905a38
 test "$(acton --version | cut -d' ' -f2)" = 1.1.0
-git diff --exit-code "$frozen_v173" -- v17 ops/deploy-console/bundle-mainnet-v17.json
-git diff --exit-code "$frozen_v174" -- v17.4
+# Standalone A9 repository: frozen v17.3/v17.4 live only in the legacy A9mini repo and are not
+# part of this history. Integrity here relies on pinned artifacts.sha256 + operations preflight
+# (pinned hashes), plus two clean rebuilds in isolated copies below.
 test -f v17.5/artifacts.sha256
 mkdir -p output
 results="$(mktemp -d "$PWD/output/v175-check.XXXXXXXX")"
@@ -40,7 +39,7 @@ grep -F 'All files' "$results/core.log"
 (
   cd "$results/candidate"
   node --test research/*.test.mjs > ../arithmetic.log 2>&1
-  node research/compare-claims.mjs "$repo/worker/src/v17-ticket-rules.mjs" > ../claims.log
+  node research/compare-claims.mjs "$repo/../backend/src/v17-ticket-rules.mjs" > ../claims.log
   node research/pools.mjs > ../pools.csv
   test -s ../pools.csv
 )
