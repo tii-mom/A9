@@ -8,7 +8,7 @@ import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
 import { addressAliases, addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { D1V17RewardEngine } from './v17-rewards.mjs';
 import { randomHex } from './auth.mjs';
-import { marketPaymentStart, requireMarketWalletSnapshot, resolvePartialMarketPayment } from './market-resolution.mjs';
+import { marketEvidenceId, marketPaymentStart, requireMarketWalletSnapshot, resolvePartialMarketPayment } from './market-resolution.mjs';
 import { createVerifiedAuditStatement } from './audit-log.mjs';
 import { buildSupplyConsumeStatements } from './d1-card-supply-reservations.mjs';
 import {
@@ -127,7 +127,7 @@ export class D1QuestCardEngine {
     return this.teamWalletAddress;
   }
 
-  async _requireOnchainTransfers({ senderAddress, expectedTransfers, minUtime = 0 }) {
+  async _requireOnchainTransfers({ senderAddress, expectedTransfers, minUtime = 0, evidenceId = null }) {
     // Persist continuation in the existing event ledger, so each new Worker/Cron instance
     // advances the same scan without adding a migration or trusting a client-supplied cursor.
     const bytes = new TextEncoder().encode(JSON.stringify([addressKey(senderAddress), expectedTransfers, minUtime]));
@@ -138,9 +138,33 @@ export class D1QuestCardEngine {
       : null;
     let cursor = null;
     try { cursor = JSON.parse(previous?.detail_json || 'null'); } catch { /* restart invalid progress safely */ }
+    // Scan cursors can be cleared. Payment observations are permanent, independent of pagination,
+    // admin hash filters, Worker restarts and disagreements between the two chain endpoints.
+    const recorded = new Set();
+    const remember = async hashes => {
+      if (!evidenceId) return;
+      const keys = hashes.map(normalizeTxHashKey).filter(key => /^[a-f0-9]{64}$/.test(key));
+      if (!keys.length) keys.push('unknown');
+      if (keys.every(key => recorded.has(key))) return;
+      const detail = JSON.stringify(Object.fromEntries(keys.map(key => [key, true])));
+      await this.db.prepare(`INSERT INTO quest_card_events(event_id,event_type,actor_user_id,detail_json,created_at)
+        VALUES(?,'PAYMENT_EVIDENCE','system',?,?)
+        ON CONFLICT(event_id) DO UPDATE SET detail_json = json_patch(quest_card_events.detail_json, excluded.detail_json)`)
+        .bind(evidenceId, detail, Math.floor(Date.now() / 1000)).run();
+      keys.forEach(key => recorded.add(key));
+    };
     return requireOnchainTransfers({
       verifier: typeof this.onchainTransferVerifier === 'function' ? async (args) => {
-        const result = await this.onchainTransferVerifier({ ...args, scanCursor: cursor });
+        const result = await this.onchainTransferVerifier({ ...args, scanCursor: cursor,
+          ...(evidenceId && { onCandidate: tx => remember([tx]) }) });
+        if (evidenceId) {
+          const seen = [result?.txHash, ...(result?.txHashes || []), ...(result?.candidateTxHashes || []),
+            ...(result?.matchedTransfers || []).map(x => x.txHash)].filter(Boolean);
+          if (seen.length || result?.verified || result?.partialMatch || result?.matchedCount || result?.conflict
+              || result?.rejected || ['A9_RECIPIENT_RECEIPT_UNVERIFIED', 'A9_DELIVERY_INDEX_UNAVAILABLE'].includes(result?.reason)) {
+            await remember(seen);
+          }
+        }
         if (!result?.rpcError) {
           const next = result?.scanIncomplete ? JSON.stringify(result.nextCursor) : null;
           if (next && previous) {
@@ -153,6 +177,10 @@ export class D1QuestCardEngine {
             await this.db.prepare('DELETE FROM quest_card_events WHERE event_id = ? AND detail_json = ?')
               .bind(eventId, previous.detail_json).run();
           }
+        }
+        if (evidenceId && result?.verified === false && (recorded.size ||
+            await this.db.prepare('SELECT 1 FROM quest_card_events WHERE event_id = ?').bind(evidenceId).first())) {
+          return { ...result, hasPaymentEvidence: true };
         }
         return result;
       } : null,
@@ -209,6 +237,7 @@ export class D1QuestCardEngine {
                WHERE status = 'LOCKED' AND applied_voucher_id IS NOT NULL
                  AND lock_until IS NOT NULL AND lock_until <= ?
                  AND team_fee_wallet_address IS NOT NULL AND COALESCE(payment_submitted, 0) = 0 AND reconcile_status IS NULL
+                 AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = 'market_evidence:' || listing_id || ':' || order_memo)
              )`,
         )
         .bind(nowSec, nowSec),
@@ -220,7 +249,8 @@ export class D1QuestCardEngine {
                locked_at = NULL, fee_bps = ?, seller_net_a9_raw = NULL, team_fee_a9_raw = NULL,
                team_fee_wallet_address = NULL, updated_at = ?
            WHERE status = 'LOCKED' AND lock_until IS NOT NULL AND lock_until <= ?
-             AND team_fee_wallet_address IS NOT NULL AND COALESCE(payment_submitted, 0) = 0 AND reconcile_status IS NULL`,
+             AND team_fee_wallet_address IS NOT NULL AND COALESCE(payment_submitted, 0) = 0 AND reconcile_status IS NULL
+             AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = 'market_evidence:' || listing_id || ':' || order_memo)`,
         )
         .bind(MARKET_DEFAULT_FEE_BPS, nowSec, nowSec),
     ]);
@@ -907,6 +937,7 @@ export class D1QuestCardEngine {
       return { intentId: row.intent_id, status: 'FULFILLED', card: fulfilled.outputCard || fulfilled.card };
     } catch (error) {
       if (error?.code !== 'ONCHAIN_TX_PENDING') throw error;
+      if (!error.emptyScan) throw new QuestCardError('PAID_INTENT_UNRESOLVED', '付款记录仍待核验，请保留原单', 409);
     }
     const proof = await verifyNoPayment({
       orderId: row.intent_id, senderAddress: row.wallet_address, minUtime: row.created_at, expiresAt: row.expires_at,
@@ -918,7 +949,8 @@ export class D1QuestCardEngine {
     const ids = JSON.parse(row.card_ids_json);
     const statements = [
       this.db.prepare(`UPDATE quest_card_paid_intents SET cancelled_at = ?
-        WHERE intent_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL`).bind(nowSec, row.intent_id),
+        WHERE intent_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL
+          AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = 'paid_evidence:' || intent_id)`).bind(nowSec, row.intent_id),
       this.db.prepare(`INSERT INTO quest_card_events(event_id,event_type,actor_user_id,detail_json,created_at)
         VALUES (?,CASE WHEN changes() = 1 THEN 'PAID_CARD_NO_PAYMENT' ELSE NULL END,?,?,?)`)
         .bind('paid-release:' + row.intent_id, row.user_id, JSON.stringify({ intentId: row.intent_id, coveredThrough: proof.coveredThrough }), nowSec),
@@ -931,7 +963,15 @@ export class D1QuestCardEngine {
         VALUES (?,CASE WHEN changes() = ? THEN 'FUSION_INPUTS_RELEASED' ELSE NULL END,?,?,?)`)
         .bind('paid-inputs:' + row.intent_id, ids.length, row.user_id, JSON.stringify({ intentId: row.intent_id }), nowSec),
     );
-    await this.db.batch([...statements, ...this._paidIntentAudit(row, audit, 'FINAL_NO_PAYMENT', nowSec)]);
+    try {
+      await this.db.batch([...statements, ...this._paidIntentAudit(row, audit, 'FINAL_NO_PAYMENT', nowSec)]);
+    } catch (error) {
+      if (isNotNullAbortError(error) && await this.db.prepare('SELECT 1 FROM quest_card_events WHERE event_id = ?')
+        .bind('paid_evidence:' + row.intent_id).first()) {
+        throw new QuestCardError('PAID_INTENT_UNRESOLVED', '付款记录已更新，请重新核验原单', 409);
+      }
+      throw error;
+    }
     return { intentId: row.intent_id, status: 'CANCELLED' };
   }
 
@@ -964,7 +1004,7 @@ export class D1QuestCardEngine {
       try {
         await this._reconcilePaidIntent(row, nowSec, verifyNoPayment);
       } catch (error) {
-        if (nowSec >= row.expires_at + 86400 && error?.code === 'PAID_INTENT_UNRESOLVED') {
+        if (nowSec >= row.expires_at + 86400 && (error?.code === 'PAID_INTENT_UNRESOLVED' || error?.hasPaymentEvidence)) {
           await this.db.prepare(`INSERT OR IGNORE INTO quest_card_events(event_id,event_type,actor_user_id,detail_json,created_at)
             SELECT ?, 'PAID_CARD_REVIEW', user_id, ?, ? FROM quest_card_paid_intents
             WHERE intent_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL`)
@@ -1036,6 +1076,7 @@ export class D1QuestCardEngine {
     if (this.requireOnchainVerification) {
       const proof = await this._requireOnchainTransfers({
         senderAddress: walletAddress,
+        evidenceId: paymentIntent && 'paid_evidence:' + paymentIntent.intent_id,
         expectedTransfers: [{ destination: teamWallet, minAmountRaw: expectedFeeRaw, memo: fusionFeeMemo }],
         minUtime,
       });
@@ -2089,7 +2130,7 @@ export class D1QuestCardEngine {
       throw new QuestCardError('STAKE_PAYMENT_UNRESOLVED', '已发现锁仓链上记录，不能按无付款释放', 409);
     }
     const proof = await this.noPaymentVerifier({ senderAddress: row.wallet_address, minUtime: Number(row.created_at), expiresAt: deadline, stake: true, stakeIntentId: row.intent_id });
-    if (proof?.state !== 'FINAL_NO_PAYMENT' || Number(proof.coveredThrough) <= deadline) {
+    if (proof?.state !== 'FINAL_NO_PAYMENT' || !Number.isSafeInteger(proof.coveredThrough) || proof.coveredThrough <= deadline) {
       throw new QuestCardError('STAKE_PAYMENT_UNRESOLVED', '链上付款状态仍无法确认，不能释放冲关卡', 409);
     }
     const ids = JSON.parse(row.card_ids_json);
@@ -2711,19 +2752,21 @@ export class D1QuestCardEngine {
           }
           continue;
         }
-        if (error?.code === 'ONCHAIN_TX_PENDING' && order.reconcile_status === 'PAYMENT_PREPARED_BOUNDED' && typeof verifyNoPayment === 'function') {
+        if (error?.code === 'ONCHAIN_TX_PENDING' && error.emptyScan === true
+            && order.reconcile_status === 'PAYMENT_PREPARED_BOUNDED' && typeof verifyNoPayment === 'function') {
           const proof = await verifyNoPayment({
             orderId: order.listing_id, senderAddress: wallets.buyer,
             minUtime: marketPaymentStart(order),
             expiresAt: Number(order.lock_until),
             paymentRecipients: [wallets.seller, wallets.team], paymentMemo: order.order_memo,
           }).catch(() => null);
-          if (proof?.state === 'FINAL_NO_PAYMENT' && Number(proof.coveredThrough) >= Number(order.lock_until)) {
+          if (proof?.state === 'FINAL_NO_PAYMENT' && Number.isSafeInteger(proof.coveredThrough) && proof.coveredThrough >= Number(order.lock_until)) {
             const result = await this.db.prepare(
               `UPDATE quest_card_listings SET payment_submitted = 0, reconcile_status = NULL, updated_at = ?
                WHERE listing_id = ? AND status = 'LOCKED' AND order_memo = ?
-                 AND reconcile_status = 'PAYMENT_PREPARED_BOUNDED' AND team_fee_wallet_address = ?`,
-            ).bind(nowSec, order.listing_id, order.order_memo, wallets.team).run();
+                 AND reconcile_status = 'PAYMENT_PREPARED_BOUNDED' AND team_fee_wallet_address = ?
+                 AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = ?)`,
+            ).bind(nowSec, order.listing_id, order.order_memo, wallets.team, marketEvidenceId(order)).run();
             if (result?.meta?.changes === 1) {
               await this._releaseExpiredLocks(nowSec);
               outcomes.push({ listingId: order.listing_id, status: 'RELEASED' });
@@ -2731,7 +2774,7 @@ export class D1QuestCardEngine {
             }
           }
         }
-        if (['ONCHAIN_TX_PENDING', 'PARTIAL_PAYMENT_DETECTED'].includes(error?.code)
+        if ((error?.hasPaymentEvidence || ['ONCHAIN_TX_PENDING', 'PARTIAL_PAYMENT_DETECTED'].includes(error?.code))
             && nowSec > Number(order.lock_until) + MARKET_REVIEW_ESCALATION_SEC
             && (order.reconcile_status === null || ['PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT'].includes(order.reconcile_status))) {
           const escalationEvent = `qce_market_escalated_${order.listing_id}`;
@@ -2832,6 +2875,7 @@ export class D1QuestCardEngine {
       try {
         proof = await this._requireOnchainTransfers({
           senderAddress: wallets.buyer,
+          evidenceId: marketEvidenceId(row),
           expectedTransfers: [
             { destination: wallets.seller, minAmountRaw: row.seller_net_a9_raw, memo: row.order_memo },
             { destination: wallets.team, minAmountRaw: row.team_fee_a9_raw, memo: row.order_memo },
@@ -2852,6 +2896,10 @@ export class D1QuestCardEngine {
               txHashes: e.txHashes || [],
             }, nowSec),
           ]);
+        } else if (e?.hasPaymentEvidence && !alreadySubmitted && !paymentPrepared) {
+          await this.db.prepare(`UPDATE quest_card_listings SET payment_submitted = 1, updated_at = ?
+            WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ? AND order_memo = ?`)
+            .bind(nowSec, row.listing_id, uid, row.order_memo).run();
         }
         throw e;
       }
@@ -2952,6 +3000,7 @@ export class D1QuestCardEngine {
       if (txHash) await this._assertTxHashesUnusedD1([txHash]);
       const proof = await this._requireOnchainTransfers({
         senderAddress: walletAddress,
+        evidenceId: paymentIntent && 'paid_evidence:' + paymentIntent.intent_id,
         expectedTransfers: [{ destination: teamWallet, minAmountRaw: paidStr, memo: String(memo).trim() }],
         minUtime,
       });

@@ -40,6 +40,8 @@ function inboundCursorDigest(lt, hash) {
 // Both endpoints must identify the same known chain. Callers choose their own head/finality policy.
 export function matchesTonChainIdentity(directChain, indexedChain, chainId) {
   return Object.hasOwn(A9_CHAIN_IDENTITIES, chainId)
+    && [directChain, indexedChain].every(x => x && !x.error && x.success !== false && !(Number(x.code) >= 400)
+      && (x.errors == null || (Array.isArray(x.errors) && !x.errors.length)))
     && directChain?.ok === true && directChain.result?.init?.workchain === -1
     && fullChainHash(directChain.result.init.root_hash) === fullChainHash(A9_CHAIN_IDENTITIES[chainId])
     && !indexedChain?.error && indexedChain?.ok !== false && indexedChain?.success !== false
@@ -333,13 +335,14 @@ function assertV17RoundId(roundId) {
 }
 
 export class TonCenterClient {
-  constructor({ apiBase, protocolVersion = null, v3ApiBase = null, apiKey = '', testnet = false, preferV3Inbound = null, fetchImpl = globalThis.fetch, minIntervalMs = null, maxRetries = 3, timeoutMs = 8000 } = {}) {
+  constructor({ apiBase, protocolVersion = null, v3ApiBase = null, apiKey = '', testnet = null, preferV3Inbound = null, fetchImpl = globalThis.fetch, minIntervalMs = null, maxRetries = 3, timeoutMs = 8000 } = {}) {
     if (!apiBase) throw new Error('TONCENTER_API_BASE is required');
     this.protocolVersion = String(protocolVersion || '').trim().toLowerCase();
     this.apiBase = apiBase.replace(/\/+$/, '');
     this.v3ApiBase = v3ApiBase ? String(v3ApiBase).replace(/\/+$/, '') : deriveV3Base(this.apiBase);
     this.apiKey = apiKey;
-    this.testnet = Boolean(testnet) || /testnet/i.test(this.apiBase);
+    this.testnet = this.protocolVersion === 'v17.5' && testnet != null
+      ? Boolean(testnet) : Boolean(testnet) || /testnet/i.test(this.apiBase);
     // 真实 TonCenter 节点优先使用基于索引库的 v3 /transactions 扫链，避免 v2 archival=false 命中剪枝块报 HTTP 500 并提供真实 mc_block_seqno 终局性
     this.preferV3Inbound = preferV3Inbound !== null ? Boolean(preferV3Inbound) : /toncenter\.com/i.test(this.apiBase);
     // Cloudflare workerd 禁止将 globalThis.fetch 挂载到实例上以 this.fetch(...) 方式调用（会触发 Illegal invocation）
@@ -987,6 +990,15 @@ export class TonCenterClient {
     return fullChainHash(input);
   }
 
+  async _verifiedPaymentHead({ allowMissingDirectHead = false } = {}) {
+    const [direct, indexed] = await Promise.all([this._request('/getMasterchainInfo'), this._requestV3('/masterchainInfo')]);
+    const last = direct?.result?.last;
+    if (!matchesTonChainIdentity(direct, indexed, this.testnet ? -3 : -239)) return null;
+    if (allowMissingDirectHead && last === undefined) return indexed.last.seqno;
+    if (last?.workchain !== -1 || !Number.isSafeInteger(last.seqno) || last.seqno <= 0) return null;
+    return Math.min(last.seqno, indexed.last.seqno);
+  }
+
   /** Prove the wallet emitted no possible payment to the specified recipients. */
   async verifyMarketNoPayment({ senderAddress, minUtime, expiresAt, jettonMasterAddress, paymentRecipients, paymentMemo, stakeIntentId, orderId }, progressDb = null) {
     const pending = { state: 'PENDING' };
@@ -1007,11 +1019,28 @@ export class TonCenterClient {
     if (header?.ok !== true
         || TonCenterClient.normalizeTxHashHex(header.result?.id?.root_hash) !== blockHash
         || !Number.isSafeInteger(coveredThrough) || coveredThrough <= expiresAt + 60) return pending;
+    const strict = this.protocolVersion === 'v17.5';
+    let throughBlock;
+    if (strict) {
+      throughBlock = await this._verifiedPaymentHead();
+      // Shard sequence numbers are independent of masterchain heights.
+      const id = header.result.id;
+      const blockHeight = block.workchain === -1 ? block.seqno
+        : header.result.mc_block_seqno ?? header.result.master_ref?.seqno;
+      if (!throughBlock || ![0, -1].includes(block.workchain)
+          || (head.lt != null && String(head.lt) === '0' && head.hash != null && fullChainHash(head.hash) !== '0'.repeat(64))
+          || !Number.isSafeInteger(block.seqno) || block.seqno <= 0
+          || id.workchain !== block.workchain || id.seqno !== block.seqno || id.shard !== block.shard
+          || !Number.isSafeInteger(blockHeight) || blockHeight < 1 || blockHeight > throughBlock
+          || [state, header].some(x => x.error || x.success === false || Number(x.code) >= 400
+            || (x.errors != null && (!Array.isArray(x.errors) || x.errors.length)))) return pending;
+    }
     const recipients = Array.isArray(paymentRecipients) ? paymentRecipients.map(addressKey) : [];
-    const scanId = 'no-payment-v1:' + JSON.stringify([this.testnet, account, orderId, stakeIntentId, paymentMemo,
+    const scanId = (strict ? 'no-payment-v175-v2:' : 'no-payment-v1:') + JSON.stringify([this.testnet, account, orderId, stakeIntentId, paymentMemo,
       addressKey(jettonMasterAddress), [...recipients].sort(), minUtime, expiresAt]);
     const checkpoint = await openScanCheckpoint(progressDb, scanId, 'NO_PAYMENT_SCAN', account);
     const saved = checkpoint.value;
+    if (strict && saved && (!Number.isSafeInteger(saved.throughBlock) || saved.throughBlock > throughBlock)) return pending;
     const current = { lt: String(head.lt), hash: TonCenterClient.normalizeTxHashHex(head.hash) };
     if (current.lt === '0') return saved ? pending : { state: 'FINAL_NO_PAYMENT', coveredThrough };
     const validPoint = (p) => /^[1-9]\d*$/.test(p?.lt) && /^[a-f0-9]{64}$/.test(p.hash);
@@ -1029,12 +1058,16 @@ export class TonCenterClient {
       if (!/^[1-9]\d*$/.test(lt) || !/^[a-f0-9]{64}$/.test(hash || '')) return pending;
       const params = new URLSearchParams({ account: senderAddress, end_lt: lt, limit: String(limit), sort: 'desc' });
       const body = await this._requestV3(`/transactions?${params}`);
-      if (body?.error || !Array.isArray(body?.transactions) || !body.transactions.length || body.transactions.length > limit) return pending;
+      if (body?.error || body?.ok === false || body?.success === false || Number(body?.code) >= 400
+          || (body?.errors != null && (!Array.isArray(body.errors) || body.errors.length))
+          || !Array.isArray(body?.transactions) || !body.transactions.length || body.transactions.length > limit) return pending;
       let segmentComplete = false;
       for (const tx of body.transactions) {
         if (addressKey(tx.account) !== account || String(tx.lt) !== lt
             || TonCenterClient.normalizeTxHashHex(tx.hash) !== hash
             || !Number.isSafeInteger(tx.now) || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0
+            || (strict && (tx.mc_block_seqno > throughBlock || tx.now > coveredThrough || tx.now <= 0
+              || !consistentIndexedStatus(tx) || tx.trace_incomplete))
             || !Array.isArray(tx.out_msgs)) return pending;
         if (stop && BigInt(lt) <= BigInt(stop.lt)) {
           if (lt !== stop.lt || hash !== stop.hash) return pending;
@@ -1110,7 +1143,7 @@ export class TonCenterClient {
         ({ lt, hash } = current);
       }
     }
-    if (validPoint({ lt, hash })) await checkpoint.save({ anchor, stop, next: { lt, hash } });
+    if (validPoint({ lt, hash })) await checkpoint.save({ anchor, stop, next: { lt, hash }, ...(strict && { throughBlock }) });
     return pending;
   }
 
@@ -1122,7 +1155,7 @@ export class TonCenterClient {
    * - RPC 故障必须返回 rpcError，交由上层 fail-closed 返 503，绝不静默放行前端自报金额。
    */
   async verifyA9JettonTransfers({ senderAddress, jettonMasterAddress = null, expectedTransfers = [], minUtime = 0,
-    limit = 50, maxPages = 3, scanCursor = null } = {}) {
+    limit = 50, maxPages = 3, scanCursor = null, onCandidate = null } = {}) {
     if (!senderAddress || !Array.isArray(expectedTransfers) || !expectedTransfers.length) {
       return { verified: false, pending: true, reason: 'INVALID_VERIFY_REQUEST', matchedCount: 0, matchedTransfers: [] };
     }
@@ -1130,7 +1163,7 @@ export class TonCenterClient {
     const pagesToScan = Math.min(Math.max(1, Math.floor(Number(maxPages) || 3)), 5);
     const start = Math.max(0, Math.floor(Number(minUtime) || 0));
     const strict = this.protocolVersion === 'v17.5';
-    const scope = JSON.stringify([strict ? 'v175-receipt-v1' : 'legacy', this.testnet, addressKey(senderAddress),
+    const scope = JSON.stringify([strict ? 'v175-receipt-v2' : 'legacy', this.testnet, addressKey(senderAddress),
       addressKey(jettonMasterAddress || ''), expectedTransfers, start]);
     if (strict && !/^0:[a-f0-9]{64}$/.test(addressKey(jettonMasterAddress || ''))) {
       return { verified: false, rpcError: true, reason: 'JETTON_MASTER_REQUIRED' };
@@ -1140,6 +1173,8 @@ export class TonCenterClient {
     let offset = resume?.offset || 0;
     const matched = new Map((resume?.matchedTransfers || []).map((x) => [x.index, x]));
     const used = new Set([...matched.values()].map((x) => TonCenterClient.normalizeTxHashHex(x.txHash)));
+    const unresolved = new Set(resume?.unresolved || []);
+    let indexUnavailable = false;
     let scanIncomplete = false;
     const seenPages = new Set();
     for (let page = 0; page < pagesToScan; page += 1) {
@@ -1158,13 +1193,12 @@ export class TonCenterClient {
         if (['transaction_aborted', 'aborted', 'bounced', 'trace_incomplete']
           .some((key) => tr[key] != null && typeof tr[key] !== 'boolean'))
           return { verified: false, rpcError: true, reason: 'V3_INVALID_TRANSFER_RECORD' };
-        if (tr.transaction_aborted === true || tr.aborted === true || tr.bounced === true || tr.trace_incomplete === true) continue;
+        const failed = tr.transaction_aborted === true || tr.aborted === true || tr.bounced === true || tr.trace_incomplete === true;
+        if (!strict && failed) continue;
         if (!tr.source || addressKey(tr.source) !== addressKey(senderAddress)) continue;
         const utime = Number(tr.transaction_now || tr.utime || 0);
         if (start > 0 && utime < start) continue;
-        if (strict && (addressKey(tr.jetton_master || '') !== addressKey(jettonMasterAddress)
-            || !consistentIndexedStatus(tr) || !Number.isSafeInteger(utime) || utime <= 0
-            || BigInt(tr.query_id) >= 1n << 64n)) continue;
+        if (strict && addressKey(tr.jetton_master || '') !== addressKey(jettonMasterAddress)) continue;
         const txKey = TonCenterClient.normalizeTxHashHex(tr.transaction_hash);
         if (!/^[a-f0-9]{64}$/.test(txKey || '') || used.has(txKey)) continue;
         let amount;
@@ -1177,9 +1211,18 @@ export class TonCenterClient {
           .filter((x) => x != null);
         if (typeof tr.forward_payload === 'string') {
           const text = refundMemo({ message_content: { body: tr.forward_payload } });
-          if (text == null) continue;
           comments.push(text);
         }
+        if (strict && amount > 0n && expectedTransfers.some(item => item.memo
+            && addressKey(item.destination) === addressKey(tr.destination)
+            && comments.includes(String(item.memo).trim()))) {
+          // Record same-order conflicts as well as plausible debits. Neither a
+          // conflicting payload nor an incomplete trace proves an empty wallet.
+          await onCandidate?.(txKey);
+          unresolved.add(txKey);
+        }
+        if (strict && (failed || !consistentIndexedStatus(tr) || !Number.isSafeInteger(utime)
+            || utime <= 0 || BigInt(tr.query_id) >= 1n << 64n)) continue;
         const comment = comments[0];
         if (typeof comment !== 'string' || comments.some((x) => x !== comment)) continue;
         for (let i = 0; i < expectedTransfers.length; i += 1) {
@@ -1197,10 +1240,13 @@ export class TonCenterClient {
                 recipient: item.destination, master: jettonMasterAddress, amount, queryId: String(tr.query_id),
                 since: start, expectedMemo: comment });
             } catch {
-              return { verified: false, rpcError: true, reason: 'A9_DELIVERY_INDEX_UNAVAILABLE' };
+              indexUnavailable = true;
             }
-            if (!receipt) return { verified: false, pending: true, reason: 'A9_RECIPIENT_RECEIPT_UNVERIFIED',
-              matchedCount: matched.size, matchedTransfers: [...matched.values()], partialMatch: matched.size > 0 };
+            if (!receipt) {
+              unresolved.add(txKey);
+              break; // Check the next transfer, including a later valid payment for this same leg.
+            }
+            unresolved.delete(txKey);
           }
           matched.set(i, { index: i, txHash: txKey, destination: tr.destination,
             amountRaw: String(amount), utime, ...(receipt && { receipt }) });
@@ -1215,10 +1261,14 @@ export class TonCenterClient {
     }
     const matchedTransfers = expectedTransfers.map((_, i) => matched.get(i)).filter(Boolean);
     const result = { verified: matched.size === expectedTransfers.length, matchedCount: matched.size,
-      matchedTransfers, txHashes: [...new Set(matchedTransfers.map((m) => m.txHash))] };
+      matchedTransfers, txHashes: [...new Set(matchedTransfers.map((m) => m.txHash))],
+      ...(unresolved.size && { candidateTxHashes: [...unresolved] }) };
     if (result.verified) return { ...result, txHash: matched.get(0).txHash };
     if (scanIncomplete) return { ...result, scanIncomplete: true, reason: 'SCAN_INCOMPLETE',
-      nextCursor: { scope, offset, matchedTransfers } };
+      nextCursor: { scope, offset, matchedTransfers, ...(unresolved.size && { unresolved: [...unresolved] }) } };
+    if (unresolved.size) return { ...result, partialMatch: matched.size > 0, pending: true,
+      ...(indexUnavailable && !matched.size && { rpcError: true }),
+      reason: indexUnavailable ? 'A9_DELIVERY_INDEX_UNAVAILABLE' : 'A9_RECIPIENT_RECEIPT_UNVERIFIED' };
     return { ...result, pending: true, partialMatch: matched.size > 0, reason: 'ONCHAIN_TRANSFER_NOT_FOUND' };
   }
 
@@ -1232,9 +1282,8 @@ export class TonCenterClient {
         || addressKey(candidate.source) !== senderOwner || addressKey(candidate.jetton_master) !== masterKey) return null;
 
     // Pin both endpoints: v2 resolves the canonical JettonWallet addresses, v3 supplies final transaction evidence.
-    const chainId = this.testnet ? '-3' : '-239';
-    const [directChain, indexedChain] = await Promise.all([this._request('/getMasterchainInfo'), this._requestV3('/masterchainInfo')]);
-    if (!matchesTonChainIdentity(directChain, indexedChain, chainId)) return null;
+    const top = await this._verifiedPaymentHead({ allowMissingDirectHead: this.protocolVersion !== 'v17.5' });
+    if (!top) return null;
     const lookupWallet = async (owner) => {
       const stack = await this.runGetMethod(masterKey, 'get_wallet_address', [['tvm.Slice', encodeAddressSliceBoc(owner)]]);
       return addressKey(decodeAddressFromStackItem(stack[0], { testnet: this.testnet }));
@@ -1249,9 +1298,6 @@ export class TonCenterClient {
           || recipientWallet !== await pinnedWalletAddress({ owner: recipientOwner, jettonMaster: masterKey }))) return null;
     const senderParams = new URLSearchParams({ account: senderWallet, hash: senderTxHash, limit: '2' });
     const sent = oneIndexedTransaction(await this._requestV3(`/transactions?${senderParams}`));
-    const directHead = directChain.result.last;
-    if (directHead !== undefined && (directHead?.workchain !== -1 || !Number.isSafeInteger(directHead.seqno) || directHead.seqno < 1)) return null;
-    const top = Math.min(indexedChain.last.seqno, directHead?.seqno ?? indexedChain.last.seqno);
     if (!isFinalizedWalletTransaction(sent, senderWallet, since, top) || fullChainHash(sent.hash) !== senderTxHash
         || addressKey(sent.in_msg?.source) !== senderOwner || addressKey(sent.in_msg?.destination) !== senderWallet
         || sent.in_msg?.bounced !== false || !Array.isArray(sent.out_msgs)) return null;
@@ -1277,7 +1323,7 @@ export class TonCenterClient {
     if (sent.lt !== undefined && received.lt !== undefined && BigInt(sent.lt) >= BigInt(received.lt)) return null;
     const sentBodyHash = await transferBodyHash(transfers[0]);
     if (!sentBodyHash || await transferBodyHash(received.in_msg) !== sentBodyHash) return null;
-    return { chainId, master: masterKey, senderOwner, recipientOwner, senderWallet, recipientWallet,
+    return { chainId: this.testnet ? '-3' : '-239', master: masterKey, senderOwner, recipientOwner, senderWallet, recipientWallet,
       amountRaw: amount.toString(), queryId, messageHash, senderTxHash, recipientTxHash };
   }
 
@@ -1794,6 +1840,8 @@ export class TonCenterClient {
       return { verified: false, reason: 'INVALID_STAKE_INTENT' };
     }
     const queryId = BigInt(`0x${intentId.slice(4)}`);
+    const paymentHead = e1 ? await this._verifiedPaymentHead() : Number.MAX_SAFE_INTEGER;
+    if (!paymentHead) return { verified: false, reason: 'CHAIN_EVIDENCE_MISMATCH' };
     const controller = addressKey(roundController);
     const owner = addressKey(walletAddress);
     const jettonWallet = await this.fetchUserJettonWallet(jettonMasterAddress, roundController);
@@ -1818,8 +1866,9 @@ export class TonCenterClient {
     }
     // The isolated C reader pins all three account states to one masterchain block.
     // Historical getters have no block ID and still require both finality flags.
-    const throughBlock = ticket.snapshotSeqno === undefined ? Number.MAX_SAFE_INTEGER : ticket.snapshotSeqno;
-    if (!Number.isSafeInteger(throughBlock) || throughBlock < 1) throw new Error('Invalid stake snapshot block');
+    const snapshot = ticket.snapshotSeqno === undefined ? paymentHead : ticket.snapshotSeqno;
+    if (!Number.isSafeInteger(snapshot) || snapshot < 1) throw new Error('Invalid stake snapshot block');
+    const throughBlock = Math.min(snapshot, paymentHead);
     const finalized = (tx, account) => isFinalizedWalletTransaction(tx, account, earliest, throughBlock)
       && tx.finality === 'finalized' && tx.emulated === false && !tx.trace_incomplete
       && !tx.aborted && !tx.transaction_aborted && !tx.bounced && !tx.description.compute_ph.skipped
@@ -1828,7 +1877,7 @@ export class TonCenterClient {
       && typeof tx.lt === 'string' && /^[1-9]\d{0,19}$/.test(tx.lt) && BigInt(tx.lt) < (1n << 64n)
       && fullChainHash(tx.trace_id);
 
-    const scanId = 'stake-proof-v1:' + JSON.stringify([this.testnet, controller, addressKey(jettonMasterAddress),
+    const scanId = (e1 ? 'stake-proof-v175-v2:' : 'stake-proof-v1:') + JSON.stringify([this.testnet, controller, addressKey(jettonMasterAddress),
       ticketKey, owner, roundId, intentId, amountRaw, earliest]);
     const checkpoint = await openScanCheckpoint(progressDb, scanId, 'STAKE_PROOF_SCAN', owner);
     let after = checkpoint.value;

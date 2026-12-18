@@ -570,8 +570,9 @@ export async function requireOnchainTransfers({ verifier, required, senderAddres
   } catch (e) {
     throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', `链上核验 RPC 故障: ${e?.message || e}`, 503);
   }
-  if (res?.rpcError) throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上核验 RPC 故障，请稍后重试', 503);
-  if (res?.scanIncomplete) throw new QuestCardError('ONCHAIN_SCAN_INCOMPLETE', '付款记录尚未扫描完毕，请继续核验原单，不要重复付款', 409);
+  const evidence = { hasPaymentEvidence: Boolean(res?.hasPaymentEvidence || res?.candidateTxHashes?.length) };
+  if (res?.rpcError) throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上核验 RPC 故障，请稍后重试', 503, evidence);
+  if (res?.scanIncomplete) throw new QuestCardError('ONCHAIN_SCAN_INCOMPLETE', '付款记录尚未扫描完毕，请继续核验原单，不要重复付款', 409, evidence);
   if (!res?.verified) {
     if (res?.partialMatch || (Number(res?.matchedCount || 0) > 0 && expectedTransfers.length > 1)) {
       throw new QuestCardError(
@@ -581,7 +582,12 @@ export async function requireOnchainTransfers({ verifier, required, senderAddres
         { matchedTransfers: res.matchedTransfers || [], txHashes: res.txHashes || [], matchedCount: Number(res.matchedCount || 0) },
       );
     }
-    throw new QuestCardError('ONCHAIN_TX_PENDING', '链上 A9 实单转账尚未确认，请稍后重试', 409);
+    const emptyScan = res?.verified === false && !res.hasPaymentEvidence
+      && (res.reason === undefined || res.reason === 'ONCHAIN_TRANSFER_NOT_FOUND')
+      && !res.txHash && !res.txHashes?.length && !res.matchedTransfers?.length && !res.candidateTxHashes?.length
+      && !res.matchedCount && !res.rejected && !res.conflict;
+    throw new QuestCardError('ONCHAIN_TX_PENDING', '链上 A9 实单转账尚未确认，请稍后重试', 409,
+      { ...evidence, emptyScan, reason: res?.reason ?? null });
   }
   const matchedList = Array.isArray(res.matchedTransfers) ? res.matchedTransfers : [];
   const txHash = String(res.txHash || matchedList[0]?.txHash || '').trim();
@@ -1899,7 +1905,7 @@ export class QuestCardEngine {
             matchedTransfers: e.matchedTransfers || [],
             txHashes: e.txHashes || [],
           }, nowSec);
-        } else if (e?.code === 'ONCHAIN_TX_PENDING' && paymentSubmitted) {
+        } else if (e?.hasPaymentEvidence || (e?.code === 'ONCHAIN_TX_PENDING' && paymentSubmitted)) {
           listing.paymentSubmitted = true;
           listing.updatedAt = nowSec;
         }

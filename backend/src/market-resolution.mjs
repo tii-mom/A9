@@ -35,6 +35,10 @@ export function marketPaymentStart(row) {
   return timestamp;
 }
 
+// A listing may be locked again after a genuinely empty order. Scope observations
+// to its original server-issued memo even when an administrator filters by hash.
+export const marketEvidenceId = row => 'market_evidence:' + row.listing_id + ':' + row.order_memo;
+
 export async function resolvePartialMarketPayment(engine, args, nowSec) {
   const { db } = engine;
   if (!engine.requireOnchainVerification || !engine.onchainTransferVerifier)
@@ -69,6 +73,7 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
   if (row.status !== 'LOCKED' || !['PARTIAL_PAYMENT', 'REFUND_REVIEW'].includes(row.reconcile_status))
     reject('NOT_PARTIAL_PAYMENT', '只允许处置仍锁定的部分到账订单');
   const wallets = requireMarketWalletSnapshot(row);
+  const evidenceId = marketEvidenceId(row);
   const expected = [
     { destination: wallets.seller, minAmountRaw: row.seller_net_a9_raw, memo: row.order_memo },
     { destination: wallets.team, minAmountRaw: row.team_fee_a9_raw, memo: row.order_memo },
@@ -92,25 +97,26 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
     const priorPreparation = await db.prepare('SELECT 1 AS present FROM quest_card_events WHERE event_id = ?').bind(prepareId).first();
     if (priorPayment || priorPreparation) reject('PAYMENT_EVIDENCE_MISMATCH', '订单已有付款或退款记录，不能按零付款释放');
     try {
-      await engine._requireOnchainTransfers({ senderAddress: wallets.buyer,
+      await engine._requireOnchainTransfers({ senderAddress: wallets.buyer, evidenceId,
         expectedTransfers: expected, minUtime: marketPaymentStart(row) });
       reject('PAYMENT_EVIDENCE_MISMATCH', '已发现付款，不能按零付款释放');
     } catch (error) {
       if (error?.code !== 'ONCHAIN_TX_PENDING') throw error;
+      if (!error.emptyScan) reject('PAYMENT_STATE_UNRESOLVED', '已发现付款记录，不能按零付款释放');
     }
     const proof = await engine.noPaymentVerifier({ orderId: row.listing_id, senderAddress: wallets.buyer, minUtime: marketPaymentStart(row), expiresAt: Number(row.lock_until),
       paymentRecipients: [wallets.seller, wallets.team], paymentMemo: row.order_memo });
-    if (proof?.state !== 'FINAL_NO_PAYMENT' || Number(proof.coveredThrough) <= Number(row.lock_until)) {
+    if (proof?.state !== 'FINAL_NO_PAYMENT' || !Number.isSafeInteger(proof.coveredThrough) || proof.coveredThrough <= Number(row.lock_until)) {
       reject('PAYMENT_STATE_UNRESOLVED', '链上付款状态仍无法确认，不能释放挂单', 409);
     }
     const statements = [
       db.prepare(`UPDATE quest_card_listings SET status = 'CANCELLED', reconcile_status = NULL, updated_at = ?
         WHERE listing_id = ? AND status = 'LOCKED' AND reconcile_status = 'REFUND_REVIEW' AND order_memo = ? AND team_fee_wallet_address = ?
           AND EXISTS(SELECT 1 FROM quest_cards WHERE card_id = ? AND owner_user_id = ? AND status = 'LISTED')
-          AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = ?)
+          AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id IN (?,?))
           AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE card_id = ? AND event_type = 'PARTIAL_PAYMENT_RECONCILE'
             AND json_extract(detail_json, '$.listingId') = ?)`)
-        .bind(nowSec, row.listing_id, row.order_memo, wallets.team, row.card_id, row.seller_user_id, prepareId, row.card_id, row.listing_id),
+        .bind(nowSec, row.listing_id, row.order_memo, wallets.team, row.card_id, row.seller_user_id, prepareId, evidenceId, row.card_id, row.listing_id),
       db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
         VALUES(?,?,CASE WHEN changes() = 1 THEN 'MARKET_ZERO_PAYMENT_RELEASED' ELSE NULL END,'admin',?,?)`)
         .bind(`qmr_zero_release_${key}`, row.card_id, JSON.stringify({ listingId: row.listing_id, proof }), nowSec),
@@ -133,7 +139,7 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
     if (await db.prepare('SELECT 1 FROM quest_card_events WHERE event_id = ?').bind(prepareId).first())
       reject('MARKET_REFUND_REVIEW', '协商退款核对中，禁止改为成交');
     if (payments.length !== 2) reject('PAYMENT_EVIDENCE_REQUIRED', '成交必须提供卖家款和团队费两笔哈希', 400);
-    const proof = await engine._requireOnchainTransfers({ senderAddress: wallets.buyer,
+    const proof = await engine._requireOnchainTransfers({ senderAddress: wallets.buyer, evidenceId,
       expectedTransfers: expected.map((x) => ({ ...x, txHashes: payments })), minUtime: marketPaymentStart(row) });
     if (proof.matchedTransfers.length !== 2 || !proof.matchedTransfers.every((x) => payments.includes(chainHash(x.txHash))))
       reject('PAYMENT_EVIDENCE_MISMATCH', '核验结果与提交的付款哈希不一致');
@@ -147,7 +153,7 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
     reject('PAYMENT_WINDOW_ACTIVE', '付款窗口及宽限期结束后才能准备协商退款');
   let actual;
   try {
-    actual = (await engine._requireOnchainTransfers({ senderAddress: wallets.buyer,
+    actual = (await engine._requireOnchainTransfers({ senderAddress: wallets.buyer, evidenceId,
       expectedTransfers: expected, minUtime: marketPaymentStart(row) })).matchedTransfers;
   } catch (error) {
     if (error?.code !== 'PARTIAL_PAYMENT_DETECTED') throw error;
@@ -155,6 +161,9 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
   }
   if (!actual?.length || actual.some((x) => !payments.includes(chainHash(x.txHash))) || actual.length !== payments.length)
     reject('PAYMENT_EVIDENCE_MISMATCH', '必须登记当前核验到的全部实际付款');
+  const evidence = await db.prepare('SELECT detail_json FROM quest_card_events WHERE event_id = ?').bind(evidenceId).first();
+  if (evidence && Object.keys(JSON.parse(evidence.detail_json)).some(tx => !payments.includes(tx)))
+    reject('PAYMENT_EVIDENCE_MISMATCH', '已有转出记录仍待收款确认，暂不可释放');
   // Never forget a previously observed payment just because an indexer temporarily omits it.
   const earlier = await db.prepare(`SELECT detail_json FROM quest_card_events WHERE card_id = ?
     AND event_type = 'PARTIAL_PAYMENT_RECONCILE' AND json_extract(detail_json, '$.listingId') = ?`)
@@ -174,8 +183,9 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
     try { await db.batch([
       db.prepare(`UPDATE quest_card_listings SET reconcile_status = 'REFUND_REVIEW', updated_at = ?
         WHERE listing_id = ? AND status = 'LOCKED' AND order_memo = ? AND team_fee_wallet_address = ? AND reconcile_status IN ('PARTIAL_PAYMENT','REFUND_REVIEW')
+          AND (SELECT detail_json FROM quest_card_events WHERE event_id = ?) IS ?
           AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = ? AND detail_json != ?)`)
-        .bind(nowSec, row.listing_id, row.order_memo, wallets.team, prepareId, prepared?.detail_json || ''),
+        .bind(nowSec, row.listing_id, row.order_memo, wallets.team, evidenceId, evidence?.detail_json ?? null, prepareId, prepared?.detail_json || ''),
       db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
         VALUES(?,?,CASE WHEN changes() = 1 THEN 'MARKET_REFUND_PREPARED' ELSE NULL END,'admin',?,?)
         ON CONFLICT(event_id) DO UPDATE SET detail_json = excluded.detail_json, created_at = excluded.created_at`)
@@ -207,9 +217,10 @@ export async function resolvePartialMarketPayment(engine, args, nowSec) {
     ...engine._claimTxHashStmts([...actual.map((x) => x.txHash), ...refundProofs], 'MARKET_REFUND', row.listing_id, nowSec),
     db.prepare(`UPDATE quest_card_listings SET status = 'CANCELLED', reconcile_status = NULL, updated_at = ?
       WHERE listing_id = ? AND status = 'LOCKED' AND reconcile_status = 'REFUND_REVIEW' AND order_memo = ? AND team_fee_wallet_address = ?
+        AND (SELECT detail_json FROM quest_card_events WHERE event_id = ?) IS ?
         AND EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = ? AND detail_json = ?)
         AND EXISTS(SELECT 1 FROM quest_cards WHERE card_id = ? AND owner_user_id = ? AND status = 'LISTED')`)
-      .bind(nowSec, row.listing_id, row.order_memo, wallets.team, prepareId, prepared.detail_json, row.card_id, row.seller_user_id),
+      .bind(nowSec, row.listing_id, row.order_memo, wallets.team, evidenceId, evidence?.detail_json ?? null, prepareId, prepared.detail_json, row.card_id, row.seller_user_id),
     db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
       VALUES(?,?,CASE WHEN changes() = 1 THEN 'MARKET_REFUND_RELEASED' ELSE NULL END,'admin','{}',?)`)
       .bind(`qmr_release_${key}`, row.card_id, nowSec),

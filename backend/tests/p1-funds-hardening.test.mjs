@@ -334,7 +334,7 @@ test(`P1-5: closed gates ${paidOnChain ? 'fulfill paid' : 'release unpaid'} card
   t.mock.method(TonCenterClient.prototype, 'verifyA9JettonTransfers', async (args) => paidOnChain
     ? { verified: true, txHash: hex(71), txHashes: [hex(71)], matchedTransfers: [{ txHash: hex(71), destination: TEAM, amountRaw: args.expectedTransfers[0].minAmountRaw }] }
     : { verified: false });
-  t.mock.method(TonCenterClient.prototype, 'verifyQuestCardStake', async () => ({ verified: paidOnChain, txHash: hex(72) }));
+  t.mock.method(TonCenterClient.prototype, 'verifyQuestCardStake', async () => paidOnChain ? { verified: true, txHash: hex(72) } : { verified: false });
   t.mock.method(TonCenterClient.prototype, 'verifyMarketNoPayment', async () => ({ state: 'FINAL_NO_PAYMENT', coveredThrough: Math.floor(Date.now() / 1000) }));
   await worker.scheduled({}, { DB: db, A9_NETWORK: 'testnet', TONCENTER_API_BASE: 'https://fixture.invalid/api/v2',
     A9_ROUND_CONTROLLER_ADDRESS: HOT, A9_JETTON_MASTER_ADDRESS: MASTER, A9_TEAM_WALLET_ADDRESS: TEAM,

@@ -99,6 +99,9 @@ async function buildFixture(overrides = {}) {
     }],
   };
   const state = {
+    direct: { ok: true, result: { init: { workchain: -1, root_hash: 'F6OpKZKqvqeFp6CQmFomXNMfMj2EnaUSOXN+Mh+wVWk=' },
+      last: { workchain: -1, seqno: 50 } } },
+    indexed: { last: { workchain: -1, seqno: 50, global_id: -239 } },
     ticketRows: overrides.ticketRows ?? [ticketTx],
     upstream,
     ackEnvelope: overrides.ackEnvelope ?? { transactions: [ackTx] },
@@ -120,7 +123,12 @@ async function buildFixture(overrides = {}) {
       rc: RC, owner: OWNER, roundId: ROUND, amountRaw: String(amountRaw),
     };
   };
+  client._request = async path => {
+    assert.equal(path, '/getMasterchainInfo');
+    return state.direct;
+  };
   client._requestV3 = async (path) => {
+    if (path === '/masterchainInfo') return state.indexed;
     const url = new URL(path, 'https://fixture.invalid');
     if (url.pathname === '/transactions') return { transactions: state.ticketRows };
     if (url.pathname === '/transactionsByMessage') {
@@ -421,4 +429,26 @@ test('v17.5: missing, ambiguous and oversized pending counts cannot open settlem
     assert.throws(() => evaluateSettleGate(count), { code:'INVALID_ROUND_VIEW' });
   }
   assert.equal(evaluateSettleGate('0').canSettleOrAbort, true);
+});
+
+test('v17.5 stake requires both network identities and the lower masterchain head, even when the ticket index is empty', async () => {
+  const { client, intent, state } = await buildFixture();
+  const verify = () => client.verifyQuestCardStake(RC, intent, MASTER);
+  for (const [obj, key, value] of [[state.direct.result.init, 'root_hash', TRACE_ID],
+    [state.indexed.last, 'global_id', -3], [state.direct.result, 'last', undefined],
+    [state.indexed.last, 'seqno', 0], [state.direct, 'errors', ['conflict']]]) {
+    const before = obj[key];
+    obj[key] = value;
+    assert.deepEqual(await verify(), { verified: false, reason: 'CHAIN_EVIDENCE_MISMATCH' });
+    obj[key] = before;
+  }
+  for (const head of [state.direct.result.last, state.indexed.last]) {
+    head.seqno = 44;
+    assert.equal((await verify()).status, 'ACK_PENDING');
+    head.seqno = 50;
+  }
+  assert.equal((await verify()).verified, true);
+  state.ticketRows = [];
+  state.indexed.last.global_id = -3;
+  assert.deepEqual(await verify(), { verified: false, reason: 'CHAIN_EVIDENCE_MISMATCH' });
 });

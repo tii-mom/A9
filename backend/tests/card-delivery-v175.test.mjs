@@ -23,7 +23,8 @@ async function sample({ comment = memo, inline = false } = {}) {
     amount:'100',transaction_now:now,comment:memo,transaction_aborted:false };
   const inbound = [received];
   const tc = new TonCenterClient({apiBase:'https://offline.invalid/api/v2',protocolVersion:'v17.5',fetchImpl:async()=>assert.fail()});
-  tc._request = async () => ({ok:true,result:{init:{workchain:-1,root_hash:'F6OpKZKqvqeFp6CQmFomXNMfMj2EnaUSOXN+Mh+wVWk='}}});
+  tc._request = async () => ({ok:true,result:{last:{workchain:-1,seqno:12},
+    init:{workchain:-1,root_hash:'F6OpKZKqvqeFp6CQmFomXNMfMj2EnaUSOXN+Mh+wVWk='}}});
   tc.runGetMethod = async (_m,_method,[[,key]]) =>
     [['slice',{bytes:encodeAddressSliceBoc(key === encodeAddressSliceBoc(sender) ? from : to)}]];
   tc._requestV3 = async path => {
