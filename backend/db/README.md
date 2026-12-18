@@ -31,6 +31,8 @@
 ## 命令速查
 
 ```bash
+node db/init-local.mjs --out output/new.sqlite  # 新建本地库（文件必须不存在）
+node db/init-local.mjs --prepare                # 只生成首迁移到 db/release/（不执行远端变更）
 node db/build-baseline.mjs            # 重新生成 baseline.sql
 node db/build-baseline.mjs --check    # 校验 baseline.sql 是否最新
 node db/check-schema.mjs              # 基线 vs 迁移结构一致 + 幂等
