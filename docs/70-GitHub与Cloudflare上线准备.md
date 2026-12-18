@@ -1,6 +1,6 @@
 # GitHub 与 Cloudflare 上线准备（待授权清单）
 
-> GitHub 推送已由业主明确授权并完成；Cloudflare 仅已完成只读盘点，没有修改、导出、清理或部署。后续资金与生产动作仍逐项授权，任何一项授权都不自动蕴含下一项授权。公网只读盘点摘要见 `docs/75-Cloudflare只读盘点-20261218.md`。
+> GitHub 推送已由业主明确授权并完成；旧 Cloudflare 资源已完成只读盘点，未导出、清理或覆盖。提交 `8f78c6c` 起仅新建并初始化了独立生产 D1 `a9-v175-prod-ledger`，Worker/Pages 尚未部署、域名未切换。公网只读盘点摘要见 `docs/75-Cloudflare只读盘点-20261218.md`，真实测试网演练见 `docs/77`。
 
 ## 1. GitHub（`https://github.com/tii-mom/A9`）
 
@@ -27,8 +27,8 @@
 
 ## 4. 新生产环境建设（需授权 + 密钥注入由持有人完成）
 
-1. 新建 D1（名称/区域由业主定，写入私有 `backend/wrangler.production.toml`，不要直接改仓库模板）；在本地用 `node backend/db/init-local.mjs --prepare` 生成首迁移 `backend/db/release/0001_a9_v175_bootstrap.sql`（只写首迁移，不执行远端变更）；本地验证用 `node backend/db/init-local.mjs --out output/new.sqlite`（目标文件必须不存在）；再用 `backend/db` 与测试验证空库/重复初始化/升级/还原。
-2. 新建独立生产 D1 和 Worker（绑定 `api.a9.lat` 自定义域），以及承载公共只读包/交易候选的 Pages 自定义域。当前新 Worker 的业务“队列”存于 D1，不依赖 Cloudflare Queue、KV、R2 或 Durable Object，也不应照旧环境额外创建；Cron 只需已声明的 `*/1 * * * *` 和告警通道。
+1. **D1 已完成**：已创建独立 `a9-v175-prod-ledger` 并写入私有 `backend/wrangler.production.toml`；首迁移 `backend/db/release/0001_a9_v175_bootstrap.sql`（58,022 字节，SHA-256 `b66a2d70...a586`）已应用，78 张表与四类种子核对通过，`d1_migrations` 仅登记该文件。未导入或改动任何旧 A9 D1。
+2. **Worker/Pages 尚未创建**：只有真实主网 v17.5 合约广播并核对后，才能替换私有草案中的两个 `REPLACE_AFTER_V175_*` 哨兵、重新通过生产预检并部署 `a9-v175-prod-api` / `a9-v175-prod-web`。当前新 Worker 的业务“队列”存于 D1，不依赖 Cloudflare Queue、KV、R2 或 Durable Object；Cron 只需已声明的 `*/1 * * * *` 和告警通道。
 3. 密钥注入（在 Cloudflare 控制台/wrangler secret 中手工注入，绝不入库）：Telegram Bot Token、Webhook Secret、管理员会话/操作员 allowlist 相关配置、TonCenter/行情数据源 Key（如有）、D1 绑定等；核对 `A9_REQUIRE_LATEST_MIGRATION=1`、共享限流 `A9_SHARED_RATE_LIMIT_D1=1`。
 4. 保持 7 个业务开关为 `"0"`、`liveFundsEnabled=false`、`A9_REQUIRE_RUNNER_HEARTBEAT=1`、`A9_PILOT_MODE=allowlist` 或 `public`（按业主决定，但名单默认空/受控）。
 5. 部署后核对：HTTPS 证书、`/api/config` 返回预期只读态、CORS、`ton_proof` 允许域、限流、日志/告警、Cron 运行、备份任务；先做只读验收。
