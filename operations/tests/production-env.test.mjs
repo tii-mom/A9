@@ -21,7 +21,10 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const D1_ID = '12345678-1234-4234-8234-123456789abc';
 const templateText = await readFile(resolve(REPO, 'backend/wrangler.toml'), 'utf8');
 const rolesConfig = JSON.parse(await readFile(resolve(REPO, 'operations/config/mainnet.roles.v175.json'), 'utf8'));
-const migrationSql = await readFile(resolve(REPO, BOOTSTRAP_MIGRATION.path), 'utf8');
+const migrationSql = [
+  await readFile(resolve(REPO, 'backend/db/baseline.sql'), 'utf8'),
+  await readFile(resolve(REPO, 'backend/db/seed.sql'), 'utf8'),
+].join('\n');
 
 function syntheticAddress(label) {
   const hash = createHash('sha256').update(`a9-v175-prod:${label}`).digest();
@@ -184,6 +187,11 @@ test('first migration digest is pinned and CLI emits only an offline draft to st
   );
   assert.ok(migrationErrors(`${migrationSql}\n-- changed`).length > 0);
 
+  const prepared = spawnSync(process.execPath, ['backend/db/init-local.mjs', '--prepare'], {
+    cwd: REPO,
+    encoding: 'utf8',
+  });
+  assert.equal(prepared.status, 0, prepared.stderr);
   const cli = (...args) => spawnSync(process.execPath, [
     'operations/lib/production-env.mjs', ...args,
   ], { cwd: REPO, encoding: 'utf8' });
