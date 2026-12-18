@@ -105,3 +105,29 @@ test('F03: applying the additive SQL to a local legacy lock does not invent an a
   assert.equal(row.team_fee_wallet_address, null);
   assert.equal(verificationCalls, 0);
 });
+
+test('F03: signing review pins the original fee wallet after rotation and rejects a missing snapshot', async t => {
+  t.mock.timers.enable({apis:['Date'],now:(now + 4)*1000});
+  const { reviewWalletTransaction } = await import('../src/wallet-signing-review.mjs');
+  const { buildDualA9MarketTransferTx } = await import('../src/vendor/v15-tx.js');
+  const db = createSqliteD1(FRESH_SCHEMA);
+  const { listingId, memo } = await lockFixture(db);
+  const next = new D1QuestCardEngine({ db, teamWalletAddress: rotated, requireOnchainVerification: true });
+  await next.prepareListingPayment({ listingId, buyerUserId: 'buyer', walletAddress: sender, memo }, now + 3);
+  const row = await fetchListing(db, listingId);
+  const jettonWallet = '0:' + 'b'.repeat(64);
+  const review = (teamWallet, database = db) => reviewWalletTransaction({
+    db: database, env:{ A9_NETWORK:'mainnet', A9_CARD_MARKET_ENABLED:'1', A9_TEAM_WALLET_ADDRESS:rotated },
+    userReader:async () => ({ balanceAvailable:true, jettonWallet }), nowSec: now + 4,
+    wallet:{accountId:'buyer',walletKey:sender,walletAddress:sender,network:'-239'},
+    body:{ refId:listingId, action:'card_market', queryId:'42', transaction: buildDualA9MarketTransferTx({
+      userJettonWallet:jettonWallet,userAddress:sender,sellerAddress:seller,sellerA9Raw:row.seller_net_a9_raw,
+      teamWallet, teamFeeA9Raw:row.team_fee_a9_raw, memo, queryId:42n, expiresAt:row.lock_until, network:'mainnet',
+    }) },
+  });
+  assert.ok((await review(original)).intentId);
+  await assert.rejects(review(rotated), /SIGNING_TRANSACTION_MISMATCH/);
+  const missing = {prepare:()=>({bind:()=>({first:async()=>({...row, team_fee_wallet_address:null})})})};
+  await assert.rejects(review(rotated,missing), /SIGNING_INTENT_INVALID/);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM wallet_payment_intents').first()).n, 1);
+});

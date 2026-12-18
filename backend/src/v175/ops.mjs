@@ -161,9 +161,11 @@ export function buildRetrySettlePayouts({ queryId, valueNano }) {
  * 等待入金 ack / bounce 或经 RetryDepositAck 恢复后再重试；禁止以跳过校验方式结算。
  */
 export function evaluateSettleGate(roundOrPendingDeposits) {
-  const pendingDeposits = typeof roundOrPendingDeposits === 'object' && roundOrPendingDeposits !== null
-    ? Number(roundOrPendingDeposits.pendingDeposits) : Number(roundOrPendingDeposits);
-  if (!Number.isInteger(pendingDeposits) || pendingDeposits < 0) throw new V175OpsError('INVALID_ROUND_VIEW', 'pendingDeposits must be a uint32');
+  const input = typeof roundOrPendingDeposits === 'object' && roundOrPendingDeposits !== null
+    ? roundOrPendingDeposits.pendingDeposits : roundOrPendingDeposits;
+  const pendingDeposits = ['number', 'string', 'bigint'].includes(typeof input) && /^(0|[1-9]\d{0,9})$/.test(String(input))
+    ? Number(input) : NaN;
+  if (!Number.isInteger(pendingDeposits) || pendingDeposits > 0xffffffff) throw new V175OpsError('INVALID_ROUND_VIEW', 'pendingDeposits must be a uint32');
   if (pendingDeposits === 0) {
     return { canSettleOrAbort: true, pendingDeposits, blocked: false, blockedBy: null, retryAfter: null };
   }

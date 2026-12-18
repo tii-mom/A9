@@ -1596,7 +1596,11 @@ export function createApiRouter({
       }
       if (e instanceof QuestCardError) {
         const st = e.status || 400;
-        return err(e.code, st >= 500 ? sanitizePublicErrorMessage(e.code, e.message) : e.message, st);
+        const result = err(e.code, st >= 500 ? sanitizePublicErrorMessage(e.code, e.message) : e.message, st);
+        if (e.code === 'ONCHAIN_TX_PENDING' && ['ACK_PENDING', 'REJECTED'].includes(e.proofStatus)) {
+          result.body.error.proofStatus = e.proofStatus;
+        }
+        return result;
       }
       if (e instanceof PredictionConfigError) {
         return err(e.code, e.message, 400);

@@ -1995,6 +1995,14 @@ export class D1QuestCardEngine {
     return { intentId, prepared: true, expiresAt: Number(result.expires_at) };
   }
 
+  // Only an explicit empty scan can be combined with a separate final
+  // no-payment proof. A later index outage must not erase observed evidence.
+  async _emptyStakeScan(intentId, proof) {
+    if (proof?.verified !== false || Object.keys(proof).length !== 1) return false;
+    return !await this.db.prepare('SELECT 1 FROM quest_card_events WHERE event_id = ?')
+      .bind(`stake_evidence:${intentId}`).first();
+  }
+
   async reconcilePreparedStakes(nowSec, { verifyNoPayment } = {}) {
     if (!this.requireOnchainVerification || !this.stakeDepositVerifier) return;
     const fetchDue = (status, delay, limit) => this.db.prepare(
@@ -2009,7 +2017,7 @@ export class D1QuestCardEngine {
       } catch (error) {
         // Legacy wallet calls had a 300-second signing window.
         const proofDeadline = Math.max(Number(intent.expires_at), Number(intent.signing_prepared_at) + 300);
-        if (error?.code === 'ONCHAIN_TX_PENDING' && nowSec > proofDeadline && verifyNoPayment) {
+        if (error?.code === 'ONCHAIN_TX_PENDING' && error.emptyScan === true && nowSec > proofDeadline && verifyNoPayment) {
           const proof = await verifyNoPayment({
             senderAddress: intent.wallet_address,
             minUtime: Number(intent.created_at),
@@ -2045,7 +2053,15 @@ export class D1QuestCardEngine {
 
   async _readStakeDeposit(input) {
     try {
-      return await this.stakeDepositVerifier(input);
+      const proof = await this.stakeDepositVerifier(input);
+      if (proof?.pending || proof?.rejected || proof?.verified) {
+        const { status, reason, depositId, ticketTxHash, txHash, ackTxHash } = proof;
+        await this.db.prepare(`INSERT OR IGNORE INTO quest_card_events
+          (event_id,event_type,actor_user_id,detail_json,created_at) VALUES (?, 'STAKE_EVIDENCE', 'system', ?, ?)`)
+          .bind(`stake_evidence:${input.intentId}`, JSON.stringify({ intentId: input.intentId, status, reason, depositId, ticketTxHash, txHash, ackTxHash }),
+            Math.floor(Date.now() / 1000)).run();
+      }
+      return proof;
     } catch (error) {
       if (error?.code === 'ONCHAIN_SCAN_INCOMPLETE') {
         throw new QuestCardError(error.code, '锁仓记录仍在核验，请稍后重试原单', 409);
@@ -2069,7 +2085,7 @@ export class D1QuestCardEngine {
       intentId: row.intent_id, walletAddress: row.wallet_address, roundId: Number(row.round_id),
       amountRaw: row.total_face_raw, createdAt: Number(row.signing_prepared_at),
     });
-    if (deposit?.verified || deposit?.pending || deposit?.rejected) {
+    if (!await this._emptyStakeScan(row.intent_id, deposit)) {
       throw new QuestCardError('STAKE_PAYMENT_UNRESOLVED', '已发现锁仓链上记录，不能按无付款释放', 409);
     }
     const proof = await this.noPaymentVerifier({ senderAddress: row.wallet_address, minUtime: Number(row.created_at), expiresAt: deadline, stake: true, stakeIntentId: row.intent_id });
@@ -2079,7 +2095,7 @@ export class D1QuestCardEngine {
     const ids = JSON.parse(row.card_ids_json);
     const placeholders = ids.map(() => '?').join(',');
     const statements = [
-      this.db.prepare("UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ? WHERE intent_id = ? AND status IN ('PENDING','REVIEW') AND signing_prepared_at = ? AND expires_at IS ?")
+      this.db.prepare("UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ? WHERE intent_id = ? AND status IN ('PENDING','REVIEW') AND signing_prepared_at = ? AND expires_at IS ? AND NOT EXISTS (SELECT 1 FROM quest_card_events WHERE event_id = 'stake_evidence:' || quest_card_stake_intents.intent_id)")
         .bind(nowSec, row.intent_id, row.signing_prepared_at, row.expires_at),
       this.db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
         VALUES (?,?, CASE WHEN changes() = 1 THEN 'STAKE_EXPIRED' ELSE NULL END, 'admin', ?, ?)`)
@@ -2108,7 +2124,7 @@ export class D1QuestCardEngine {
       await this.db.batch([
         this.db.prepare(
           `UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ?
-           WHERE intent_id = ? AND status IN ('PENDING','REVIEW') AND signing_prepared_at = ? AND expires_at IS ?`,
+           WHERE intent_id = ? AND status IN ('PENDING','REVIEW') AND signing_prepared_at = ? AND expires_at IS ? AND NOT EXISTS (SELECT 1 FROM quest_card_events WHERE event_id = 'stake_evidence:' || quest_card_stake_intents.intent_id)`,
         ).bind(nowSec, intent.intent_id, intent.signing_prepared_at, intent.expires_at),
         this.db.prepare(
           `UPDATE quest_cards SET status = 'OWNED', locked_round_id = NULL, updated_at = ?
@@ -2153,6 +2169,7 @@ export class D1QuestCardEngine {
     if (row.status === 'VERIFIED') return verifiedResult(row);
     if (!['PENDING', 'REVIEW'].includes(row.status)) throw new QuestCardError('INVALID_STATE', `intent is ${row.status}`, 409);
 
+    let settlement = {};
     let txHashClean = String(stakeTxHash || '').trim();
     if (this.requireOnchainVerification) {
       if (typeof this.stakeDepositVerifier !== 'function') {
@@ -2180,9 +2197,12 @@ export class D1QuestCardEngine {
             proofStatus: proof.status || 'REJECTED', reason: proof.reason || null,
           });
         }
-        throw new QuestCardError('ONCHAIN_TX_PENDING', '本次锁仓入账尚未确认', 409);
+        throw new QuestCardError('ONCHAIN_TX_PENDING', '本次锁仓入账尚未确认', 409, {
+          emptyScan: await this._emptyStakeScan(row.intent_id, proof),
+        });
       }
       txHashClean = proof.txHash;
+      settlement = { depositId: proof.depositId, ackTxHash: proof.ackTxHash };
     } else {
       if (!txHashClean) throw new QuestCardError('TX_HASH_REQUIRED', 'stakeTxHash required', 400);
       const paid = parsePositiveBigInt(onchainStakeRaw, 'onchainStakeRaw');
@@ -2204,7 +2224,7 @@ export class D1QuestCardEngine {
           `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
            VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'STAKE_VERIFIED' ELSE NULL END, ?, ?, ?)`,
         )
-        .bind(`qce_${randomHex(6)}`, cardIds[0], row.user_id, JSON.stringify({ intentId: row.intent_id, stakeTxHash: txHashClean }), nowSec),
+        .bind(`qce_${randomHex(6)}`, cardIds[0], row.user_id, JSON.stringify({ intentId: row.intent_id, stakeTxHash: txHashClean, ...settlement }), nowSec),
       this.db
         .prepare(`UPDATE quest_cards SET status = 'CONSUMED', updated_at = ? WHERE card_id IN (${placeholders}) AND status = 'LOCKED_IN_ROUND'`)
         .bind(nowSec, ...cardIds),

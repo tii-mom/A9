@@ -352,3 +352,73 @@ test('v17.5 StakeProof: confirmed proof consumes cards once and rejects replayed
   assert.equal((await db.prepare('SELECT status FROM quest_cards WHERE card_id = ?').bind(cardB.cardId).first()).status, 'LOCKED_IN_ROUND');
   assert.equal((await db.prepare('SELECT status FROM quest_cards WHERE card_id = ?').bind(cardA.cardId).first()).status, 'CONSUMED');
 });
+
+test('v17.5: retry probe may change trace and queryId but cannot substitute the original payment', async () => {
+  const { client, intent, state, ticketKey } = await buildFixture({ ackEnvelope: { transactions: [] } });
+  const fields = { owner: OWNER, roundId: ROUND, depositId: DEPOSIT_ID, queryId: 9999n };
+  const msg = async (source, destination, key, type) => ({
+    source, destination, bounced: false, hash: key.repeat(64),
+    message_content: { body: await serializeBoc(encodeMessage(type, fields)) },
+  });
+  const probe = await msg(RC, ticketKey, '3', 'TicketDepositAckReq');
+  const reply = await msg(ticketKey, RC, '4', 'TicketAddStakeAck');
+  const retryTx = (account, key, lt, in_msg, out) => ({
+    ...baseTx(account, key.repeat(64), lt, 48, 98), trace_id: '8'.repeat(64), in_msg, out_msgs: [out],
+  });
+  const retry = retryTx(RC, '5', 400, await msg(OTHER_OWNER, RC, '0', 'RetryDepositAck'), probe);
+  const request = retryTx(ticketKey, '6', 500, structuredClone(probe), reply);
+  const ack = retryTx(RC, '7', 600, structuredClone(reply), (await buildFixture()).ackTx.out_msgs[0]);
+  state.ticketRows.push(request);
+  const rpc = client._requestV3;
+  client._requestV3 = async path => {
+    if (path.includes('msg_hash=' + probe.hash)) return { transactions: [retry] };
+    if (path.includes('msg_hash=' + reply.hash)) return { transactions: [ack] };
+    return rpc(path);
+  };
+  const check = () => client.verifyQuestCardStake(RC, intent, MASTER);
+  assert.deepEqual(await check(), { verified: true, txHash: TICKET_TX_HASH, ackTxHash: ack.hash,
+    depositId: DEPOSIT_ID.toString(), status: 'CONFIRMED' });
+  retry.finality = 'pending';
+  assert.equal((await check()).status, 'ACK_PENDING');
+  retry.finality = 'finalized';
+  ack.out_msgs[0].message_content.hash = '0'.repeat(64);
+  assert.equal((await check()).status, 'ACK_PENDING');
+  delete ack.out_msgs[0].message_content.hash;
+  retry.in_msg.message_content.body = await serializeBoc(encodeMessage('RetryDepositAck', { ...fields, depositId: DEPOSIT_ID + 1n }));
+  assert.equal((await check()).status, 'ACK_PENDING');
+  state.ticketRows.shift();
+  assert.equal((await check()).verified, false);
+});
+
+test('v17.5: Cron never releases a paid or disputed card on a contradictory absence scan, even after restart', async () => {
+  for (const proof of [
+    { verified: false, pending: true, status: 'ACK_PENDING' },
+    { verified: false, rejected: true, status: 'REJECTED' },
+    { verified: false, reason: 'TICKET_ADDRESS_MISMATCH' }, null,
+  ]) {
+    const db = createSqliteD1(MIGRATIONS);
+    const create = value => new D1QuestCardEngine({ db, requireOnchainVerification: true, stakeDepositVerifier: async () => value });
+    const engine = create(proof);
+    const args = { userId: '904', walletAddress: OWNER };
+    const card = await engine.mintCard({ ...args, tier: 'T1' }, 100);
+    const intent = await engine.createStakeIntent({ ...args, roundId: ROUND, cardIds: [card.cardId] }, 101);
+    await engine.prepareStakeSigning({ ...args, intentId: intent.intentId }, 102);
+    let calls = 0;
+    const verifyNoPayment = async () => { ++calls; return { state: 'FINAL_NO_PAYMENT', coveredThrough: 500000 }; };
+    await engine.reconcilePreparedStakes(2000, { verifyNoPayment });
+    const restarted = create(proof?.pending || proof?.rejected ? { verified: false } : proof);
+    await restarted.reconcilePreparedStakes(200000, { verifyNoPayment });
+    assert.equal(calls, 0);
+    assert.equal((await db.prepare('SELECT status FROM quest_card_stake_intents').first()).status, 'REVIEW');
+    assert.equal((await db.prepare('SELECT status FROM quest_cards').first()).status, 'LOCKED_IN_ROUND');
+  }
+});
+
+test('v17.5: missing, ambiguous and oversized pending counts cannot open settlement', async () => {
+  const { evaluateSettleGate } = await import('../src/v175/ops.mjs');
+  for (const count of [null, undefined, false, '', ' ', [], [0], -1, 4294967296, 1.2]) {
+    assert.throws(() => evaluateSettleGate({pendingDeposits:count}), { code:'INVALID_ROUND_VIEW' });
+    assert.throws(() => evaluateSettleGate(count), { code:'INVALID_ROUND_VIEW' });
+  }
+  assert.equal(evaluateSettleGate('0').canSettleOrAbort, true);
+});

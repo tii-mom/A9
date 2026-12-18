@@ -48,13 +48,13 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
   } else if (action === 'card_market') {
     if (env.A9_CARD_MARKET_ENABLED !== '1') throw new Error('SIGNING_ACTION_DISABLED');
     row = await db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ? AND buyer_user_id = ?').bind(refId, wallet.accountId).first();
-    if (!row || row.buyer_wallet_key !== wallet.walletKey || row.status !== 'LOCKED' || Number(row.payment_submitted) !== 0
+    if (!row || !normalizeTonAddress(row.team_fee_wallet_address) || row.buyer_wallet_key !== wallet.walletKey || row.status !== 'LOCKED' || Number(row.payment_submitted) !== 0
         || row.reconcile_status !== 'PAYMENT_PREPARED_BOUNDED') throw new Error('SIGNING_INTENT_INVALID');
     expiry = Number(row.lock_until);
     guard = ` AND EXISTS (SELECT 1 FROM quest_card_listings WHERE listing_id = ? AND buyer_user_id = ? AND buyer_wallet_key = ?
       AND status = 'LOCKED' AND payment_submitted = 0 AND reconcile_status = 'PAYMENT_PREPARED_BOUNDED'
-      AND seller_wallet_address = ? AND seller_net_a9_raw = ? AND team_fee_a9_raw = ? AND order_memo = ? AND lock_until = ?)`;
-    guardArgs = [refId, wallet.accountId, wallet.walletKey, row.seller_wallet_address, row.seller_net_a9_raw, row.team_fee_a9_raw, row.order_memo, expiry];
+      AND seller_wallet_address = ? AND seller_net_a9_raw = ? AND team_fee_a9_raw = ? AND team_fee_wallet_address = ? AND order_memo = ? AND lock_until = ?)`;
+    guardArgs = [refId, wallet.accountId, wallet.walletKey, row.seller_wallet_address, row.seller_net_a9_raw, row.team_fee_a9_raw, row.team_fee_wallet_address, row.order_memo, expiry];
   } else if (action === 'stake') {
     if (env.A9_CARD_STAKE_ENABLED !== '1') throw new Error('SIGNING_ACTION_DISABLED');
     row = await db.prepare('SELECT * FROM quest_card_stake_intents WHERE intent_id = ? AND user_id = ?').bind(refId, wallet.accountId).first();
@@ -95,7 +95,7 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
     const shared = { userJettonWallet: portfolio.jettonWallet, userAddress: wallet.walletAddress, queryId, network, expiresAt: expiry };
     if (action === 'stake') expected = buildV15StakeTx({ ...shared, roundController: env.A9_ROUND_CONTROLLER_ADDRESS, amountA9Raw: row.total_face_raw, roundId });
     else if (action === 'card_market') expected = buildDualA9MarketTransferTx({ ...shared, sellerAddress: row.seller_wallet_address,
-      sellerA9Raw: row.seller_net_a9_raw, teamWallet: env.A9_TEAM_WALLET_ADDRESS, teamFeeA9Raw: row.team_fee_a9_raw, memo: row.order_memo });
+      sellerA9Raw: row.seller_net_a9_raw, teamWallet: row.team_fee_wallet_address, teamFeeA9Raw: row.team_fee_a9_raw, memo: row.order_memo });
     else expected = buildA9FusionFeeTx({ ...shared, teamWallet: row.recipient, fusionFeeA9Raw: row.amount_raw, memo: row.memo });
   }
   if (input.messages.length !== expected.messages.length || input.messages.some((message, index) => {
