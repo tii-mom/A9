@@ -1,0 +1,593 @@
+{
+  "abi_schema_version": "1.0",
+  "contract_name": "StakeTicket",
+  "author": "A9 Protocol",
+  "version": "17.5.0",
+  "description": "Per-owner, per-round stake receipt for A9 v17.5 Price-Unlock, with top-up support and confirm ack.",
+  "unique_types": [
+    {
+      "kind": "void"
+    },
+    {
+      "kind": "int"
+    },
+    {
+      "kind": "slice"
+    },
+    {
+      "kind": "cell"
+    },
+    {
+      "kind": "builder"
+    },
+    {
+      "kind": "bool"
+    },
+    {
+      "kind": "coins"
+    },
+    {
+      "kind": "address"
+    },
+    {
+      "kind": "intN",
+      "n": 32
+    },
+    {
+      "kind": "uintN",
+      "n": 32
+    },
+    {
+      "kind": "intN",
+      "n": 64
+    },
+    {
+      "kind": "uintN",
+      "n": 64
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketAddStake"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketClaimConfirm"
+    },
+    {
+      "kind": "uintN",
+      "n": 128
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketExitConfirm"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketClaim"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketEarlyExit"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketDepositAckReq"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketDepositSettled"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketStorage"
+    },
+    {
+      "kind": "uintN",
+      "n": 8
+    },
+    {
+      "kind": "mapKV",
+      "key_ty_idx": 11,
+      "value_ty_idx": 21
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketExcesses"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketAddStakeAck"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketClaimReq"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketEarlyExitReq"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketConfirmAck"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketView"
+    }
+  ],
+  "struct_instantiations": [],
+  "alias_instantiations": [],
+  "declarations": [
+    {
+      "kind": "struct",
+      "name": "TicketExcesses",
+      "ty_idx": 23,
+      "prefix": {
+        "prefix_num": 3576854235,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketStorage",
+      "ty_idx": 20,
+      "fields": [
+        {
+          "name": "rc",
+          "ty_idx": 7
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "earlyAmountRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "lateAmountRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "principalDone",
+          "ty_idx": 5
+        },
+        {
+          "name": "rewardClaimedRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "exited",
+          "ty_idx": 5
+        },
+        {
+          "name": "pending",
+          "ty_idx": 5
+        },
+        {
+          "name": "confirmSeq",
+          "ty_idx": 11
+        },
+        {
+          "name": "appliedDeposits",
+          "ty_idx": 22
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketAddStake",
+      "ty_idx": 12,
+      "prefix": {
+        "prefix_num": 1381237505,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 11
+        },
+        {
+          "name": "isEarly",
+          "ty_idx": 5
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketAddStakeAck",
+      "ty_idx": 24,
+      "prefix": {
+        "prefix_num": 1381237506,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketDepositAckReq",
+      "ty_idx": 18,
+      "prefix": {
+        "prefix_num": 1381237512,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketDepositSettled",
+      "ty_idx": 19,
+      "prefix": {
+        "prefix_num": 1381237513,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketClaimConfirm",
+      "ty_idx": 13,
+      "prefix": {
+        "prefix_num": 1381237762,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "rewardClaimedRaw",
+          "ty_idx": 14
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketExitConfirm",
+      "ty_idx": 15,
+      "prefix": {
+        "prefix_num": 1381237768,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "exitedEarlyRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "exitedLateRaw",
+          "ty_idx": 14
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketConfirmAck",
+      "ty_idx": 27,
+      "prefix": {
+        "prefix_num": 1381237769,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketClaim",
+      "ty_idx": 16,
+      "prefix": {
+        "prefix_num": 1381237763,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketClaimReq",
+      "ty_idx": 25,
+      "prefix": {
+        "prefix_num": 1381237765,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "earlyAmountRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "lateAmountRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "principalDone",
+          "ty_idx": 5
+        },
+        {
+          "name": "rewardClaimedRaw",
+          "ty_idx": 14
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketEarlyExit",
+      "ty_idx": 17,
+      "prefix": {
+        "prefix_num": 1381237510,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketEarlyExitReq",
+      "ty_idx": 26,
+      "prefix": {
+        "prefix_num": 1381237511,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "earlyAmountRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "lateAmountRaw",
+          "ty_idx": 14
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketView",
+      "ty_idx": 28,
+      "fields": [
+        {
+          "name": "rc",
+          "ty_idx": 7
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "earlyAmountRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "lateAmountRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "principalDone",
+          "ty_idx": 5
+        },
+        {
+          "name": "rewardClaimedRaw",
+          "ty_idx": 14
+        },
+        {
+          "name": "exited",
+          "ty_idx": 5
+        },
+        {
+          "name": "pending",
+          "ty_idx": 5
+        }
+      ]
+    }
+  ],
+  "incoming_messages": [
+    {
+      "body_ty_idx": 12
+    },
+    {
+      "body_ty_idx": 13
+    },
+    {
+      "body_ty_idx": 15
+    },
+    {
+      "body_ty_idx": 16
+    },
+    {
+      "body_ty_idx": 17
+    },
+    {
+      "body_ty_idx": 18
+    },
+    {
+      "body_ty_idx": 19
+    }
+  ],
+  "incoming_external": [],
+  "outgoing_messages": [
+    {
+      "body_ty_idx": 23
+    },
+    {
+      "body_ty_idx": 24
+    },
+    {
+      "body_ty_idx": 25
+    },
+    {
+      "body_ty_idx": 26
+    },
+    {
+      "body_ty_idx": 27
+    }
+  ],
+  "emitted_events": [],
+  "storage": {
+    "storage_ty_idx": 20
+  },
+  "get_methods": [
+    {
+      "tvm_method_id": 71423,
+      "name": "get_ticket_data",
+      "parameters": [],
+      "return_ty_idx": 28
+    }
+  ],
+  "thrown_errors": [
+    {
+      "kind": "enum_member",
+      "name": "Errors.UnknownMessage",
+      "err_code": 106
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.BadRoundId",
+      "err_code": 200
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.BadInput",
+      "err_code": 211
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NothingToClaim",
+      "err_code": 230
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NotEnoughValue",
+      "err_code": 234
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NotTicket",
+      "err_code": 236
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NotOwner",
+      "err_code": 237
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.TicketPending",
+      "err_code": 238
+    }
+  ],
+  "compiler_name": "tolk",
+  "compiler_version": "1.4.1"
+}

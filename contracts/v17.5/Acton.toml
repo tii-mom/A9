@@ -1,0 +1,39 @@
+[package]
+name = "a9-v175-candidate"
+description = "A9 Protocol v17.5 audit-hardening candidate — Price-Unlock 4-contract TON architecture (TEP-74 A9 Jetton with payout receipts + RoundController + StakeTicket)"
+version = "17.5.0"
+license = "MIT"
+
+[toolchain]
+acton = "1.1.0"
+
+[contracts.JettonWallet]
+display-name = "JettonWallet"
+src = "contracts/jetton/JettonWallet.tolk"
+depends = []
+
+[contracts.JettonMaster]
+display-name = "JettonMaster"
+src = "contracts/jetton/JettonMaster.tolk"
+depends = ["JettonWallet"]
+
+[contracts.StakeTicket]
+display-name = "StakeTicket"
+src = "contracts/StakeTicket.tolk"
+depends = []
+
+[contracts.RoundController]
+display-name = "RoundController"
+src = "contracts/RoundController.tolk"
+depends = ["JettonWallet", "StakeTicket"]
+
+[test]
+
+[fmt]
+width = 100
+
+[import-mappings]
+acton = ".acton"
+contracts = "contracts"
+gen = "gen"
+tests = "tests"

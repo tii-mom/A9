@@ -1,0 +1,2318 @@
+{
+  "abi_schema_version": "1.0",
+  "contract_name": "RoundController",
+  "author": "A9 Protocol",
+  "version": "17.5.0",
+  "description": "A9 v17.5 Price-Unlock RoundController with wallet-verified payout receipts, second-hop bounce recovery, deposit-bounce refunds, confirm retry/ack, linear vesting, 2435 effective rounds, lock-only emergency abort, and two-step role handoff.",
+  "unique_types": [
+    {
+      "kind": "void"
+    },
+    {
+      "kind": "int"
+    },
+    {
+      "kind": "slice"
+    },
+    {
+      "kind": "cell"
+    },
+    {
+      "kind": "builder"
+    },
+    {
+      "kind": "bool"
+    },
+    {
+      "kind": "coins"
+    },
+    {
+      "kind": "address"
+    },
+    {
+      "kind": "intN",
+      "n": 32
+    },
+    {
+      "kind": "uintN",
+      "n": 32
+    },
+    {
+      "kind": "intN",
+      "n": 64
+    },
+    {
+      "kind": "uintN",
+      "n": 64
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "OpenRound"
+    },
+    {
+      "kind": "uintN",
+      "n": 128
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "SettleRound"
+    },
+    {
+      "kind": "uintN",
+      "n": 8
+    },
+    {
+      "kind": "uintN",
+      "n": 256
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "AbortRound"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "CancelEmptyRound"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EmergencyAbortRound"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "ProposeRoleUpdate"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "AcceptRoleUpdate"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "ExecuteRoleUpdate"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "CancelRoleUpdate"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "RetrySettlePayouts"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "RetryUserPayout"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "RetryTicketConfirm"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "RetryDepositAck"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TransferNotification"
+    },
+    {
+      "kind": "addressOpt"
+    },
+    {
+      "kind": "remaining"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketAddStakeAck"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketClaimReq"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketEarlyExitReq"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketConfirmAck"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "A9TransferBounceNotice"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "A9BurnBounceNotice"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "A9TransferReceipt"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "ReturnExcessesIgnore"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TopUpTons"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "Storage"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "ProtocolConfig"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "ProtocolEcon"
+    },
+    {
+      "kind": "cellOf",
+      "inner_ty_idx": 42
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "ProtocolTiming"
+    },
+    {
+      "kind": "cellOf",
+      "inner_ty_idx": 44
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "ProtocolCodes"
+    },
+    {
+      "kind": "cellOf",
+      "inner_ty_idx": 46
+    },
+    {
+      "kind": "cellOf",
+      "inner_ty_idx": 41
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "RoundData"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "RoundMeta"
+    },
+    {
+      "kind": "uintN",
+      "n": 16
+    },
+    {
+      "kind": "cellOf",
+      "inner_ty_idx": 50
+    },
+    {
+      "kind": "mapKV",
+      "key_ty_idx": 9,
+      "value_ty_idx": 49
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "ProtocolAux"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "PendingRoleUpdate"
+    },
+    {
+      "kind": "cellOf",
+      "inner_ty_idx": 55
+    },
+    {
+      "kind": "nullable",
+      "inner_ty_idx": 56
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "UserPayoutRecord"
+    },
+    {
+      "kind": "mapKV",
+      "key_ty_idx": 9,
+      "value_ty_idx": 58
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketConfirmPending"
+    },
+    {
+      "kind": "mapKV",
+      "key_ty_idx": 7,
+      "value_ty_idx": 60
+    },
+    {
+      "kind": "cellOf",
+      "inner_ty_idx": 54
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "PendingDepositRecord"
+    },
+    {
+      "kind": "mapKV",
+      "key_ty_idx": 11,
+      "value_ty_idx": 63
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketDepositSettled"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketClaimConfirm"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketExitConfirm"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketDepositAckReq"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "TicketAddStake"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "ProtocolStateView"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "RoundView"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "RewardPreview"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "PoolScheduleView"
+    },
+    {
+      "kind": "tensor",
+      "items_ty_idx": [
+        13,
+        13,
+        13,
+        13
+      ]
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "GovernanceConfigView"
+    },
+    {
+      "kind": "nullable",
+      "inner_ty_idx": 58,
+      "stack_type_id": 134,
+      "stack_width": 3
+    },
+    {
+      "kind": "nullable",
+      "inner_ty_idx": 60,
+      "stack_type_id": 135,
+      "stack_width": 5
+    },
+    {
+      "kind": "nullable",
+      "inner_ty_idx": 63,
+      "stack_type_id": 136,
+      "stack_width": 5
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvUserPayoutQueued"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvClaimPayoutBounced"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvDepositBounced"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvRoundOpened"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvRoundSettled"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvRoleUpdateProposed"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvRoleUpdateAccepted"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvRoleUpdateExecuted"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvRoleUpdateCancelled"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvUserPayoutRecovered"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvPoolToppedUp"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvDepositRefunded"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvDepositAccepted"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvClaimed"
+    },
+    {
+      "kind": "StructRef",
+      "struct_name": "EvEarlyExited"
+    }
+  ],
+  "struct_instantiations": [],
+  "alias_instantiations": [],
+  "declarations": [
+    {
+      "kind": "struct",
+      "name": "ProtocolEcon",
+      "ty_idx": 42,
+      "fields": [
+        {
+          "name": "teamWallet",
+          "ty_idx": 7
+        },
+        {
+          "name": "p0UsdE8",
+          "ty_idx": 13
+        },
+        {
+          "name": "minStakeRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "ProtocolTiming",
+      "ty_idx": 44,
+      "fields": [
+        {
+          "name": "stakeDurationSeconds",
+          "ty_idx": 9
+        },
+        {
+          "name": "earlyWindowSeconds",
+          "ty_idx": 9
+        },
+        {
+          "name": "observationSeconds",
+          "ty_idx": 9
+        },
+        {
+          "name": "candleCount",
+          "ty_idx": 15
+        },
+        {
+          "name": "minQualifiedCandles",
+          "ty_idx": 15
+        },
+        {
+          "name": "abortTimeoutSeconds",
+          "ty_idx": 9
+        },
+        {
+          "name": "vestingSeconds",
+          "ty_idx": 9
+        },
+        {
+          "name": "roleTimelockSeconds",
+          "ty_idx": 9,
+          "default_value": {
+            "kind": "int",
+            "v": "172800"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "ProtocolCodes",
+      "ty_idx": 46,
+      "fields": [
+        {
+          "name": "jettonWalletCode",
+          "ty_idx": 3
+        },
+        {
+          "name": "ticketCode",
+          "ty_idx": 3
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "ProtocolConfig",
+      "ty_idx": 41,
+      "fields": [
+        {
+          "name": "keeper",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundOpener",
+          "ty_idx": 7
+        },
+        {
+          "name": "jettonMaster",
+          "ty_idx": 7
+        },
+        {
+          "name": "econ",
+          "ty_idx": 43
+        },
+        {
+          "name": "timing",
+          "ty_idx": 45
+        },
+        {
+          "name": "codes",
+          "ty_idx": 47
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "RoundMeta",
+      "ty_idx": 50,
+      "fields": [
+        {
+          "name": "candleHash",
+          "ty_idx": 16
+        },
+        {
+          "name": "immediateBps",
+          "ty_idx": 51
+        },
+        {
+          "name": "stakeCount",
+          "ty_idx": 9
+        },
+        {
+          "name": "baseRewardRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "pendingDeposits",
+          "ty_idx": 9
+        },
+        {
+          "name": "nextDepositSeq",
+          "ty_idx": 9
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "RoundData",
+      "ty_idx": 49,
+      "fields": [
+        {
+          "name": "status",
+          "ty_idx": 15
+        },
+        {
+          "name": "targetPriceUsdE8",
+          "ty_idx": 13
+        },
+        {
+          "name": "twap24hUsdE8",
+          "ty_idx": 13
+        },
+        {
+          "name": "stakeOpenAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "stakeCloseAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "settledAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "totalStakeRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "earlyStakeRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "rewardBudgetRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "qualifiedCandles",
+          "ty_idx": 15
+        },
+        {
+          "name": "meta",
+          "ty_idx": 52
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "PendingRoleUpdate",
+      "ty_idx": 55,
+      "fields": [
+        {
+          "name": "keeper",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundOpener",
+          "ty_idx": 7
+        },
+        {
+          "name": "teamWallet",
+          "ty_idx": 7
+        },
+        {
+          "name": "executeAfter",
+          "ty_idx": 11
+        },
+        {
+          "name": "newOpenerAccepted",
+          "ty_idx": 5
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "UserPayoutRecord",
+      "ty_idx": 58,
+      "fields": [
+        {
+          "name": "recipient",
+          "ty_idx": 7
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketConfirmPending",
+      "ty_idx": 60,
+      "fields": [
+        {
+          "name": "kind",
+          "ty_idx": 15
+        },
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "firstRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "secondRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "PendingDepositRecord",
+      "ty_idx": 63,
+      "fields": [
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "isEarly",
+          "ty_idx": 5
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "ProtocolAux",
+      "ty_idx": 54,
+      "fields": [
+        {
+          "name": "rewardFundedRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "teamFundedRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "treasury",
+          "ty_idx": 7
+        },
+        {
+          "name": "nextPayoutId",
+          "ty_idx": 9
+        },
+        {
+          "name": "pendingRoleUpdate",
+          "ty_idx": 57,
+          "default_value": {
+            "kind": "null"
+          }
+        },
+        {
+          "name": "inFlightPayouts",
+          "ty_idx": 59
+        },
+        {
+          "name": "failedPayouts",
+          "ty_idx": 59
+        },
+        {
+          "name": "pendingTicketConfirms",
+          "ty_idx": 61
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "Storage",
+      "ty_idx": 40,
+      "fields": [
+        {
+          "name": "config",
+          "ty_idx": 48
+        },
+        {
+          "name": "rounds",
+          "ty_idx": 53
+        },
+        {
+          "name": "currentRoundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "successCount",
+          "ty_idx": 9
+        },
+        {
+          "name": "poolRemainingRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "carryRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "teamPoolRemainingRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "teamCarryRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "lastSuccessAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "endAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "pendingTeamReleaseRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "pendingBurnRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "aux",
+          "ty_idx": 62
+        },
+        {
+          "name": "pendingDepositRecords",
+          "ty_idx": 64
+        },
+        {
+          "name": "scheduledSettled",
+          "ty_idx": 51,
+          "default_value": {
+            "kind": "int",
+            "v": "0"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketAddStake",
+      "ty_idx": 69,
+      "prefix": {
+        "prefix_num": 1381237505,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 11
+        },
+        {
+          "name": "isEarly",
+          "ty_idx": 5
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketAddStakeAck",
+      "ty_idx": 31,
+      "prefix": {
+        "prefix_num": 1381237506,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketDepositAckReq",
+      "ty_idx": 68,
+      "prefix": {
+        "prefix_num": 1381237512,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketDepositSettled",
+      "ty_idx": 65,
+      "prefix": {
+        "prefix_num": 1381237513,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketClaimConfirm",
+      "ty_idx": 66,
+      "prefix": {
+        "prefix_num": 1381237762,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "rewardClaimedRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketExitConfirm",
+      "ty_idx": 67,
+      "prefix": {
+        "prefix_num": 1381237768,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "exitedEarlyRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "exitedLateRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketConfirmAck",
+      "ty_idx": 34,
+      "prefix": {
+        "prefix_num": 1381237769,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketClaimReq",
+      "ty_idx": 32,
+      "prefix": {
+        "prefix_num": 1381237765,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "earlyAmountRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "lateAmountRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "principalDone",
+          "ty_idx": 5
+        },
+        {
+          "name": "rewardClaimedRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TicketEarlyExitReq",
+      "ty_idx": 33,
+      "prefix": {
+        "prefix_num": 1381237511,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "earlyAmountRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "lateAmountRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "OpenRound",
+      "ty_idx": 12,
+      "prefix": {
+        "prefix_num": 1381236737,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "twap24hUsdE8",
+          "ty_idx": 13
+        },
+        {
+          "name": "targetPriceUsdE8",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "SettleRound",
+      "ty_idx": 14,
+      "prefix": {
+        "prefix_num": 1381236738,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "qualifiedCandles",
+          "ty_idx": 15
+        },
+        {
+          "name": "candleHash",
+          "ty_idx": 16
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "AbortRound",
+      "ty_idx": 17,
+      "prefix": {
+        "prefix_num": 1381236739,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "RetrySettlePayouts",
+      "ty_idx": 24,
+      "prefix": {
+        "prefix_num": 1381236741,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "CancelEmptyRound",
+      "ty_idx": 18,
+      "prefix": {
+        "prefix_num": 1381236742,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EmergencyAbortRound",
+      "ty_idx": 19,
+      "prefix": {
+        "prefix_num": 1381236743,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "ProposeRoleUpdate",
+      "ty_idx": 20,
+      "prefix": {
+        "prefix_num": 1381236744,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "keeper",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundOpener",
+          "ty_idx": 7
+        },
+        {
+          "name": "teamWallet",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "ExecuteRoleUpdate",
+      "ty_idx": 22,
+      "prefix": {
+        "prefix_num": 1381236745,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "CancelRoleUpdate",
+      "ty_idx": 23,
+      "prefix": {
+        "prefix_num": 1381236746,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "AcceptRoleUpdate",
+      "ty_idx": 21,
+      "prefix": {
+        "prefix_num": 1381236747,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "RetryUserPayout",
+      "ty_idx": 25,
+      "prefix": {
+        "prefix_num": 1381236748,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "payoutId",
+          "ty_idx": 9
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "RetryTicketConfirm",
+      "ty_idx": 26,
+      "prefix": {
+        "prefix_num": 1381236749,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "ticket",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "RetryDepositAck",
+      "ty_idx": 27,
+      "prefix": {
+        "prefix_num": 1381236750,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TransferNotification",
+      "ty_idx": 28,
+      "prefix": {
+        "prefix_num": 1935855772,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "jettonAmount",
+          "ty_idx": 6
+        },
+        {
+          "name": "transferInitiator",
+          "ty_idx": 29
+        },
+        {
+          "name": "forwardPayload",
+          "ty_idx": 30
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "ReturnExcessesIgnore",
+      "ty_idx": 38,
+      "prefix": {
+        "prefix_num": 3576854235,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvRoundOpened",
+      "ty_idx": 82,
+      "prefix": {
+        "prefix_num": 1381236993,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "twap24hUsdE8",
+          "ty_idx": 13
+        },
+        {
+          "name": "targetPriceUsdE8",
+          "ty_idx": 13
+        },
+        {
+          "name": "rewardBudgetRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "stakeOpenAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "stakeCloseAt",
+          "ty_idx": 11
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvRoundSettled",
+      "ty_idx": 83,
+      "prefix": {
+        "prefix_num": 1381236994,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "status",
+          "ty_idx": 15
+        },
+        {
+          "name": "qualifiedCandles",
+          "ty_idx": 15
+        },
+        {
+          "name": "candleHash",
+          "ty_idx": 16
+        },
+        {
+          "name": "totalStakeRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "rewardBudgetRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "teamReleasedRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "burnedRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "carryAfterRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvDepositAccepted",
+      "ty_idx": 91,
+      "prefix": {
+        "prefix_num": 1381236995,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "isEarly",
+          "ty_idx": 5
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvDepositRefunded",
+      "ty_idx": 90,
+      "prefix": {
+        "prefix_num": 1381236996,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "recipient",
+          "ty_idx": 7
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvClaimed",
+      "ty_idx": 92,
+      "prefix": {
+        "prefix_num": 1381236997,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "principalRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "rewardRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvDepositBounced",
+      "ty_idx": 81,
+      "prefix": {
+        "prefix_num": 1381236999,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "isEarly",
+          "ty_idx": 5
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvClaimPayoutBounced",
+      "ty_idx": 80,
+      "prefix": {
+        "prefix_num": 1381237000,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvEarlyExited",
+      "ty_idx": 93,
+      "prefix": {
+        "prefix_num": 1381237001,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "refundRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "burnedRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvPoolToppedUp",
+      "ty_idx": 89,
+      "prefix": {
+        "prefix_num": 1381237003,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "rewardAddRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "teamAddRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvRoleUpdateProposed",
+      "ty_idx": 84,
+      "prefix": {
+        "prefix_num": 1381237004,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "proposal",
+          "ty_idx": 56
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvRoleUpdateExecuted",
+      "ty_idx": 86,
+      "prefix": {
+        "prefix_num": 1381237005,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "proposal",
+          "ty_idx": 56
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvRoleUpdateCancelled",
+      "ty_idx": 87,
+      "prefix": {
+        "prefix_num": 1381237006,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "proposal",
+          "ty_idx": 56
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvRoleUpdateAccepted",
+      "ty_idx": 85,
+      "prefix": {
+        "prefix_num": 1381237007,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "proposal",
+          "ty_idx": 56
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvUserPayoutQueued",
+      "ty_idx": 79,
+      "prefix": {
+        "prefix_num": 1381237008,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "payoutId",
+          "ty_idx": 9
+        },
+        {
+          "name": "recipient",
+          "ty_idx": 7
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "reason",
+          "ty_idx": 15
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "EvUserPayoutRecovered",
+      "ty_idx": 88,
+      "prefix": {
+        "prefix_num": 1381237009,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "payoutId",
+          "ty_idx": 9
+        },
+        {
+          "name": "recipient",
+          "ty_idx": 7
+        },
+        {
+          "name": "amountRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "PoolScheduleView",
+      "ty_idx": 73,
+      "fields": [
+        {
+          "name": "scheduledRounds",
+          "ty_idx": 51
+        },
+        {
+          "name": "scheduledSettled",
+          "ty_idx": 51
+        },
+        {
+          "name": "remainingSlots",
+          "ty_idx": 51
+        },
+        {
+          "name": "roundActive",
+          "ty_idx": 5
+        },
+        {
+          "name": "carryOnly",
+          "ty_idx": 5
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "ProtocolStateView",
+      "ty_idx": 70,
+      "fields": [
+        {
+          "name": "currentRoundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "successCount",
+          "ty_idx": 9
+        },
+        {
+          "name": "poolRemainingRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "carryRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "teamPoolRemainingRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "teamCarryRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "lastSuccessAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "endAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "pendingTeamReleaseRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "pendingBurnRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "RoundView",
+      "ty_idx": 71,
+      "fields": [
+        {
+          "name": "status",
+          "ty_idx": 15
+        },
+        {
+          "name": "targetPriceUsdE8",
+          "ty_idx": 13
+        },
+        {
+          "name": "twap24hUsdE8",
+          "ty_idx": 13
+        },
+        {
+          "name": "stakeOpenAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "stakeCloseAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "settledAt",
+          "ty_idx": 11
+        },
+        {
+          "name": "totalStakeRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "earlyStakeRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "rewardBudgetRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "qualifiedCandles",
+          "ty_idx": 15
+        },
+        {
+          "name": "candleHash",
+          "ty_idx": 16
+        },
+        {
+          "name": "immediateBps",
+          "ty_idx": 51
+        },
+        {
+          "name": "vestingSeconds",
+          "ty_idx": 9
+        },
+        {
+          "name": "earlyWindowSeconds",
+          "ty_idx": 9
+        },
+        {
+          "name": "lockedTotalRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "stakeCount",
+          "ty_idx": 9
+        },
+        {
+          "name": "pendingDeposits",
+          "ty_idx": 9
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "RewardPreview",
+      "ty_idx": 72,
+      "fields": [
+        {
+          "name": "totalRewardRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "immediateRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "lockedRaw",
+          "ty_idx": 13
+        },
+        {
+          "name": "unlockedLockedRaw",
+          "ty_idx": 13
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "GovernanceConfigView",
+      "ty_idx": 75,
+      "fields": [
+        {
+          "name": "keeper",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundOpener",
+          "ty_idx": 7
+        },
+        {
+          "name": "teamWallet",
+          "ty_idx": 7
+        },
+        {
+          "name": "treasury",
+          "ty_idx": 7
+        },
+        {
+          "name": "roleTimelockSeconds",
+          "ty_idx": 9
+        },
+        {
+          "name": "abortTimeoutSeconds",
+          "ty_idx": 9
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "A9TransferBounceNotice",
+      "ty_idx": 35,
+      "prefix": {
+        "prefix_num": 1788477441,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "jettonAmount",
+          "ty_idx": 6
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "A9BurnBounceNotice",
+      "ty_idx": 36,
+      "prefix": {
+        "prefix_num": 1788477442,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "jettonAmount",
+          "ty_idx": 6
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "A9TransferReceipt",
+      "ty_idx": 37,
+      "prefix": {
+        "prefix_num": 1788477443,
+        "prefix_len": 32
+      },
+      "fields": [
+        {
+          "name": "queryId",
+          "ty_idx": 11
+        },
+        {
+          "name": "jettonAmount",
+          "ty_idx": 6
+        },
+        {
+          "name": "senderWallet",
+          "ty_idx": 7
+        }
+      ]
+    },
+    {
+      "kind": "struct",
+      "name": "TopUpTons",
+      "ty_idx": 39,
+      "prefix": {
+        "prefix_num": 3547469196,
+        "prefix_len": 32
+      },
+      "fields": []
+    }
+  ],
+  "incoming_messages": [
+    {
+      "body_ty_idx": 12
+    },
+    {
+      "body_ty_idx": 14
+    },
+    {
+      "body_ty_idx": 17
+    },
+    {
+      "body_ty_idx": 18
+    },
+    {
+      "body_ty_idx": 19
+    },
+    {
+      "body_ty_idx": 20
+    },
+    {
+      "body_ty_idx": 21
+    },
+    {
+      "body_ty_idx": 22
+    },
+    {
+      "body_ty_idx": 23
+    },
+    {
+      "body_ty_idx": 24
+    },
+    {
+      "body_ty_idx": 25
+    },
+    {
+      "body_ty_idx": 26
+    },
+    {
+      "body_ty_idx": 27
+    },
+    {
+      "body_ty_idx": 28
+    },
+    {
+      "body_ty_idx": 31
+    },
+    {
+      "body_ty_idx": 32
+    },
+    {
+      "body_ty_idx": 33
+    },
+    {
+      "body_ty_idx": 34
+    },
+    {
+      "body_ty_idx": 35
+    },
+    {
+      "body_ty_idx": 36
+    },
+    {
+      "body_ty_idx": 37
+    },
+    {
+      "body_ty_idx": 38
+    },
+    {
+      "body_ty_idx": 39
+    }
+  ],
+  "incoming_external": [],
+  "outgoing_messages": [
+    {
+      "body_ty_idx": 3
+    },
+    {
+      "body_ty_idx": 38
+    },
+    {
+      "body_ty_idx": 65
+    },
+    {
+      "body_ty_idx": 66
+    },
+    {
+      "body_ty_idx": 67
+    },
+    {
+      "body_ty_idx": 68
+    },
+    {
+      "body_ty_idx": 69
+    }
+  ],
+  "emitted_events": [
+    {
+      "body_ty_idx": 79
+    },
+    {
+      "body_ty_idx": 80
+    },
+    {
+      "body_ty_idx": 81
+    },
+    {
+      "body_ty_idx": 82
+    },
+    {
+      "body_ty_idx": 83
+    },
+    {
+      "body_ty_idx": 84
+    },
+    {
+      "body_ty_idx": 85
+    },
+    {
+      "body_ty_idx": 86
+    },
+    {
+      "body_ty_idx": 87
+    },
+    {
+      "body_ty_idx": 88
+    },
+    {
+      "body_ty_idx": 89
+    },
+    {
+      "body_ty_idx": 90
+    },
+    {
+      "body_ty_idx": 91
+    },
+    {
+      "body_ty_idx": 92
+    },
+    {
+      "body_ty_idx": 93
+    }
+  ],
+  "storage": {
+    "storage_ty_idx": 40
+  },
+  "get_methods": [
+    {
+      "tvm_method_id": 101785,
+      "name": "get_protocol_state",
+      "parameters": [],
+      "return_ty_idx": 70
+    },
+    {
+      "tvm_method_id": 106366,
+      "name": "get_round",
+      "parameters": [
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        }
+      ],
+      "return_ty_idx": 71
+    },
+    {
+      "tvm_method_id": 77194,
+      "name": "get_reward_preview",
+      "parameters": [
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        },
+        {
+          "name": "stakeAmountRaw",
+          "ty_idx": 13
+        }
+      ],
+      "return_ty_idx": 72
+    },
+    {
+      "tvm_method_id": 89632,
+      "name": "get_jetton_wallet_address",
+      "parameters": [],
+      "return_ty_idx": 7
+    },
+    {
+      "tvm_method_id": 77790,
+      "name": "get_ticket_address",
+      "parameters": [
+        {
+          "name": "owner",
+          "ty_idx": 7
+        },
+        {
+          "name": "roundId",
+          "ty_idx": 9
+        }
+      ],
+      "return_ty_idx": 7
+    },
+    {
+      "tvm_method_id": 100658,
+      "name": "get_pending_role_update",
+      "parameters": [],
+      "return_ty_idx": 57
+    },
+    {
+      "tvm_method_id": 128324,
+      "name": "get_pool_schedule",
+      "parameters": [],
+      "return_ty_idx": 73
+    },
+    {
+      "tvm_method_id": 106192,
+      "name": "get_reward_pool_budget",
+      "parameters": [],
+      "return_ty_idx": 74
+    },
+    {
+      "tvm_method_id": 78500,
+      "name": "get_governance_config",
+      "parameters": [],
+      "return_ty_idx": 75
+    },
+    {
+      "tvm_method_id": 124049,
+      "name": "get_failed_payout",
+      "parameters": [
+        {
+          "name": "payoutId",
+          "ty_idx": 9
+        }
+      ],
+      "return_ty_idx": 76
+    },
+    {
+      "tvm_method_id": 124031,
+      "name": "get_pending_ticket_confirm",
+      "parameters": [
+        {
+          "name": "ticket",
+          "ty_idx": 7
+        }
+      ],
+      "return_ty_idx": 77
+    },
+    {
+      "tvm_method_id": 103179,
+      "name": "get_pending_deposit",
+      "parameters": [
+        {
+          "name": "depositId",
+          "ty_idx": 11
+        }
+      ],
+      "return_ty_idx": 78
+    }
+  ],
+  "thrown_errors": [
+    {
+      "kind": "enum_member",
+      "name": "Errors.Unauthorized",
+      "err_code": 101
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NotJettonWallet",
+      "err_code": 104
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.UnknownMessage",
+      "err_code": 106
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.BadRoundId",
+      "err_code": 200
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.BadRoundStatus",
+      "err_code": 201
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.ProtocolEnded",
+      "err_code": 204
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.BudgetNotReady",
+      "err_code": 205
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.TooEarly",
+      "err_code": 208
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.BadInput",
+      "err_code": 211
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.BadTargetPrice",
+      "err_code": 216
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.LockClosed",
+      "err_code": 225
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NothingToClaim",
+      "err_code": 230
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NotEnoughValue",
+      "err_code": 234
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NotTicket",
+      "err_code": 236
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NothingToRetry",
+      "err_code": 240
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.RoundNotEmpty",
+      "err_code": 241
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NoPendingUpdate",
+      "err_code": 242
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.UpdateAlreadyPending",
+      "err_code": 243
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.InvalidRoleAddress",
+      "err_code": 244
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.RoleUpdateNotAccepted",
+      "err_code": 245
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.PendingTeamPayoutExists",
+      "err_code": 246
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.RecoveryNotFound",
+      "err_code": 247
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.RoleTimelockTooShort",
+      "err_code": 248
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.NoPendingTicketConfirm",
+      "err_code": 249
+    },
+    {
+      "kind": "enum_member",
+      "name": "Errors.DepositPending",
+      "err_code": 250
+    }
+  ],
+  "compiler_name": "tolk",
+  "compiler_version": "1.4.1"
+}
