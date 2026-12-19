@@ -1,673 +1,752 @@
+// Round-3 executor acceptance tests: journal/guard/lock safety (P0-B),
+// recovery semantics (P0-A), receipt identity & message chains (P1-A) and
+// CLI exit codes/JSON (P1-B).  All chains/keys here are throw-away fixtures;
+// nothing in this file touches the network.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createRequire } from 'node:module';
-import { buildV175DeploymentPlan, buildOnchainMetadataCell, V175_MAINNET_METADATA_URI } from '../lib/v175-deployment.mjs';
-import { loadV175DeploymentInputs } from '../lib/v175-deployment-files.mjs';
+import { readFile, writeFile, mkdir, stat, chmod, open } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
-  prepareStep,
-  signRequest,
-  assertRequestMatchesPlan,
-  assertSignedMatchesPlan,
-  authorizeSigned,
-  submitSigned,
-  verifyReceipt,
-  recoverStep,
-  readJournal,
-  expectedInternalHashForStep,
-  validateSenderTransaction,
-  findInboundTransaction,
-  findTargetTransaction,
-  completedSteps,
-  evaluatePreconditions,
-  evaluatePostconditions,
+  plan, factsAt, makeChain, makeSenderTx, makeTargetTx, makeFollowTx, buildSuccessTxs,
+  makeDirs, m1, b64, sha256Hex, rejectsCode, okChecks, CHAIN_NOW, NOW_MS, MAINNET_SEQNO,
+  normalizeTonAddress,
+} from './v175-exec-round3-helpers.mjs';
+import {
+  prepareStep, signRequest, assertRequestMatchesPlan, assertSignedMatchesPlan, authorizeSigned,
+  submitSigned, verifyReceipt, recoverStep, reconstructStep, readJournal, journalPath,
+  validateSenderTransaction, findInboundTransaction, findTargetTransaction,
+  expectedInternalHashForStep, evaluatePreconditions, evaluatePostconditions, completedSteps,
 } from '../v175-mainnet-exec.mjs';
+import { gunzipSync } from 'node:zlib';
 
-const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const require = createRequire(join(REPO, '.github/ci-tools/package.json'));
-const { mnemonicNew } = require('@ton/crypto');
-const { deriveWallet, buildSignedExternalTransfer } = await import('../lib/ton-wallet-signer.mjs');
+async function readJsonFile(path) { return JSON.parse(await readFile(path, 'utf8')); }
 
-// Throw-away mnemonics generated for this test process only (never real funds).
-const m1 = await mnemonicNew(24);
-const m2 = await mnemonicNew(24);
-
-const wDeployer = await deriveWallet({ mnemonic: m1, version: 'v4r2' });
-const wTreasury = await deriveWallet({ mnemonic: m1, version: 'v5r1' });
-const wPresale = await deriveWallet({ mnemonic: m1, version: 'v3r2' });
-const wTeam = await deriveWallet({ mnemonic: m2, version: 'v4r2' });
-const wMultisig = await deriveWallet({ mnemonic: m2, version: 'v5r1' });
-const wSigner1 = await deriveWallet({ mnemonic: m2, version: 'v3r2' });
-
-const rolesConfig = {
-  schema: 'a9-mainnet-roles/1',
-  network: 'mainnet',
-  protocolVersion: 'v17.5',
-  source: 'unit-test-only',
-  metadataUri: 'https://app.a9.lat/a9.json',
-  roles: {
-    deployer: wDeployer.raw,
-    treasury: wTreasury.raw,
-    presaleHotWallet: wPresale.raw,
-    teamWallet: wTeam.raw,
-    keeper: wMultisig.raw,
-    roundOpener: wMultisig.raw,
-    multisig: wMultisig.raw,
-  },
-  multisig: {
-    address: wMultisig.raw,
-    scheme: '2-of-3',
-    threshold: 2,
-    signers: [wSigner1.raw, wTreasury.raw, wTeam.raw],
-  },
-  contractInstances: { jettonMaster: null, roundController: null, stakeTicket: null },
-};
-
-const inputs = await loadV175DeploymentInputs();
-const plan = await buildV175DeploymentPlan({ rolesConfig, rolesSha256: '1'.repeat(64), artifacts: inputs.artifacts });
-
-/** Build deterministic chain facts representing "steps 1..stage completed". */
-const FACTS_METADATA_HASH = await buildOnchainMetadataCell(V175_MAINNET_METADATA_URI).hashHex();
-
-/**
- * Independent in-memory chain simulator. It is driven by plan roles/economics/code
- * hashes and contract getter semantics — it does NOT copy plan.steps[].expected.
- * The real readFacts() path is exercised separately in v175-readfacts-stages.test.mjs
- * against raw TVM/RPC stacks.
- */
-function factsAt(stage) {
-  const econ = plan.parameters.economics;
-  const walletCode = plan.code.JettonWallet.codeHash.toLowerCase();
-  const facts = {
-    globalId: -239,
-    masterchainSeqno: 1000 + stage,
-    accounts: {},
-    master: { state: 'uninitialized', codeCellHash: null },
-    controller: { state: 'uninitialized', codeCellHash: null },
-    treasuryWallet: { state: 'uninitialized', codeCellHash: null },
-    controllerWallet: { state: 'uninitialized', codeCellHash: null },
-    senders: {
-      deployer: {
-        address: plan.roles.deployer,
-        state: stage >= 1 ? 'active' : 'uninitialized',
-        balanceNano: String(2_200_000_000n - (stage >= 1 ? 500_000_000n : 0n) - (stage >= 4 ? 1_500_000_000n : 0n)),
-        codeCellHash: stage >= 1 ? 'aa'.repeat(32) : null,
-        seqno: stage >= 4 ? 2 : stage >= 1 ? 1 : 0,
-      },
-      treasury: {
-        address: plan.roles.treasury,
-        state: stage >= 2 ? 'active' : 'uninitialized',
-        balanceNano: String(1_100_000_000n - (stage >= 2 ? 500_000_000n : 0n) - (stage >= 3 ? 50_000_000n : 0n) - (stage >= 5 ? 400_000_000n : 0n)),
-        codeCellHash: stage >= 2 ? 'bb'.repeat(32) : null,
-        seqno: stage >= 5 ? 3 : stage >= 3 ? 2 : stage >= 2 ? 1 : 0,
-      },
-    },
-  };
-  if (stage >= 1) {
-    facts.master = {
-      state: 'active', codeCellHash: plan.code.JettonMaster.codeHash.toLowerCase(), balanceNano: '0',
-      totalSupplyRaw: '0',
-      // contract getter: mintable = totalSupply == 0 && adminAddress != null
-      mintable: true,
-      adminAddress: plan.roles.treasury,
-      adminRenounced: false,
-      metadataCellHash: FACTS_METADATA_HASH,
-      jettonWalletCodeHash: walletCode,
-    };
-  }
-  if (stage >= 2) {
-    // Minted: totalSupply=10B => getter mintable=false, while adminAddress remains treasury.
-    facts.master.totalSupplyRaw = econ.totalSupplyRaw;
-    facts.master.mintable = false;
-    facts.treasuryWallet = {
-      state: 'active', codeCellHash: walletCode, balanceNano: '0',
-      balanceRaw: econ.totalSupplyRaw,
-      ownerAddress: plan.roles.treasury,
-      minterAddress: plan.addresses.jettonMaster.raw,
-      jettonWalletCodeHash: walletCode,
-    };
-  }
-  if (stage >= 3) {
-    facts.master.adminAddress = null;
-    facts.master.adminRenounced = true;
-  }
-  if (stage >= 4) {
-    facts.controller = {
-      state: 'active',
-      codeCellHash: plan.code.RoundController.codeHash.toLowerCase(),
-      balanceNano: '1499801866',
-      governance: {
-        keeper: plan.roles.keeper, roundOpener: plan.roles.roundOpener,
-        teamWallet: plan.roles.teamWallet, treasury: plan.roles.treasury,
-        roleTimelockSeconds: 172800, abortTimeoutSeconds: 604800,
-      },
-      protocolState: {
-        currentRoundId: '0', successCount: '0',
-        poolRemainingRaw: '0', carryRaw: '0', teamPoolRemainingRaw: '0', teamCarryRaw: '0',
-        lastSuccessAt: '0', endAt: '0', pendingTeamReleaseRaw: '0', pendingBurnRaw: '0',
-      },
-      schedule: { scheduledRounds: 2435, scheduledSettled: 0, remainingSlots: 2435, roundActive: false, carryOnly: false },
-      jettonWalletAddress: plan.addresses.controllerJettonWallet.raw,
-      pendingRoleUpdate: null,
-    };
-  }
-  if (stage >= 5) {
-    facts.controller.protocolState.poolRemainingRaw = econ.rewardPoolRaw;
-    facts.controller.protocolState.teamPoolRemainingRaw = econ.teamPoolRaw;
-    facts.controllerWallet = {
-      state: 'active', codeCellHash: walletCode, balanceNano: '0',
-      balanceRaw: econ.totalPoolRaw,
-      ownerAddress: plan.addresses.roundController.raw,
-      minterAddress: plan.addresses.jettonMaster.raw,
-      jettonWalletCodeHash: walletCode,
-    };
-    facts.treasuryWallet.balanceRaw = '1800000000000000000';
-  }
-  return facts;
+/** prepare -> sign -> authorize -> submit broadcast accepted. Returns context. */
+async function driveSubmit({ plan: p = plan, stepNumber = 1, chain, stateDir, guardDir, readFactsImpl, now = NOW_MS }) {
+  const step = p.steps.find((s) => s.step === stepNumber);
+  const request = await prepareStep({ plan: p, stepNumber, chain, stateDir, now, readFactsImpl, guardDir });
+  const signed = await signRequest({ request, plan: p, mnemonic: m1, now });
+  const authorization = await authorizeSigned({ signed, plan: p, approvedBy: 'unit-test', ttlMinutes: 30, now });
+  const submitted = await submitSigned({ plan: p, signed, authorization, chain, stateDir, broadcast: true, now, readFactsImpl, guardDir });
+  assert.equal(submitted.status, 'broadcast-accepted');
+  assert.equal(submitted.verified, false, 'submit acceptance is never receipt verification');
+  return { step, request, signed, authorization, submitted };
 }
 
-const okChecks = (checks) => checks.filter((c) => !c.ok).map((c) => c.name);
-function rejectsCode(fn, code) {
-  return assert.rejects(fn, (error) => { assert.equal(error.code, code, error.message); return true; });
-}
-function throwsCode(fn, code) {
-  assert.throws(fn, (error) => { assert.equal(error.code, code, error.message); return true; });
-}
-
-test('executor preconditions refuse wrong network, wrong amount and premature steps', () => {
-  const f0 = factsAt(0);
-  assert.deepEqual(okChecks(evaluatePreconditions(plan, plan.steps[0], f0)), []);
-  assert.ok(okChecks(evaluatePreconditions(plan, plan.steps[1], f0)).includes('jettonMaster.active'));
-
-  const wrongNet = { ...f0, globalId: -3 };
-  assert.ok(okChecks(evaluatePreconditions(plan, plan.steps[0], wrongNet)).includes('network.mainnet'));
-
-  const poor = structuredClone(f0);
-  poor.senders.deployer.balanceNano = '599999999';
-  assert.ok(okChecks(evaluatePreconditions(plan, plan.steps[0], poor)).includes('sender.balanceGate'));
-
-  const amountTampered = structuredClone(plan.steps[0]);
-  amountTampered.attachNano = '400000000';
-  assert.ok(okChecks(evaluatePostconditions(plan, amountTampered, factsAt(1))).length === 0, 'postconditions only judge chain state');
-
-  const wrongPost = factsAt(1);
-  wrongPost.master.metadataCellHash = '00'.repeat(32);
-  assert.ok(okChecks(evaluatePostconditions(plan, plan.steps[0], wrongPost)).includes('jettonMaster.metadata'));
-  wrongPost.master.adminAddress = plan.roles.deployer;
-  assert.ok(okChecks(evaluatePostconditions(plan, plan.steps[0], wrongPost)).includes('jettonMaster.adminTreasury'));
-});
-
-test('deploy message builder requires the target StateInit and rejects a StateInit for another address', () => {
-  assert.throws(() => buildSignedExternalTransfer({
-    wallet: wDeployer, secretKey: wDeployer.secretKey, seqno: 0, deployed: false,
-    to: plan.steps[0].to.raw, valueNano: plan.steps[0].attachNano, bodyBoc64: plan.steps[0].body.boc64,
-    targetInitBoc64: plan.steps[3].stateInit.boc64, bounce: false, timeout: 1_900_000_000,
-  }), (e) => e.code === 'TARGET_INIT_MISMATCH');
-  const nominal = buildSignedExternalTransfer({
-    wallet: wDeployer, secretKey: wDeployer.secretKey, seqno: 0, deployed: false,
-    to: plan.steps[0].to.raw, valueNano: plan.steps[0].attachNano, bodyBoc64: plan.steps[0].body.boc64,
-    targetInitBoc64: plan.steps[0].stateInit.boc64, bounce: false, timeout: 1_900_000_000,
-  });
-  assert.equal(nominal.hasTargetInit, true);
-  assert.equal(nominal.destinationRaw, plan.steps[0].to.raw);
-  assert.equal(nominal.bodyHashHex, plan.steps[0].body.cellHash);
-});
-
-test('P0-03: signed BOC bound to exact plan content; validly-signed wrong transfer, expired, tampered fields and unsupported version are rejected', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'a9-exec-signed-'));
-  const now = 1_800_000_000_000;
+test('P0-03: signed BOC content, expiry and journal are bound to the verified plan', async () => {
+  const { stateDir, guardDir, cleanup } = await makeDirs();
+  const now = NOW_MS;
+  const chain = makeChain();
   const readFactsImpl = async () => factsAt(0);
-  let sends = 0;
-  const chain = { async sendBoc() { sends += 1; return { ok: true, result: { hash: 'should-not-send' } }; } };
   try {
-    const request = await prepareStep({ plan, stepNumber: 1, chain, stateDir: dir, now, readFactsImpl });
-    const signed = await signRequest({ request, plan, mnemonic: m1, now });
-    assert.equal(signed.timeout, 1_800_003_600);
+    const request = await prepareStep({ plan, stepNumber: 1, chain, stateDir, now, readFactsImpl, guardDir });
+    assert.equal(request.planHash, plan.planHash);
+    assert.equal(request.step.attachNano, plan.steps[0].attachNano);
+    const jStat = await stat(journalPath(stateDir, 1));
+    assert.equal(jStat.mode & 0o777, 0o600, 'journal must be 0600');
+    const journal0 = await readJournal(stateDir, 1);
+    assert.equal(journal0.status, 'prepared');
+    assert.equal(journal0.attemptId, 0);
+    assert.equal(journal0.requestHash, request.requestHash);
+    const badReq = structuredClone(request); badReq.step.attachNano = '1';
+    assert.throws(() => assertRequestMatchesPlan(badReq, plan), (e) => e.code === 'REQUEST_HASH_MISMATCH');
 
-    // (a) The same wallet signs a structurally valid transfer with the same seqno/timeout/
-    // target/body/init but value=1 nano instead of the plan's attach amount. The JSON record
-    // is updated to carry the alt BOC's hashes so only content binding can catch it.
-    const alt = buildSignedExternalTransfer({
-      wallet: wDeployer, secretKey: wDeployer.secretKey, seqno: 0, deployed: false,
-      to: plan.steps[0].to.raw, valueNano: '1', bodyBoc64: plan.steps[0].body.boc64,
+    const signed = await signRequest({ request, plan, mnemonic: m1, now });
+    assert.equal(signed.timeout, Math.floor(now / 1000) + 3600);
+    // A validly signed transfer for another amount with matching JSON hashes is caught by content binding.
+    const alt = (await import('../lib/ton-wallet-signer.mjs')).buildSignedExternalTransfer({
+      wallet: (await import('./v175-exec-round3-helpers.mjs')).wDeployer, secretKey: (await import('./v175-exec-round3-helpers.mjs')).wDeployer.secretKey,
+      seqno: 0, deployed: false, to: plan.steps[0].to.raw, valueNano: '1', bodyBoc64: plan.steps[0].body.boc64,
       targetInitBoc64: plan.steps[0].stateInit.boc64, bounce: false, timeout: signed.timeout,
     });
-    const swapped = {
-      ...signed,
-      bocBase64: alt.bocBase64,
-      externalMessageHashHex: alt.externalMessageHashHex,
-      transferHashHex: alt.transferHashHex,
-    };
+    const swapped = { ...signed, bocBase64: alt.bocBase64, externalMessageHashHex: alt.externalMessageHashHex, transferHashHex: alt.transferHashHex };
     await assert.rejects(() => assertSignedMatchesPlan(swapped, plan), (e) => e.code === 'SIGNED_MESSAGE_CONTENT_MISMATCH');
-    const fakeAuth = { schema: 'a9-v175-step-authorization/1', planHash: plan.planHash, step: 1, from: plan.steps[0].from, to: plan.steps[0].to.raw, attachNano: plan.steps[0].attachNano, externalMessageHashHex: swapped.externalMessageHashHex, approvedBy: 'unit-test', expiresAt: new Date(now + 600000).toISOString(), approvedAt: new Date(now).toISOString(), scope: 'single-step-single-broadcast' };
-    await assert.rejects(() => submitSigned({ plan, signed: swapped, authorization: fakeAuth, chain, stateDir: dir, broadcast: true, now, readFactsImpl }), (e) => ['SIGNED_MESSAGE_CONTENT_MISMATCH', 'AUTH_PAYLOAD_HASH_MISMATCH'].includes(e.code));
-    assert.equal(sends, 0, 'no broadcast may happen for a mismatched signed BOC');
-
-    // (b) A validly-signed transfer to the OTHER deploy target (controller + its StateInit)
-    // is caught by the same content binding (destination/init/body differ from step 1).
-    const alt2 = buildSignedExternalTransfer({
-      wallet: wDeployer, secretKey: wDeployer.secretKey, seqno: 0, deployed: false,
-      to: plan.steps[3].to.raw, valueNano: plan.steps[3].attachNano, bodyBoc64: plan.steps[3].body.boc64,
-      targetInitBoc64: plan.steps[3].stateInit.boc64, bounce: false, timeout: signed.timeout,
-    });
-    const swappedInit = { ...signed, bocBase64: alt2.bocBase64, externalMessageHashHex: alt2.externalMessageHashHex, transferHashHex: alt2.transferHashHex };
-    await assert.rejects(() => assertSignedMatchesPlan(swappedInit, plan), (e) => e.code === 'SIGNED_MESSAGE_CONTENT_MISMATCH');
-
-    // (c) Expiry comes from the BOC itself; both verify and authorize reject an expired message.
-    await assert.rejects(() => assertSignedMatchesPlan(signed, plan, { now: signed.timeout * 1000, requireUnexpired: true }), (e) => e.code === 'SIGNED_EXPIRED');
-    await assert.rejects(() => authorizeSigned({ signed, plan, approvedBy: 'unit-test', now: signed.timeout * 1000 }), (e) => e.code === 'SIGNED_EXPIRED');
-
-    // (d) Unsupported wallet version and JSON fields that disagree with the BOC are rejected.
-    await assert.rejects(() => assertSignedMatchesPlan({ ...signed, walletVersion: 'v2r1' }, plan), (e) => e.code === 'UNSUPPORTED_WALLET_VERSION');
     await assert.rejects(() => assertSignedMatchesPlan({ ...signed, seqno: 1 }, plan), (e) => e.code === 'SIGNED_SEQNO_MISMATCH');
-    await assert.rejects(() => assertSignedMatchesPlan({ ...signed, timeout: signed.timeout + 1 }, plan), (e) => e.code === 'SIGNED_TIMEOUT_MISMATCH');
-    await assert.rejects(() => assertSignedMatchesPlan({ ...signed, externalMessageHashHex: '00'.repeat(32) }, plan), (e) => e.code === 'SIGNED_HASH_MISMATCH');
-
-    // (e) Public key that does not derive the plan sender address is rejected.
-    await assert.rejects(() => assertSignedMatchesPlan({ ...signed, publicKeyHex: wTeam.publicKey.toString('hex') }, plan), (e) => ['SIGNED_WALLET_VERSION_MISMATCH', 'SIGNED_TRANSFER_INVALID'].includes(e.code));
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+    await assert.rejects(() => assertSignedMatchesPlan({ ...signed, walletVersion: 'v2r1' }, plan), (e) => e.code === 'UNSUPPORTED_WALLET_VERSION');
+    await assert.rejects(() => authorizeSigned({ signed, plan, approvedBy: 'x', now: signed.timeout * 1000 }), (e) => e.code === 'SIGNED_EXPIRED');
+    assert.equal(chain.state.sends, 0);
+  } finally { await cleanup(); }
 });
 
-test('P0-03: v3r2 first-send (inactive wallet with StateInit) is supported and bound to the plan', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'a9-exec-v3-'));
-  const now = 1_800_000_000_000;
-  try {
-    const m3 = await mnemonicNew(24);
-    const wV3 = await deriveWallet({ mnemonic: m3, version: 'v3r2' });
-    const rolesV3 = { ...rolesConfig, roles: { ...rolesConfig.roles, deployer: wV3.raw } };
-    const planV3 = await buildV175DeploymentPlan({ rolesConfig: rolesV3, rolesSha256: '2'.repeat(64), artifacts: inputs.artifacts });
-    const f0 = {
-      globalId: -239, masterchainSeqno: 1, accounts: {},
-      master: { state: 'uninitialized' }, controller: { state: 'uninitialized' },
-      treasuryWallet: { state: 'uninitialized' }, controllerWallet: { state: 'uninitialized' },
-      senders: {
-        deployer: { address: planV3.roles.deployer, state: 'uninitialized', balanceNano: '2200000000', codeCellHash: null, seqno: 0 },
-        treasury: { address: planV3.roles.treasury, state: 'uninitialized', balanceNano: '1100000000', codeCellHash: null, seqno: 0 },
-      },
-    };
-    const chain = { async sendBoc() { return { ok: true }; } };
-    const request = await prepareStep({ plan: planV3, stepNumber: 1, chain, stateDir: dir, now, readFactsImpl: async () => f0 });
-    const signed = await signRequest({ request, plan: planV3, mnemonic: m3, now });
-    assert.equal(signed.walletVersion, 'v3r2');
-    assert.equal(signed.deployed, false);
-    assert.equal(signed.hasTargetInit, true);
-    assert.equal(signed.from, planV3.steps[0].from);
-    // The produced BOC passes the same deep plan-content verification used by authorize/submit.
-    const checked = await assertSignedMatchesPlan(signed, planV3, { now, requireUnexpired: true });
-    assert.equal(checked.verification.signatureLayout, 'front');
-    assert.equal(checked.verification.hasInit, true);
-    assert.equal(checked.verification.initHashHex, (await import('../lib/ton-wallet-signer.mjs')).walletInitHashHex({ version: 'v3r2', publicKey: wV3.publicKey }));
-    // authorization must succeed and bind the payload hash and actual timeout
-    const auth = await authorizeSigned({ signed, plan: planV3, approvedBy: 'unit-test', now });
-    assert.equal(auth.signedPayloadHashHex, checked.verification.signedPayloadHashHex);
-    assert.equal(auth.signedValidUntil, signed.timeout);
-    // A signed record claiming v4r2 (wrong version for this address) is rejected.
-    await assert.rejects(() => assertSignedMatchesPlan({ ...signed, walletVersion: 'v4r2' }, planV3), (e) => ['SIGNED_WALLET_VERSION_MISMATCH', 'SIGNED_TRANSFER_INVALID', 'SIGNED_LAYOUT_MISMATCH'].includes(e.code));
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('full five-step path: prepare -> offline sign -> authorize -> submit once -> receipt verified', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'a9-exec-'));
+test('full five-step path: prepare -> sign -> authorize -> submit -> receipt-verified, with downstream pending then verified', async () => {
+  const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-full-');
+  const chain = makeChain();
   let stage = 0;
-  let sendCount = 0;
-  const chain = {
-    async sendBoc() { sendCount += 1; return { ok: true, result: { hash: 'mock' } }; },
-  };
   const readFactsImpl = async () => factsAt(stage);
   try {
     for (const step of plan.steps) {
-      const sendsBefore = sendCount;
-      assert.deepEqual(completedSteps(plan, factsAt(stage)), Array.from({ length: stage }, (_, i) => i + 1));
-      const request = await prepareStep({ plan, stepNumber: step.step, chain, stateDir: dir, now: 1_800_000_000_000, readFactsImpl });
-      assert.equal(request.planHash, plan.planHash);
-      // request tampering is rejected
-      const badReq = structuredClone(request); badReq.step.attachNano = '1';
-      throwsCode(() => assertRequestMatchesPlan(badReq, plan), 'REQUEST_HASH_MISMATCH');
+      const now = NOW_MS + step.step * 1000;
+      const request = await prepareStep({ plan, stepNumber: step.step, chain, stateDir, now, readFactsImpl, guardDir });
+      assert.equal(request.step.step, step.step);
+      const signed = await signRequest({ request, plan, mnemonic: m1, now });
+      const authorization = await authorizeSigned({ signed, plan, approvedBy: 'owner-test', ttlMinutes: 30, now });
 
-      const signed = await signRequest({ request, plan, mnemonic: m1, now: 1_800_000_000_000 });
-      assert.equal(signed.from, step.from);
-      assert.equal(signed.hasTargetInit, Boolean(step.stateInit));
-      assert.equal(signed.deployed, step.step === 1 ? false : (step.senderRole === 'deployer' ? true : step.step === 2 ? false : true));
-      if (!signed.deployed) assert.ok(signed.bocBase64.length > 100);
-      const badSigned = structuredClone(signed); badSigned.attachNano = '1';
-      await assert.rejects(() => assertSignedMatchesPlan(badSigned, plan), (e) => e.code === 'SIGNED_PAYLOAD_MISMATCH');
-      const badBoc = structuredClone(signed); badBoc.bocBase64 = Buffer.from([1, 2, 3]).toString('base64');
-      await assert.rejects(() => assertSignedMatchesPlan(badBoc, plan), (e) => ['SIGNED_TRANSFER_INVALID', 'INVALID_BOC', 'SIGNED_HASH_MISMATCH'].includes(e.code));
+      // read-only submit check must never write/send
+      const sendsBefore = chain.state.sends;
+      await rejectsCode(submitSigned({ plan, signed, authorization, chain, stateDir, broadcast: false, now, readFactsImpl, guardDir }), 'BROADCAST_NOT_AUTHORIZED');
+      assert.equal(chain.state.sends, sendsBefore);
 
-      // read-only submit refuses and does not send
-      await rejectsCode(
-        submitSigned({ plan, signed, authorization: signed, chain, stateDir: dir, broadcast: false, now: 1_800_000_000_000, readFactsImpl }),
-        'BAD_AUTHORIZATION',
-      );
-      assert.equal(sendCount, sendsBefore);
+      const submitted = await submitSigned({ plan, signed, authorization, chain, stateDir, broadcast: true, now, readFactsImpl, guardDir });
+      assert.equal(submitted.status, 'broadcast-accepted');
+      assert.equal(submitted.verified, false);
+      assert.equal(chain.state.sends, sendsBefore + 1);
+      const jAccepted = await readJournal(stateDir, step.step);
+      assert.equal(jAccepted.status, 'broadcast-accepted');
+      assert.equal(jAccepted.attemptId, 1);
+      assert.equal(jAccepted.externalMessageHashHex, signed.externalMessageHashHex);
+      // duplicate submit is rejected before sendBoc
+      await rejectsCode(submitSigned({ plan, signed, authorization, chain, stateDir, broadcast: true, now, readFactsImpl, guardDir }), 'DUPLICATE_BROADCAST_BLOCKED');
+      assert.equal(chain.state.sends, sendsBefore + 1);
+      // a new prepare is blocked while an attempt exists
+      await rejectsCode(prepareStep({ plan, stepNumber: step.step, chain, stateDir, now, readFactsImpl, guardDir }), 'STEP_ALREADY_ATTEMPTED');
 
-      const authorization = await authorizeSigned({ signed, plan, approvedBy: 'owner-test', ttlMinutes: 30, now: 1_800_000_000_000 });
-      const expired = { ...authorization, expiresAt: new Date(1_800_000_000_000 - 1).toISOString() };
-      await rejectsCode(submitSigned({ plan, signed, authorization: expired, chain, stateDir: dir, broadcast: true, now: 1_800_000_000_000, readFactsImpl }), 'AUTHORIZATION_EXPIRED');
-      const wrongHash = { ...authorization, externalMessageHashHex: '00'.repeat(32) };
-      await rejectsCode(submitSigned({ plan, signed, authorization: wrongHash, chain, stateDir: dir, broadcast: true, now: 1_800_000_000_000, readFactsImpl }), 'AUTH_HASH_MISMATCH');
-      assert.equal(sendCount, sendsBefore);
-
-      const result = await submitSigned({ plan, signed, authorization, chain, stateDir: dir, broadcast: true, now: 1_800_000_000_000, readFactsImpl });
-      assert.equal(result.status, 'broadcast-accepted');
-      assert.equal(sendCount, sendsBefore + 1);
-
-      // duplicate submission is refused even before receipt verification
-      await rejectsCode(
-        submitSigned({ plan, signed, authorization, chain, stateDir: dir, broadcast: true, now: 1_800_000_000_000, readFactsImpl }),
-        'DUPLICATE_BROADCAST_BLOCKED',
-      );
-      assert.equal(sendCount, sendsBefore + 1);
-
-      // receipt cannot be verified before the chain state advances
-      const premature = await verifyReceipt({ plan, stepNumber: step.step, chain, stateDir: dir, signed, readFactsImpl, findTxImpl: async () => null, now: () => 1_800_000_000_000 });
-      assert.equal(premature.ok, false);
-
-      stage = step.step; // simulated chain applies the step
-      // Evidence objects follow the shape produced by the v3 validators (ok + tx fields).
-      const mockedSender = { ok: true, reasons: [], txHashHex: String(step.step).repeat(64).slice(0, 64), lt: String(100 + step.step), now: 1_800_000_000, exitCode: 0, outCount: 1 };
-      const mockedTarget = { ok: true, reasons: [], txHashHex: String(step.step).repeat(64).slice(0, 64).replace(/^./, 'f'), lt: String(200 + step.step), now: 1_800_000_000, exitCode: 0 };
-      const receipt = await verifyReceipt({ plan, stepNumber: step.step, chain, stateDir: dir, signed, readFactsImpl, findTxImpl: async (_c, from, hash, expectedInternalHashHex, stepArg) => {
-        assert.equal(from, step.from);
-        assert.equal(hash, signed.externalMessageHashHex);
-        assert.equal(stepArg.step, step.step);
-        assert.match(expectedInternalHashHex, /^[0-9a-f]{64}$/);
-        return mockedSender;
-      }, findTargetTxImpl: async (_c, _plan, stepArg, targetMatch) => {
-        assert.equal(stepArg.step, step.step);
-        assert.ok(targetMatch === null || typeof targetMatch === 'object');
-        return mockedTarget;
-      }, now: () => 1_800_000_000_000 });
-      assert.equal(receipt.ok, true, JSON.stringify(receipt));
-      assert.equal(receipt.senderTx.txHashHex, mockedSender.txHashHex);
-      assert.equal(receipt.targetTx.txHashHex, mockedTarget.txHashHex);
-      const journal = await readJournal(dir, step.step);
-      assert.equal(journal.status, 'receipt-verified');
-      assert.equal(journal.receipt.senderTx.txHashHex, mockedSender.txHashHex);
-      assert.equal(journal.receipt.targetTx.txHashHex, mockedTarget.txHashHex);
-      assert.equal(journal.receipt.planHash, plan.planHash);
+      const built = buildSuccessTxs(step, signed.externalMessageHashHex, { now: CHAIN_NOW + step.step });
+      // 1) only sender tx visible: target pending, never verified/expired
+      chain.addTxs([built.entries[0]]);
+      const pending = await verifyReceipt({ plan, stepNumber: step.step, chain, stateDir, signed, now: () => now, readFactsImpl, guardDir });
+      assert.equal(pending.verified, false, JSON.stringify(pending));
+      assert.equal(pending.status, 'pending');
+      assert.equal(pending.exitCode, 3);
+      assert.equal(pending.reprepareAllowed, false);
+      assert.equal((await readJournal(stateDir, step.step)).status, 'pending');
+      // even at an arbitrarily late chain time, a confirmed sender tx stays pending (never expired-safe)
+      const oldNow = chain.state.chainNow.nowSec;
+      chain.state.chainNow.nowSec = signed.timeout + 10_000;
+      const latePending = await recoverStep({ plan, stepNumber: step.step, chain, stateDir, now, readFactsImpl, guardDir });
+      assert.equal(latePending.status, 'pending');
+      assert.equal(latePending.reprepareAllowed, false);
+      await rejectsCode(prepareStep({ plan, stepNumber: step.step, chain, stateDir, now, readFactsImpl, guardDir }), 'STEP_ALREADY_ATTEMPTED');
+      chain.state.chainNow.nowSec = oldNow;
+      // 2) target tx visible; for steps 2/5 downstream hops may still be pending
+      chain.addTxs(built.entries.slice(1, step.step === 2 || step.step === 5 ? 2 : 3));
+      if (step.step === 2 || step.step === 5) {
+        const dsPending = await verifyReceipt({ plan, stepNumber: step.step, chain, stateDir, signed, now: () => now, readFactsImpl, guardDir });
+        assert.equal(dsPending.verified, false, JSON.stringify(dsPending));
+        assert.equal(dsPending.status, 'pending');
+        assert.match(dsPending.pendingStage || '', /downstream:/);
+        chain.addTxs(built.entries.slice(2));
+      }
+      stage = step.step;
+      const receipt = await verifyReceipt({ plan, stepNumber: step.step, chain, stateDir, signed, now: () => now, readFactsImpl, guardDir });
+      assert.equal(receipt.verified, true, JSON.stringify(receipt));
+      assert.equal(receipt.ok, true);
+      assert.equal(receipt.status, 'receipt-verified');
+      assert.equal(receipt.exitCode, 0);
+      assert.equal(receipt.reprepareAllowed, false);
+      assert.equal(receipt.senderTx.ok, true);
+      assert.equal(receipt.targetTx.ok, true);
+      assert.ok(receipt.post.every((c) => c.ok));
+      if (step.step === 2) assert.equal(receipt.downstream.length, 1);
+      if (step.step === 5) assert.equal(receipt.downstream.length, 2);
+      const j = await readJournal(stateDir, step.step);
+      assert.equal(j.status, 'receipt-verified');
+      assert.equal(j.receipt.verified, true);
+      assert.equal(j.receipt.senderTx.txHashHex, receipt.senderTx.txHashHex);
+      assert.equal(j.receipt.targetTx.txHashHex, receipt.targetTx.txHashHex);
+      // idempotent: verified is terminal and is never downgraded even when RPC is down
+      const rec = await recoverStep({ plan, stepNumber: step.step, chain, stateDir, now, readFactsImpl: async () => { throw new Error('rpc down'); }, guardDir });
+      assert.equal(rec.verified, true);
+      assert.equal(rec.status, 'receipt-verified');
+      assert.equal(rec.exitCode, 0);
+      assert.equal(rec.cached, true);
+      const receipt2 = await verifyReceipt({ plan, stepNumber: step.step, chain, stateDir, readFactsImpl: async () => { throw new Error('rpc down'); }, guardDir, now: () => now });
+      assert.equal(receipt2.verified, true);
     }
     assert.deepEqual(completedSteps(plan, factsAt(5)), [1, 2, 3, 4, 5]);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  } finally { await cleanup(); }
 });
 
-test('interrupted broadcast: unknown result stays non-replayable until receipt or expired recovery', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'a9-exec-recover-'));
-  const now = 1_800_000_000_000;
-  let stage = 0;
-  let attempts = 0;
-  const chain = {
-    async sendBoc() { attempts += 1; throw new Error('network reset after request body sent'); },
-  };
-  const readFactsImpl = async () => factsAt(stage);
+test('P0-A: sender confirmed + target pending + expired stays pending (never reprepare) then verifies when target appears late', async () => {
+  const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-pending-');
+  const chain = makeChain();
+  const readFactsImpl = async () => factsAt(0);
   try {
-    const request = await prepareStep({ plan, stepNumber: 1, chain, stateDir: dir, now, readFactsImpl });
-    const signed = await signRequest({ request, plan, mnemonic: m1, now });
-    const authorization = await authorizeSigned({ signed, plan, approvedBy: 'owner-test', ttlMinutes: 30, now });
-    const result = await submitSigned({ plan, signed, authorization, chain, stateDir: dir, broadcast: true, now, readFactsImpl });
-    assert.equal(result.status, 'broadcast-unknown');
-    assert.equal(attempts, 1);
-    const journal = await readJournal(dir, 1);
-    assert.equal(journal.status, 'broadcast-unknown');
-
-    // Never blindly resend after an unknown result.
-    await rejectsCode(
-      submitSigned({ plan, signed, authorization, chain, stateDir: dir, broadcast: true, now: now + 1000, readFactsImpl }),
-      'DUPLICATE_BROADCAST_BLOCKED',
-    );
-    await rejectsCode(
-      prepareStep({ plan, stepNumber: 1, chain, stateDir: dir, now: now + 1000, readFactsImpl }),
-      'STEP_ALREADY_ATTEMPTED',
-    );
-    assert.equal(attempts, 1);
-
-    // Not expired yet: recovery says pending/unknown.
-    const pending = await recoverStep({ plan, stepNumber: 1, chain, stateDir: dir, now: now + 1000, readFactsImpl, findTxImpl: async () => null });
-    assert.equal(pending.status, 'pending-or-unknown');
-
-    // Chain never saw the message and the signed timeout has passed -> allow a fresh prepare.
-    const expired = await recoverStep({ plan, stepNumber: 1, chain, stateDir: dir, now: now + 2 * 3600 * 1000, readFactsImpl, findTxImpl: async () => null });
-    assert.equal(expired.status, 'expired-unconfirmed');
-    assert.equal((await readJournal(dir, 1)).status, 'expired-unconfirmed');
-    const again = await prepareStep({ plan, stepNumber: 1, chain, stateDir: dir, now: now + 2 * 3600 * 1000, readFactsImpl });
-    assert.equal(again.step.step, 1);
-
-    // If the chain did advance, recovery marks the step receipt-verified instead.
-    stage = 1;
-    const recoveredNoEvidence = await recoverStep({ plan, stepNumber: 1, chain, stateDir: dir, now: now + 3 * 3600 * 1000, readFactsImpl, findTxImpl: async () => null });
-    assert.equal(recoveredNoEvidence.status, 'state-only-unverified', 'state alone must not mark receipt-verified');
-    const fakeSenderOk = { ok: true, txHashHex: 'cd'.repeat(32), lt: '123', exitCode: 0 };
-    const fakeTargetOk = { ok: true, txHashHex: 'ef'.repeat(32), lt: '124', exitCode: 0 };
-    const recovered = await recoverStep({ plan, stepNumber: 1, chain, stateDir: dir, now: now + 3 * 3600 * 1000, readFactsImpl, findTxImpl: async () => fakeSenderOk, findTargetTxImpl: async () => fakeTargetOk });
-    assert.equal(recovered.status, 'receipt-verified');
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+    const { signed } = await driveSubmit({ chain, stateDir, guardDir, readFactsImpl });
+    const built = buildSuccessTxs(plan.steps[0], signed.externalMessageHashHex, { now: CHAIN_NOW + 1 });
+    chain.addTxs([built.entries[0]]);
+    // advance chain time far beyond signed valid_until + safety margin and let chain head advance
+    chain.state.chainNow = { nowSec: signed.timeout + 3600, seqno: MAINNET_SEQNO + 5 };
+    const rec = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS + 10_000_000, readFactsImpl, guardDir });
+    assert.equal(rec.verified, false);
+    assert.equal(rec.status, 'pending');
+    assert.equal(rec.reprepareAllowed, false);
+    assert.doesNotMatch(JSON.stringify(rec.proof || {}), /"reprepareAllowed":true/);
+    await rejectsCode(prepareStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS + 10_000_000, readFactsImpl, guardDir }), 'STEP_ALREADY_ATTEMPTED');
+    // target transaction appears late, post-state is reached: receipt verifies even though signed timeout passed
+    chain.addTxs(built.entries.slice(1));
+    const facts = factsAt(1);
+    const receipt = await verifyReceipt({ plan, stepNumber: 1, chain, stateDir, signed, now: () => NOW_MS + 11_000_000, readFactsImpl: async () => facts, guardDir });
+    assert.equal(receipt.verified, true, JSON.stringify(receipt));
+    assert.equal(receipt.status, 'receipt-verified');
+  } finally { await cleanup(); }
 });
 
-test('submit refuses a stale seqno and receipt refuses a mismatched post-state', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'a9-exec-seqno-'));
-  const now = 1_800_000_000_000;
-  const chain = { async sendBoc() { throw new Error('must not send'); } };
+test('P0-A: expired-safe-to-reprepare requires chain time, complete history, unchanged wallet/preconditions and guard; then new attempt is required', async () => {
+  const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-expired-');
+  const chain = makeChain();
+  const readFactsImpl = async () => factsAt(0);
   try {
-    const request = await prepareStep({ plan, stepNumber: 1, chain, stateDir: dir, now, readFactsImpl: async () => factsAt(0) });
-    const signed = await signRequest({ request, plan, mnemonic: m1, now });
-    const authorization = await authorizeSigned({ signed, plan, approvedBy: 'owner-test', ttlMinutes: 30, now });
+    const { signed: signed1, authorization: auth1 } = await driveSubmit({ chain, stateDir, guardDir, readFactsImpl });
+    // Still before expiry: no tx observed, chain head unchanged -> pending, never expired-safe.
+    const early = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS + 1000, readFactsImpl, guardDir });
+    assert.equal(early.status, 'pending');
+    assert.equal(early.reprepareAllowed, false);
+    await rejectsCode(prepareStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS + 1000, readFactsImpl, guardDir }), 'STEP_ALREADY_ATTEMPTED');
 
-    // Someone else already sent from the wallet: on-chain seqno is now 1 while the signed message uses 0.
-    const staleFacts = factsAt(1);
-    staleFacts.master = { state: 'uninitialized', codeCellHash: null };
-    staleFacts.treasuryWallet = { state: 'uninitialized', codeCellHash: null };
-    staleFacts.controller = { state: 'uninitialized', codeCellHash: null };
-    staleFacts.controllerWallet = { state: 'uninitialized', codeCellHash: null };
-    staleFacts.senders.deployer.balanceNano = '1697060059';
-    await assert.rejects(
-      submitSigned({ plan, signed, authorization, chain, stateDir: dir, broadcast: true, now, readFactsImpl: async () => staleFacts }),
-      (error) => { assert.ok(['SEQNO_STALE', 'SENDER_STATE_CHANGED'].includes(error.code), error.message); return true; },
+    // Advance chain time + masterchain seqno, complete empty history, wallet state unchanged -> safe.
+    const expiredNowMs = (signed1.timeout + 1000) * 1000;
+    chain.state.chainNow = { nowSec: signed1.timeout + 1000, seqno: MAINNET_SEQNO + 3 };
+    const safe = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: expiredNowMs, readFactsImpl, guardDir });
+    assert.equal(safe.verified, false);
+    assert.equal(safe.status, 'expired-safe-to-reprepare', JSON.stringify(safe));
+    assert.equal(safe.reprepareAllowed, true);
+    assert.equal(safe.exitCode, 6);
+    assert.equal((await readJournal(stateDir, 1)).status, 'expired-safe-to-reprepare');
+    // The expired old signed record must never submit again (expired and/or blocked state).
+    await assert.rejects(() => submitSigned({ plan, signed: signed1, authorization: auth1, chain, stateDir, broadcast: true, now: expiredNowMs, readFactsImpl, guardDir }), (e) => ['SIGNED_EXPIRED', 'STEP_EXPIRED_SAFE_RUN_PREPARE_FIRST', 'DUPLICATE_BROADCAST_BLOCKED'].includes(e.code));
+    // New prepare is allowed but old signed message can never be submitted against it.
+    const request2 = await prepareStep({ plan, stepNumber: 1, chain, stateDir, now: expiredNowMs, readFactsImpl, guardDir });
+    assert.notEqual(request2.requestHash, signed1.requestHash);
+    const j2 = await readJournal(stateDir, 1);
+    assert.equal(j2.status, 'prepared');
+    assert.equal(j2.previousAttempts.length, 1);
+    assert.equal(j2.previousAttempts[0].externalMessageHashHex, signed1.externalMessageHashHex);
+    await rejectsCode(
+      submitSigned({ plan, signed: signed1, authorization: auth1, chain, stateDir, broadcast: true, now: NOW_MS, readFactsImpl, guardDir }),
+      'SIGNED_REQUEST_MISMATCH',
     );
-    assert.equal(await readJournal(dir, 1), null);
+    // Old signature cannot be replayed on the new request; must re-sign with fresh timeout.
+    const signed2 = await signRequest({ request: request2, plan, mnemonic: m1, now: expiredNowMs });
+    assert.notEqual(signed2.externalMessageHashHex, signed1.externalMessageHashHex);
+    const auth2 = await authorizeSigned({ signed: signed2, plan, approvedBy: 'owner-test', ttlMinutes: 30, now: expiredNowMs });
+    chain.state.sendBehavior = 'ok';
+    const submitted2 = await submitSigned({ plan, signed: signed2, authorization: auth2, chain, stateDir, broadcast: true, now: expiredNowMs, readFactsImpl, guardDir });
+    assert.equal(submitted2.status, 'broadcast-accepted');
+    assert.equal(submitted2.attemptId, 2);
+    assert.equal(chain.state.sends, 2);
+    const guard = await (await import('../lib/v175-exec-safe.mjs')).readGuard(guardDir, plan.planHash, 1);
+    assert.equal(guard.attempts.length, 2);
+    assert.deepEqual(guard.attempts.map((a) => a.attemptId), [1, 2]);
+  } finally { await cleanup(); }
+});
 
-    // Correct state but the master balance/pool does not match the receipt expectation for step 5.
-    const wrong = factsAt(5);
-    wrong.controller.protocolState.poolRemainingRaw = '1';
-    const receipt = await verifyReceipt({ plan, stepNumber: 5, chain, stateDir: dir, signed, readFactsImpl: async () => wrong, findTxImpl: async () => null, now: () => now });
-    assert.equal(receipt.ok, false);
-    assert.ok(receipt.failedPostconditions.includes('roundController.rewardPool'));
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+test('P0-A: expired attempt is NOT reprepare-eligible without complete proof (seqno, history, anchor, state, RPC, guard)', async () => {
+  async function scenario(name, mutate, expectStatuses) {
+    const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-neg-');
+    const chain = makeChain();
+    const readFactsImpl = async () => factsAt(0);
+    try {
+      const { signed } = await driveSubmit({ chain, stateDir, guardDir, readFactsImpl });
+      const expiredNowMs = (signed.timeout + 1000) * 1000;
+      chain.state.chainNow = { nowSec: signed.timeout + 1000, seqno: MAINNET_SEQNO + 3 };
+      await mutate({ chain, stateDir, guardDir, signed, readFactsImpl });
+      const rec = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: expiredNowMs, readFactsImpl, guardDir });
+      assert.equal(rec.verified, false, name);
+      assert.ok(expectStatuses.includes(rec.status), `${name}: got ${rec.status} (${JSON.stringify(rec.reasons)}) expected ${expectStatuses.join('|')}`);
+      assert.equal(rec.reprepareAllowed, false, name);
+      assert.notEqual(rec.exitCode, 0, name);
+      await rejectsCode(prepareStep({ plan, stepNumber: 1, chain, stateDir, now: expiredNowMs, readFactsImpl, guardDir }), 'STEP_ALREADY_ATTEMPTED', name);
+    } finally { await cleanup(); }
+  }
+  // masterchain head did not advance past broadcast seqno
+  await scenario('head-not-advanced', ({ chain }) => { chain.state.chainNow.seqno = MAINNET_SEQNO; }, ['expired-unconfirmed']);
+  // incomplete sender history
+  await scenario('history-incomplete', ({ chain, signed }) => { chain.state.incompleteAccounts.add(normalizeTonAddress(plan.steps[0].from)); }, ['unknown']);
+  // chain time RPC fails
+  await scenario('chain-time-rpc-failure', ({ chain }) => { chain.state.failChainTime = true; }, ['unknown']);
+  // sender history RPC fails
+  await scenario('sender-rpc-failure', ({ chain }) => { chain.state.failAccounts.add(normalizeTonAddress(plan.steps[0].from)); }, ['unknown']);
+  // no broadcast anchor was recorded (chainTime unavailable at submit)
+  {
+    const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-noanchor-');
+    const chain = makeChain();
+    const readFactsImpl = async () => factsAt(0);
+    try {
+      chain.state.failChainTime = true;
+      const { signed } = await driveSubmit({ chain, stateDir, guardDir, readFactsImpl });
+      assert.equal((await readJournal(stateDir, 1)).broadcastChainTimeSec, null);
+      chain.state.failChainTime = false;
+      chain.state.chainNow = { nowSec: signed.timeout + 1000, seqno: MAINNET_SEQNO + 3 };
+      const rec = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: (signed.timeout + 1000) * 1000, readFactsImpl, guardDir });
+      assert.equal(rec.status, 'expired-unconfirmed', JSON.stringify(rec));
+      assert.equal(rec.reprepareAllowed, false);
+      await rejectsCode(prepareStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl, guardDir }), 'STEP_ALREADY_ATTEMPTED');
+    } finally { await cleanup(); }
   }
 });
 
+test('P0-A: sender state changed without tx evidence is never expired-safe; postconditions already met is state-only', async () => {
+  const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-statechange-');
+  const chain = makeChain();
+  let facts = factsAt(0);
+  const readFactsImpl = async () => facts;
+  try {
+    const { signed } = await driveSubmit({ chain, stateDir, guardDir, readFactsImpl });
+    const expiredNowMs = (signed.timeout + 1000) * 1000;
+    chain.state.chainNow = { nowSec: signed.timeout + 1000, seqno: MAINNET_SEQNO + 3 };
+    // sender became active/seqno=1 but no matching tx in fetched history, post-state not reached
+    facts = structuredClone(factsAt(0));
+    facts.senders.deployer.state = 'active';
+    facts.senders.deployer.seqno = 1;
+    facts.senders.deployer.codeCellHash = 'aa'.repeat(32);
+    const rec = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: expiredNowMs, readFactsImpl, guardDir });
+    assert.equal(rec.status, 'expired-unconfirmed', JSON.stringify(rec));
+    assert.equal(rec.reprepareAllowed, false);
+    // postconditions all pass but there is no transaction evidence: state-only (blocked)
+    facts = factsAt(1);
+    const stateOnly = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: expiredNowMs, readFactsImpl, guardDir });
+    assert.equal(stateOnly.verified, false);
+    assert.equal(stateOnly.status, 'state-only');
+    assert.equal(stateOnly.reprepareAllowed, false);
+    assert.equal(stateOnly.exitCode, 5);
+    await rejectsCode(prepareStep({ plan, stepNumber: 1, chain, stateDir, now: expiredNowMs, readFactsImpl, guardDir }), 'STEP_ALREADY_ATTEMPTED');
+  } finally { await cleanup(); }
+});
 
-// ---------------------------------------------------------------------------
-// P0-04 receipt evidence (TonCenter v3 shapes) & concurrency / gating tests
-// ---------------------------------------------------------------------------
+test('P0-A/P1-A: invalid target execution, postcondition mismatch, bounce and failed downstream are never verified or reprepare-eligible', async () => {
+  async function runCase(label, mutateBuilt, facts, expectedStatus) {
+    const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-bad-');
+    const chain = makeChain();
+    const readFactsImpl = async () => factsAt(0);
+    try {
+      const { signed } = await driveSubmit({ chain, stateDir, guardDir, readFactsImpl });
+      const built = buildSuccessTxs(plan.steps[0], signed.externalMessageHashHex, { now: CHAIN_NOW + 1 });
+      mutateBuilt(built, signed);
+      chain.addTxs(built.entries);
+      const rec = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl: async () => (typeof facts === 'function' ? facts() : facts), guardDir });
+      assert.equal(rec.verified, false, label);
+      assert.equal(rec.reprepareAllowed, false, label);
+      assert.equal(rec.status, expectedStatus, `${label}: ${rec.status}/${rec.classification} ${JSON.stringify(rec.reasons)}`);
+      assert.notEqual(rec.exitCode, 0, label);
+      await rejectsCode(prepareStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl, guardDir }), 'STEP_ALREADY_ATTEMPTED', label);
+    } finally { await cleanup(); }
+  }
+  await runCase('target compute failed', (b) => { b.entries[1].tx.description.compute_ph.success = false; b.entries[1].tx.description.compute_ph.exit_code = 9; }, factsAt(1), 'invalid');
+  await runCase('target action failed', (b) => { b.entries[1].tx.description.action.success = false; }, factsAt(1), 'invalid');
+  await runCase('target aborted', (b) => { b.entries[1].tx.description.aborted = true; }, factsAt(1), 'invalid');
+  await runCase('target wrong end status', (b) => { b.entries[1].tx.end_status = 'uninit'; }, factsAt(1), 'invalid');
+  await runCase('target wrong body', (b) => { b.entries[1].tx.in_msg.message_content.hash = b64('00'.repeat(32)); }, factsAt(1), 'invalid');
+  await runCase('target wrong destination', (b) => { b.entries[1].tx.in_msg.destination = plan.addresses.roundController.raw; }, factsAt(1), 'invalid');
+  await runCase('target wrong value', (b) => { b.entries[1].tx.in_msg.value = '1'; }, factsAt(1), 'invalid');
+  await runCase('target wrong source', (b) => { b.entries[1].tx.in_msg.source = plan.roles.treasury; }, factsAt(1), 'invalid');
+  await runCase('postconditions mismatch', () => {}, (() => { const f = factsAt(1); f.master.metadataCellHash = '00'.repeat(32); return f; })(), 'manual-review');
+  await runCase('sender out message value wrong', (b) => { b.entries[0].tx.out_msgs[0].value = '1'; }, factsAt(1), 'invalid');
+  await runCase('sender compute failed', (b) => { b.entries[0].tx.description.compute_ph.exit_code = 1; }, factsAt(1), 'invalid');
+  // bounced transaction observed from target after anchor, no target success
+  await runCase('bounced back to sender', (b, signed) => {
+    b.entries.length = 1; // only sender + bounce
+    const senderTx = b.entries[0].tx;
+    // keep sender tx valid, append a separate bounced inbound tx from target account
+    const bounceTx = {
+      account: plan.steps[0].from, hash: b64('cd'.repeat(32)), lt: '999999999999', now: CHAIN_NOW + 2, end_status: 'active',
+      in_msg: { hash: b64('ee'.repeat(32)), source: plan.steps[0].to.raw, destination: plan.steps[0].from, value: '490000000', bounced: true },
+      out_msgs: [],
+      description: { type: 'ord', aborted: false, bounced: true, compute_ph: { success: true, exit_code: 0 }, action: { success: true, valid: true, result_code: 0, tot_actions: 0, msgs_created: 0 } },
+    };
+    b.entries.push({ account: plan.steps[0].from, tx: bounceTx });
+  }, factsAt(0), 'invalid');
+});
 
-const b64 = (hex) => Buffer.from(hex, 'hex').toString('base64');
+test('P0-A: RPC failures, incomplete history and ambiguous candidates block recovery (no false expiry/verification)', async () => {
+  async function setupCase() {
+    const dirs = await makeDirs('a9-r3-rpc-');
+    const chain = makeChain();
+    const readFactsImpl = async () => factsAt(0);
+    const ctx = await driveSubmit({ chain, stateDir: dirs.stateDir, guardDir: dirs.guardDir, readFactsImpl });
+    return { ...dirs, chain, readFactsImpl, ...ctx };
+  }
+  // sender history RPC failure
+  {
+    const c = await setupCase();
+    try {
+      c.chain.state.failAccounts.add(normalizeTonAddress(plan.steps[0].from));
+      const rec = await recoverStep({ plan, stepNumber: 1, chain: c.chain, stateDir: c.stateDir, now: NOW_MS, readFactsImpl: c.readFactsImpl, guardDir: c.guardDir });
+      assert.equal(rec.status, 'unknown');
+      assert.equal(rec.exitCode, 4);
+      assert.equal(rec.verified, false);
+      await rejectsCode(prepareStep({ plan, stepNumber: 1, chain: c.chain, stateDir: c.stateDir, now: NOW_MS, readFactsImpl: c.readFactsImpl, guardDir: c.guardDir }), 'STEP_ALREADY_ATTEMPTED');
+    } finally { await c.cleanup(); }
+  }
+  // chain time RPC failure while expired/no tx
+  {
+    const c = await setupCase();
+    try {
+      c.chain.state.failChainTime = true;
+      const rec = await recoverStep({ plan, stepNumber: 1, chain: c.chain, stateDir: c.stateDir, now: NOW_MS + 10_000_000, readFactsImpl: c.readFactsImpl, guardDir: c.guardDir });
+      assert.equal(rec.status, 'unknown');
+      assert.equal(rec.exitCode, 4);
+      assert.equal(rec.reprepareAllowed, false);
+    } finally { await c.cleanup(); }
+  }
+  // facts RPC failure
+  {
+    const c = await setupCase();
+    try {
+      const rec = await recoverStep({ plan, stepNumber: 1, chain: c.chain, stateDir: c.stateDir, now: NOW_MS, readFactsImpl: async () => { throw new Error('facts unavailable'); }, guardDir: c.guardDir });
+      assert.equal(rec.status, 'unknown');
+      assert.equal(rec.exitCode, 4);
+    } finally { await c.cleanup(); }
+  }
+  // multiple field-fingerprint candidates after anchor -> manual-review
+  {
+    const c = await setupCase();
+    try {
+      const ext = c.signed.externalMessageHashHex;
+      const a = makeSenderTx(plan.steps[0], ext, { inMsgHashB64: b64('aa'.repeat(32)), outHashHex: sha256Hex('cand-a'), txHashSeed: 'a' });
+      const b = makeSenderTx(plan.steps[0], ext, { inMsgHashB64: b64('bb'.repeat(32)), outHashHex: sha256Hex('cand-b'), txHashSeed: 'b' });
+      c.chain.addTxs([{ account: plan.steps[0].from, tx: a.tx }, { account: plan.steps[0].from, tx: b.tx }]);
+      const rec = await recoverStep({ plan, stepNumber: 1, chain: c.chain, stateDir: c.stateDir, now: NOW_MS, readFactsImpl: c.readFactsImpl, guardDir: c.guardDir });
+      assert.equal(rec.status, 'manual-review', JSON.stringify(rec));
+      assert.equal(rec.reprepareAllowed, false);
+      assert.equal(rec.exitCode, 5);
+    } finally { await c.cleanup(); }
+  }
+  // multiple exact external-hash matches (duplicated index entries) -> manual-review
+  {
+    const c = await setupCase();
+    try {
+      const ext = c.signed.externalMessageHashHex;
+      const a = makeSenderTx(plan.steps[0], ext, { txHashSeed: 'x' });
+      const b = makeSenderTx(plan.steps[0], ext, { txHashSeed: 'y' });
+      c.chain.addTxs([{ account: plan.steps[0].from, tx: a.tx }, { account: plan.steps[0].from, tx: b.tx }]);
+      const rec = await recoverStep({ plan, stepNumber: 1, chain: c.chain, stateDir: c.stateDir, now: NOW_MS, readFactsImpl: c.readFactsImpl, guardDir: c.guardDir });
+      assert.equal(rec.status, 'manual-review');
+      assert.equal(rec.reprepareAllowed, false);
+    } finally { await c.cleanup(); }
+  }
+  // multiple target candidates -> manual-review
+  {
+    const c = await setupCase();
+    try {
+      const built = buildSuccessTxs(plan.steps[0], c.signed.externalMessageHashHex, { now: CHAIN_NOW + 1 });
+      const target2 = structuredClone(built.entries[1].tx); target2.hash = b64('dd'.repeat(32)); target2.lt = '999999999999';
+      c.chain.addTxs([...built.entries, { account: built.entries[1].account, tx: target2 }]);
+      const rec = await recoverStep({ plan, stepNumber: 1, chain: c.chain, stateDir: c.stateDir, now: NOW_MS, readFactsImpl: async () => factsAt(1), guardDir: c.guardDir });
+      assert.equal(rec.status, 'manual-review', JSON.stringify(rec));
+      assert.equal(rec.reprepareAllowed, false);
+    } finally { await c.cleanup(); }
+  }
+});
 
-function fakeSenderTx(step, expectedInternalHashHex, { account = step.from, extHashBase64 = b64('11'.repeat(32)), outOverrides = {}, descOverrides = {}, outCount = 1 } = {}) {
-  const out = {
-    hash: b64(expectedInternalHashHex),
-    source: step.from,
-    destination: step.to.raw,
-    value: step.attachNano,
-    bounce: step.bounce,
-    ihr_fee: '0',
-    opcode: '0x0',
-    message_content: { hash: b64(step.body.cellHash) },
-    init_state: step.stateInit ? { hash: b64(step.stateInit.cellHash) } : null,
-    ...outOverrides,
+test('P0-B: corrupt/truncated/old/tampered journals stop every operation with explicit errors', async () => {
+  const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-corrupt-');
+  const chain = makeChain();
+  const readFactsImpl = async () => factsAt(0);
+  const path = journalPath(stateDir, 1);
+  try {
+    // prepare a real attempt then tamper with different corruptions one by one
+    const { signed, authorization } = await driveSubmit({ chain, stateDir, guardDir, readFactsImpl });
+    const good = await readFile(path, 'utf8');
+    const sendsBefore = chain.state.sends;
+    const corruptions = [
+      ['empty', ''],
+      ['truncated', good.slice(0, Math.floor(good.length / 2))],
+      ['bad-json', '{not json'],
+      ['non-object', '[]'],
+      ['old-schema', JSON.stringify({ ...JSON.parse(good), schema: 'a9-v175-step-journal/1' })],
+      ['wrong-step', JSON.stringify({ ...JSON.parse(good), step: 2 })],
+      ['wrong-plan', JSON.stringify({ ...JSON.parse(good), planHash: 'ab'.repeat(32) })],
+      ['wrong-sender', JSON.stringify({ ...JSON.parse(good), from: plan.roles.treasury })],
+      ['missing-history', JSON.stringify({ ...JSON.parse(good), history: null })],
+      ['bad-status', JSON.stringify({ ...JSON.parse(good), status: 'looks-good' })],
+      ['missing-attempt-field', JSON.stringify({ ...JSON.parse(good), publicKeyHex: undefined })],
+      ['tampered-boc', JSON.stringify({ ...JSON.parse(good), signedBocBase64: Buffer.from('tampered').toString('base64') })],
+      ['tampered-ext-hash', JSON.stringify({ ...JSON.parse(good), externalMessageHashHex: 'cd'.repeat(32) })],
+    ];
+    const structuralOnly = new Set(['wrong-plan', 'wrong-sender', 'missing-attempt-field', 'tampered-boc', 'tampered-ext-hash']);
+    for (const [label, content] of corruptions) {
+      await writeFile(path, content, 'utf8');
+      if (!structuralOnly.has(label)) {
+        await assert.rejects(() => readJournal(stateDir, 1), (e) => e instanceof Error && e.exitCode === 5, `${label}: readJournal must throw`);
+      } else {
+        // structurally parseable JSON may still be rejected by the plan/attempt-aware layers below
+        await readJournal(stateDir, 1).catch(() => {});
+      }
+      await assert.rejects(() => prepareStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl, guardDir }), (e) => e.exitCode === 5, `${label}: prepare must stop`);
+      await assert.rejects(() => recoverStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl, guardDir }), (e) => e.exitCode === 5, `${label}: recover must stop`);
+      await assert.rejects(() => submitSigned({ plan, signed, authorization, chain, stateDir, broadcast: true, now: NOW_MS, readFactsImpl, guardDir }), (e) => e.exitCode === 5, `${label}: submit must stop`);
+    }
+    assert.equal(chain.state.sends, sendsBefore, 'no sendBoc while the journal is corrupt');
+    // journal path unreadable (directory instead of file -> EISDIR)
+    await writeFile(path, good, 'utf8').catch(() => {});
+    await import('node:fs/promises').then((fs) => fs.rm(path, { force: true }));
+    await mkdir(path);
+    await assert.rejects(() => readJournal(stateDir, 1), (e) => ['JOURNAL_UNREADABLE', 'JOURNAL_CORRUPT'].includes(e.code));
+    await assert.rejects(() => prepareStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl, guardDir }), (e) => e.exitCode === 5);
+    // restore a valid journal before cleanup (directory removed by rm recursive)
+  } finally { await cleanup(); }
+});
+
+test('P0-B: unreadable state/guard paths fail loudly (never treated as first run); recover after re-prepare sees only the archived attempt', async () => {
+  const dirs = await makeDirs('a9-r3-io-');
+  const chain = makeChain();
+  const readFactsImpl = async () => factsAt(0);
+  try {
+    // stateDir is a regular file: journal path is ENOTDIR -> JOURNAL_UNREADABLE, not "missing".
+    const fileAsDir = join(dirs.stateDir, 'not-a-dir');
+    await writeFile(fileAsDir, 'x', 'utf8');
+    await assert.rejects(() => prepareStep({ plan, stepNumber: 1, chain, stateDir: fileAsDir, now: NOW_MS, readFactsImpl, guardDir: dirs.guardDir }), (e) => ['JOURNAL_UNREADABLE', 'JOURNAL_CORRUPT'].includes(e.code) && e.exitCode === 5);
+    await assert.rejects(() => recoverStep({ plan, stepNumber: 1, chain, stateDir: fileAsDir, now: NOW_MS, readFactsImpl, guardDir: dirs.guardDir }), (e) => ['JOURNAL_UNREADABLE', 'JOURNAL_CORRUPT'].includes(e.code) && e.exitCode === 5);
+    // guardDir is a regular file: guard read path is ENOTDIR -> GUARD_UNREADABLE; no first-run fallback.
+    const guardAsFile = join(dirs.guardDir, 'guard-file');
+    await writeFile(guardAsFile, 'x', 'utf8');
+    await assert.rejects(() => prepareStep({ plan, stepNumber: 1, chain, stateDir: dirs.stateDir, now: NOW_MS, readFactsImpl, guardDir: guardAsFile }), (e) => e.exitCode === 5);
+    assert.equal(chain.state.sends, 0);
+
+    // After expired-safe re-prepare (new request, no new broadcast), recover must report not-attempted,
+    // not throw about the archived attempt and never claim verified.
+    const { signed: firstSigned } = await driveSubmit({ chain, stateDir: dirs.stateDir, guardDir: dirs.guardDir, readFactsImpl });
+    chain.state.chainNow = { nowSec: firstSigned.timeout + 1000, seqno: MAINNET_SEQNO + 3 };
+    const expiredNow = (firstSigned.timeout + 1000) * 1000;
+    const safe = await recoverStep({ plan, stepNumber: 1, chain, stateDir: dirs.stateDir, now: expiredNow, readFactsImpl, guardDir: dirs.guardDir });
+    assert.equal(safe.status, 'expired-safe-to-reprepare');
+    await prepareStep({ plan, stepNumber: 1, chain, stateDir: dirs.stateDir, now: expiredNow, readFactsImpl, guardDir: dirs.guardDir });
+    const afterPrep = await recoverStep({ plan, stepNumber: 1, chain, stateDir: dirs.stateDir, now: expiredNow, readFactsImpl, guardDir: dirs.guardDir });
+    assert.equal(afterPrep.verified, false);
+    assert.equal(afterPrep.status, 'not-attempted');
+    assert.equal(afterPrep.reprepareAllowed, false);
+    assert.equal(afterPrep.exitCode, 3);
+    // signing the new request is still allowed, and recover remains not-attempted until submit.
+    const req2 = JSON.parse(await readFile(join(dirs.stateDir, 'step-1.journal.json'), 'utf8')).requestHash;
+    const signed2 = await signRequest({ request: await prepareStep({ plan, stepNumber: 1, chain, stateDir: dirs.stateDir, now: expiredNow, readFactsImpl, guardDir: dirs.guardDir }), plan, mnemonic: m1, now: expiredNow });
+    assert.ok(signed2);
+    const recAfterRePrep = await recoverStep({ plan, stepNumber: 1, chain, stateDir: dirs.stateDir, now: expiredNow, readFactsImpl, guardDir: dirs.guardDir });
+    assert.equal(recAfterRePrep.status, 'not-attempted');
+  } finally { await dirs.cleanup(); }
+});
+
+test('P0-B: journal loss or stateDir switch cannot become a first run; guard preserves attempt and reconstruct is read-only', async () => {
+  const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-switch-');
+  const other = await makeDirs('a9-r3-other-');
+  const chain = makeChain();
+  const readFactsImpl = async () => factsAt(0);
+  try {
+    const { signed, authorization } = await driveSubmit({ chain, stateDir, guardDir, readFactsImpl });
+    const guard = await (await import('../lib/v175-exec-safe.mjs')).readGuard(guardDir, plan.planHash, 1);
+    assert.equal(guard.attempts.length, 1);
+    assert.equal(guard.attempts[0].externalMessageHashHex, signed.externalMessageHashHex);
+    // Delete local journal: guard still blocks first-run prepare even in the SAME stateDir.
+    const jpath = journalPath(stateDir, 1);
+    await import('node:fs/promises').then((fs) => fs.rm(jpath));
+    await rejectsCode(prepareStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl, guardDir }), 'EXTERNAL_ATTEMPT_RECORD_EXISTS');
+    const recMissing = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl, guardDir });
+    assert.equal(recMissing.status, 'manual-review');
+    assert.equal(recMissing.reprepareAllowed, false);
+    assert.equal(recMissing.journalMissing, true);
+    assert.equal(await readJournal(stateDir, 1), null, 'recover must not recreate a missing journal');
+    // switch to a fresh stateDir: guard is global, prepare must still be blocked.
+    await rejectsCode(prepareStep({ plan, stepNumber: 1, chain, stateDir: other.stateDir, now: NOW_MS, readFactsImpl, guardDir }), 'EXTERNAL_ATTEMPT_RECORD_EXISTS');
+    const recOther = await recoverStep({ plan, stepNumber: 1, chain, stateDir: other.stateDir, now: NOW_MS, readFactsImpl, guardDir });
+    assert.equal(recOther.status, 'manual-review');
+    // reconstruct is read-only: reports guard/missing journal/candidates, never writes
+    const recon = await reconstructStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl, guardDir });
+    assert.equal(recon.readOnly, true);
+    assert.equal(recon.journal.exists, false);
+    assert.equal(recon.guard.exists, true);
+    assert.equal(recon.guard.attempts.length, 1);
+    assert.equal(recon.assessment.status, 'manual-review');
+    assert.equal(await readJournal(stateDir, 1), null);
+    assert.equal(await readJournal(other.stateDir, 1), null);
+    // Copy the original journal to a new stateDir: guard stateDir mismatch blocks prepare/recovery.
+    const original = JSON.parse(await readFile(journalPath(other.stateDir, 1), 'utf8').catch(() => 'null')) || null;
+    assert.equal(original, null);
+    const backupJournal = { ...(await (async () => {
+      // rebuild a valid accepted journal snapshot from the guard attempt to emulate a copied journal
+      const g = guard.attempts[0];
+      return {
+        schema: 'a9-v175-step-journal/2', planHash: plan.planHash, step: 1, id: plan.steps[0].id, from: plan.steps[0].from,
+        status: 'broadcast-accepted', attemptId: 1, history: [{ at: new Date().toISOString(), status: 'broadcast-accepted' }], previousAttempts: [],
+        requestHash: g.requestHash, externalMessageHashHex: g.externalMessageHashHex, signedPayloadHashHex: g.signedPayloadHashHex,
+        signedBocBase64: g.signedBocBase64, bocSha256: g.bocSha256, walletVersion: g.walletVersion, publicKeyHex: g.publicKeyHex,
+        seqno: g.seqno, deployed: g.deployed, transferHashHex: g.transferHashHex, bodyHashHex: g.bodyHashHex,
+        signedTimeout: g.signedTimeout, signedAt: g.signedAt, approvedBy: g.approvedBy, authorizationExpiresAt: g.authorizationExpiresAt,
+        broadcastRequestedAt: g.broadcastRequestedAt, broadcastChainTimeSec: g.broadcastChainTimeSec, broadcastChainSeqno: g.broadcastChainSeqno,
+        updatedAt: new Date().toISOString(),
+      };
+    })()) };
+    await writeFile(journalPath(other.stateDir, 1), JSON.stringify(backupJournal), 'utf8');
+    await rejectsCode(prepareStep({ plan, stepNumber: 1, chain, stateDir: other.stateDir, now: NOW_MS, readFactsImpl, guardDir }), 'GUARD_STATEDIR_MISMATCH');
+    const recCopy = await recoverStep({ plan, stepNumber: 1, chain, stateDir: other.stateDir, now: NOW_MS, readFactsImpl, guardDir });
+    assert.equal(recCopy.status, 'manual-review');
+    assert.equal(recCopy.reprepareAllowed, false);
+    // old stateDir with original guard still unusable without journal; never sends
+    assert.equal(chain.state.sends, 1);
+  } finally { await cleanup(); await other.cleanup(); }
+});
+
+test('P1-A: external hash exact match vs unique anchored field match; historical same-content tx never mistaken for current', async () => {
+  const run = async (label, { txMutator, chainMutate, facts = factsAt(1), expected }) => {
+    const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-p1a-');
+    const chain = makeChain();
+    try {
+      const ctx = await driveSubmit({ chain, stateDir, guardDir, readFactsImpl: async () => factsAt(0) });
+      const built = buildSuccessTxs(plan.steps[0], ctx.signed.externalMessageHashHex, { now: CHAIN_NOW + 1 });
+      if (txMutator) txMutator(built);
+      chain.addTxs(built.entries);
+      if (chainMutate) chainMutate(chain, ctx);
+      const rec = await recoverStep({ plan, stepNumber: 1, chain, stateDir, now: NOW_MS, readFactsImpl: async () => facts, guardDir });
+      assert.equal(rec.status, expected, `${label}: ${rec.status}/${rec.classification} ${JSON.stringify(rec.reasons)}`);
+      assert.equal(rec.verified, expected === 'receipt-verified', label);
+      return { rec, ctx, chain, stateDir, guardDir };
+    } finally { await cleanup(); }
   };
-  const outs = [out];
-  for (let i = 1; i < outCount; i += 1) outs.push({ ...out, hash: b64('99'.repeat(32)) });
-  return {
-    account,
-    hash: b64('aa'.repeat(32)),
-    lt: '100', now: 1_800_000_000, total_fees: '123',
-    orig_status: 'uninit', end_status: 'active',
-    in_msg: { hash: extHashBase64, destination: step.from, source: null, value: null },
-    out_msgs: outs,
-    description: {
-      type: 'ord', aborted: false,
-      compute_ph: { success: true, exit_code: 0 },
-      action: { success: true, valid: true, result_code: 0, tot_actions: 1, msgs_created: 1 },
-      ...descOverrides,
+  await run('exact external hash + target + postconditions', { expected: 'receipt-verified' });
+  await run('external hash normalization differs, unique anchored field match', {
+    txMutator: (b) => { b.entries[0].tx.in_msg.hash = b64('ab'.repeat(32)); },
+    expected: 'receipt-verified',
+  });
+  await run('external hash differs + a second tx after anchor (ambiguity)', {
+    txMutator: (b) => {
+      b.entries[0].tx.in_msg.hash = b64('ab'.repeat(32));
+      const extra = structuredClone(b.entries[0].tx);
+      extra.hash = b64('ac'.repeat(32)); extra.lt = '999999999999'; extra.now = CHAIN_NOW + 5;
+      extra.out_msgs[0].hash = b64('ad'.repeat(32)); // different out -> not a field match, but post-anchor activity
+      b.entries.push({ account: plan.steps[0].from, tx: extra });
     },
-  };
-}
+    expected: 'manual-review',
+  });
+  await run('historical same-content tx only (no current tx) is not current evidence', {
+    txMutator: (b) => {
+      // old same-field tx from before the anchor; no current tx exists and post-state is not reached
+      b.entries[0].tx.in_msg.hash = b64('ab'.repeat(32));
+      b.entries[0].tx.now = CHAIN_NOW - 7200; // well before anchor - skew
+      b.entries[0].tx.lt = '500000000000';
+    },
+    facts: factsAt(0),
+    expected: 'pending',
+  });
+  // historical old tx plus current field-match: current unique after anchor still verifies
+  await run('old same-content tx before anchor does not block unique current tx', {
+    txMutator: (b) => {
+      const old = structuredClone(b.entries[0].tx);
+      old.hash = b64('af'.repeat(32)); old.lt = '400000000000'; old.now = CHAIN_NOW - 7200;
+      old.in_msg.hash = b64('ab'.repeat(32));
+      b.entries.push({ account: plan.steps[0].from, tx: old });
+      b.entries[0].tx.in_msg.hash = b64('ab'.repeat(32)); // current also normalization-different
+    },
+    expected: 'receipt-verified',
+  });
+});
 
-function fakeTargetTx(step, expectedInternalHashHex, { endStatus = 'active', overrides = {} } = {}) {
-  return {
-    account: step.to.raw,
-    hash: b64('bb'.repeat(32)),
-    lt: '200', now: 1_800_000_000, total_fees: '45',
-    end_status: endStatus,
-    in_msg: { hash: b64(expectedInternalHashHex), destination: step.to.raw },
-    out_msgs: [],
-    description: { type: 'ord', aborted: false, compute_ph: { success: true, exit_code: 0 }, action: { success: true, valid: true, result_code: 0, tot_actions: 1, msgs_created: 1 } },
-    ...overrides,
-  };
-}
-
-test('P0-04: v3 transaction validators require exact out-message binding and successful execution', async () => {
+test('P1-A: sender/target field integrity and direct helper semantics', async () => {
   const step = plan.steps[0];
   const intHash = expectedInternalHashForStep(step);
-  assert.match(intHash, /^[0-9a-f]{64}$/);
-
-  const good = fakeSenderTx(step, intHash);
+  const ext = '11'.repeat(32);
+  const good = makeSenderTx(step, ext).tx;
   assert.equal(validateSenderTransaction(good, step, intHash).ok, true);
-  const bad = (mutate, label) => {
-    const tx = structuredClone(good);
-    mutate(tx);
-    const result = validateSenderTransaction(tx, step, intHash);
-    assert.equal(result.ok, false, `${label} must be rejected`);
-    assert.ok(result.reasons.length > 0, `${label} must explain why`);
+  const reject = (mutate, label) => {
+    const tx = structuredClone(good); mutate(tx);
+    const res = validateSenderTransaction(tx, step, intHash);
+    assert.equal(res.ok, false, `${label} must be rejected`);
+    assert.ok(res.reasons.length > 0, label);
   };
-  bad((t) => { t.description.compute_ph.exit_code = 1; }, 'non-zero exit code');
-  bad((t) => { t.description.compute_ph.success = false; }, 'compute failure');
-  bad((t) => { t.description.aborted = true; }, 'aborted tx');
-  bad((t) => { t.description.action.success = false; }, 'action failure');
-  bad((t) => { t.description.action.tot_actions = 2; }, 'extra action');
-  bad((t) => { t.out_msgs[0].destination = plan.steps[3].to.raw; }, 'wrong destination');
-  bad((t) => { t.out_msgs[0].value = '1'; }, 'wrong amount');
-  bad((t) => { t.out_msgs[0].message_content.hash = b64('00'.repeat(32)); }, 'wrong body hash');
-  bad((t) => { t.out_msgs[0].init_state = null; }, 'missing StateInit');
-  bad((t) => { t.out_msgs[0].bounce = !step.bounce; }, 'wrong bounce flag');
-  bad((t) => { t.out_msgs.push({ ...t.out_msgs[0], hash: b64('98'.repeat(32)) }); }, 'extra out message');
-  bad((t) => { t.account = plan.roles.treasury; }, 'wrong sender account');
-
-  // findInboundTransaction matches by external message hash or exact out-message fields.
+  reject((t) => { t.account = plan.roles.treasury; }, 'wrong account');
+  reject((t) => { t.in_msg.destination = plan.roles.treasury; }, 'wrong in_msg destination');
+  reject((t) => { t.description.type = 'int'; }, 'non-ord');
+  reject((t) => { t.description.aborted = true; }, 'aborted');
+  reject((t) => { t.description.compute_ph.exit_code = 1; }, 'exit code');
+  reject((t) => { t.description.action.valid = false; }, 'action invalid');
+  reject((t) => { t.description.action.result_code = 1; }, 'action result');
+  reject((t) => { t.out_msgs[0].destination = plan.steps[3].to.raw; }, 'wrong out destination');
+  reject((t) => { t.out_msgs[0].value = '1'; }, 'wrong out value');
+  reject((t) => { t.out_msgs[0].bounce = !step.bounce; }, 'wrong bounce');
+  reject((t) => { t.out_msgs[0].message_content.hash = b64('00'.repeat(32)); }, 'wrong body');
+  reject((t) => { t.out_msgs[0].init_state = null; }, 'missing init');
+  reject((t) => { t.out_msgs.push({ ...t.out_msgs[0], hash: b64('99'.repeat(32)) }); }, 'extra out');
+  reject((t) => { t.description.action.success = false; }, 'action unsuccessful');
+  // findInboundTransaction: exact wins; field-only requires explicit anchor and is refused without it
   const chainStub = { async transactionsV3({ account }) { return account === step.from ? [good] : []; } };
-  const foundByInternal = await findInboundTransaction(chainStub, step.from, 'ab'.repeat(32), intHash, step);
-  assert.equal(foundByInternal.ok, true);
-  assert.equal(foundByInternal.matchedByOutMessageFields, true);
-  assert.equal(foundByInternal.matchedByExternal, false);
-  const foundByExternal = await findInboundTransaction(chainStub, step.from, '11'.repeat(32), intHash, step);
-  assert.equal(foundByExternal.ok, true);
-  assert.equal(foundByExternal.matchedByExternal, true);
-  // External-hash normalisation differences fall back to exact out-message fields.
-  const fallback = await findInboundTransaction(chainStub, step.from, '33'.repeat(32), intHash, step);
-  assert.equal(fallback.ok, true);
-  assert.equal(fallback.matchedByExternal, false);
-  assert.equal(fallback.matchedByOutMessageFields, true);
-  assert.equal(fallback.externalMessageHashMatched, false);
-  assert.match(fallback.note || '', /external message hash .* differs/);
-  // External hash matches but the out-message content is wrong -> invalid evidence.
-  const badExtTx = fakeSenderTx(step, intHash, { outOverrides: { value: '1' } });
-  const badExtChain = { async transactionsV3({ account }) { return account === step.from ? [badExtTx] : []; } };
-  const badExtFound = await findInboundTransaction(badExtChain, step.from, '11'.repeat(32), intHash, step);
-  assert.equal(badExtFound.ok, false);
-  assert.equal(badExtFound.matchedByExternal, true);
-  const emptyChain = { async transactionsV3() { return []; } };
-  assert.equal(await findInboundTransaction(emptyChain, step.from, '33'.repeat(32), intHash, step), null);
-
-  // target transaction: must consume the expected internal message and succeed.
-  const targetGood = fakeTargetTx(step, intHash);
-  const targetChain = { async transactionsV3({ account }) { return account === step.to.raw ? [targetGood] : []; } };
-  assert.equal((await findTargetTransaction(targetChain, plan, step, intHash)).ok, true);
-  const failedTarget = { ...targetGood, description: { ...targetGood.description, compute_ph: { success: false, exit_code: 9 } } };
-  const failedChain = { async transactionsV3({ account }) { return account === step.to.raw ? [failedTarget] : []; } };
-  assert.equal((await findTargetTransaction(failedChain, plan, step, intHash)).ok, false);
-  const nullChain = { async transactionsV3() { return []; } };
-  assert.equal(await findTargetTransaction(nullChain, plan, step, intHash), null);
+  const byExt = await findInboundTransaction(chainStub, step.from, ext, intHash, step);
+  assert.equal(byExt.ok, true);
+  assert.equal(byExt.matchedByExternal, true);
+  const fieldOnly = await findInboundTransaction(chainStub, step.from, '33'.repeat(32), intHash, step);
+  assert.equal(fieldOnly.ok, false);
+  assert.equal(fieldOnly.ambiguous, true);
+  const anchored = await findInboundTransaction(chainStub, step.from, '33'.repeat(32), intHash, step, { anchorSec: CHAIN_NOW });
+  assert.equal(anchored.ok, true);
+  assert.equal(anchored.matchedByOutMessageFields, true);
+  assert.equal(anchored.matchedByExternal, false);
+  // target: direct helper
+  const target = makeTargetTx(step, '44'.repeat(32));
+  const targetChain = { async transactionsV3({ account }) { return account === step.to.raw ? [target] : []; } };
+  const tFound = await findTargetTransaction(targetChain, plan, step, b64('44'.repeat(32)));
+  assert.equal(tFound.ok, true);
+  target.description.compute_ph.exit_code = 2;
+  assert.equal((await findTargetTransaction(targetChain, plan, step, b64('44'.repeat(32)))).ok, false);
 });
 
-test('P0-04: state-only is never receipt-verified, prior-step gating blocks the next prepare, concurrent submit sends once', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'a9-exec-p004-'));
-  const now = 1_800_000_000_000;
-  let stage = 0;
-  let sends = 0;
-  const readFactsImpl = async () => factsAt(stage);
-  const chain = { async sendBoc() { sends += 1; await new Promise((r) => setTimeout(r, 30)); return { ok: true, result: { hash: 'mock' } }; } };
-  try {
-    const request = await prepareStep({ plan, stepNumber: 1, chain, stateDir: dir, now, readFactsImpl });
-    const signed = await signRequest({ request, plan, mnemonic: m1, now });
-    const auth = await authorizeSigned({ signed, plan, approvedBy: 'unit-test', now });
-
-    // Two concurrent submits: exactly one broadcast must leave the process.
-    const results = await Promise.allSettled([
-      submitSigned({ plan, signed, authorization: auth, chain, stateDir: dir, broadcast: true, now, readFactsImpl }),
-      submitSigned({ plan, signed, authorization: auth, chain, stateDir: dir, broadcast: true, now, readFactsImpl }),
-    ]);
-    const okCount = results.filter((r) => r.status === 'fulfilled').length;
-    assert.equal(okCount, 1, `exactly one submit must win: ${JSON.stringify(results.map((r) => r.status === 'rejected' ? r.reason.code : 'ok'))}`);
-    assert.equal(sends, 1, 'only one sendBoc call allowed');
-    const loser = results.find((r) => r.status === 'rejected');
-    assert.ok(['CONCURRENT_SUBMIT', 'DUPLICATE_BROADCAST_BLOCKED'].includes(loser.reason.code));
-
-    // Chain applied step 1 but no transaction evidence is available: postconditions pass,
-    // yet receipt must be state-only and must NOT unlock step 2.
-    stage = 1;
-    const stateOnly = await verifyReceipt({
-      plan, stepNumber: 1, chain, stateDir: dir, signed, readFactsImpl,
-      findTxImpl: async () => null, findTargetTxImpl: async () => null, now: () => now,
-    });
-    assert.equal(stateOnly.ok, false);
-    assert.equal(stateOnly.classification, 'state-only');
-    assert.equal((await readJournal(dir, 1)).status, 'broadcast-accepted', 'journal must not be marked receipt-verified on state alone');
-    await rejectsCode(
-      prepareStep({ plan, stepNumber: 2, chain, stateDir: dir, now, readFactsImpl }),
-      'PRIOR_STEP_NOT_VERIFIED',
-    );
-
-    // Wrong sender tx (valid hash but failed compute) is also not accepted.
-    const intHash = expectedInternalHashForStep(plan.steps[0]);
-    const badSender = fakeSenderTx(plan.steps[0], intHash);
-    badSender.description.compute_ph.exit_code = 1;
-    const badReceipt = await verifyReceipt({
-      plan, stepNumber: 1, chain, stateDir: dir, signed, readFactsImpl,
-      findTxImpl: async () => validateSenderTransaction(badSender, plan.steps[0], intHash),
-      findTargetTxImpl: async () => ({ ok: true, txHashHex: 'ef'.repeat(32) }), now: () => now,
-    });
-    assert.equal(badReceipt.ok, false);
-    assert.equal(badReceipt.classification, 'sender-tx-invalid');
-    await rejectsCode(prepareStep({ plan, stepNumber: 2, chain, stateDir: dir, now, readFactsImpl }), 'PRIOR_STEP_NOT_VERIFIED');
-
-    // Real matching evidence: receipt verified; then and only then may step 2 be prepared.
-    const goodSender = validateSenderTransaction(fakeSenderTx(plan.steps[0], intHash), plan.steps[0], intHash);
-    assert.equal(goodSender.ok, true);
-    const receipt = await verifyReceipt({
-      plan, stepNumber: 1, chain, stateDir: dir, signed, readFactsImpl,
-      findTxImpl: async () => goodSender, findTargetTxImpl: async () => ({ ok: true, txHashHex: 'ef'.repeat(32), endStatus: 'active' }), now: () => now,
-    });
-    assert.equal(receipt.ok, true);
-    assert.equal(receipt.classification, 'verified');
-    const journal = await readJournal(dir, 1);
-    assert.equal(journal.status, 'receipt-verified');
-    assert.equal(journal.receipt.senderTx.ok, true);
-    assert.equal(journal.receipt.targetTx.ok, true);
-    const next = await prepareStep({ plan, stepNumber: 2, chain, stateDir: dir, now, readFactsImpl });
-    assert.equal(next.step.step, 2);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+test('P1-A: steps 2/5 require full downstream message chain; missing or invalid hop is pending/invalid, never verified', async () => {
+  for (const stepNumber of [2, 5]) {
+    const { stateDir, guardDir, cleanup } = await makeDirs(`a9-r3-ds${stepNumber}-`);
+    const chain = makeChain();
+    try {
+      // drive to stepNumber by bypassing only receipt verification? build facts + pre-state directly is
+      // complex; instead run the real flow up to stepNumber using the same fake per-step builder.
+      let stage = 0;
+      const readFactsImpl = async () => factsAt(stage);
+      let ctx = null;
+      for (let s = 1; s <= stepNumber; s += 1) {
+        ctx = await driveSubmit({ stepNumber: s, chain, stateDir, guardDir, readFactsImpl, now: NOW_MS + s * 1000 });
+        const built = buildSuccessTxs(plan.steps[s - 1], ctx.signed.externalMessageHashHex, { now: CHAIN_NOW + s });
+        if (s < stepNumber) {
+          chain.addTxs(built.entries);
+          stage = s;
+          const r = await verifyReceipt({ plan, stepNumber: s, chain, stateDir, signed: ctx.signed, now: () => NOW_MS + s * 1000, readFactsImpl, guardDir });
+          assert.equal(r.verified, true, `setup step ${s}: ${JSON.stringify(r)}`);
+        }
+      }
+      const step = plan.steps[stepNumber - 1];
+      const built = buildSuccessTxs(step, ctx.signed.externalMessageHashHex, { now: CHAIN_NOW + stepNumber });
+      // sender only: pending target
+      chain.addTxs([built.entries[0]]);
+      let rec = await recoverStep({ plan, stepNumber, chain, stateDir, now: NOW_MS + stepNumber * 1000, readFactsImpl, guardDir });
+      assert.equal(rec.status, 'pending', `step ${stepNumber} sender only: ${JSON.stringify(rec)}`);
+      // add target + first downstream hop (if any); for step5 second hop still missing -> pending downstream
+      if (stepNumber === 2) {
+        chain.addTxs([built.entries[1]]); // target master, no hop1 tx
+        rec = await recoverStep({ plan, stepNumber, chain, stateDir, now: NOW_MS + stepNumber * 1000, readFactsImpl, guardDir });
+        assert.equal(rec.status, 'pending', JSON.stringify(rec));
+        assert.match(rec.pendingStage || '', /downstream:/);
+        chain.addTxs([built.entries[2]]);
+      } else {
+        chain.addTxs([built.entries[1], built.entries[2]]); // target + ctrlWallet, no controller tx
+        rec = await recoverStep({ plan, stepNumber, chain, stateDir, now: NOW_MS + stepNumber * 1000, readFactsImpl, guardDir });
+        assert.equal(rec.status, 'pending', JSON.stringify(rec));
+        assert.match(rec.pendingStage || '', /downstream:/);
+        chain.addTxs([built.entries[3]]);
+      }
+      stage = stepNumber;
+      const good = await recoverStep({ plan, stepNumber, chain, stateDir, now: NOW_MS + stepNumber * 1000, readFactsImpl, guardDir });
+      assert.equal(good.status, 'receipt-verified', `step ${stepNumber}: ${JSON.stringify(good)}`);
+      // invalid downstream execution: mutate the last hop for a fresh stateDir scenario is omitted here;
+      // instead verify corrupting a hop in-place on a second attempt is rejected via direct validation below.
+    } finally { await cleanup(); }
+  }
+  // Corrupted downstream hop (controllerWallet tx failed) for step5 must be invalid, not verified.
+  {
+    const { stateDir, guardDir, cleanup } = await makeDirs('a9-r3-dsbad-');
+    const chain = makeChain();
+    let stage = 0;
+    const readFactsImpl = async () => factsAt(stage);
+    try {
+      for (let s = 1; s <= 5; s += 1) {
+        const ctx = await driveSubmit({ stepNumber: s, chain, stateDir, guardDir, readFactsImpl, now: NOW_MS + s * 1000 });
+        const built = buildSuccessTxs(plan.steps[s - 1], ctx.signed.externalMessageHashHex, { now: CHAIN_NOW + s });
+        if (s < 5) {
+          chain.addTxs(built.entries); stage = s;
+          const r = await verifyReceipt({ plan, stepNumber: s, chain, stateDir, signed: ctx.signed, now: () => NOW_MS + s * 1000, readFactsImpl, guardDir });
+          assert.equal(r.verified, true, `setup step ${s}: ${JSON.stringify(r)}`);
+        } else {
+          built.entries[2].tx.description.action.success = false; // controllerWallet hop invalid
+          chain.addTxs(built.entries);
+          const rec = await recoverStep({ plan, stepNumber: 5, chain, stateDir, now: NOW_MS + 5000, readFactsImpl, guardDir });
+          assert.equal(rec.status, 'invalid', JSON.stringify(rec));
+          assert.equal(rec.reprepareAllowed, false);
+          assert.equal(rec.verified, false);
+          const prep = prepareStep({ plan, stepNumber: 5, chain, stateDir, now: NOW_MS + 5000, readFactsImpl, guardDir });
+          await rejectsCode(prep, 'STEP_ALREADY_ATTEMPTED');
+        }
+      }
+    } finally { await cleanup(); }
   }
 });
