@@ -130,6 +130,8 @@ export const UNCONFIRMED_REVIEW_SEC = 3600;
 export const JETTON_TRANSFER_GAS_NANO = '50000000';
 export const DEFAULT_REFUND_RESERVE_BUFFER_NANO = 100_000_000n;
 export const DEFAULT_MIN_GRAM_FLOOR_NANO = 100_000_000n;
+// 未付款订单过期后仍保留迟到付款保护窗口（默认 1 小时），防止超时即误释放仍有迟到入账风险的准备金。
+export const LATE_PAYMENT_RESERVE_GRACE_SEC = 3600;
 
 /** Structural guard for a receipt produced by the trusted TON reader, not by any request body. */
 export function validA9Receipt(receipt, recipientHash, payout) {
@@ -185,6 +187,7 @@ export function validateInventorySnapshot(
     expectedPresaleWallet = null,
     expectedPromoWallet = null,
     needPromo = false,
+    requireGramBalance = false,
   } = {},
 ) {
   if (!snapshot || typeof snapshot !== 'object') {
@@ -243,15 +246,30 @@ export function validateInventorySnapshot(
       && /^[1-9]\d{0,19}$/.test(typeof item.walletLt === 'string' ? item.walletLt : '')
       ? item.walletLt
       : null;
-    const rawGram = item.gramAvailableNano ?? item.gramNano;
+    // 严格区分链上总余额（gramNano）与已扣除现有责任后的净余额（gramAvailableNano），防止双重扣减。
+    const rawGramTotal = item.gramNano;
+    let gramNano = null;
+    if (rawGramTotal !== undefined && rawGramTotal !== null && String(rawGramTotal).trim() !== '') {
+      const totalStr = String(rawGramTotal).trim();
+      if (!/^\d+$/.test(totalStr)) {
+        throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', `${label} hot-wallet snapshot invalid gramNano balance`);
+      }
+      gramNano = BigInt(totalStr);
+    }
+    const rawGramAvail = item.gramAvailableNano;
     let gramAvailableNano = null;
-    if (rawGram !== undefined && rawGram !== null && String(rawGram).trim() !== '') {
-      const gramStr = String(rawGram).trim();
+    if (rawGramAvail !== undefined && rawGramAvail !== null && String(rawGramAvail).trim() !== '') {
+      const gramStr = String(rawGramAvail).trim();
       if (!/^\d+$/.test(gramStr)) {
         throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', `${label} hot-wallet snapshot invalid gramAvailableNano balance`);
       }
       gramAvailableNano = BigInt(gramStr);
     }
+    if (requireGramBalance && gramNano === null && gramAvailableNano === null) {
+      throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', `${label} hot-wallet snapshot missing GRAM balance`);
+    }
+    const gramCapNano = gramNano !== null ? gramNano : gramAvailableNano;
+    const gramBalanceBasis = gramNano !== null ? 'total' : (gramAvailableNano !== null ? 'net_fallback' : null);
     return {
       network: item.network ? String(item.network).trim().toLowerCase() : null,
       jettonMaster: item.jettonMaster ? String(item.jettonMaster).trim() : null,
@@ -260,7 +278,10 @@ export function validateInventorySnapshot(
       jettonWallet,
       walletLt,
       a9Raw: BigInt(rawStr),
+      gramNano,
       gramAvailableNano,
+      gramCapNano,
+      gramBalanceBasis,
     };
   };
 
@@ -659,6 +680,7 @@ export class PresaleEngine {
         expectedJettonMaster: this.jettonMasterAddress,
         expectedPresaleWallet: this.hotWalletAddress,
         needPromo: false,
+        requireGramBalance: this.requireInventorySnapshot,
       });
     } else if (this.requireInventorySnapshot) {
       throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', 'fresh hot-wallet inventory snapshot is required to accept new orders');
@@ -2212,22 +2234,25 @@ export class MemoryPresaleRepo {
 
   _presaleOutstandingGramNanoSync(nowSec) {
     let sum = 0n;
-    const refundOrderIds = new Set();
-    const a9PayoutOrderIds = new Set();
+    const payoutOrderIds = new Set();
     for (const p of this.payouts.values()) {
       if (!['PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW'].includes(p.status)) continue;
       if (p.kind === 'REFUND') {
         sum += BigInt(p.amount || 0n) + REFUND_GAS_FEE_NANO;
-        if (p.orderId) refundOrderIds.add(p.orderId);
+        if (p.orderId) payoutOrderIds.add(p.orderId);
       } else if (p.kind === 'A9') {
         sum += BigInt(JETTON_TRANSFER_GAS_NANO);
-        if (p.orderId) a9PayoutOrderIds.add(p.orderId);
+        if (p.orderId) payoutOrderIds.add(p.orderId);
       }
     }
     for (const o of this.orders.values()) {
-      if (a9PayoutOrderIds.has(o.orderId) || refundOrderIds.has(o.orderId)) continue;
-      const isPending = ['PENDING_PAYMENT', 'PENDING_TON'].includes(o.status) && (!o.expiresAt || Number(o.expiresAt) >= nowSec);
-      const isActive = ['PAYMENT_CONFIRMED', 'NEEDS_REVIEW', 'PAID_A9'].includes(o.status);
+      if (payoutOrderIds.has(o.orderId)) continue;
+      const isPending = ['PENDING_PAYMENT', 'PENDING_TON'].includes(o.status)
+        && (!o.expiresAt || Number(o.expiresAt) + LATE_PAYMENT_RESERVE_GRACE_SEC >= nowSec || Boolean(o.inboundTxHash));
+      const isActive = [
+        'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
+        'NEEDS_REVIEW', 'PAYMENT_EXCEPTION', 'REFUND_PENDING', 'REFUND_SENT', 'PAID_A9',
+      ].includes(o.status);
       if (isPending || isActive) {
         const quote = readCheckoutQuote(o);
         const payTon = BigInt(quote?.payTonNano ?? (BigInt(o.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
@@ -2296,12 +2321,16 @@ export class MemoryPresaleRepo {
       if (used + newPresaleNeed > inventorySnapshot.presale.a9Raw) {
         return { ok: false, code: 'HOT_WALLET_LOW_INVENTORY' };
       }
-      if (inventorySnapshot.presale.gramAvailableNano !== null && inventorySnapshot.presale.gramAvailableNano !== undefined) {
+      // 优先使用链上总余额（gramNano），避免与心跳已扣除责任的净余额（gramAvailableNano）重复扣减。
+      const gramCap = inventorySnapshot.presale.gramCapNano
+        ?? inventorySnapshot.presale.gramNano
+        ?? inventorySnapshot.presale.gramAvailableNano;
+      if (gramCap !== null && gramCap !== undefined) {
         const usedGram = this._presaleOutstandingGramNanoSync(nowSec);
         const orderQuote = readCheckoutQuote(order);
         const newPayTon = BigInt(orderQuote?.payTonNano ?? (BigInt(order.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
         const newGramNeed = newPayTon + BigInt(JETTON_TRANSFER_GAS_NANO) + DEFAULT_REFUND_RESERVE_BUFFER_NANO + DEFAULT_MIN_GRAM_FLOOR_NANO;
-        if (usedGram + newGramNeed > inventorySnapshot.presale.gramAvailableNano) {
+        if (usedGram + newGramNeed > BigInt(gramCap)) {
           return {
             ok: false,
             code: 'HOT_WALLET_LOW_INVENTORY',

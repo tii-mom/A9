@@ -1349,3 +1349,43 @@ BEGIN SELECT RAISE(ABORT, 'MARKET_FEE_WALLET_SNAPSHOT_IMMUTABLE'); END;
 CREATE INDEX IF NOT EXISTS idx_stake_queue_review
   ON quest_card_stake_intents(updated_at, intent_id)
   WHERE status = 'REVIEW' AND signing_prepared_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS presale_gram_reservations (
+  order_id TEXT PRIMARY KEY,
+  principal_nano TEXT NOT NULL,
+  delivery_gas_nano TEXT NOT NULL,
+  refund_gas_nano TEXT NOT NULL,
+  total_reserved_nano TEXT NOT NULL,
+  status TEXT NOT NULL, -- RESERVED | PAID_ACTIVE | FULFILLED | REFUND_PENDING | REFUNDED | RELEASED
+  snapshot_gram_nano TEXT,
+  snapshot_basis TEXT, -- total | net_fallback
+  snapshot_at INTEGER,
+  release_reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_presale_gram_resv_status
+  ON presale_gram_reservations(status, updated_at);
+
+CREATE TABLE IF NOT EXISTS card_a9_liability_reservations (
+  reservation_id TEXT PRIMARY KEY,
+  category TEXT NOT NULL, -- MARKET | FUSE | OFFICIAL_CAP | STAKE
+  owner_ref TEXT NOT NULL UNIQUE,
+  source_wallet TEXT NOT NULL,
+  recipient_wallet TEXT,
+  amount_a9_raw TEXT NOT NULL,
+  escrowed INTEGER NOT NULL DEFAULT 0, -- 1 = 已由合约托管，不重复占用钱包余额
+  status TEXT NOT NULL, -- RESERVED | CONFIRMED | REFUND_PENDING | RELEASED | CANCELLED | ESCROWED
+  tx_hash TEXT,
+  escrow_ref TEXT,
+  reason TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_card_a9_liab_wallet_status
+  ON card_a9_liability_reservations(source_wallet, status, escrowed);
+
+CREATE INDEX IF NOT EXISTS idx_card_a9_liab_category_status
+  ON card_a9_liability_reservations(category, status);
