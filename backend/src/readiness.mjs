@@ -241,10 +241,28 @@ export function buildReadiness({
     ...((isV174 || e1) && chainOk && ps?.poolSchedule ? { poolSchedule: ps.poolSchedule } : {}),
     ...((isV174 || e1) && chainOk && ps?.rewardPoolBudget ? { rewardPoolBudget: ps.rewardPoolBudget } : {}),
   };
-  // D-07/D-10：仅做“可见性”附加字段，不进入 ready/reasons 判定（避免恢复场景被运营配置锁死）。
+  // D-07/D-10/F-10：不锁死运行时故障恢复（ready 保持原语义），但显式区分「关闭态可部署」与「正式营业就绪」。
   const ops = buildOperationsReadiness(env);
   const refundReserve = latestRefundReserveState(heartbeats);
-  return { alive: true, ready: reasons.length === 0, network, protocolVersion, serviceVersion, phase, reasons,
+  const publicBlockers = [...reasons];
+  if (!ops.alertsConfigured) publicBlockers.push('ALERTS_NOT_CONFIGURED');
+  if (ops.alertDeliveryDegraded) publicBlockers.push('ALERT_DELIVERY_DEGRADED');
+  if (!ops.webhookConfigured) publicBlockers.push('WEBHOOK_NOT_CONFIGURED');
+  if (refundReserve?.status !== 'OK') {
+    publicBlockers.push(refundReserve?.status === 'SHORTFALL' ? 'REFUND_RESERVE_SHORTFALL' : 'REFUND_RESERVE_NOT_OK');
+  }
+  const uniquePublicBlockers = [...new Set(publicBlockers)];
+  const publicReady = uniquePublicBlockers.length === 0;
+  const stage = String(env?.A9_LAUNCH_STAGE || '').trim().toLowerCase();
+  const readinessTier = publicReady
+    ? 'public-ready'
+    : (stage === 'pilot' && reasons.length === 0 && ops.alertsConfigured && ops.webhookConfigured)
+      ? 'pilot-ready'
+      : (stage === 'closed' || env?.A9_PUBLIC_READ_ONLY === '1') && reasons.length === 0
+        ? 'closed-deployable'
+        : 'not-ready';
+  return { alive: true, ready: reasons.length === 0, publicReady, readinessTier, publicBlockers: uniquePublicBlockers,
+    network, protocolVersion, serviceVersion, phase, reasons,
     chain: chainInfo,
     runner: { required, status: heartbeatOk ? 'READY' : required ? 'UNAVAILABLE' : 'NOT_REQUIRED', maxAgeSec },
     alertsConfigured: ops.alertsConfigured,

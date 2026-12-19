@@ -12,6 +12,7 @@ import {
   LEGACY_CONTRACT_ADDRESSES,
   PENDING_CONTRACT_PLACEHOLDERS,
   PRODUCTION_NAMES,
+  RELEASE_MIGRATIONS,
   REQUIRED_CLOSED_GATES,
   buildProductionDraft,
   migrationErrors,
@@ -22,10 +23,9 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const D1_ID = '12345678-1234-4234-8234-123456789abc';
 const templateText = await readFile(resolve(REPO, 'backend/wrangler.toml'), 'utf8');
 const rolesConfig = JSON.parse(await readFile(resolve(REPO, 'operations/config/mainnet.roles.v175.json'), 'utf8'));
-const migrationSql = [
-  await readFile(resolve(REPO, 'backend/db/baseline.sql'), 'utf8'),
-  await readFile(resolve(REPO, 'backend/db/seed.sql'), 'utf8'),
-].join('\n');
+// F-04：0001_a9_v175_bootstrap.sql 已在生产 D1 应用，必须保持原始哈希锁定不变；
+// 新表/新列统一通过 db/release/0002..0004 增量迁移交付，不得改写 0001。
+const migrationSql = await readFile(resolve(REPO, 'backend/db/release/0001_a9_v175_bootstrap.sql'), 'utf8');
 
 function syntheticAddress(label) {
   const hash = createHash('sha256').update(`a9-v175-prod:${label}`).digest();
@@ -314,7 +314,7 @@ test('pending contracts produce a non-deployable draft and real contract address
   assert.equal(varsBlock(complete.toml).A9_PUBLIC_READ_ONLY, '1');
 });
 
-test('first migration digest is pinned and CLI emits only an offline draft to stdout', () => {
+test('release migrations (0001 frozen + 0002..0004 incremental) digests are pinned and CLI emits only an offline draft to stdout', async () => {
   assert.deepEqual(migrationErrors(migrationSql), []);
   assert.equal(
     createHash('sha256').update(migrationSql).digest('hex'),
@@ -327,6 +327,12 @@ test('first migration digest is pinned and CLI emits only an offline draft to st
     encoding: 'utf8',
   });
   assert.equal(prepared.status, 0, prepared.stderr);
+  assert.equal(RELEASE_MIGRATIONS.length, 4);
+  for (const m of RELEASE_MIGRATIONS) {
+    const content = await readFile(resolve(REPO, m.path));
+    assert.equal(content.length, m.bytes, `${m.name} bytes mismatch`);
+    assert.equal(createHash('sha256').update(content).digest('hex'), m.sha256, `${m.name} sha256 mismatch`);
+  }
   const cli = (...args) => spawnSync(process.execPath, [
     'operations/lib/production-env.mjs', ...args,
   ], { cwd: REPO, encoding: 'utf8' });

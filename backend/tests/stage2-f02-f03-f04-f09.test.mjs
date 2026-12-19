@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { Database } from 'bun:sqlite';
+import { DatabaseSync } from 'node:sqlite';
 import {
   MemoryPresaleRepo,
   PresaleEngine,
@@ -154,10 +154,10 @@ test('F-04: PresaleEngine.ingestInbound preserves tx.to as toAddress and migrati
 
   // Verify SQLite migration 0047 applies cleanly on table without to_address
   const sql = readFileSync(new URL('../migrations/0047_presale_inbound_to_address.sql', import.meta.url), 'utf8');
-  const db = new Database(':memory:');
+  const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE presale_inbound_txs (tx_hash TEXT PRIMARY KEY, value_nano TEXT NOT NULL, decision TEXT NOT NULL, created_at INTEGER NOT NULL);`);
   db.exec(sql);
-  const cols = db.query('PRAGMA table_info(presale_inbound_txs)').all().map((c) => c.name);
+  const cols = db.prepare('PRAGMA table_info(presale_inbound_txs)').all().map((c) => c.name);
   assert.ok(cols.includes('to_address'));
 });
 
@@ -183,9 +183,9 @@ test('F-09: WalletSessions binds tg_user_id per session token and migration 0048
 
   // Verify SQLite migration 0048 applies cleanly
   const sql = readFileSync(new URL('../migrations/0048_auth_session_tg_user_id.sql', import.meta.url), 'utf8');
-  const db = new Database(':memory:');
+  const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE auth_wallet_sessions (token_hash TEXT PRIMARY KEY NOT NULL, wallet_address TEXT NOT NULL, wallet_key TEXT NOT NULL, network TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked_at INTEGER, purpose TEXT NOT NULL DEFAULT 'cookie');`);
   db.exec(sql);
-  const cols = db.query('PRAGMA table_info(auth_wallet_sessions)').all().map((c) => c.name);
+  const cols = db.prepare('PRAGMA table_info(auth_wallet_sessions)').all().map((c) => c.name);
   assert.ok(cols.includes('tg_user_id'));
 });

@@ -986,10 +986,19 @@ export function createApiRouter({
       // ---------------------------------------------------------------------
       if (method === 'GET' && pathname === '/api/me') {
         const wallet = await auth.wallet();
-        // D-13：告知前端当前钱包是否已有经 initData 验签的 Telegram 绑定（mini 支付前置条件之一）。
-        const meTg = await readTelegramBinding(wallet.walletAddress);
-        return ok({ ...wallet, referralCode: await getReferralCode(wallet),
-          telegramBound: Boolean(meTg), ...(meTg ? { telegramUserId: String(meTg) } : {}) });
+        // F-09 / D-13：严格区分「当前会话已通过 Telegram 认证」与「钱包存在历史 Telegram 绑定」。
+        // telegramBound 与支付入口保持 100% 一致，仅由当前令牌的 telegramUserId 决定；
+        // telegramWalletLinked 仅反映历史钱包绑定状态，普通浏览器会话不得借此显示已认证。
+        const sessionTg = wallet.telegramUserId ? String(wallet.telegramUserId) : null;
+        const walletLinkedTg = await readTelegramBinding(wallet.walletAddress);
+        return ok({
+          ...wallet,
+          referralCode: await getReferralCode(wallet),
+          telegramBound: Boolean(sessionTg),
+          telegramSessionAuthenticated: Boolean(sessionTg),
+          telegramWalletLinked: Boolean(walletLinkedTg),
+          ...(sessionTg ? { telegramUserId: sessionTg } : {}),
+        });
       }
 
       if (method === 'GET' && pathname === '/api/auth/session') {
@@ -1002,11 +1011,22 @@ export function createApiRouter({
         const probe = probeToken && probeNetwork
           ? await walletSessions.get(probeToken, probeNetwork, nowSec, { purpose: probeTransport })
           : null;
-        // D-13：供前端在 mini 登录后判断当前钱包是否已有经 initData 验签的 Telegram 绑定。
-        const probeTelegramBound = probe ? Boolean(await readTelegramBinding(probe.walletAddress)) : false;
+        // F-09 / D-13：会话级 Telegram 认证状态与 /api/me、支付门禁严格一致；
+        // telegramWalletLinked 仅作历史绑定提示，不代表当前会话持有 Telegram 支付权限。
+        const probeSessionTg = Boolean(probe?.telegramUserId);
+        const probeWalletLinked = probe ? Boolean(await readTelegramBinding(probe.walletAddress)) : false;
         return ok(probe
-          ? { authenticated: true, walletKey: probe.walletKey, walletAddress: probe.walletAddress, network: probeNetwork, transport: probeTransport,
-              telegramBound: probeTelegramBound, purpose: probe.purpose }
+          ? {
+              authenticated: true,
+              walletKey: probe.walletKey,
+              walletAddress: probe.walletAddress,
+              network: probeNetwork,
+              transport: probeTransport,
+              telegramBound: probeSessionTg,
+              telegramSessionAuthenticated: probeSessionTg,
+              telegramWalletLinked: probeWalletLinked,
+              purpose: probe.purpose,
+            }
           : { authenticated: false });
       }
 

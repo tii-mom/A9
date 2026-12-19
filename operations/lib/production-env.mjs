@@ -35,6 +35,32 @@ export const BOOTSTRAP_MIGRATION = Object.freeze({
   bytes: 58022,
 });
 
+// 生产 D1 正式增量迁移序列（严禁重写已应用的 0001，后续变更全部追加到 db/release/）。
+export const RELEASE_MIGRATIONS = Object.freeze([
+  BOOTSTRAP_MIGRATION,
+  Object.freeze({
+    path: 'backend/db/release/0002_presale_inbound_to_address.sql',
+    source: ['backend/migrations/0047_presale_inbound_to_address.sql'],
+    name: '0002_presale_inbound_to_address.sql',
+    sha256: '025dd2e5971bfa62f73492686fdcd2924618365ffd9ca55b2491d75a09401a07',
+    bytes: 134,
+  }),
+  Object.freeze({
+    path: 'backend/db/release/0003_auth_session_tg_user_id.sql',
+    source: ['backend/migrations/0048_auth_session_tg_user_id.sql'],
+    name: '0003_auth_session_tg_user_id.sql',
+    sha256: '4588f14776211fb1841a920f51e9f2d1f69371dd94cc5bd162aaa2971f2b4dcc',
+    bytes: 135,
+  }),
+  Object.freeze({
+    path: 'backend/db/release/0004_presale_gram_and_card_a9_reserves.sql',
+    source: ['backend/migrations/0049_presale_gram_and_card_a9_reserves.sql'],
+    name: '0004_presale_gram_and_card_a9_reserves.sql',
+    sha256: '96fe644f625c4e8347ee8a26e107862d24914c2f28a50a8c5a4f610c050f2257',
+    bytes: 1687,
+  }),
+]);
+
 export const REQUIRED_CLOSED_GATES = REQUIRED_GATE_OFF;
 
 export const EXPECTED_PRODUCTION_VARS = Object.freeze({
@@ -464,6 +490,7 @@ export function buildProductionDraft({
     readyForReviewedDeploy: errors.length === 0 && !pendingContracts && templateHasReadOnly,
     contracts: { jettonMaster: resolvedJetton, roundController: resolvedController },
     migration: { ...BOOTSTRAP_MIGRATION },
+    releaseMigrations: RELEASE_MIGRATIONS.map((m) => ({ ...m })),
   };
 }
 

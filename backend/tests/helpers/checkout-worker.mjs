@@ -55,7 +55,7 @@ export async function isolatedCheckout(t) {
     tickets:[],ticketsAvailable:true}));
   t.mock.method(globalThis,'fetch',()=>assert.fail('external network blocked'));
   const inventory={presale:{ok:true,network:'mainnet',walletAddress:hot,jettonMaster:master,jettonWallet,walletLt:'100',
-    a9Raw:'9000000000000000',a9AvailableRaw:'9000000000000000',gramAvailableNano:'2000000000',fetchedAt:time}};
+    a9Raw:'9000000000000000',a9AvailableRaw:'9000000000000000',gramNano:'600000000000',gramAvailableNano:'600000000000',fetchedAt:time}};
   await DB.prepare('INSERT INTO runner_heartbeats(runner_id,role,network,last_seen_at,meta_json) VALUES(?,?,?,?,?)')
     .bind('isolated','payout_daemon','mainnet',time,JSON.stringify({status:'ok',executeLive:true,inventory})).run();
   const http = async (url,options) => {
@@ -101,7 +101,7 @@ export async function isolatedCheckout(t) {
     const transfer={txHash:'bc'.repeat(32),from:wallet,to:order.payTo,valueNano:order.payTonNano,
       utime:tick,finality:'finalized',mcBlockSeqno:2,memo:order.memo};
     const tc={fetchInboundTransfersSince:async()=>({transfers:[transfer],scanComplete:true,reachedCursor:true}),
-      fetchAccountBalanceNano:async()=>2000000000n,fetchHotWalletInventoryState:async()=>({
+      fetchAccountBalanceNano:async()=>600000000000n,fetchHotWalletInventoryState:async()=>({
         jettonWallet,walletLt:'100',a9BalanceRaw:'9000000000000000'}),fetchHotWalletPayoutDebitLt:async()=>'99'};
     let confirmed=false;
     const daemon=createPayoutDaemon({db:DB,env:{...env,TONCENTER_API_BASE:'https://rpc.invalid',CLOUDFLARE_ACCOUNT_ID:'isolated',
