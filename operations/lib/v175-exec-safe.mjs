@@ -7,8 +7,8 @@
 // unit-tested and reviewed independently from the TON/TVM plumbing.
 import { createHash } from 'node:crypto';
 import { randomBytes } from 'node:crypto';
-import { readFile, writeFile, mkdir, rename, chmod, open, unlink, link } from 'node:fs/promises';
-import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
+import { readFile, writeFile, mkdir, rename, chmod, open, unlink, link, lstat, realpath } from 'node:fs/promises';
+import { dirname, join, resolve, relative, isAbsolute, basename } from 'node:path';
 import { homedir, hostname } from 'node:os';
 
 export const JOURNAL_SCHEMA = 'a9-v175-step-journal/2';
@@ -90,10 +90,20 @@ export function isInside(parent, child) {
  * until expiry.
  */
 export async function atomicWriteJson(path, value, mode = 0o600) {
-  const dir = dirname(resolve(path));
+  const abs = resolve(path);
+  try {
+    const st = await lstat(abs);
+    if (st.isSymbolicLink()) {
+      fail('UNSAFE_ARTIFACT_PATH', `refusing to overwrite symbolic link target: ${abs}`, EXIT_CODES.EXEC_ERROR);
+    }
+  } catch (error) {
+    if (error instanceof ExecError) throw error;
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const dir = dirname(abs);
   await mkdir(dir, { recursive: true, mode: 0o700 });
   try { await chmod(dir, 0o700); } catch { /* parent dirs outside our control may be read-only */ }
-  const tmp = `${resolve(path)}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  const tmp = `${abs}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   let handle = null;
   try {
     handle = await open(tmp, 'wx', mode);
@@ -128,6 +138,88 @@ export function assertSafeArtifactPath(repoRoot, target, { allowStateDir = null 
     if (srel === 'output' || srel.startsWith('output/')) return;
   }
   fail('UNSAFE_ARTIFACT_PATH', `refusing to write signed/authorization material inside tracked repository path: ${abs}; use output/ (gitignored) or a path outside the repository`, EXIT_CODES.EXEC_ERROR);
+}
+
+/** Resolve a path canonically even when the leaf (or trailing directories) do not yet exist. */
+async function canonicalPath(target) {
+  const abs = resolve(target);
+  let current = abs;
+  const tail = [];
+  for (;;) {
+    try {
+      const real = await realpath(current);
+      return tail.length ? resolve(real, ...tail.reverse()) : real;
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return abs;
+      const parent = dirname(current);
+      if (parent === current) return abs;
+      tail.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Guard `--out` for prepare/sign/authorize against overwriting critical evidence,
+ * journals, guards, locks, symlinks, input files, or another step's artifact.
+ */
+export async function assertSafeStepOutputPath(repoRoot, target, {
+  stateDir = null, guardDir = null, step = null, kind = null, forbidPaths = [],
+} = {}) {
+  const abs = resolve(target);
+  assertSafeArtifactPath(repoRoot, abs, { allowStateDir: stateDir });
+  try {
+    const st = await lstat(abs);
+    if (st.isSymbolicLink()) {
+      fail('UNSAFE_ARTIFACT_PATH', `refusing to write output to symbolic link: ${abs}`, EXIT_CODES.EXEC_ERROR);
+    }
+    if (st.isDirectory()) {
+      fail('UNSAFE_ARTIFACT_PATH', `output path is a directory, not a file: ${abs}`, EXIT_CODES.EXEC_ERROR);
+    }
+  } catch (error) {
+    if (error instanceof ExecError) throw error;
+    if (error.code !== 'ENOENT') {
+      fail('UNSAFE_ARTIFACT_PATH', `cannot inspect output path ${abs}: ${error.code || error.message}`, EXIT_CODES.EXEC_ERROR);
+    }
+  }
+  const canon = await canonicalPath(abs);
+  const canonRepo = await canonicalPath(repoRoot);
+  assertSafeArtifactPath(canonRepo, canon, { allowStateDir: stateDir ? await canonicalPath(stateDir) : null });
+  const base = basename(canon);
+  if (/\.journal\.json$/i.test(base) || /\.guard\.json$/i.test(base) || /\.lock(\.stale-.*)?$/i.test(base)) {
+    fail('UNSAFE_ARTIFACT_PATH', `refusing to overwrite journal/guard/lock file: ${abs}`, EXIT_CODES.EXEC_ERROR);
+  }
+  if (guardDir) {
+    const canonGuard = await canonicalPath(guardDir);
+    if (isInside(resolveGuardDir(guardDir), abs) || isInside(canonGuard, canon)) {
+      fail('UNSAFE_ARTIFACT_PATH', `refusing to write artifact inside guard directory: ${abs}`, EXIT_CODES.EXEC_ERROR);
+    }
+  }
+  for (const forbidden of forbidPaths) {
+    if (!forbidden) continue;
+    const fAbs = resolve(forbidden);
+    const fCanon = await canonicalPath(fAbs);
+    if (abs === fAbs || canon === fCanon) {
+      fail('UNSAFE_ARTIFACT_PATH', `refusing to overwrite input/plan file: ${abs}`, EXIT_CODES.EXEC_ERROR);
+    }
+  }
+  if (stateDir) {
+    const canonState = await canonicalPath(stateDir);
+    if (isInside(canonState, canon)) {
+      const match = /^step-([1-5])-(request|signed|authorization|auth)\.json$/i.exec(base);
+      if (match) {
+        const fileStep = Number(match[1]);
+        const fileKind = match[2].toLowerCase() === 'auth' ? 'authorization' : match[2].toLowerCase();
+        if (step !== null && fileStep !== Number(step)) {
+          fail('UNSAFE_ARTIFACT_PATH', `refusing to overwrite step ${fileStep} artifact while running step ${step}: ${abs}`, EXIT_CODES.EXEC_ERROR);
+        }
+        if (kind && fileKind !== kind) {
+          fail('UNSAFE_ARTIFACT_PATH', `refusing to overwrite ${fileKind} artifact with ${kind} output: ${abs}`, EXIT_CODES.EXEC_ERROR);
+        }
+      }
+    }
+  }
+  return canon;
 }
 
 export function journalPath(stateDir, step) { return join(resolve(stateDir), `step-${step}.journal.json`); }
@@ -191,13 +283,8 @@ export function validateJournalStructure(journal, { step = null, label = 'journa
       }
     }
   }
-  if (BROADCAST_ATTEMPT_STATUSES.includes(journal.status) || EVIDENCE_STATUSES.includes(journal.status)) {
-    // Any state after a broadcast attempt must carry a complete, verifiable attempt identity.
-    if (journal.status !== 'state-only' && journal.status !== 'pending' && journal.status !== 'unknown') {
-      // pending/unknown/state-only may be written before candidate identity is proven,
-      // but when an attempt exists its fields live on the journal (see validateJournalAttempt).
-    }
-  }
+  // Attempt-level field integrity (BOC, hashes, seqno, timeout) and receipt
+  // completeness are enforced by attemptFromJournal and evaluateReceiptCore.
   return journal;
 }
 
@@ -373,10 +460,8 @@ export async function acquireStepLock({ guardDir = null, planHash, step, command
         },
       };
     }
-    const existing = await readLock(lockPath);
-    if (!existing) continue; // lock was released between link EEXIST and read; retry
-    const recExisting = existing;
-    if (!recExisting) continue; // released between link EEXIST and read
+    const recExisting = await readLock(lockPath);
+    if (!recExisting) continue; // lock was released between link EEXIST and read; retry
     const sameHost = recExisting.host === hostname();
     if (!sameHost) {
       fail('LOCK_HELD_FOREIGN_HOST', `step ${step} is locked by host ${recExisting.host} pid ${recExisting.pid} command ${recExisting.command} since ${recExisting.acquiredAt}; do not break a remote lock automatically`, EXIT_CODES.MANUAL_REVIEW);

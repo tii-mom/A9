@@ -3,7 +3,8 @@
 // only cached journal states (verified/invalid/corrupt) and never call RPC.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, writeFile, readFile, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -348,4 +349,111 @@ test('P1-B: real CLI subprocess exit codes and pure-JSON output for cached/inval
     r = spawnCli(['help']);
     assert.equal(r.status, 0);
   } finally { await dirs.cleanup(); }
+});
+
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+
+test('F-01: re-sign and re-authorize check journal/guard/lock BEFORE signing or writing --out', async () => {
+  const env = await setupCli();
+  try {
+    await prepareSignAuthorizeCli(env);
+    const originalSignedBytes = await readFile(env.files.signed);
+    const originalSignedHash = sha256(originalSignedBytes);
+    const originalAuthBytes = await readFile(env.files.auth);
+    const originalAuthHash = sha256(originalAuthBytes);
+
+    // Already authorized: re-sign must reject (exit 5), never call signer, never overwrite file
+    let signerCalls = 0;
+    const resignAuth = await env.cli(
+      ['sign', '--request', env.files.request, '--out', env.files.signed, '--json'],
+      { deps: { signRequestImpl: async () => { signerCalls += 1; throw new Error('must not be called'); } } },
+    );
+    assert.equal(resignAuth.exitCode, 5, resignAuth.stderr + resignAuth.stdout);
+    assert.equal(JSON.parse(resignAuth.stdout).error.code, 'STEP_ALREADY_AUTHORIZED');
+    assert.equal(signerCalls, 0);
+    assert.equal(sha256(await readFile(env.files.signed)), originalSignedHash);
+
+    // Already authorized: re-authorize must reject (exit 5), never call authorizer, never overwrite file
+    let authorizerCalls = 0;
+    const reauth = await env.cli(
+      ['authorize', '--signed', env.files.signed, '--approved-by', 'owner-2', '--out', env.files.auth, '--json'],
+      { deps: { authorizeSignedImpl: async () => { authorizerCalls += 1; throw new Error('must not be called'); } } },
+    );
+    assert.equal(reauth.exitCode, 5, reauth.stderr + reauth.stdout);
+    assert.equal(JSON.parse(reauth.stdout).error.code, 'STEP_ALREADY_AUTHORIZED');
+    assert.equal(authorizerCalls, 0);
+    assert.equal(sha256(await readFile(env.files.auth)), originalAuthHash);
+
+    // Broadcast the step
+    const submitted = await env.cli(['submit', '--signed', env.files.signed, '--authorization', env.files.auth, '--broadcast']);
+    assert.equal(submitted.exitCode, 0, submitted.stderr + submitted.stdout);
+
+    // After broadcast: re-sign rejected (exit 5), 0 signer calls, signed file SHA-256 unchanged
+    const resignAfter = await env.cli(
+      ['sign', '--request', env.files.request, '--out', env.files.signed, '--json'],
+      { deps: { signRequestImpl: async () => { signerCalls += 1; throw new Error('must not be called'); } } },
+    );
+    assert.equal(resignAfter.exitCode, 5, resignAfter.stderr + resignAfter.stdout);
+    assert.equal(JSON.parse(resignAfter.stdout).error.code, 'STEP_ALREADY_ATTEMPTED');
+    assert.equal(signerCalls, 0);
+    assert.equal(sha256(await readFile(env.files.signed)), originalSignedHash);
+
+    // After broadcast: re-authorize rejected (exit 5), 0 authorizer calls, auth file SHA-256 unchanged
+    const reauthAfter = await env.cli(
+      ['authorize', '--signed', env.files.signed, '--approved-by', 'owner-2', '--out', env.files.auth, '--json'],
+      { deps: { authorizeSignedImpl: async () => { authorizerCalls += 1; throw new Error('must not be called'); } } },
+    );
+    assert.equal(reauthAfter.exitCode, 5, reauthAfter.stderr + reauthAfter.stdout);
+    assert.equal(JSON.parse(reauthAfter.stdout).error.code, 'JOURNAL_NOT_SIGNED');
+    assert.equal(authorizerCalls, 0);
+    assert.equal(sha256(await readFile(env.files.auth)), originalAuthHash);
+
+    // Real CLI subprocess: re-sign after broadcast returns exit 5 and leaves signed file untouched
+    const sub = spawnSync(
+      process.execPath,
+      [EXEC, 'sign', '--request', env.files.request, '--out', env.files.signed, '--json',
+        '--plan', env.planPath, '--state-dir', env.stateDir, '--guard-dir', env.guardDir],
+      { cwd: REPO, encoding: 'utf8', env: { ...process.env, A9_EXEC_GUARD_DIR: env.guardDir, A9_WALLET_MNEMONIC: m1 }, timeout: 30000 },
+    );
+    assert.equal(sub.status, 5, sub.stderr + sub.stdout);
+    assert.equal(JSON.parse(sub.stdout).error.code, 'STEP_ALREADY_ATTEMPTED');
+    assert.equal(sha256(await readFile(env.files.signed)), originalSignedHash);
+  } finally { await env.cleanup(); }
+});
+
+test('F-01: unsafe --out targets are rejected before signing, authorizing, or writing', async () => {
+  const env = await setupCli();
+  try {
+    const prep = await env.cli(['prepare', '--step', '1', '--json', '--out', env.files.request]);
+    assert.equal(prep.exitCode, 0, prep.stderr + prep.stdout);
+
+    const linkTarget = join(env.stateDir, 'real-target.json');
+    const linkPath = join(env.stateDir, 'link-signed.json');
+    await writeFile(linkTarget, '{"keep":true}\n', 'utf8');
+    await symlink(linkTarget, linkPath);
+
+    const unsafeSignTargets = [
+      linkPath,
+      join(env.stateDir, 'step-1.journal.json'),
+      join(env.stateDir, 'step-1.guard.json'),
+      join(env.stateDir, 'step-1.lock'),
+      join(env.guardDir, 'inside-guard-signed.json'),
+      join(env.stateDir, 'step-2-signed.json'),
+      join(env.stateDir, 'step-1-auth.json'),
+      env.files.request,
+      env.planPath,
+    ];
+
+    let signerCalls = 0;
+    for (const target of unsafeSignTargets) {
+      const r = await env.cli(
+        ['sign', '--request', env.files.request, '--out', target, '--json'],
+        { deps: { signRequestImpl: async () => { signerCalls += 1; throw new Error('must not be called'); } } },
+      );
+      assert.equal(r.exitCode, 2, `expected exit 2 for ${target}, got ${r.exitCode}: ${r.stderr}${r.stdout}`);
+      assert.equal(JSON.parse(r.stdout).error.code, 'UNSAFE_ARTIFACT_PATH', target);
+    }
+    assert.equal(signerCalls, 0);
+    assert.equal(await readFile(linkTarget, 'utf8'), '{"keep":true}\n');
+  } finally { await env.cleanup(); }
 });

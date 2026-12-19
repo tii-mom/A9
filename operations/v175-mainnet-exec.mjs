@@ -71,6 +71,7 @@ import {
   resolveGuardDir,
   guardPath,
   assertSafeArtifactPath,
+  assertSafeStepOutputPath,
   isHex64,
   isIsoTimestamp,
   exitCodeForEvidenceStatus,
@@ -2403,7 +2404,7 @@ export async function runCli(argv = process.argv.slice(2), {
       const stepNumber = Number(values.step);
       if (!Number.isInteger(stepNumber) || stepNumber < 1 || stepNumber > 5) fail('INVALID_ARGS', '--step 1..5 is required');
       const out = resolveOutputPath(values, 'out', join(stateDir, `step-${stepNumber}-request.json`));
-      assertSafeArtifactPath(REPO, out, { allowStateDir: stateDir });
+      await assertSafeStepOutputPath(REPO, out, { stateDir, guardDir, step: stepNumber, kind: 'request', forbidPaths: [planPath] });
       const request = await prepareStep({ plan, stepNumber, chain, stateDir, readFactsImpl, guardDir });
       await atomicWriteJson(out, request, 0o600);
       const result = {
@@ -2424,20 +2425,70 @@ export async function runCli(argv = process.argv.slice(2), {
 
     if (command === 'sign') {
       if (!values.request) fail('INVALID_ARGS', '--request <file> is required');
-      const request = await readJson(resolve(REPO, values.request), 'REQUEST_UNREADABLE');
+      const requestPath = resolve(REPO, values.request);
+      const request = await readJson(requestPath, 'REQUEST_UNREADABLE');
       const step = assertRequestMatchesPlan(request, plan);
-      let mnemonic = env.A9_WALLET_MNEMONIC || '';
-      if (values['mnemonic-file']) mnemonic = (await readFile(resolve(REPO, values['mnemonic-file']), 'utf8')).trim();
-      if (!mnemonic) fail('MNEMONIC_REQUIRED', 'provide --mnemonic-file <path> or A9_WALLET_MNEMONIC (never stored or printed)');
       const out = resolveOutputPath(values, 'out', join(stateDir, `step-${step.step}-signed.json`));
-      assertSafeArtifactPath(REPO, out, { allowStateDir: stateDir });
-      const signed = await signRequest({
-        request, plan, mnemonic,
-        walletVersion: values['wallet-version'] || 'auto',
-        timeoutSeconds: values['timeout-seconds'] ? Number(values['timeout-seconds']) : 3600,
-      });
-      await atomicWriteJson(out, signed, 0o600);
-      await recordSignedJournal({ plan, step, request, signed, stateDir, guardDir });
+      await assertSafeStepOutputPath(REPO, out, { stateDir, guardDir, step: step.step, kind: 'signed', forbidPaths: [planPath, requestPath] });
+      const signRequestImpl = deps.signRequestImpl || signRequest;
+      const gdir = resolveGuardDir(guardDir);
+      const lock = await acquireSafeStepLock({ guardDir: gdir, planHash: plan.planHash, step: step.step, command: 'sign' });
+      let signed;
+      try {
+        const journal = await readJournal(stateDir, step.step);
+        if (!journal) fail('JOURNAL_MISSING_RUN_PREPARE', `step ${step.step} has no prepared journal; run prepare first`, EXIT_CODES.MANUAL_REVIEW);
+        validateJournalForPlan(journal, plan, step);
+        if (journal.status === 'authorized') fail('STEP_ALREADY_AUTHORIZED', `step ${step.step} is already authorized; submit that exact signed message or re-prepare after an approved recovery`, EXIT_CODES.MANUAL_REVIEW);
+        if (!PRE_ATTEMPT_STATUSES.includes(journal.status)) fail('STEP_ALREADY_ATTEMPTED', `step ${step.step} journal status is ${journal.status}; cannot sign/overwrite it`, EXIT_CODES.MANUAL_REVIEW);
+        if (journal.requestHash !== request.requestHash) {
+          fail('SIGNED_REQUEST_MISMATCH', 'requestHash does not match the current prepared journal requestHash', EXIT_CODES.MANUAL_REVIEW);
+        }
+        await assertGuardConsistentForPreAttempt({ plan, step, stateDir, journal, guardDir: gdir });
+
+        let mnemonic = env.A9_WALLET_MNEMONIC || '';
+        if (values['mnemonic-file']) mnemonic = (await readFile(resolve(REPO, values['mnemonic-file']), 'utf8')).trim();
+        if (!mnemonic) fail('MNEMONIC_REQUIRED', 'provide --mnemonic-file <path> or A9_WALLET_MNEMONIC (never stored or printed)');
+        signed = await signRequestImpl({
+          request, plan, mnemonic,
+          walletVersion: values['wallet-version'] || 'auto',
+          timeoutSeconds: values['timeout-seconds'] ? Number(values['timeout-seconds']) : 3600,
+        });
+        const { verification } = await assertSignedMatchesPlan(signed, plan, { now: null, requireUnexpired: false });
+        if (signed.requestHash !== request.requestHash) {
+          fail('SIGNED_REQUEST_MISMATCH', 'signed requestHash does not match the current prepared journal requestHash', EXIT_CODES.MANUAL_REVIEW);
+        }
+        const next = journalWithHistory(journal, 'signed', 'offline signature recorded (not broadcast)', {
+          requestHash: signed.requestHash,
+          externalMessageHashHex: signed.externalMessageHashHex,
+          signedPayloadHashHex: verification.signedPayloadHashHex,
+          signedBocBase64: signed.bocBase64,
+          bocSha256: sha256Hex(Buffer.from(signed.bocBase64, 'base64')),
+          walletVersion: signed.walletVersion,
+          publicKeyHex: signed.publicKeyHex,
+          seqno: Number(signed.seqno),
+          deployed: Boolean(signed.deployed),
+          transferHashHex: signed.transferHashHex,
+          bodyHashHex: signed.bodyHashHex,
+          signedTimeout: Number(verification.timeout),
+          signedAt: signed.signedAt,
+          approvedBy: null,
+          authorizationExpiresAt: null,
+          broadcastRequestedAt: null,
+          broadcastChainTimeSec: null,
+          broadcastChainSeqno: null,
+        });
+        validateJournalForPlan(next, plan, step);
+        const prevJournal = journal;
+        await writeJournalFile(stateDir, step.step, next);
+        try {
+          await atomicWriteJson(out, signed, 0o600);
+        } catch (writeErr) {
+          try { await writeJournalFile(stateDir, step.step, prevJournal); } catch { /* best-effort rollback */ }
+          throw writeErr;
+        }
+      } finally {
+        await lock.release();
+      }
       const result = {
         schema: EXEC_RESULT_SCHEMA, command: 'sign', ok: true, status: 'signed', verified: false, reprepareAllowed: false,
         step: signed.step, id: signed.id, walletVersion: signed.walletVersion, seqno: signed.seqno, deployed: signed.deployed,
@@ -2458,18 +2509,53 @@ export async function runCli(argv = process.argv.slice(2), {
 
     if (command === 'authorize') {
       if (!values.signed) fail('INVALID_ARGS', '--signed <file> is required');
-      const signed = await readJson(resolve(REPO, values.signed), 'SIGNED_UNREADABLE');
+      const signedPath = resolve(REPO, values.signed);
+      const signed = await readJson(signedPath, 'SIGNED_UNREADABLE');
       const step = plan.steps.find((s) => s.step === signed.step);
       if (!step) fail('UNKNOWN_STEP', 'signed file step is not in the plan');
       const out = resolveOutputPath(values, 'out', join(stateDir, `step-${step.step}-authorization.json`));
-      assertSafeArtifactPath(REPO, out, { allowStateDir: stateDir });
-      const auth = await authorizeSigned({
-        signed, plan,
-        approvedBy: values['approved-by'] || '',
-        ttlMinutes: values['ttl-minutes'] ? Number(values['ttl-minutes']) : 30,
-      });
-      await atomicWriteJson(out, auth, 0o600);
-      await recordAuthorizedJournal({ plan, step, signed, authorization: auth, stateDir, guardDir });
+      await assertSafeStepOutputPath(REPO, out, { stateDir, guardDir, step: step.step, kind: 'authorization', forbidPaths: [planPath, signedPath] });
+      const authorizeSignedImpl = deps.authorizeSignedImpl || authorizeSigned;
+      const gdir = resolveGuardDir(guardDir);
+      const lock = await acquireSafeStepLock({ guardDir: gdir, planHash: plan.planHash, step: step.step, command: 'authorize' });
+      let auth;
+      try {
+        const journal = await readJournal(stateDir, step.step);
+        if (!journal) fail('JOURNAL_MISSING_RUN_PREPARE', `step ${step.step} has no journal; run prepare/sign first`, EXIT_CODES.MANUAL_REVIEW);
+        validateJournalForPlan(journal, plan, step);
+        if (journal.status === 'authorized') fail('STEP_ALREADY_AUTHORIZED', 'step is already authorized; submit the authorized message (or recover if uncertain)', EXIT_CODES.MANUAL_REVIEW);
+        if (journal.status !== 'signed') fail('JOURNAL_NOT_SIGNED', `step ${step.step} journal status is ${journal.status}; authorize requires the recorded signed message`, EXIT_CODES.MANUAL_REVIEW);
+        const { verification } = await assertSignedMatchesPlan(signed, plan, { now: null, requireUnexpired: false });
+        if (journal.requestHash !== signed.requestHash || journal.externalMessageHashHex !== signed.externalMessageHashHex
+            || journal.signedPayloadHashHex !== verification.signedPayloadHashHex
+            || journal.bocSha256 !== sha256Hex(Buffer.from(signed.bocBase64, 'base64'))) {
+          fail('SIGNED_JOURNAL_MISMATCH', 'signed file does not match the exact signed message recorded in the journal; re-sign the current request', EXIT_CODES.MANUAL_REVIEW);
+        }
+        await assertGuardConsistentForPreAttempt({ plan, step, stateDir, journal, guardDir: gdir });
+
+        auth = await authorizeSignedImpl({
+          signed, plan,
+          approvedBy: values['approved-by'] || '',
+          ttlMinutes: values['ttl-minutes'] ? Number(values['ttl-minutes']) : 30,
+        });
+        assertAuthorizationMatches({ authorization: auth, signed, plan, now: Date.now() });
+        const next = journalWithHistory(journal, 'authorized', `single-step authorization by ${auth.approvedBy} (not broadcast)`, {
+          approvedBy: auth.approvedBy,
+          authorizationExpiresAt: auth.expiresAt,
+          authorizationHash: auth.authorizationHash || null,
+        });
+        validateJournalForPlan(next, plan, step);
+        const prevJournal = journal;
+        await writeJournalFile(stateDir, step.step, next);
+        try {
+          await atomicWriteJson(out, auth, 0o600);
+        } catch (writeErr) {
+          try { await writeJournalFile(stateDir, step.step, prevJournal); } catch { /* best-effort rollback */ }
+          throw writeErr;
+        }
+      } finally {
+        await lock.release();
+      }
       const result = {
         schema: EXEC_RESULT_SCHEMA, command: 'authorize', ok: true, status: 'authorized', verified: false, reprepareAllowed: false,
         step: auth.step, id: auth.stepId, externalMessageHashHex: auth.externalMessageHashHex,
