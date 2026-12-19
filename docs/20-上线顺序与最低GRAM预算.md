@@ -1,5 +1,7 @@
 # 上线顺序与最低 GRAM 预算（v17.5 · canonical 主网口径）
 
+> 第三轮补充：退款准备金/发货 gas 预算/六档建议与 D-10 卡类责任见 `docs/93-D03-D10-退款准备金与卡类责任.md`；最新总入口 `docs/97`。充值前仍须按实时只读余额与业主授权复核，本页 580 GRAM 等历史假设不自动生效。
+
 > 本页、`operations/lib/v175-economics.mjs`、`operations/launch-budget.mjs`、`operations/lib/v175-deployment.mjs` 的计划/预算与 `operations/verify-v175-deployment.mjs` 使用**同一套参数**。
 > 参数来自 2026-12-18 真实 TON 测试网五阶段部署的逐笔交易核对（`output/v175-testnet-economics-20261218.json`，交易原文存 `output/v175-testnet-txs-20261218/`），不是估算。
 > 旧数字（deployer 1.2/1.5、treasury 1.0/1.5、deployer+keeper+opener 重复合计 5.5–6 GRAM、本地回放 5/10 GRAM）已作废，仅留作历史对比。
