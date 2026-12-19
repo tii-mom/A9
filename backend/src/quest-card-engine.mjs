@@ -20,6 +20,13 @@ export const A9_RAW = 1_000_000_000n;
 export const BPS = 10_000n;
 
 export const NEWBIE_FREE_CARD_COUNT = 20;
+// D-12：新人 T1 是长期活动池（batch_1 / T1_NEWBIE_BOUND），不受冲关轮次窗口约束；
+// 全局 1,000,000 张名额耗尽时统一返回此错误码（409，非 5xx，消息可直接展示）。
+export const NEWBIE_CARD_QUOTA_EXHAUSTED_ERROR = Object.freeze({
+  code: 'NEWBIE_CARD_QUOTA_EXHAUSTED',
+  message: '新人 20 张 T1 名额已领完（全局上限 1,000,000 张）',
+  status: 409,
+});
 export const MAX_SLOTS_PER_ROUND = 3;
 export const MAX_NEWBIE_FREE_SLOTS_PER_ROUND = 1;
 export const FUSION_INPUT_COUNT = 10;
@@ -135,6 +142,44 @@ export function supplyPoolKey(tier, tradable, sourceKind = null) {
   if (tradable) return `${tier}_TRADABLE`;
   if (tier === 'T1' && sourceKind === 'NEWBIE_FREE') return 'T1_NEWBIE_BOUND';
   return null;
+}
+
+/**
+ * D-12 新人名额只读视图（供 /api/cards/mine 等读取，不影响扣减路径）。
+ * 可领数取“渠道配额剩余”与“供应池剩余（已扣 RESERVED 预留）”的较小值：
+ * 新人领取必须同时通过 quest_card_promo_quotas 与 quest_card_batch_caps 两道 CAS。
+ */
+export function buildNewbieQuotaView({
+  promoCap, promoMinted, promoReserved = 0,
+  supplyCap, supplyMinted, supplyReserved = 0,
+}) {
+  const n = (value) => Math.max(0, Math.floor(Number(value) || 0));
+  const capCount = n(promoCap);
+  const mintedCount = n(promoMinted);
+  const reservedCount = n(promoReserved);
+  const supplyCapCount = n(supplyCap);
+  const supplyMintedCount = n(supplyMinted);
+  const supplyReservedCount = n(supplyReserved);
+  const promoAvailable = Math.max(0, capCount - reservedCount - mintedCount);
+  const supplyAvailable = Math.max(0, supplyCapCount - supplyMintedCount - supplyReservedCount);
+  const remainingCount = Math.min(promoAvailable, supplyAvailable);
+  return {
+    channel: 'NEWBIE_FREE',
+    tier: 'T1',
+    supplyPoolKey: 'T1_NEWBIE_BOUND',
+    perUserCount: NEWBIE_FREE_CARD_COUNT,
+    capCount,
+    mintedCount,
+    reservedCount,
+    remainingCount,
+    remainingClaims: Math.floor(remainingCount / NEWBIE_FREE_CARD_COUNT),
+    claimable: remainingCount >= NEWBIE_FREE_CARD_COUNT,
+    exhausted: remainingCount < NEWBIE_FREE_CARD_COUNT,
+    supplyCapCount,
+    supplyMintedCount,
+    supplyReservedCount,
+    supplyRemainingCount: supplyAvailable,
+  };
 }
 
 export const PROMO_CARD_DEFAULT_QUOTAS = Object.freeze({
@@ -773,10 +818,25 @@ export class QuestCardEngine {
     if (!poolKey) return;
     const hasRound = roundId !== null && roundId !== undefined && roundId !== '';
     const effectiveRound = hasRound ? Math.max(1, Number(roundId)) : null;
-    if ((effectiveRound !== null && (effectiveRound < GENESIS_BATCH_1_CAPS.startRound || effectiveRound > GENESIS_BATCH_1_CAPS.endRound)) ||
+    // D-12：T1_NEWBIE_BOUND 是长期新人池，不受 batch_1 rounds 1–10 窗口约束（该窗口只约束按轮直发池）；
+    // 仍校验池上限，保持 1,000,000 张全局封顶。
+    const roundBound = poolKey !== 'T1_NEWBIE_BOUND';
+    if ((roundBound && effectiveRound !== null && (effectiveRound < GENESIS_BATCH_1_CAPS.startRound || effectiveRound > GENESIS_BATCH_1_CAPS.endRound)) ||
         (this.batchMinted.get(poolKey) || 0) + count > GENESIS_BATCH_1_CAPS.pools[poolKey]) {
       throw new QuestCardError('BATCH_SUPPLY_CAP_REACHED', '本批直发额度已用完或已结束', 409);
     }
+  }
+
+  getNewbieQuota() {
+    const quota = this.promoQuotas.get('NEWBIE_FREE:T1');
+    if (!quota) return null;
+    return buildNewbieQuotaView({
+      promoCap: quota.capCount,
+      promoMinted: quota.mintedCount,
+      promoReserved: quota.reservedCount,
+      supplyCap: GENESIS_BATCH_1_CAPS.pools.T1_NEWBIE_BOUND,
+      supplyMinted: this.batchMinted.get('T1_NEWBIE_BOUND') || 0,
+    });
   }
 
   mintCard(args, nowSec) {
@@ -837,9 +897,13 @@ export class QuestCardEngine {
       const existing = [...this.cards.values()]
         .filter((c) => c.ownerUserId === uid && c.sourceKind === 'NEWBIE_FREE')
         .map(formatCardRecord);
-      return { claimed: false, alreadyClaimed: true, count: existing.length, cards: existing };
+      return { claimed: false, alreadyClaimed: true, count: existing.length, cards: existing, newbieQuota: this.getNewbieQuota() };
     }
-    this._checkBatch('T1_NEWBIE_BOUND', NEWBIE_FREE_CARD_COUNT);
+    // D-12：新人 20 张 T1 为长期活动池，不检查轮次（rounds_cache 到第 11 轮及以后仍可领）；
+    // 供应池上限耗尽 -> NEWBIE_CARD_QUOTA_EXHAUSTED；渠道配额不足仍沿用 PROMO_CARD_QUOTA_EXHAUSTED。
+    if ((this.batchMinted.get('T1_NEWBIE_BOUND') || 0) + NEWBIE_FREE_CARD_COUNT > GENESIS_BATCH_1_CAPS.pools.T1_NEWBIE_BOUND) {
+      throw new QuestCardError(NEWBIE_CARD_QUOTA_EXHAUSTED_ERROR.code, NEWBIE_CARD_QUOTA_EXHAUSTED_ERROR.message, NEWBIE_CARD_QUOTA_EXHAUSTED_ERROR.status);
+    }
     const quota = this.promoQuotas.get('NEWBIE_FREE:T1');
     if (!quota || quota.reservedCount + quota.mintedCount + NEWBIE_FREE_CARD_COUNT > quota.capCount) {
       throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', '新人冲关卡渠道额度已用完', 503);
@@ -869,7 +933,7 @@ export class QuestCardEngine {
       cards.push(card);
     }
     this._logEvent('NEWBIE_CLAIM', null, uid, { count: cards.length }, nowSec);
-    return { claimed: true, alreadyClaimed: false, count: cards.length, cards };
+    return { claimed: true, alreadyClaimed: false, count: cards.length, cards, newbieQuota: this.getNewbieQuota() };
   }
 
   async mintChestCards(
@@ -957,6 +1021,7 @@ export class QuestCardEngine {
       cards: items,
       summaryByTier,
       newbieClaimed: this.newbieClaims.has(uid),
+      newbieQuota: this.getNewbieQuota(),
       discountVouchers: vouchers,
       pendingStakeIntents,
     };

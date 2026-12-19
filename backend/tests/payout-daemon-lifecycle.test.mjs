@@ -373,7 +373,19 @@ test('unassigned receipts stay reserved and cannot pay gas for new sales', async
     VALUES (?,'2000000000','ANOMALY','OPEN',?)`).bind(hash,now).run();
   await f.daemon.runOnce(now);
   const info = JSON.parse((await f.beat()).meta_json).inventory.presale;
-  assert.equal(info.reservedGramNano, '2000000000');
+  // D-03 round 3: 2,000,000,000 refund principal + 30,000,000 refund gas
+  // + 100,000,000 safety buffer = total required reserve. The 2 GRAM hot
+  // balance cannot cover it, so the gate stays closed.
+  assert.equal(info.reservedGramNano, '2130000000');
   assert.equal(info.gramAvailableNano, '0');
   assert.equal(info.ok, false);
+  assert.equal(info.reason, 'LOW_REFUND_RESERVE');
+  assert.equal(info.refundReserveOk, false);
+  // Suggested top-up = required 2,130,000,000 + minimum gas floor 100,000,000
+  // - hot balance 2,000,000,000 = 230,000,000 nanoGRAM (restores ok=true).
+  assert.equal(info.refundReserveShortfallNano, '230000000');
+  assert.equal(info.reserve.refundPrincipalNano, '2000000000');
+  assert.equal(info.reserve.refundGasReserveNano, '30000000');
+  assert.equal(info.reserve.safetyBufferNano, '100000000');
+  assert.equal(info.reserve.requiredTotalGramNano, '2130000000');
 });

@@ -29,6 +29,8 @@ import { resolveInventoryHardStop, resolvePresaleMinA9Raw } from './live-funds.m
 import { createActonPromoBroadcaster, createActonGramRefundBroadcaster } from './acton-broadcaster.mjs';
 import { addressKey, parseTonAddress } from './ton-address.mjs';
 import { isV174Protocol } from './v15-indexer.mjs';
+import { ledgerObligations } from './operator-overview.mjs';
+import { computeRefundReserve } from './refund-reserve.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -62,6 +64,25 @@ const confirmedAmountSql = `CASE
 const confirmedTotalsSql = `
   COALESCE(CAST(SUM(amount_raw) AS TEXT), '0') AS uncovered_raw,
   COUNT(*) - COUNT(amount_raw) AS invalid_amounts`;
+
+// Canonical obligation rows (same filters as buildOperatorOverview) so the
+// daemon's reserve and the operator dashboard count the exact same obligations.
+const RESERVE_ORDER_ROWS_SQL = `SELECT order_id, status, inbound_tx_hash, payout_tx_hash, a9_amount_raw, refund_ton_nano,
+  wallet_key, wallet_address, sku_id, open_mode, memo, created_at, expires_at, ton_nano, checkout_quote_json
+  FROM presale_orders o WHERE status NOT IN ('COMPLETED','EXPIRED','CANCELLED','PENDING_PAYMENT','PENDING_TON')
+    OR (status='COMPLETED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=o.order_id
+      AND kind='A9' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`;
+const RESERVE_INBOUND_ROWS_SQL = `SELECT i.tx_hash, i.order_id, i.decision, i.anomaly_status, i.value_nano, i.fee_nano, i.sender, i.memo
+  FROM presale_inbound_txs i LEFT JOIN presale_orders o ON o.order_id=i.order_id AND o.inbound_tx_hash=i.tx_hash
+  WHERE i.decision='REFUND' OR o.status IN ('REFUND_PENDING','REFUND_SENT','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE')
+    OR (i.decision='CONFIRM' AND (o.order_id IS NULL OR o.status IN ('PENDING_PAYMENT','PENDING_TON','EXPIRED','CANCELLED')))
+    OR (i.decision NOT IN ('CONFIRM','REFUND','IGNORE_DUST','OTHER_FLOW')
+      AND NOT (i.decision='ANOMALY' AND COALESCE(i.anomaly_status,'') IN ('CLOSED_NO_REFUND','REFUND_QUEUED')))
+    OR (i.anomaly_status='REFUND_QUEUED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p
+      WHERE p.inbound_tx_hash=i.tx_hash AND kind='REFUND' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`;
+const RESERVE_PAYOUT_ROWS_SQL = `SELECT payout_id, order_id, inbound_tx_hash, kind, amount, status, ambiguous, tx_hash, recipient
+  FROM presale_payouts WHERE kind='REFUND' OR status!='CONFIRMED' OR tx_hash IS NULL`;
+const FATAL_OBLIGATION_CODES = new Set(['INVALID_OBLIGATION','INBOUND_BAD_AMOUNT','PAYOUT_BAD_AMOUNT','ORDER_BAD_AMOUNT']);
 
 /**
  * 校验守护进程启动配置（fail-closed）：
@@ -564,9 +585,54 @@ export function createPayoutDaemon({
         const gramNano = await tc.fetchAccountBalanceNano(cfg.presaleAddr);
         const { a9Raw, jettonWallet, walletLt, uncovered } = await readInventoryState(cfg.presaleAddr, prevInv?.presale);
         reservedA9 += uncovered;
-        const gramAvailableNano = gramNano > reservedGram ? gramNano - reservedGram : 0n;
+        // D-03 round 3: total GRAM reserve = refund principal + refund gas +
+        // pending delivery gas + unconfirmed-broadcast spend + safety buffer.
+        // Reuse the exact obligation ledger so daemon, overview and CLI agree.
+        let obOrders, obInbound, obPayouts;
+        try {
+          [obOrders, obInbound, obPayouts] = await Promise.all([
+            ledger.prepare(RESERVE_ORDER_ROWS_SQL).all().then(reserveRows),
+            ledger.prepare(RESERVE_INBOUND_ROWS_SQL).all().then(reserveRows),
+            ledger.prepare(RESERVE_PAYOUT_ROWS_SQL).all().then(reserveRows),
+          ]);
+        } catch (dbErr) {
+          if (/no such table/i.test(String(dbErr?.message || dbErr))) {
+            throw new Error('HOT_WALLET_INVENTORY_SCHEMA_MISSING: reserve obligation tables are required');
+          }
+          throw dbErr;
+        }
+        const fatalObligations = [];
+        const obligations = ledgerObligations(obOrders, obInbound, obPayouts,
+          (code) => { if (FATAL_OBLIGATION_CODES.has(code)) fatalObligations.push(code); }, cfg.network);
+        if (fatalObligations.length) {
+          throw new Error('HOT_WALLET_INVENTORY_INVALID_LEDGER_AMOUNT');
+        }
+        const reserve = computeRefundReserve({ obligations, hotGramNano: gramNano, env });
+        if (reserve.status === 'UNKNOWN' || reserve.requiredTotalGramNano === null) {
+          throw new Error('HOT_WALLET_INVENTORY_RESERVE_UNKNOWN: ' + (reserve.reason || 'UNKNOWN'));
+        }
+        const requiredGramNano = BigInt(reserve.requiredTotalGramNano);
+        const gramAvailableNano = gramNano > requiredGramNano ? gramNano - requiredGramNano : 0n;
         const a9AvailableRaw = a9Raw > reservedA9 ? a9Raw - reservedA9 : 0n;
-        const ok = gramAvailableNano >= minGramNano && a9AvailableRaw >= minPresaleA9Raw;
+        // `gateOk` already requires hotGram >= requiredTotal + minGramFloor.
+        const ok = reserve.gateOk && a9AvailableRaw >= minPresaleA9Raw;
+        const reason = ok ? null
+          : reserve.status === 'SHORTFALL' ? 'LOW_REFUND_RESERVE'
+          : reserve.status === 'GAS_FLOOR_LOW' ? 'LOW_GRAM_GAS'
+          : a9AvailableRaw < minPresaleA9Raw ? 'LOW_A9_INVENTORY'
+          : 'REFUND_RESERVE_UNKNOWN';
+        // `reservedGramNano` now means the TOTAL required reserve; the separate
+        // `refundReserveNano` stays refund principal + refund gas for dashboards.
+        const reserveFields = {
+          requiredGramNano: requiredGramNano.toString(),
+          refundReserveOk: reserve.gateOk,
+          refundReserveStatus: reserve.status,
+          refundReserveCoverage: reserve.coverage,
+          refundReserveRequiredNano: requiredGramNano.toString(),
+          refundReserveShortfallNano: reserve.suggestedTopUpGramNano,
+          refundReserveNano: reserve.refundReserveNano,
+          reserve,
+        };
         inventory.presale = {
           ok,
           network: cfg.network,
@@ -579,11 +645,12 @@ export function createPayoutDaemon({
           a9Raw: a9Raw.toString(),
           a9AvailableRaw: a9AvailableRaw.toString(),
           reservedA9Raw: reservedA9.toString(),
-          reservedGramNano: reservedGram.toString(),
+          reservedGramNano: requiredGramNano.toString(),
           minPresaleA9Raw: minPresaleA9Raw.toString(),
           hardStopA9Raw: hardStopA9Raw != null ? hardStopA9Raw.toString() : null,
           belowHardStop: hardStopA9Raw != null ? a9AvailableRaw < hardStopA9Raw : null,
-          reason: ok ? null : (gramAvailableNano < minGramNano ? 'LOW_GRAM_GAS' : 'LOW_A9_INVENTORY'),
+          ...reserveFields,
+          reason,
         };
       } catch (e) {
         inventory.presale = { ...stableState(prevInv?.presale), ok: false, fetchedAt: nowSec, reason: e?.message || 'INVENTORY_PROBE_FAILED' };

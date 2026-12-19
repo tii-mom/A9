@@ -58,7 +58,15 @@ test('open payout and active-order reserves must be exact nonnegative integer st
   const recovered = (await d.runOnce(NOW+1)).inventory.presale;
   assert.equal(recovered.ok, true);
   assert.equal(recovered.reservedA9Raw, '9007199254740993');
-  assert.equal(recovered.reservedGramNano, '100');
+  // D-03 round 3: reservedGramNano is now the TOTAL required GRAM reserve:
+  // pending refund principal 100 + refund gas 30,000,000 + safety buffer
+  // 100,000,000 (no pending delivery in this fixture).
+  assert.equal(recovered.reservedGramNano, '130000100');
+  assert.equal(recovered.reserve.refundPrincipalNano, '100');
+  assert.equal(recovered.reserve.refundGasReserveNano, '30000000');
+  assert.equal(recovered.reserve.safetyBufferNano, '100000000');
+  assert.equal(recovered.reserve.fulfillmentGasReserveNano, '0');
+  assert.equal(recovered.refundReserveOk, true);
   assert.equal((await db.prepare('SELECT status FROM presale_payouts').first()).status,'NEEDS_REVIEW');
   assert.equal((await db.prepare('SELECT status FROM presale_orders').first()).status,'PENDING_PAYMENT');
 });

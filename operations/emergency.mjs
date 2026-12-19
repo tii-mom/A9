@@ -98,6 +98,41 @@ const ACTIONS = {
       '确认到账后恢复 A9_PRESALE_OPEN，并观察 10 分钟。',
     ],
   },
+  'refund-reserve-shortfall': {
+    title: '退款准备金/hot 钱包 GRAM 缺口（自动停新单后人工补款）',
+    when: 'operations/refund-reserve.mjs 报 SHORTFALL/GAS_FLOOR_LOW，或心跳 inventory.presale.ok=false / reason=LOW_REFUND_RESERVE；热钱包无法保证发货 gas 与退款',
+    steps: [
+      '不要停止 Runner：已付款订单仍要发货、已排队退款仍要处理；既有新单前闸会因 ok=false 自动停新单，不要手工绕过。',
+      '只读复算：node operations/refund-reserve.mjs --db <本地同步库> --config operations/config/mainnet.json；核对待退本金、退款 gas、待履约发货 gas、已广播未确认支出、buffer、缺口与建议补足额。',
+      '核对 hot 钱包链上 GRAM 余额与链上已广播/未确认 tx（禁止把未知广播当 0，查链后再决定是否重发，见 payout-stuck）。',
+      '补款来源由业主决定：从 teamWallet/treasury 经多签人工向 presaleHotWallet 转入等于“建议补足额”的 GRAM（建议分两笔小额）；本工具不自动划转、不自动签名。',
+      '补款后等待下一次 Runner 心跳，确认 inventory.presale.ok=true 且 reserve.status=OK；仍失败时保持停新单并升级业主，不恢复新单。',
+      '退款/重复广播：任何带 tx_hash 或 ambiguous=1 的 payout 只能查链/核验回执，严禁手工重发同一 queryId 之外的新退款；重复退款不自动重付。',
+    ],
+    commands: [
+      'node operations/refund-reserve.mjs --db <本地同步库> --config operations/config/mainnet.json --json',
+      'node operations/card-liability.mjs --db <本地同步库> --json',
+      'node operations/monitor.mjs --config operations/config/mainnet.json --db <本地同步库> --json',
+    ],
+    warnings: ['本手册仅为人工操作步骤；不自动转账、不自动补款、不自动改开关或密钥。', '不要为“已广播未确认”的退款/发货重新签名重发；先按 queryId 查链。'],
+  },
+  'card-liability-review': {
+    title: '卡类 A9 责任人工核对（市场部分付款/合成/官方封顶/锁仓）',
+    when: 'operations/card-liability.mjs 或 overview.cardLiability 报 ACTION_REQUIRED/UNKNOWN',
+    steps: [
+      '默认保持 A9_CARD_MARKET_ENABLED、A9_CARD_FUSE_ENABLED、A9_CARD_OFFICIAL_CAP_ENABLED、A9_CARD_STAKE_ENABLED 为 "0"；不要擅自开启卡类新风险。',
+      '运行 node operations/card-liability.mjs --db <本地同步库> --json，按 items 逐项核对：卡市场部分付款/退款核对/REFUND_QUEUE、合成或官方封顶 PAID_CARD_REVIEW、锁仓 REVIEW。',
+      '市场部分付款/退款：按既有 market-resolution 人工流程（PREPARE_REFUND 登记协商记录与退款计划；每笔原收款方退款 txHash 核验通过后才 REFUND）；退款来自卖家原钱包/团队费原钱包，平台兜底规则未定，不要用 hot 钱包或自动转账垫付。',
+      '合成/官方封顶已付未履约：仅按既有 resolvePaidCardIntent 复核链上付款/无付款；已付款未履约不得自动退款或重复发货，登记后升级业主决定资金规则。',
+      '锁仓 REVIEW：只核验锁仓链上记录；失败且无付款才按既有流程释放卡；锁仓流程没有 A9 转账，不构成 A9 退款。',
+      '所有卡类退款义务当前明确不纳入统一 GRAM 退款准备金（reserveIncluded=false）；是否设 A9 专用准备金/平台兜底需业主书面决定并另立授权。',
+    ],
+    commands: [
+      'node operations/card-liability.mjs --db <本地同步库> --json',
+      'node operations/reconcile.mjs --db <本地同步库> --json',
+    ],
+    warnings: ['只读核算工具；不自动退款、不自动转账、不改资金规则、不自动开/关卡类开关。'],
+  },
 };
 
 export function getRunbook(action) {

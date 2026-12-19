@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { ledgerObligations, quotedRefundDue } from '../backend/src/operator-overview.mjs';
 import { readCheckoutQuote } from '../backend/src/presale-checkout-quote.mjs';
 import { addressKey } from '../backend/src/ton-address.mjs';
+import { computeRefundReserve } from '../backend/src/refund-reserve.mjs';
+import { resolveRunnerHeartbeatMaxAgeSec } from '../backend/src/readiness.mjs';
+import { readCardLiability, CARD_LIABILITY_TABLES } from './lib/card-liability.mjs';
 import { all, hasTable, openReadOnly } from './lib/db.mjs';
 
 const REQUIRED_TABLES = [
@@ -33,6 +36,29 @@ export function dec(value) {
   const b = n(value);
   if (b === null) return 'invalid';
   return b.toString();
+}
+
+// Best-effort read of the hot-wallet GRAM balance from the freshest
+// payout_daemon heartbeat. Used only for the reserve summary; stale/missing
+// evidence yields UNKNOWN (never a healthy zero).
+function latestHotGramFromHeartbeat(db, network, nowSec) {
+  try {
+    const rows = all(db, "SELECT runner_id, role, network, last_seen_at, meta_json FROM runner_heartbeats WHERE role = 'payout_daemon' ORDER BY last_seen_at DESC, runner_id LIMIT 20");
+    const maxAgeSec = resolveRunnerHeartbeatMaxAgeSec({ A9_RUNNER_HEARTBEAT_MAX_STALE_SEC: process.env.A9_RUNNER_HEARTBEAT_MAX_STALE_SEC });
+    for (const row of rows) {
+      if (String(row.network || '').toLowerCase() !== network) continue;
+      let meta;
+      try { meta = JSON.parse(row.meta_json || '{}'); } catch { continue; }
+      const p = meta?.inventory?.presale;
+      if (!p || p.network !== network) continue;
+      const fetchedAt = Number(p.fetchedAt);
+      const seenAt = Number(row.last_seen_at) || 0;
+      if (typeof p.gramNano !== 'string' || !/^\d+$/.test(p.gramNano) || !Number.isSafeInteger(fetchedAt) || fetchedAt <= 0) continue;
+      const fresh = fetchedAt <= nowSec && fetchedAt <= seenAt && nowSec - fetchedAt <= maxAgeSec;
+      return { gramNano: fresh ? p.gramNano : null, observedGramNano: p.gramNano, fetchedAt, fresh, runnerId: row.runner_id || null };
+    }
+  } catch { /* heartbeat table missing/unreadable -> UNKNOWN */ }
+  return null;
 }
 
 export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'mainnet' } = {}) {
@@ -76,6 +102,10 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
 
   const ordersByStatus = {};
   const payoutsByStatus = {};
+  const quotePayToCounts = {};
+  const allowedPayTo = [process.env.A9_PRESALE_HOT_WALLET_ADDRESS, process.env.A9_PRESALE_SALE_WALLET_ADDRESS, process.env.A9_TEAM_WALLET_ADDRESS]
+    .filter(Boolean).map(v => { try { return addressKey(v); } catch { return null; } }).filter(Boolean);
+  const allowedPayToSet = new Set(allowedPayTo);
   const obligations = ledgerObligations(orders, inbound.values(), payouts, add, network);
   const nowSec = Math.floor(nowMs / 1000);
 
@@ -98,6 +128,19 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
         a9AmountRaw:o.a9_amount_raw, memo:o.memo, createdAt:o.created_at, expiresAt:o.expires_at,
         tonNano:o.ton_nano, checkoutQuoteJson:o.checkout_quote_json,
       });
+      // D-03: both legacy hot-wallet quotes and new teamWallet (sale wallet)
+      // quotes are valid snapshots. `presale_inbound_txs` has no `to` column,
+      // so the on-chain destination can only be proven by the engine's
+      // planInbound guard at write time; record the payTo distribution here.
+      if (quote) {
+        const payToKey = addressKey(quote.payTo);
+        if (payToKey) {
+          quotePayToCounts[payToKey] = (quotePayToCounts[payToKey] || 0) + 1;
+          if (allowedPayToSet.size && !allowedPayToSet.has(payToKey)) {
+            add('QUOTE_PAYTO_UNKNOWN', `quote payTo ${payToKey} is not a configured presale hot/sale wallet`, o.order_id);
+          }
+        }
+      }
       if (!payment || payment.order_id !== o.order_id || !payment.sender ||
           addressKey(payment.sender) !== addressKey(o.wallet_address) ||
           (delivery ? payment.decision !== 'CONFIRM' : !['REFUND','ANOMALY'].includes(payment.decision))) {
@@ -207,7 +250,72 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
     payouts: payouts.length,
     payoutsByStatus,
     obligations,
+    quotes: {
+      payToCounts: quotePayToCounts,
+      allowedPayTo: allowedPayTo.length ? allowedPayTo : null,
+      inboundRecipientCheck: 'UNAVAILABLE_PRESALE_INBOUND_TXS_HAS_NO_TO_COLUMN',
+      note: '旧单 quote.payTo=presaleHotWallet，新单 quote.payTo=teamWallet(sale wallet)；入站表不存 to，链上收款地址由 planInbound 写库前强校验，事后仅能按 quote 快照分类',
+    },
   };
+
+  // D-03: reserve summary (GRAM). Missing/stale balance evidence stays
+  // UNKNOWN; only a known shortfall becomes a reconciliation anomaly.
+  const hot = latestHotGramFromHeartbeat(db, network, nowSec);
+  let reserve;
+  try {
+    reserve = computeRefundReserve({ obligations, hotGramNano: hot?.gramNano ?? null, env: process.env });
+  } catch (error) {
+    reserve = computeRefundReserve({ obligations: null, hotGramNano: null });
+    reserve.reason = error?.code || 'REFUND_RESERVE_CALC_FAILED';
+  }
+  if (hot && !hot.fresh) {
+    reserve.status = 'UNKNOWN';
+    reserve.coverage = 'UNKNOWN';
+    reserve.gateOk = false;
+    reserve.reason = 'HOT_WALLET_SNAPSHOT_STALE';
+  }
+  summary.reserve = reserve;
+  if (reserve.status === 'SHORTFALL') {
+    add('REFUND_RESERVE_SHORTFALL', `hot wallet GRAM shortfall ${reserve.gapGramNano} nanoGRAM (required ${reserve.requiredTotalGramNano})`, 'refund-reserve');
+  } else if (reserve.status === 'GAS_FLOOR_LOW') {
+    add('REFUND_RESERVE_GAS_FLOOR_LOW', `hot wallet GRAM after reserve below minimum floor (required top-up ${reserve.suggestedTopUpGramNano})`, 'refund-reserve');
+  }
+
+  // D-10: card A9 liability accounting is read-only and EXPLICITLY outside the
+  // unified GRAM reserve until the owner decides the funding rules. Missing
+  // card tables/columns yield UNKNOWN and keep the preset card switches off.
+  let cardLiability;
+  try {
+    cardLiability = readCardLiability(db, { nowSec });
+  } catch (error) {
+    cardLiability = {
+      status: 'UNKNOWN', counts: null, amounts: null, a9AtRiskRaw: null,
+      reservePolicy: 'NOT_IN_UNIFIED_GRAM_RESERVE', missingTables: [],
+      anomalies: [{ code: 'CARD_LIABILITY_READ_FAILED', detail: String(error?.message || error) }],
+    };
+  }
+  summary.cardLiability = {
+    status: cardLiability.status,
+    counts: cardLiability.counts,
+    amounts: cardLiability.amounts,
+    a9AtRiskRaw: cardLiability.a9AtRiskRaw,
+    reserveIncluded: false,
+    reservePolicy: cardLiability.reservePolicy,
+    missingTables: cardLiability.missingTables || [],
+  };
+  if (cardLiability.status === 'ACTION_REQUIRED') {
+    const c = cardLiability.counts;
+    if (c.marketOpen > 0) add('CARD_MARKET_LIABILITY_OPEN', `card market open/refund items: ${c.marketOpen} (partial=${c.marketPartialPayment}, refundReview=${c.marketRefundReview}, refundQueue=${c.marketRefundQueueUnresolved})`, 'card-liability');
+    if (c.paidIntentReview > 0) add('CARD_PAID_INTENT_REVIEW', `${c.paidIntentReview} paid card intent(s) flagged PAID_CARD_REVIEW; manual reconciliation only`, 'card-liability');
+    if (c.paidIntentOverdue > 0) add('CARD_PAID_INTENT_OVERDUE', `${c.paidIntentOverdue} paid card intent(s) overdue without verification`, 'card-liability');
+    if (c.stakeReview > 0) add('CARD_STAKE_REVIEW', `${c.stakeReview} stake intent(s) in REVIEW (card lock only; no A9 transfer)`, 'card-liability');
+  } else if (cardLiability.status === 'UNKNOWN') {
+    const partial = (cardLiability.missingTables || []).length > 0
+      && CARD_LIABILITY_TABLES.some(t => hasTable(db, t));
+    if (!(cardLiability.missingTables || []).length || partial) {
+      add('CARD_LIABILITY_UNKNOWN', `card liability cannot be computed (${(cardLiability.missingTables || []).join(',') || cardLiability.anomalies?.[0]?.code || 'UNKNOWN'})`, 'card-liability');
+    }
+  }
   return { ok: anomalies.length === 0, schemaIncomplete: [], anomalies, summary };
 }
 
@@ -231,6 +339,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (report.schemaIncomplete?.length) console.log('  缺表:', report.schemaIncomplete.join(', '));
     console.log('  订单:', JSON.stringify(report.summary.ordersByStatus || {}));
     console.log('  出账:', JSON.stringify(report.summary.payoutsByStatus || {}));
+    if (report.summary.reserve) console.log('  准备金:', report.summary.reserve.status, 'required', report.summary.reserve.requiredTotalGramNano, 'gap', report.summary.reserve.gapGramNano, 'topUp', report.summary.reserve.suggestedTopUpGramNano);
+    if (report.summary.cardLiability) console.log('  卡类 A9 责任:', report.summary.cardLiability.status, JSON.stringify(report.summary.cardLiability.counts));
     for (const a of report.anomalies) console.log(`  [${a.code}] ${a.key} ${a.detail}`);
   }
   process.exit(report.ok ? 0 : 1);
