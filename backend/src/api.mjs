@@ -622,7 +622,7 @@ export function createApiRouter({
         // 且无任何 Telegram 身份的钱包 Bearer 会话一律拒绝 mini 新支付（web 批准不受影响）。
         // 绑定只能由 /api/auth/ton-proof/verify（带 telegramInitData）或 /api/me/telegram
         // （initData 验签）建立，两者都要求有效 Telegram WebApp initData。
-        const boundTg = await readTelegramBinding(channelWallet.walletAddress);
+        const boundTg = channelWallet.telegramUserId || null;
         if (!boundTg) {
           return err(
             'TELEGRAM_CHANNEL_REQUIRES_INIT_DATA',
@@ -1410,7 +1410,9 @@ export function createApiRouter({
           const wallet = { accountId: address, walletKey: address, walletAddress: address, network };
           const referralCode = await walletSessions.referralCode(wallet, network, nowSec);
           const login = await walletSessions.login(challenge, body.address, nowSec, iframe ? null : oldSession,
-            iframe ? { purpose: 'bearer', ttlSec: BEARER_TTL } : { purpose: 'cookie' });
+            iframe
+              ? { purpose: 'bearer', ttlSec: BEARER_TTL, tgUserId: telegramIdentity?.telegramUserId || null }
+              : { purpose: 'cookie', tgUserId: telegramIdentity?.telegramUserId || null });
           if (!login) return err('PROOF_INVALID', 'challenge has already been used', 400);
           return iframe
             ? ok({ ...wallet, referralCode, keySource: verified.keySource, bearerToken: login.sessionToken, expiresAt: login.expiresAt, transport: 'bearer',

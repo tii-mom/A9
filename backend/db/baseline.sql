@@ -179,7 +179,7 @@ CREATE TABLE IF NOT EXISTS presale_inbound_txs (
   decision TEXT NOT NULL, -- CONFIRM | REFUND | IGNORE_DUST | NEEDS_REVIEW
   reason TEXT,
   created_at INTEGER NOT NULL
-, anomaly_status TEXT, refund_to TEXT, fault_party TEXT, fee_nano TEXT, resolved_by TEXT, resolved_at INTEGER, resolution_note TEXT);
+, anomaly_status TEXT, refund_to TEXT, fault_party TEXT, fee_nano TEXT, resolved_by TEXT, resolved_at INTEGER, resolution_note TEXT, to_address TEXT);
 
 CREATE TABLE IF NOT EXISTS presale_referral_credits (
   order_id TEXT PRIMARY KEY, -- one referral reward per completed order
@@ -829,7 +829,7 @@ CREATE TABLE IF NOT EXISTS auth_wallet_sessions (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   revoked_at INTEGER
-, purpose TEXT NOT NULL DEFAULT 'cookie');
+, purpose TEXT NOT NULL DEFAULT 'cookie', tg_user_id TEXT);
 
 CREATE INDEX IF NOT EXISTS idx_auth_wallet_session_expiry ON auth_wallet_sessions(expires_at);
 

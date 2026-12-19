@@ -1,5 +1,5 @@
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
-import { PresaleError, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt } from './presale-hotwallet.mjs';
+import { PresaleError, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt, DELIVERY_GAS_FEE_NANO, REFUND_GAS_FEE_NANO, JETTON_TRANSFER_GAS_NANO, DEFAULT_REFUND_RESERVE_BUFFER_NANO, DEFAULT_MIN_GRAM_FLOOR_NANO } from './presale-hotwallet.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
 import { readCheckoutQuote, chestRewardVersion } from './presale-checkout-quote.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
@@ -129,6 +129,7 @@ function rowToInbound(r) {
     txHash: r.tx_hash,
     orderId: r.order_id || null,
     sender: r.sender || null,
+    toAddress: r.to_address || null,
     valueNano: String(r.value_nano),
     memo: r.memo || '',
     decision: r.decision,
@@ -578,9 +579,9 @@ export class D1PresaleRepo {
         this.db
           .prepare(
             `INSERT INTO presale_inbound_txs
-               (tx_hash, order_id, sender, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
+               (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
              SELECT
-               ${claim}, ?, ?, ?, ?,
+               ${claim}, ?, ?, ?, ?, ?,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'ANOMALY' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'order_state_race' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'OPEN' END,
@@ -588,7 +589,7 @@ export class D1PresaleRepo {
                ?`,
           )
           .bind(
-            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.valueNano, inbound.memo,
+            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.toAddress || null, inbound.valueNano, inbound.memo,
             orderUpdate.orderId, inbound.txHash, inbound.decision,
             orderUpdate.orderId, inbound.txHash, inbound.reason,
             orderUpdate.orderId, inbound.txHash, plannedAnomalyStatus,
@@ -600,11 +601,11 @@ export class D1PresaleRepo {
       stmts.push(
         this.db
           .prepare(
-            `INSERT INTO presale_inbound_txs (tx_hash, order_id, sender, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
-             VALUES (${claim}, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO presale_inbound_txs (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
+             VALUES (${claim}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
-            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.valueNano, inbound.memo, inbound.decision, inbound.reason,
+            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.toAddress || null, inbound.valueNano, inbound.memo, inbound.decision, inbound.reason,
             inbound.anomaly ? inbound.anomaly.status : null, inbound.anomaly ? inbound.anomaly.refundTo : null, inbound.createdAt,
           ),
       );
@@ -1240,6 +1241,40 @@ export class D1PresaleRepo {
    * - Any 0-row SQL update or concurrent conflict triggers a NOT NULL rollback of the ENTIRE batch.
    * - Requires the order reservation and payout debit tables before accepting any new order.
    */
+  async _presaleOutstandingGramNano(nowSec) {
+    let sum = 0n;
+    const payoutRows = await this.db.prepare(
+      `SELECT kind, amount, order_id FROM presale_payouts WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')`,
+    ).all();
+    const payoutOrderIds = new Set();
+    for (const r of (payoutRows?.results || [])) {
+      if (r.kind === 'REFUND') {
+        sum += BigInt(r.amount || 0) + REFUND_GAS_FEE_NANO;
+        if (r.order_id) payoutOrderIds.add(r.order_id);
+      } else if (r.kind === 'A9') {
+        sum += BigInt(JETTON_TRANSFER_GAS_NANO);
+        if (r.order_id) payoutOrderIds.add(r.order_id);
+      }
+    }
+    const orderRows = await this.db.prepare(
+      `SELECT order_id, ton_nano, checkout_quote_json FROM presale_orders
+       WHERE (status IN ('PENDING_PAYMENT', 'PENDING_TON') AND (expires_at = 0 OR expires_at >= ?))
+          OR status IN ('PAYMENT_CONFIRMED', 'NEEDS_REVIEW', 'PAID_A9')`,
+    ).bind(nowSec).all();
+    for (const r of (orderRows?.results || [])) {
+      if (payoutOrderIds.has(r.order_id)) continue;
+      let payTon = BigInt(r.ton_nano || 0) + DELIVERY_GAS_FEE_NANO;
+      if (r.checkout_quote_json) {
+        try {
+          const q = JSON.parse(r.checkout_quote_json);
+          if (q?.payTonNano && /^\d+$/.test(String(q.payTonNano))) payTon = BigInt(q.payTonNano);
+        } catch {}
+      }
+      sum += payTon + BigInt(JETTON_TRANSFER_GAS_NANO);
+    }
+    return sum;
+  }
+
   async createOrderAtomic(o, resv, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null } = {}) {
     await this._assertOrderSchema();
 
@@ -1387,6 +1422,19 @@ export class D1PresaleRepo {
           nowSec,
           capPresale.hi, capPresale.hi, capPresale.lo,
         );
+      }
+      if (inventorySnapshot?.presale && inventorySnapshot.presale.gramAvailableNano !== null && inventorySnapshot.presale.gramAvailableNano !== undefined) {
+        const orderQuote = readCheckoutQuote(o);
+        const newPayTon = BigInt(orderQuote?.payTonNano ?? (BigInt(o.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
+        const newGramNeed = newPayTon + BigInt(JETTON_TRANSFER_GAS_NANO) + DEFAULT_REFUND_RESERVE_BUFFER_NANO + DEFAULT_MIN_GRAM_FLOOR_NANO;
+        const usedGram = await this._presaleOutstandingGramNano(nowSec);
+        if (usedGram + newGramNeed > inventorySnapshot.presale.gramAvailableNano) {
+          return {
+            ok: false,
+            code: 'HOT_WALLET_LOW_INVENTORY',
+            message: 'presale hot-wallet GRAM refund/gas reserve insufficient for concurrent orders',
+          };
+        }
       }
 
       const stmts = [

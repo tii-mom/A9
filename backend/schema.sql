@@ -207,7 +207,8 @@ CREATE TABLE IF NOT EXISTS presale_inbound_txs (
   fee_nano TEXT,
   resolved_by TEXT,
   resolved_at INTEGER,
-  resolution_note TEXT
+  resolution_note TEXT,
+  to_address TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_presale_inbound_anomaly ON presale_inbound_txs(decision, anomaly_status, created_at);
 
@@ -1033,7 +1034,8 @@ CREATE TABLE IF NOT EXISTS auth_wallet_sessions (
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
   revoked_at INTEGER,
-  purpose TEXT NOT NULL DEFAULT 'cookie'
+  purpose TEXT NOT NULL DEFAULT 'cookie',
+  tg_user_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_auth_wallet_session_expiry ON auth_wallet_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_auth_wallet_session_revoked ON auth_wallet_sessions(revoked_at) WHERE revoked_at IS NOT NULL;

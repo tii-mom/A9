@@ -110,6 +110,8 @@ export const MIGRATIONS = [
   '../../migrations/0044_presale_checkout_quote.sql',
   '../../migrations/0045_market_fee_wallet_snapshot.sql',
   '../../migrations/0046_stake_review_queue.sql',
+  '../../migrations/0047_presale_inbound_to_address.sql',
+  '../../migrations/0048_auth_session_tg_user_id.sql',
 ];
 export async function createMigratedSqliteD1() {
   const db = createSqliteD1(MIGRATIONS);
