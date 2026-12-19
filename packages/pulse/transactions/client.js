@@ -9,11 +9,20 @@ export function mainnetKey(address) {
   return canonicalWalletKey(address);
 }
 const now = () => Math.floor(Date.now()/1000);
-export function privateClient({surface, origin, request = fetch, expired = () => {}}) {
+export function privateClient({surface, origin, request = fetch, expired = () => {}, telegramInitData = ''}) {
   const mini = surface === 'mini';
   const transport = mini ? 'bearer' : 'cookie';
   const site = mini ? 'https://app.a9.lat' : 'https://a9.lat';
   let bearer, until, timer, key, generation = 0;
+  // D-09/D-13: only the mini (bearer) login carries Telegram initData so the
+  // server can verify it and bind wallet<->Telegram. It is read from memory on
+  // demand (hash/query/WebApp fallback), never persisted or logged.
+  const initData = () => {
+    try {
+      const value = typeof telegramInitData === 'function' ? telegramInitData() : telegramInitData;
+      return typeof value === 'string' ? value : '';
+    } catch { return ''; }
+  };
   function clear() {
     clearTimeout(timer);
     bearer = until = key = null;
@@ -31,11 +40,21 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     if (idempotencyKey) headers['x-idempotency-key'] = idempotencyKey;
     if (mini && bearer) headers.authorization = 'Bearer ' + bearer;
     const version = generation;
-    const response = await request('https://api.a9.lat' + path, {
-      method, headers, redirect:'error', cache:'no-store', credentials:mini ? 'omit' : 'include',
-      body:body && JSON.stringify(body), signal:AbortSignal.timeout(15000),
-    });
-    const result = await response.json();
+    let response;
+    try {
+      response = await request('https://api.a9.lat' + path, {
+        method, headers, redirect:'error', cache:'no-store', credentials:mini ? 'omit' : 'include',
+        body:body && JSON.stringify(body), signal:AbortSignal.timeout(15000),
+      });
+    } catch (error) {
+      // One attempt only: offline/DNS/timeout errors surface as stable codes so
+      // the UI can explain what happened; the caller decides whether to retry.
+      const code = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'TIMEOUT' : 'API_UNAVAILABLE';
+      throw Object.assign(new Error(code), {code});
+    }
+    let result;
+    try { result = await response.json(); }
+    catch { throw Object.assign(new Error('API_UNAVAILABLE'), {code:'API_UNAVAILABLE'}); }
     requireThat(version === generation, 'SESSION_CHANGED');
     if (!response.ok || result?.ok !== true) {
       if (!publicRequest && response.status === 401) expire();
@@ -53,6 +72,7 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
       expire();
       requireThat(false, 'SESSION_CHANGED');
     }
+    return session;
   }
   async function login(connect) {
     clear();
@@ -66,7 +86,11 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     const proof = connectItems?.tonProof?.proof;
     const wallet = mainnetKey(account.address);
     requireThat(proof?.payload === challenge.payload && challenge.expiresAt > now(), 'PROOF_INVALID');
-    const user = await run('POST','/api/auth/ton-proof/verify',{...mode,address:account.address,
+    // D-13: d07-ops accepts `telegramInitData` (alias `initData`) on verify;
+    // older servers ignore the extra field. Only sent for the mini channel.
+    const launchInitData = mini ? initData() : '';
+    const user = await run('POST','/api/auth/ton-proof/verify',{...mode,
+      ...(launchInitData ? {telegramInitData:launchInitData} : {}),address:account.address,
       network:account.chain,publicKey:account.publicKey,walletStateInit:account.walletStateInit,proof},null,true);
     requireThat(user?.walletKey === wallet && user.network === '-239');
     if (mini) {
@@ -78,9 +102,14 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     } else requireThat(!user.bearerToken);
     key = wallet;
     try {
-      await check(wallet);
+      const session = await check(wallet);
       const me = await get('/api/me');
       requireThat(me.walletKey === wallet && me.network === '-239' && me.purpose === transport, 'SESSION_CHANGED');
+      // Server-reported wallet-level Telegram binding state. `/api/auth/session`
+      // (authoritative, survives later logins without initData) is preferred;
+      // fall back to this login's verify response for older servers.
+      if (mini) me.telegramBound = typeof session?.telegramBound === 'boolean'
+        ? session.telegramBound : user.telegramBound === true;
       return me;
     } catch (e) { clear(); throw e; }
   }

@@ -8,7 +8,7 @@
 //   * only writes local JSON artifacts you explicitly request with --out (review requires --out).
 //
 // Usage:
-//   node operations/open-round.mjs preview --example [first|second|active] [--out <file>]
+//   node operations/open-round.mjs preview --example [first|second|active|no-pool] [--out <file>]
 //   node operations/open-round.mjs preview --fixtures <fixture.json> [--out <file>]
 //   node operations/open-round.mjs preview --config <live-config.json> [--out <file>]
 //   node operations/open-round.mjs settle-precheck --example active [--out <file>]
@@ -17,12 +17,16 @@
 //   node operations/open-round.mjs verify-proposal --proposal <proposal.json> --config <live-config.json>
 //   node operations/open-round.mjs receipt-check --proposal <proposal.json> --tx-hash <hex> --example <kind>
 //   node operations/open-round.mjs receipt-check --proposal <proposal.json> --tx-hash <hex> --config <live-config.json>
+//   node operations/open-round.mjs report --preview <preview.json> [--proposal <proposal.json>] [--out <dir>]
+//   node operations/open-round.mjs report --example first|second|active|no-pool [--out <dir>]
+//   node operations/open-round.mjs thresholds-example [--out <file>]
 //
-// Exit codes: 0 = command succeeded (preview allowed / proposal valid / receipt verified);
-//             1 = rule-blocked or verification failed (read JSON for reasons);
+// Exit codes: 0 = command succeeded (preview/report allowed / proposal valid / receipt verified);
+//             1 = rule-blocked or verification failed (read JSON/Markdown for reasons; report still writes files);
 //             2 = usage / unreadable file / invalid config or fixture.
+// `report` and `thresholds-example` are fully offline: they never call fetch or a chain reader.
 // --now-sec <epoch> is accepted ONLY for fixture-mode replay; live mode always uses system time.
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, stat } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import {
   MarketOracleError,
@@ -37,6 +41,12 @@ import {
   verifyProposal,
   verifyReceipt,
   createLiveChainReader,
+  sha256Hex,
+  buildReviewReport,
+  renderReviewMarkdown,
+  renderReviewHtml,
+  reportSummary,
+  buildThresholdRecommendations,
 } from './lib/market-oracle.mjs';
 import { EXAMPLE_FIXTURES, makeExampleFixture, EXAMPLE_KINDS } from './lib/open-round-example.mjs';
 
@@ -53,7 +63,10 @@ const BOOLEAN_FLAGS = new Set(['example', 'help']);
 const VALUE_FLAGS = new Set([
   'config', 'fixtures', 'out', 'now-sec', 'preview', 'approver', 'proposal', 'tx-hash',
 ]);
-const COMMANDS = new Set(['preview', 'settle-precheck', 'review', 'verify-proposal', 'receipt-check', 'help']);
+const COMMANDS = new Set([
+  'preview', 'settle-precheck', 'review', 'verify-proposal', 'receipt-check',
+  'report', 'thresholds-example', 'help',
+]);
 
 function parseArgs(argv) {
   const out = { command: null, flags: {}, values: {} };
@@ -110,9 +123,9 @@ function usage() {
     'A9 v17.5 D-04 read-only open-round toolkit (never signs, never broadcasts, never opens a round).',
     '',
     'Commands:',
-    '  preview          [--config <live.json> | --example [first|second|active] | --fixtures <file>] [--out <file>]',
+    '  preview          [--config <live.json> | --example [first|second|active|no-pool] | --fixtures <file>] [--out <file>]',
     '                   Read-only market + pool + chain pre-calculation; blocked decisions exit 1.',
-    '  settle-precheck  [--config <live.json> | --example [first|second|active] | --fixtures <file>] [--out <file>]',
+    '  settle-precheck  [--config <live.json> | --example [first|second|active|no-pool] | --fixtures <file>] [--out <file>]',
     '                   Read-only SettleRound/AbortRound/EmergencyAbortRound guidance for the current round.',
     '  review           --preview <preview.json> --approver <name> --out <proposal.json> [--now-sec <epoch>]',
     '                   Create an UNSIGNED pending-approval proposal binding plan/evidence/chain snapshot.',
@@ -120,12 +133,19 @@ function usage() {
     '                   Verify digest, evidence hash, decision, corridor, expiry and current chain snapshot.',
     '  receipt-check    --proposal <proposal.json> --tx-hash <hex> (--config <live.json> | --example <kind> | --fixtures <file>)',
     '                   Read-only verification of tx body, EvRoundOpened event and get_round state.',
+    '  report           (--preview <preview.json> | --example <kind> | --fixtures <file>) [--proposal <proposal.json>] [--out <dir>]',
+    '                   OFFLINE owner review page (Markdown + self-contained HTML + JSON). No network, no signing.',
+    '                   Without --out prints Markdown to stdout; with --out writes open-round-review.{md,html,json} and',
+    '                   prints a JSON summary. Exit 0 if allowed, 1 if blocked (files are still written).',
+    '  thresholds-example [--out <file>]',
+    '                   Print EXAMPLE-ONLY threshold recommendation template (PENDING_OWNER_APPROVAL; not a config).',
     '  help             Show this help.',
     '',
     'Notes:',
     '  * --example/--fixtures are isolated, labeled samples (exampleOnly:true) and make ZERO network calls.',
     '  * Live --config requires exampleOnly:false and performs only GET market reads + read-only getter RPC.',
     '  * --now-sec is accepted ONLY in fixture mode (deterministic replay); live mode uses system time.',
+    '  * report is always offline: it reads an existing preview/proposal file or an isolated fixture; it never fetches.',
     '  * No private keys, mnemonics or signing are handled here; multisig creation/execution is manual/external.',
   ].join('\n');
 }
@@ -151,6 +171,33 @@ async function writeJsonOut(path, value) {
   } catch (error) {
     throw new CliError('OUT_WRITE_FAILED', `cannot write ${path}: ${error.message}`);
   }
+}
+
+async function writeTextOut(path, text) {
+  const absolute = resolve(path);
+  const dir = dirname(absolute);
+  try {
+    await mkdir(dir, { recursive: true });
+    const tmp = `${absolute}.tmp-${process.pid}-${Date.now()}`;
+    await writeFile(tmp, text, { mode: 0o600 });
+    await rename(tmp, absolute);
+  } catch (error) {
+    throw new CliError('OUT_WRITE_FAILED', `cannot write ${path}: ${error.message}`);
+  }
+}
+
+async function prepareOutDir(path) {
+  const absolute = resolve(path);
+  try {
+    const existing = await stat(absolute).catch(() => null);
+    if (existing !== null && !existing.isDirectory()) {
+      throw new Error('path exists and is not a directory');
+    }
+    await mkdir(absolute, { recursive: true });
+  } catch (error) {
+    throw new CliError('OUT_WRITE_FAILED', `cannot use --out directory ${path}: ${error.message}`);
+  }
+  return absolute;
 }
 
 function parseNowSec(value) {
@@ -432,6 +479,87 @@ async function commandReceiptCheck(args) {
   return receipt.ok ? 0 : 1;
 }
 
+async function commandReport(args) {
+  if (args.values.config !== undefined) {
+    throw new CliError('INVALID_ARGS', 'report is offline; run preview --config <live.json> first, then report --preview <preview.json>');
+  }
+  if (args.values['now-sec'] !== undefined) {
+    throw new CliError('INVALID_ARGS', 'report uses the preview asOfSec; --now-sec is not accepted');
+  }
+  const modeCount = [
+    args.values.preview !== undefined,
+    args.flags.example === true,
+    args.values.fixtures !== undefined,
+  ].filter(Boolean).length;
+  if (modeCount !== 1) {
+    throw new CliError('USAGE', 'report requires exactly one of --preview <preview.json>, --example <kind>, or --fixtures <file>');
+  }
+  let preview;
+  if (args.flags.example) {
+    try {
+      preview = previewFromFixture(structuredClone(EXAMPLE_FIXTURES[args.values.example]));
+    } catch (error) {
+      if (error instanceof MarketOracleError) throw new CliError(error.code, error.message);
+      throw error;
+    }
+  } else if (args.values.fixtures !== undefined) {
+    const fixture = await readJsonFile(args.values.fixtures, 'FIXTURE_UNREADABLE');
+    try {
+      preview = previewFromFixture(fixture);
+    } catch (error) {
+      if (error instanceof MarketOracleError) throw new CliError(error.code, error.message);
+      throw error;
+    }
+  } else {
+    preview = await readJsonFile(args.values.preview, 'PREVIEW_UNREADABLE');
+  }
+  let proposal = null;
+  if (args.values.proposal !== undefined) {
+    proposal = await readJsonFile(args.values.proposal, 'PROPOSAL_UNREADABLE');
+  }
+  let report;
+  try {
+    report = await buildReviewReport({ preview, proposal });
+  } catch (error) {
+    if (error instanceof MarketOracleError) {
+      throw new CliError(error.code, error.message, ['PREVIEW_INVALID', 'PROPOSAL_INVALID'].includes(error.code) ? 2 : 1);
+    }
+    throw error;
+  }
+  const markdown = renderReviewMarkdown(report);
+  const html = renderReviewHtml(report);
+  if (args.values.out === undefined) {
+    process.stdout.write(markdown);
+    return report.allowed ? 0 : 1;
+  }
+  const dir = await prepareOutDir(args.values.out);
+  const mdPath = resolve(dir, 'open-round-review.md');
+  const htmlPath = resolve(dir, 'open-round-review.html');
+  const jsonPath = resolve(dir, 'open-round-review.json');
+  await writeTextOut(mdPath, markdown);
+  await writeTextOut(htmlPath, html);
+  await writeJsonOut(jsonPath, report);
+  const files = {
+    markdown: { path: mdPath, sha256: 'sha256:' + sha256Hex(markdown) },
+    html: { path: htmlPath, sha256: 'sha256:' + sha256Hex(html) },
+    json: { path: jsonPath, sha256: 'sha256:' + sha256Hex(JSON.stringify(report, null, 2) + '\n') },
+  };
+  const summary = reportSummary(report, files);
+  emit(summary);
+  return report.allowed ? 0 : 1;
+}
+
+async function commandThresholdsExample(args) {
+  if (args.flags.example || ['config', 'fixtures', 'now-sec', 'preview', 'approver', 'proposal', 'tx-hash']
+    .some((key) => args.values[key] !== undefined)) {
+    throw new CliError('INVALID_ARGS', 'thresholds-example takes no source options; only --out <file> is supported');
+  }
+  const template = buildThresholdRecommendations();
+  if (args.values.out !== undefined) await writeJsonOut(args.values.out, template);
+  emit(template);
+  return 0;
+}
+
 async function main() {
   let args;
   try {
@@ -457,6 +585,8 @@ async function main() {
     if (args.command === 'review') return await commandReview(args);
     if (args.command === 'verify-proposal') return await commandVerifyProposal(args);
     if (args.command === 'receipt-check') return await commandReceiptCheck(args);
+    if (args.command === 'report') return await commandReport(args);
+    if (args.command === 'thresholds-example') return await commandThresholdsExample(args);
     throw new CliError('UNKNOWN_COMMAND', `unknown command: ${args.command}`);
   } catch (error) {
     if (error instanceof CliError) {

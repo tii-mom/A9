@@ -9,7 +9,8 @@ import {createSqliteFileD1} from '../../src/d1-http-client.mjs';
 import worker from '../../src/cf-worker.mjs';
 import {TonCenterClient} from '../../src/toncenter.mjs';
 import {createPayoutDaemon} from '../../src/payout-daemon.mjs';
-import {makeV5R1Wallet,signTonProof} from './test-env.mjs';
+import {makeV5R1Wallet,signTonProof,TEST_BOT_TOKEN} from './test-env.mjs';
+import {signTelegramInitData} from '../../src/auth.mjs';
 import {rpcFixture,addr,rc,master} from './v175-rpc.mjs';
 import {pinnedWalletAddress} from '../../src/v175/address.mjs';
 import {reconcile} from '../../../operations/reconcile.mjs';
@@ -39,7 +40,10 @@ export async function isolatedCheckout(t) {
     A9_PUBLIC_READ_ONLY:'0',
     A9_PRESALE_HOT_WALLET_ADDRESS:hot,A9_TEAM_WALLET_ADDRESS:addr('4'),A9_PILOT_ALLOWLIST_WALLETS:wallet,
     A9_JETTON_MASTER_ADDRESS:master,A9_ROUND_CONTROLLER_ADDRESS:rc,A9_PRESALE_OPEN:'1',
-    A9_WEB_CHECKOUT_APPROVED:'1',A9_TELEGRAM_GRAM_CHECKOUT_APPROVED:'0'};
+    A9_WEB_CHECKOUT_APPROVED:'1',A9_TELEGRAM_GRAM_CHECKOUT_APPROVED:'0',
+    // D-13: mini (bearer) checkout now requires a wallet↔Telegram binding established by a real
+    // HMAC-verified initData at login. This fixture token signs only test initData.
+    A9_BOT_TOKEN:TEST_BOT_TOKEN};
   const rpc=await rpcFixture();
   t.mock.method(TonCenterClient.prototype,'_request',rpc.request);
   const readState=TonCenterClient.prototype.fetchWalletAccountState;
@@ -60,13 +64,27 @@ export async function isolatedCheckout(t) {
     headers.set('cf-connecting-ip','192.0.2.10');
     return worker.fetch(new Request(url,{...options,headers}),env);
   };
-  function transport(origin) {
+  // D-13: app.a9.lat (mini/bearer) logins pass a freshly signed Telegram initData through the
+  // real verify path, so the wallet gets a verified Telegram binding. Pass {telegramUserId:null}
+  // to simulate an ordinary browser that has no Telegram identity (mini checkout must be refused).
+  function transport(origin, {telegramUserId = origin === 'https://app.a9.lat' ? '7001' : null, initData = undefined} = {}) {
     let cookie = '';
     return async (path,options={})=>{
       const headers=new Headers(options.headers);
       headers.set('origin',origin);
       if (options.credentials==='include' && cookie) headers.set('cookie',cookie);
-      const response=await http(new URL(path,'https://api.a9.lat'),{...options,headers});
+      let outgoing={...options,headers};
+      if (telegramUserId && String(path).includes('/api/auth/ton-proof/verify') && typeof options.body==='string') {
+        const verifyBody=JSON.parse(options.body);
+        verifyBody.telegramInitData = initData !== undefined
+          ? String(initData)
+          : await signTelegramInitData({
+              auth_date:Math.floor(Date.now()/1000),
+              user:{id:Number(telegramUserId),first_name:'fixture'},
+            }, TEST_BOT_TOKEN);
+        outgoing={...outgoing,body:JSON.stringify(verifyBody)};
+      }
+      const response=await http(new URL(path,'https://api.a9.lat'),outgoing);
       const token=response.headers.get('set-cookie');
       if (options.credentials==='include' && token) cookie=token.split(';')[0];
       if (!response.ok) t.diagnostic(new URL(path,'https://api.a9.lat').pathname+' '+JSON.stringify((await response.clone().json()).error));

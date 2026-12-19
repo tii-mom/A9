@@ -11,7 +11,10 @@ import { createTonCenterV17ChainReader } from './v17-finality-verifier.mjs';
 import { allowedBrowserOrigin, WalletSessions } from './wallet-sessions.mjs';
 // A9 Protocol v15 — Cloudflare Worker production/testnet entrypoint.
 // Automatically switches to D1 persistence when env.DB is bound; falls back to memory locally.
-import { buildReadiness, evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
+import {
+  buildReadiness, buildOperationsReadiness, evaluateRefundReserveState, evaluateRunnerHeartbeat,
+  resolveRunnerHeartbeatMaxAgeSec, summarizeAdminAlertState,
+} from './readiness.mjs';
 import { createApiRouter } from './api.mjs';
 import { TonCenterClient } from './toncenter.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';
@@ -1664,9 +1667,25 @@ export default {
         } catch { dbOk = false; }
       }
       const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, missingMigrations, nowSec: checkNow });
+      // D-07：告警/Webhook 的运行时可见性。告警未配置不进入 ready 原因（避免恢复场景被锁死），
+      // 但通过 alertsConfigured / alertDeliveryDegraded 显式暴露，不再静默。
+      let alertState = null;
+      if (dbOk && hasD1) {
+        try {
+          const rows = await env.DB.prepare('SELECT status, last_sent_at, detail_json FROM admin_alert_state').all();
+          alertState = summarizeAdminAlertState(rows?.results || [], checkNow);
+        } catch { alertState = null; }
+      }
+      const ops = buildOperationsReadiness(env);
+      const alertDeliveryDegraded = ops.alertDeliveryDegraded || Boolean(alertState && alertState.stuckClaims > 0);
       return {
         ok: readiness.ready,
         ...readiness,
+        alertsConfigured: ops.alertsConfigured,
+        alertDeliveryDegraded,
+        alerts: { ...ops.alerts, state: alertState },
+        webhook: ops.webhook,
+        admin: ops.admin,
         db: { bound: hasD1, ok: dbOk, ...(dbError ? { error: dbError } : {}) },
         cacheAgeSec,
         runnerHeartbeats,
@@ -1780,6 +1799,20 @@ export default {
       walletStateResolver: tc && !isLightPublicRead ? (addr) => tc.fetchWalletAccountState(addr) : null,
       supplyAnchorVerifier: tc && !isLightPublicRead ? (args) => tc.verifySupplyAnchorTx(args) : null,
       broadcaster,
+      // D-13：轻量只读路径（/api/auth/session）不构造 identityStore，直接读 D1 的 wallet_bindings。
+      telegramBindingReader: (walletAddress) => {
+        if (!walletAddress) return null;
+        if (identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
+          return identityStore.getTelegramUserIdByWallet(walletAddress);
+        }
+        if (hasD1 && env.DB) {
+          return env.DB.prepare('SELECT tg_user_id FROM wallet_bindings WHERE wallet_key = ? LIMIT 1')
+            .bind(addressKey(walletAddress)).first()
+            .then((row) => (row?.tg_user_id ? String(row.tg_user_id) : null))
+            .catch(() => null);
+        }
+        return null;
+      },
       healthChecker: isLightPublicRead ? null : healthChecker,
       runnerHeartbeatReader: isLightPublicRead ? null : readRunnerHeartbeats,
       candleWriter: isLightPublicRead ? null : candleWriter,
@@ -1859,6 +1892,10 @@ export default {
             const broadcaster = buildBroadcaster({ ...env, DB: db }, { hasD1: Boolean(db), beforeSend: fence(ctx) });
             const alert = await runAdminAlertSentinel({ db, env, broadcaster, syncedRounds,
               nowSec: Math.floor(Date.now() / 1000), obsSec: Number(env.A9_OBS_SECONDS || 43200) });
+            if (alert.skipped && alert.reason === 'ADMIN_ALERT_NOT_CONFIGURED') {
+              // 非敏感错误码：只记录缺失的名称，不记录值；不抛错以免阻断其它 Cron 阶段。
+              console.error(`[a9mini-v15-worker] ADMIN_ALERT_NOT_CONFIGURED missing=${(alert.missing || []).join(',') || 'unknown'} — /api/admin/health alertsConfigured=false alertDeliveryDegraded=true`);
+            }
             if (alert.results.some(item => item.action?.includes('send_failed') || item.action === 'receipt_pending')) throw new Error('ALERT_DELIVERY_FAILED');
           } catch (alertErr) {
             console.error('[a9mini-v15-worker] admin alert sentinel error:', alertErr?.message || alertErr);
@@ -2354,7 +2391,14 @@ export async function runAdminAlertSentinel({
 } = {}) {
   const adminChatId = String(env.A9_ADMIN_ALERT_TG_ID || '').trim();
   if (!adminChatId || !db || !broadcaster || typeof broadcaster.sendAdminAlert !== 'function') {
-    return { skipped: true, reason: 'ADMIN_ALERT_DISABLED', results: [] };
+    // D-07：不再静默。缺失的只是“环境变量名称”（绝不回显值）；health 同时暴露
+    // alertsConfigured:false / alertDeliveryDegraded:true。scheduled 会记录 ADMIN_ALERT_NOT_CONFIGURED。
+    const missing = [];
+    if (!adminChatId) missing.push('A9_ADMIN_ALERT_TG_ID');
+    if (!String(env.A9_BOT_TOKEN || '').trim()) missing.push('A9_BOT_TOKEN');
+    if (!db) missing.push('DB');
+    if (!broadcaster || typeof broadcaster.sendAdminAlert !== 'function') missing.push('BROADCASTER');
+    return { skipped: true, reason: 'ADMIN_ALERT_NOT_CONFIGURED', missing, results: [] };
   }
   // 缺表时静默跳过，不阻断主巡检
   try {
@@ -2478,6 +2522,64 @@ export async function runAdminAlertSentinel({
       ].filter(Boolean).join('\n'),
       recoveryText: `[A9 恢复][${envTag}] presale_hot_wallet 可用 GRAM/A9 库存已恢复至安全水位以上。`,
       detail: { gramAvailRaw, a9AvailRaw, gramLow, a9Low },
+      nowSec,
+      rateLimitSec,
+    }));
+  }
+
+  // 2b) D-03/D-10 退款准备金（d03-reserve 心跳字段：refundReserveOk / refundReserveStatus /
+  // refundReserveShortfallNano / reserve）。只有新版心跳提供这些字段时才判定；旧心跳缺失
+  // 视为“未知”，绝不当作 0 或健康——健康页始终暴露 refundReserve.status=UNKNOWN，
+  // 需要把“未知”也升级成告警时显式设置 A9_ALERT_REFUND_RESERVE_REQUIRED=1（默认不误报）。
+  const reserveState = evaluateRefundReserveState(inv);
+  const reserveAlertRequired = env.A9_ALERT_REFUND_RESERVE_REQUIRED === '1';
+  if (!probeFailed && (reserveState.observed || reserveAlertRequired)) {
+    const reserveFiring = reserveState.observed ? reserveState.status !== 'OK' : true;
+    results.push(await evaluateAdminAlertTransition({
+      db,
+      broadcaster,
+      adminChatId,
+      alertKey: 'refund_reserve',
+      isFiring: reserveFiring,
+      firingText: reserveState.observed
+        ? `[A9 告警][${envTag}] 退款准备金${reserveState.status === 'GAS_FLOOR_LOW' ? '低于最低 gas 底线' : '不足'}（${reserveState.status}），需补足 ${reserveState.shortfallNano ?? '未知'} nanoGRAM。请暂停新增支付并核对退款义务与热钱包余额。`
+        : `[A9 告警][${envTag}] 退款准备金状态未知：Runner 心跳未提供 refundReserve* 字段，无法确认退款义务是否已覆盖。请核对 Runner 版本与心跳。`,
+      recoveryText: `[A9 恢复][${envTag}] 退款准备金已恢复充足（status=${reserveState.status}）。`,
+      detail: {
+        status: reserveState.status,
+        shortfallNano: reserveState.shortfallNano,
+        observed: reserveState.observed,
+      },
+      nowSec,
+      rateLimitSec,
+    }));
+  }
+
+  // 2c) 账本异常：未处置入账异常 / 出账待复核 / 订单异常。需要货真价实的异常行才报；
+  // 读不到（表缺失/损坏）时不在这里误报，由既有队列告警交代“未知”。
+  let ledgerCounts = null;
+  try {
+    const row = await db.prepare(`SELECT
+      (SELECT COUNT(*) FROM presale_inbound_txs
+        WHERE decision = 'ANOMALY' AND COALESCE(anomaly_status, '') NOT IN ('CLOSED_NO_REFUND', 'REFUND_QUEUED')) AS inbound_anomaly,
+      (SELECT COUNT(*) FROM presale_payouts WHERE status = 'NEEDS_REVIEW') AS payout_review,
+      (SELECT COUNT(*) FROM presale_orders WHERE status IN ('PAYMENT_EXCEPTION', 'PAYOUT_NEEDS_REVIEW')) AS order_exception`).first();
+    const counts = [row?.inbound_anomaly, row?.payout_review, row?.order_exception].map(Number);
+    if (counts.every((n) => Number.isSafeInteger(n) && n >= 0)) {
+      ledgerCounts = { inboundAnomaly: counts[0], payoutReview: counts[1], orderException: counts[2] };
+    }
+  } catch { ledgerCounts = null; }
+  if (ledgerCounts) {
+    const total = ledgerCounts.inboundAnomaly + ledgerCounts.payoutReview + ledgerCounts.orderException;
+    results.push(await evaluateAdminAlertTransition({
+      db,
+      broadcaster,
+      adminChatId,
+      alertKey: 'ledger_anomaly',
+      isFiring: total > 0,
+      firingText: `[A9 告警][${envTag}] 账本存在未处置异常：入账异常 ${ledgerCounts.inboundAnomaly} 笔，出账待复核 ${ledgerCounts.payoutReview} 笔，订单异常 ${ledgerCounts.orderException} 笔。请先核对账本与回执，勿重复发货或退款。`,
+      recoveryText: `[A9 恢复][${envTag}] 未处置账本异常已清零。`,
+      detail: ledgerCounts,
       nowSec,
       rateLimitSec,
     }));

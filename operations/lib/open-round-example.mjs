@@ -372,7 +372,7 @@ function buildFixture(kind) {
   throw new Error(`unknown example fixture kind: ${kind}`);
 }
 
-/** Deep-cloned, isolated example fixture: kind = first | second | active. */
+/** Deep-cloned, isolated example fixture: kind = first | second | active | no-pool. */
 export function makeExampleFixture(kind = 'first') {
   return structuredClone(buildFixture(kind));
 }
@@ -381,6 +381,7 @@ export const EXAMPLE_FIXTURES = Object.freeze({
   first: buildFixture('first'),
   second: buildFixture('second'),
   active: buildFixture('active'),
+  'no-pool': buildFixture('no-pool'),
 });
 
-export const EXAMPLE_KINDS = Object.freeze(['first', 'second', 'active']);
+export const EXAMPLE_KINDS = Object.freeze(['first', 'second', 'active', 'no-pool']);

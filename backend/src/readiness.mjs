@@ -1,8 +1,155 @@
 // Liveness only proves the handler is running. Readiness also needs verified, fresh chain data.
 import { V174_RC_CODE_HASH, V174_SERVICE_VERSION } from './v174-chain-reader.mjs';
 import { V175_CODE, V175_PROTOCOL_VERSION, V175_ROUND_CONTROLLER_VERSION } from './v175/constants.mjs';
+import { liveFundsEnabled } from './live-funds.mjs';
 
 const READY_PROTOCOLS = new Set(['v17', 'v17.4', 'v17.4-c', V175_PROTOCOL_VERSION]);
+const FUNDS_GATE_KEYS = Object.freeze([
+  'A9_PRESALE_OPEN', 'A9_CHEST_OPEN_ENABLED', 'A9_CARD_MARKET_ENABLED', 'A9_CARD_FUSE_ENABLED',
+  'A9_CARD_OFFICIAL_CAP_ENABLED', 'A9_CARD_STAKE_ENABLED', 'A9_WEB_CHECKOUT_APPROVED',
+  'A9_TELEGRAM_GRAM_CHECKOUT_APPROVED',
+]);
+const DIGITS = /^(0|[1-9][0-9]*)$/;
+
+/**
+ * D-07：是否需要一人值守告警/Webhook（pilot/public 或资金总闸开启；closed/只读阶段不要求）。
+ * 旧（D-01 之前）环境没有 stage/live 开关时，只要存在任一资金业务闸门且不是只读，就视为需要。
+ * 只用于健康可见性，不进入 `/api/health` 的 ready 原因列表——告警未配置不应把恢复流程锁死。
+ */
+export function operationsRequired(env = {}) {
+  const live = liveFundsEnabled(env);
+  if (live === true) return true;
+  if (live === false) return false;
+  const stage = String(env?.A9_LAUNCH_STAGE || '').trim().toLowerCase();
+  if (stage === 'pilot' || stage === 'public') return true;
+  if (stage === 'closed' || String(env?.A9_PUBLIC_READ_ONLY || '') === '1') return false;
+  return FUNDS_GATE_KEYS.some((key) => env?.[key] === '1');
+}
+
+/**
+ * D-07：运营密钥/告警/Webhook 的运行时可见状态。只报“已配置/缺失名称”，绝不返回任何密钥值。
+ * missing 只列环境变量名称（不是值）。degraded 表示“当前阶段需要，但无法送达/接受 Telegram 更新”。
+ */
+export function buildOperationsReadiness(env = {}) {
+  const required = operationsRequired(env);
+  const alertChatConfigured = Boolean(String(env?.A9_ADMIN_ALERT_TG_ID || '').trim());
+  const botTokenConfigured = Boolean(String(env?.A9_BOT_TOKEN || '').trim());
+  const webhookSecretConfigured = Boolean(String(env?.A9_TG_WEBHOOK_SECRET || '').trim());
+  const adminTokenConfigured = Boolean(String(env?.A9_ADMIN_TOKEN || '').trim());
+  const adminReadTokenConfigured = Boolean(String(env?.A9_ADMIN_READ_TOKEN || '').trim());
+  const adminOperatorsConfigured = Boolean(String(env?.A9_ADMIN_OPERATORS || '').trim());
+  const alertMissing = [];
+  if (!alertChatConfigured) alertMissing.push('A9_ADMIN_ALERT_TG_ID');
+  if (!botTokenConfigured) alertMissing.push('A9_BOT_TOKEN');
+  const webhookMissing = [];
+  if (!webhookSecretConfigured) webhookMissing.push('A9_TG_WEBHOOK_SECRET');
+  if (!botTokenConfigured) webhookMissing.push('A9_BOT_TOKEN');
+  const alertsConfigured = alertMissing.length === 0;
+  const alertsDegraded = required && !alertsConfigured;
+  const webhookDegraded = required && webhookMissing.length > 0;
+  return {
+    required,
+    alertsConfigured,
+    alertDeliveryDegraded: alertsDegraded,
+    webhookConfigured: webhookMissing.length === 0,
+    alerts: {
+      configured: alertsConfigured,
+      required,
+      degraded: alertsDegraded,
+      missing: alertMissing,
+      chatConfigured: alertChatConfigured,
+      botTokenConfigured,
+    },
+    webhook: {
+      configured: webhookMissing.length === 0,
+      secretConfigured: webhookSecretConfigured,
+      botTokenConfigured,
+      required,
+      degraded: webhookDegraded,
+      missing: webhookMissing,
+      path: '/api/telegram/webhook',
+      url: String(env?.A9_TELEGRAM_WEBHOOK_URL || 'https://api.a9.lat/api/telegram/webhook'),
+    },
+    admin: {
+      tokenConfigured: adminTokenConfigured,
+      readTokenConfigured: adminReadTokenConfigured,
+      operatorsConfigured: adminOperatorsConfigured,
+    },
+  };
+}
+
+/**
+ * D-03/D-10（消费方）：把 Runner 心跳 `inventory.presale` 中的退款准备金字段归一为可判定状态。
+ * 字段来自 d03-reserve 的约定：refundReserveOk / refundReserveStatus / refundReserveShortfallNano / reserve。
+ * 旧心跳完全没有这些字段时返回 observed:false / status:'UNKNOWN'（绝不当成 0 或健康）。
+ */
+export function evaluateRefundReserveState(inv = null) {
+  if (!inv || typeof inv !== 'object') return { status: 'UNKNOWN', observed: false, ok: null, shortfallNano: null, coverage: 'UNKNOWN' };
+  const observed = Object.hasOwn(inv, 'refundReserveOk') || Object.hasOwn(inv, 'refundReserveStatus')
+    || Object.hasOwn(inv, 'refundReserveShortfallNano') || Object.hasOwn(inv, 'reserve');
+  if (!observed) return { status: 'UNKNOWN', observed: false, ok: null, shortfallNano: null, coverage: 'UNKNOWN' };
+  const rawStatus = String(inv.refundReserveStatus || inv.reserve?.status || '').trim().toUpperCase();
+  const rawShortfall = inv.refundReserveShortfallNano ?? inv.reserve?.gapGramNano ?? null;
+  const shortfallValid = typeof rawShortfall === 'string' && DIGITS.test(rawShortfall);
+  const shortfallNano = shortfallValid ? rawShortfall : null;
+  let status;
+  if (inv.refundReserveOk === false || rawStatus === 'SHORTFALL' || rawStatus === 'GAS_FLOOR_LOW'
+      || (shortfallValid && BigInt(rawShortfall) > 0n)) {
+    status = rawStatus === 'GAS_FLOOR_LOW' ? 'GAS_FLOOR_LOW' : 'SHORTFALL';
+  } else if (inv.refundReserveOk === true || rawStatus === 'OK' || (shortfallValid && BigInt(rawShortfall) === 0n)) {
+    status = 'OK';
+  } else {
+    status = 'UNKNOWN';
+  }
+  return {
+    status,
+    observed: true,
+    ok: status === 'OK',
+    shortfallNano,
+    coverage: String(inv.refundReserveCoverage || inv.reserve?.coverage || '').trim().toUpperCase() || 'UNKNOWN',
+  };
+}
+
+/** 取最新一条 payout_daemon 心跳里的准备金状态（用于健康可见性，不参与 ready 判定）。 */
+export function latestRefundReserveState(heartbeats = []) {
+  let newest = null;
+  for (const row of Array.isArray(heartbeats) ? heartbeats : []) {
+    if (!row || String(row.role || '').trim().toLowerCase() !== 'payout_daemon') continue;
+    const ts = Number(row.lastSeenAt ?? row.last_seen_at ?? 0);
+    if (!newest || ts > newest.ts) newest = { ts, row };
+  }
+  if (!newest) return evaluateRefundReserveState(null);
+  let meta = newest.row.meta;
+  if (!meta && typeof newest.row.meta_json === 'string') {
+    try { meta = JSON.parse(newest.row.meta_json); } catch { meta = null; }
+  }
+  return evaluateRefundReserveState(meta?.inventory?.presale || null);
+}
+
+/**
+ * 汇总 `admin_alert_state`（只读）用于 health / alerts/status：
+ * - firing：当前 status='FIRING' 的告警数
+ * - lastSentAt：最近一次成功发送时间（0 表示从未）
+ * - stuckClaims：detail_json 中 deliveryClaim 已过期仍未完成落盘（发送卡住/失败）的数量
+ */
+export function summarizeAdminAlertState(rows = [], nowSec = Math.floor(Date.now() / 1000)) {
+  let firing = 0;
+  let lastSentAt = 0;
+  let stuckClaims = 0;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!row || typeof row !== 'object') continue;
+    if (String(row.status || '') === 'FIRING') firing += 1;
+    const sent = Number(row.last_sent_at || 0);
+    if (Number.isFinite(sent) && sent > lastSentAt) lastSentAt = sent;
+    if (typeof row.detail_json === 'string' && row.detail_json) {
+      try {
+        const detail = JSON.parse(row.detail_json);
+        if (detail?.deliveryClaim && Number(detail.until || 0) > 0 && Number(detail.until) <= nowSec) stuckClaims += 1;
+      } catch { /* legacy detail */ }
+    }
+  }
+  return { firing, lastSentAt: lastSentAt || null, stuckClaims };
+}
 
 export function resolveRunnerHeartbeatMaxAgeSec(env = {}) {
   const configuredAge = Number(env?.A9_RUNNER_HEARTBEAT_MAX_STALE_SEC || 120);
@@ -94,7 +241,16 @@ export function buildReadiness({
     ...((isV174 || e1) && chainOk && ps?.poolSchedule ? { poolSchedule: ps.poolSchedule } : {}),
     ...((isV174 || e1) && chainOk && ps?.rewardPoolBudget ? { rewardPoolBudget: ps.rewardPoolBudget } : {}),
   };
+  // D-07/D-10：仅做“可见性”附加字段，不进入 ready/reasons 判定（避免恢复场景被运营配置锁死）。
+  const ops = buildOperationsReadiness(env);
+  const refundReserve = latestRefundReserveState(heartbeats);
   return { alive: true, ready: reasons.length === 0, network, protocolVersion, serviceVersion, phase, reasons,
     chain: chainInfo,
-    runner: { required, status: heartbeatOk ? 'READY' : required ? 'UNAVAILABLE' : 'NOT_REQUIRED', maxAgeSec } };
+    runner: { required, status: heartbeatOk ? 'READY' : required ? 'UNAVAILABLE' : 'NOT_REQUIRED', maxAgeSec },
+    alertsConfigured: ops.alertsConfigured,
+    alertDeliveryDegraded: ops.alertDeliveryDegraded,
+    webhookConfigured: ops.webhookConfigured,
+    alerts: ops.alerts,
+    webhook: ops.webhook,
+    refundReserve };
 }

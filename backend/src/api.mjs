@@ -544,9 +544,27 @@ export function createApiRouter({
   healthChecker = null,
   runnerHeartbeatReader = null,
   candleWriter = null,
+  telegramBindingReader = null,
 }) {
   const dbHandle = identityStore?.db || questCardEngine?.db || chestEngine?.db || presaleEngine?.repo?.db || null;
   const memWebhookUpdates = new Set();
+
+  // D-13：读取钱包是否已有经 initData 验签的 Telegram 绑定。高频只读会话探针（/api/auth/session）
+  // 由 Worker 轻量路径提供 telegramBindingReader（直接查 D1）；其余路径回退到 identityStore。
+  const readTelegramBinding = async (walletAddress) => {
+    if (!walletAddress) return null;
+    try {
+      if (typeof telegramBindingReader === 'function') {
+        const id = await telegramBindingReader(walletAddress);
+        return id ? String(id) : null;
+      }
+      if (typeof identityStore?.getTelegramUserIdByWallet === 'function') {
+        const id = await identityStore.getTelegramUserIdByWallet(walletAddress);
+        return id ? String(id) : null;
+      }
+    } catch { return null; }
+    return null;
+  };
 
   async function claimWebhookUpdateOnce(updateId, nowSec) {
     const id = Number(updateId);
@@ -597,7 +615,22 @@ export function createApiRouter({
       const miniChannel = browserOrigin === 'https://app.a9.lat' && /^Bearer [a-f0-9]{64}$/i.test(authorization)
         && auth.transport === 'bearer' && policy.mini;
       if (!(webChannel || miniChannel)) return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放支付', 403);
-      await auth.wallet();
+      const channelWallet = await auth.wallet();
+      if (miniChannel) {
+        // D-13：仅凭 app.a9.lat Origin + 任意钱包 Bearer 不再足以使用 Telegram 批准的 mini 渠道。
+        // 必须是“经 A9_BOT_TOKEN 验签的 initData 建立过 Telegram 绑定”的钱包；普通浏览器
+        // 且无任何 Telegram 身份的钱包 Bearer 会话一律拒绝 mini 新支付（web 批准不受影响）。
+        // 绑定只能由 /api/auth/ton-proof/verify（带 telegramInitData）或 /api/me/telegram
+        // （initData 验签）建立，两者都要求有效 Telegram WebApp initData。
+        const boundTg = await readTelegramBinding(channelWallet.walletAddress);
+        if (!boundTg) {
+          return err(
+            'TELEGRAM_CHANNEL_REQUIRES_INIT_DATA',
+            'Telegram 渠道需要已验证的 Telegram 身份：请在 Telegram 内重新打开并登录，或改用网页渠道支付',
+            403,
+          );
+        }
+      }
       if (!checkoutStateFresh(stateStore, nowSec)) return err('CHECKOUT_STATE_STALE', '配置快照已过期，暂停新增交易', 503);
       if (await hasUnresolvedReceipts(dbHandle, String(env.A9_NETWORK || '').trim().toLowerCase())) {
         return err('RECONCILIATION_REQUIRED', '账目待核对，暂停新增交易', 503);
@@ -708,6 +741,11 @@ export function createApiRouter({
             reasons: checks?.reasons || [],
             db: checks?.db ? { bound: Boolean(checks.db.bound), ok: Boolean(checks.db.ok) } : undefined,
             cacheAgeSec: checks?.cacheAgeSec ?? null,
+            // D-07：只暴露非敏感布尔/枚举；告警未配置或 Webhook 缺失在公开健康页也可见（不改变 ready）。
+            alertsConfigured: checks?.alertsConfigured === true,
+            alertDeliveryDegraded: checks?.alertDeliveryDegraded === true,
+            webhookConfigured: checks?.webhookConfigured === true,
+            refundReserveStatus: checks?.refundReserve?.status || 'UNKNOWN',
             runnerHeartbeats: Array.isArray(checks?.runnerHeartbeats)
               ? checks.runnerHeartbeats.map((r) => ({
                   runnerId: r.runnerId,
@@ -829,6 +867,10 @@ export function createApiRouter({
               open: false,
               launchOnly: bronzeLaunchOnly,
               allowedSkus,
+              deliveryFeeNano: /^\d+$/.test(String(env.A9_PRESALE_DELIVERY_FEE_NANO ?? ''))
+                ? String(env.A9_PRESALE_DELIVERY_FEE_NANO) : CHEST_DELIVERY_GAS_NANO,
+              refundFeeNano: /^\d+$/.test(String(env.A9_PRESALE_REFUND_FEE_NANO ?? ''))
+                ? String(env.A9_PRESALE_REFUND_FEE_NANO) : CHEST_REFUND_GAS_NANO,
             };
         // D-03：新购箱 GRAM 的权威收款地址来自报价快照 payTo，当前配置的销售钱包
         // 是 teamWallet（presaleHotWallet 地址仅用于旧订单快照核验与退款/发货 gas）。
@@ -841,15 +883,47 @@ export function createApiRouter({
               note: 'New chest sales pay to this address (teamWallet). presaleHotWallet is kept for legacy order verification, fulfilment and refunds.',
             }
           : { address: null, legacyHotWalletAddress: null, sameAsHotWallet: false };
+        // D-08（d07-ops 只读口径统一，不改费率/额度/合约）：/api/config 暴露的箱类费用必须与
+        // 引擎有效值一致（A9_PRESALE_DELIVERY_FEE_NANO / A9_PRESALE_REFUND_FEE_NANO 可覆盖）。
+        // 默认值下与历史目录完全相同；覆盖时 skus[].deliveryFeeNano / totalPayNano 随有效值更新，
+        // 前端可据此 fail-closed；服务端报价/签名校验本来就用同一引擎有效值。
+        const configDeliveryFeeNano = /^\d+$/.test(String(presaleEngine?.deliveryFeeNano ?? ''))
+          ? String(presaleEngine.deliveryFeeNano)
+          : (/^\d+$/.test(String(env.A9_PRESALE_DELIVERY_FEE_NANO ?? ''))
+            ? String(env.A9_PRESALE_DELIVERY_FEE_NANO) : CHEST_DELIVERY_GAS_NANO);
+        const configRefundFeeNano = /^\d+$/.test(String(presaleEngine?.refundFeeNano ?? ''))
+          ? String(presaleEngine.refundFeeNano)
+          : (/^\d+$/.test(String(env.A9_PRESALE_REFUND_FEE_NANO ?? ''))
+            ? String(env.A9_PRESALE_REFUND_FEE_NANO) : CHEST_REFUND_GAS_NANO);
+        const nanoToGramText = (raw) => {
+          try {
+            const n = BigInt(String(raw));
+            if (n < 0n) return null;
+            const whole = n / 1_000_000_000n;
+            const frac = String(n % 1_000_000_000n).padStart(9, '0').replace(/0+$/, '');
+            return frac ? `${whole}.${frac}` : `${whole}`;
+          } catch { return null; }
+        };
+        const configSkus = CHEST_MALL_CATALOG_LIST.map((sku) => {
+          if (String(sku.deliveryFeeNano) === configDeliveryFeeNano) return sku;
+          const totalPayNano = (BigInt(sku.priceNano) + BigInt(configDeliveryFeeNano)).toString();
+          return Object.freeze({
+            ...sku,
+            deliveryFeeNano: configDeliveryFeeNano,
+            deliveryFeeGram: nanoToGramText(configDeliveryFeeNano) ?? sku.deliveryFeeGram,
+            totalPayNano,
+            totalPayGram: nanoToGramText(totalPayNano) ?? sku.totalPayGram,
+          });
+        });
         base.chestMall = {
           enabled: Boolean(chestEngine),
           openEnabled: !bronzeLaunchOnly && env.A9_CHEST_OPEN_ENABLED === '1',
           bronzeOnly: bronzeLaunchOnly,
-          skus: CHEST_MALL_CATALOG_LIST,
-          deliveryFeeGram: CHEST_DELIVERY_GAS_GRAM,
-          deliveryFeeNano: CHEST_DELIVERY_GAS_NANO,
-          refundFeeGram: CHEST_REFUND_GAS_GRAM,
-          refundFeeNano: CHEST_REFUND_GAS_NANO,
+          skus: configSkus,
+          deliveryFeeGram: nanoToGramText(configDeliveryFeeNano) ?? CHEST_DELIVERY_GAS_GRAM,
+          deliveryFeeNano: configDeliveryFeeNano,
+          refundFeeGram: nanoToGramText(configRefundFeeNano) ?? CHEST_REFUND_GAS_GRAM,
+          refundFeeNano: configRefundFeeNano,
           freeTiers: questCardEngine ? FREE_CHEST_CHAIN_WITH_CARDS : FREE_CHEST_CHAIN,
           captainFoundingBonusRaw: CAPTAIN_FOUNDING_BONUS_RAW.toString(),
           captainMinTgMembers: CAPTAIN_MIN_TG_MEMBERS,
@@ -912,7 +986,10 @@ export function createApiRouter({
       // ---------------------------------------------------------------------
       if (method === 'GET' && pathname === '/api/me') {
         const wallet = await auth.wallet();
-        return ok({ ...wallet, referralCode: await getReferralCode(wallet) });
+        // D-13：告知前端当前钱包是否已有经 initData 验签的 Telegram 绑定（mini 支付前置条件之一）。
+        const meTg = await readTelegramBinding(wallet.walletAddress);
+        return ok({ ...wallet, referralCode: await getReferralCode(wallet),
+          telegramBound: Boolean(meTg), ...(meTg ? { telegramUserId: String(meTg) } : {}) });
       }
 
       if (method === 'GET' && pathname === '/api/auth/session') {
@@ -925,8 +1002,11 @@ export function createApiRouter({
         const probe = probeToken && probeNetwork
           ? await walletSessions.get(probeToken, probeNetwork, nowSec, { purpose: probeTransport })
           : null;
+        // D-13：供前端在 mini 登录后判断当前钱包是否已有经 initData 验签的 Telegram 绑定。
+        const probeTelegramBound = probe ? Boolean(await readTelegramBinding(probe.walletAddress)) : false;
         return ok(probe
-          ? { authenticated: true, walletKey: probe.walletKey, walletAddress: probe.walletAddress, network: probeNetwork, transport: probeTransport }
+          ? { authenticated: true, walletKey: probe.walletKey, walletAddress: probe.walletAddress, network: probeNetwork, transport: probeTransport,
+              telegramBound: probeTelegramBound, purpose: probe.purpose }
           : { authenticated: false });
       }
 
@@ -1298,14 +1378,46 @@ export function createApiRouter({
             expectedNetwork: network, allowedDomains: [domain],
             chainPublicKeyResolver: publicKeyResolver, walletStateResolver, nowSec,
           });
+          // D-13：普通浏览器（无 Telegram 身份）只拿到钱包/Bearer 会话；mini 支付渠道额外要求
+          // 经 A9_BOT_TOKEN 验签的 Telegram 身份绑定。initData 由 Mini App 在 ton-proof 登录时透传
+          // （body.telegramInitData 主字段；body.initData / Authorization: tma / X-Telegram-Init-Data 兼容）。
+          // 未提供 initData 时登录仍成功（只读查询/网页通知绑定不受影响），但 mini 新支付会被拒绝。
+          const rawTelegramInitData = String(
+            body?.telegramInitData ?? body?.initData ?? extractInitData(headers) ?? '',
+          ).trim();
+          let telegramIdentity = null;
+          if (rawTelegramInitData) {
+            try {
+              telegramIdentity = await verifyTelegramInitData(rawTelegramInitData, env.A9_BOT_TOKEN, { nowSec });
+            } catch {
+              return err(
+                'TELEGRAM_INIT_DATA_INVALID',
+                'Telegram initData 验签失败或已过期，请从 Telegram 内重新打开后再试',
+                401,
+              );
+            }
+            try {
+              // 钱包↔Telegram 绑定不可变；同一钱包已绑定其他 Telegram 账号时直接拒绝本次登录。
+              await identityStore.linkTelegramRecipient(telegramIdentity.telegramUserId, address, nowSec);
+            } catch (error) {
+              if (error instanceof AuthError && error.code === 'TELEGRAM_LINK_CONFLICT') {
+                return err('TELEGRAM_LINK_CONFLICT', '该钱包已绑定其他 Telegram 账号，无法通过当前 Telegram 身份验证', 409);
+              }
+              throw error;
+            }
+          }
+          const telegramBound = Boolean(telegramIdentity);
           const wallet = { accountId: address, walletKey: address, walletAddress: address, network };
           const referralCode = await walletSessions.referralCode(wallet, network, nowSec);
           const login = await walletSessions.login(challenge, body.address, nowSec, iframe ? null : oldSession,
             iframe ? { purpose: 'bearer', ttlSec: BEARER_TTL } : { purpose: 'cookie' });
           if (!login) return err('PROOF_INVALID', 'challenge has already been used', 400);
           return iframe
-            ? ok({ ...wallet, referralCode, keySource: verified.keySource, bearerToken: login.sessionToken, expiresAt: login.expiresAt, transport: 'bearer' })
-            : { ...ok({ ...wallet, referralCode, keySource: verified.keySource }), cookies: [authCookie(SESSION_COOKIE, login.sessionToken, SESSION_TTL)] };
+            ? ok({ ...wallet, referralCode, keySource: verified.keySource, bearerToken: login.sessionToken, expiresAt: login.expiresAt, transport: 'bearer',
+                telegramBound, ...(telegramBound ? { telegramUserId: telegramIdentity.telegramUserId } : {}) })
+            : { ...ok({ ...wallet, referralCode, keySource: verified.keySource,
+                telegramBound, ...(telegramBound ? { telegramUserId: telegramIdentity.telegramUserId } : {}) }),
+              cookies: [authCookie(SESSION_COOKIE, login.sessionToken, SESSION_TTL)] };
         }
       }
 

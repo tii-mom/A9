@@ -3474,6 +3474,1977 @@ export async function verifyReceipt({
   });
 }
 
+// ---------------------------------------------------------------------------
+// D-04 owner-facing review report + threshold recommendation template (offline)
+// ---------------------------------------------------------------------------
+//
+// The helpers below are deliberately READ-ONLY and OFFLINE:
+//   * buildThresholdRecommendations() is a PENDING_OWNER_APPROVAL template, not a config and
+//     never a production default (exampleOnly:true, productionDefault:false);
+//   * buildReviewReport() only reads a preview (and optionally an unsigned proposal) object
+//     that the caller already has; it performs no network or chain I/O, signs nothing and
+//     broadcasts nothing. It recomputes hashes and per-source gaps for human review.
+
+export const THRESHOLD_RECOMMENDATIONS_SCHEMA = 'a9-open-round-threshold-recommendations/1';
+export const REPORT_SCHEMA = 'a9-open-round-report/1';
+export const REPORT_SUMMARY_SCHEMA = 'a9-open-round-report-summary/1';
+
+const FIXTURE_BANNER = '隔离样例，不是真实数据';
+
+const REASON_GUIDES = Object.freeze({
+  POLICY_INCOMPLETE: '策略缺少必填阈值字段；工具没有隐含生产默认值，停止并由业主补齐已批准值。',
+  POLICY_INVALID: '策略字段值/类型/范围非法或包含未知字段；停止并修正受审配置。',
+  CONFIG_INCOMPLETE: '配置缺少必填字段（如 RPC、池 getter/地址成对）；停止并补齐。',
+  CONFIG_INVALID: '配置 schema/地址/字段非法；停止并修正。',
+  CONFIG_MISMATCH: '提案/证据绑定的配置与当前复核配置不一致；作废并从新 preview 开始。',
+  EXAMPLE_CONFIG_REQUIRES_FIXTURE_MODE: 'exampleOnly=true 的样例配置不能用于实时读取；改用 --example/--fixtures。',
+  FIXTURE_NOT_EXAMPLE_ONLY: '隔离样例必须声明 exampleOnly=true；拒绝把它当真实数据。',
+  FIXTURE_CONFIG_NOT_EXAMPLE_ONLY: '隔离样例内的配置必须 exampleOnly=true。',
+  FIXTURE_SOURCE_LABEL_REQUIRED: '隔离样例来源必须标注 provider:"fixture" 且 origin 以 fixture:// 开头。',
+  FIXTURE_INVALID: '隔离样例文件 schema/字段无效。',
+  MODE_LABEL_INCONSISTENT: 'exampleOnly 标签在证据/预览/提案间不一致。',
+  EVIDENCE_LABEL_INCONSISTENT: '证据标签与来源不一致。',
+  EVIDENCE_MODE_INVALID: '证据模式非法。',
+  EVIDENCE_INVALID: '证据结构无效，无法复算。',
+  EVIDENCE_SCHEMA_INVALID: '证据 schema 不正确。',
+  EVIDENCE_NOT_CANONICAL: '证据不是规范 JSON，可能被手工改动。',
+  EVIDENCE_HASH_INVALID: '证据哈希格式无效。',
+  EVIDENCE_HASH_MISMATCH: '证据哈希复算不一致：文件被修改或证据不完整；作废。',
+  PREVIEW_INVALID: '预览文件结构无效。',
+  PREVIEW_NOT_CANONICAL: '预览文件不是规范 JSON。',
+  PREVIEW_HASH_MISMATCH: '预览哈希复算不一致：文件被修改；作废。',
+  PREVIEW_NOT_ALLOWED: '预览 decision.allowed=false，不能生成待批提案；先解决阻断原因。',
+  PREVIEW_DECISION_MISMATCH: '预览内决策/plan 与重新决策不一致；作废。',
+  PREVIEW_EXPIRED: '预览已过期；重新采集 preview。',
+  PROPOSAL_INVALID: '提案结构无效。',
+  PROPOSAL_SCHEMA_INVALID: '提案 schema 不正确。',
+  PROPOSAL_NOT_CANONICAL: '提案不是规范 JSON。',
+  PROPOSAL_DIGEST_MISMATCH: '提案摘要复算不一致：文件被改动；作废。',
+  PROPOSAL_EXPIRED: '提案已过期；作废并重新 preview→review→verify。',
+  PROPOSAL_CREATED_AT_INVALID: '提案创建时间非法。',
+  PROPOSAL_LABEL_INVALID: '提案 exampleOnly 标签非法。',
+  APPROVER_REQUIRED: 'review 需要显式指定人工复核人 --approver。',
+  APPROVER_INVALID: '复核人名称非法。',
+  APPROVAL_STATE_INVALID: '审批状态非法；本工具只允许 PENDING_HUMAN_MULTISIG、approvedBy=null、空签名。',
+  REPORT_INTEGRITY_FAILURE: '证据/预览/提案哈希复算不一致：文件可能已被改动，禁止据此复核、签名或开轮。',
+  NOT_CANONICAL_JSON: '对象不是规范 JSON，拒绝计算哈希。',
+  NOW_REQUIRED: '缺少当前时钟 nowSec。',
+  CLOCK_BEFORE_EVIDENCE: '复核时钟早于证据时点；拒绝回填/倒签，检查本机时钟并重新 preview。',
+  EVIDENCE_EXPIRED: '证据已过期。',
+  EVIDENCE_AS_OF_INVALID: '证据 asOfSec 非法。',
+  EVIDENCE_EXPIRY_INVALID: '证据过期时间非法。',
+  EVIDENCE_EXPIRES_INVALID: '证据过期时间非法。',
+  EXPIRY_MISMATCH: '有效期与证据不一致。',
+  SOURCE_UNAVAILABLE: '行情来源失败或不可用（详见来源错误/技术信息）；不要补值，等待后重新只读采集。',
+  SOURCE_TIMEOUT: '行情源请求超时。',
+  SOURCE_HTTP_ERROR: '行情源返回非预期 HTTP 状态（可能 429/5xx）。',
+  SOURCE_FETCH_FAILED: '行情源网络请求失败。',
+  SOURCE_EMPTY: '行情源既无 24h 序列也无 GRAM/USD。',
+  SOURCE_BAD_DATA: '行情源响应结构/字段不符合适配器要求。',
+  SOURCE_INVALID: '行情源条目缺少 id/origin 等必要字段。',
+  SOURCE_SERIES_INVALID: '24h 小时序列格式无效。',
+  SOURCE_SERIES_UNVERIFIABLE: '24h 小时序列无法验证（窗口/对齐/样本）。',
+  SOURCE_TIMESTAMP_INVALID: '来源快照 generatedAtSec 非法。',
+  SOURCE_STALE: '来源快照过旧，超过 maxSampleAgeSeconds；重新采集。',
+  SOURCE_FROM_FUTURE: '来源快照时间晚于复核时钟，超过 maxFutureSkewSeconds；检查时钟/来源，不采用。',
+  SOURCE_GENERATED_BEFORE_WINDOW: '来源快照生成时间早于 24h 窗口结束；不能证明窗口已收盘，等待后重新采集。',
+  SOURCE_DISAGREEMENT: '两源逐小时价格偏差超过 maxSourceGapBps；暂停并人工调查独立性与口径。',
+  SOURCE_TWAP_DISAGREEMENT: '两源 24h TWAP 偏差超过 maxSourceGapBps；暂停。',
+  GRAM_RATE_MISSING: 'GRAM/USD 独立来源不足（需要至少 2 个）。',
+  GRAM_RATE_INVALID: 'GRAM/USD 读数非法。',
+  GRAM_RATE_DISAGREEMENT: 'GRAM/USD 两源偏差超过 maxGramSourceGapBps；暂停。',
+  DUPLICATE_SOURCE: '来源 id 重复或 origin 相同，不能算独立来源。',
+  SOURCES_MISSING: 'evidence.sources 缺失或不是数组。',
+  INSUFFICIENT_INDEPENDENT_SOURCES: '满足完整 24h 序列的独立 A9 来源不足（需要至少 2 个）。',
+  INSUFFICIENT_SAMPLES: '某来源 24h 样本数不足（需要 24 个完整小时桶）。',
+  WINDOW_NOT_COVERED: '行情未覆盖完整 24h 窗口。',
+  HOUR_GAP_OR_DUPLICATE: '小时桶缺失/重复/乱序，或 endSec 与窗口不对齐；不插值、不补零。',
+  WINDOW_MISALIGNED: '小时桶时间与预期窗口不对齐。',
+  WINDOW_UNRESOLVED: '无法从链上状态推导 24h 窗口。',
+  WINDOW_UNAVAILABLE: '无可用 TWAP 窗口，行情请求跳过。',
+  TWAP_INVALID: 'TWAP 计算结果无效。',
+  ABNORMAL_PRICE_JUMP: '同源相邻小时跳变超过 maxAdjacentJumpBps；暂停并核查错价/数据故障。',
+  NO_POOL: '未配置或未部署 STON.fi A9/GRAM 池；禁止开轮。是否建池由业主人工决定，工具不建池、不加池。',
+  POOL_NOT_DEPLOYED: '池地址未部署或账户未 active；禁止开轮。',
+  POOL_ADDRESS_MISMATCH: '池地址与配置不一致；禁止开轮。',
+  POOL_PROBE_FAILED: '池 getter 只读探测失败；禁止开轮并核对池地址/ABI。',
+  POOL_SNAPSHOT_STALE: '池快照过旧；重新只读读取。',
+  POOL_SNAPSHOT_FROM_FUTURE: '池快照时间超前；检查时钟/来源。',
+  POOL_SNAPSHOT_INVALID: '池快照结构无效。',
+  POOL_RESERVES_INVALID: '池储备缺失或非正；禁止开轮。',
+  POOL_A9_RESERVE_BELOW_MINIMUM: '池 A9 储备低于 minPoolA9Raw；不得开轮。',
+  POOL_GRAM_RESERVE_BELOW_MINIMUM: '池 GRAM 储备低于 minPoolGramNano；不得开轮。',
+  POOL_DEPTH_TOO_LOW: '池较低一侧 USD 价值低于 minSideUsdE8 或储备不足；不得开轮，是否加池由业主决定。',
+  POOL_DEPTH_UNVERIFIABLE: '池深度无法计算（储备/汇率/参数问题）；不得开轮。',
+  POOL_SLIPPAGE_TOO_HIGH: '参考卖出估计滑点超过 maxSlippageBps；不得开轮。',
+  POOL_PRICE_DISAGREEMENT: '池隐含价与主源最新小时价偏差超过 maxPoolSpotGapBps；暂停核查池/汇率/来源。',
+  ROUND_ALREADY_ACTIVE: '当前已有 ACTIVE 轮次，不能再开轮；若处于观察/结算期，只读查看 settle-precheck 并人工处理。',
+  CHAIN_STATE_INCONSISTENT: '链上轮次/预算/状态字段互不一致；停止并重新只读核对。',
+  CHAIN_STATE_CHANGED: '复核时链上状态已变（快照哈希不一致）；旧提案作废，重新 preview。',
+  CHAIN_SNAPSHOT_STALE: '链上快照过旧；重新只读读取。',
+  CHAIN_SNAPSHOT_FROM_FUTURE: '链上快照时间超前；检查时钟/RPC。',
+  CHAIN_SNAPSHOT_INVALID: '链上快照结构无效。',
+  CHAIN_SNAPSHOT_HASH_MISMATCH: '链上快照哈希不一致。',
+  CHAIN_STATE_NOT_CHECKED: '未执行当前链上快照比对（chainStateChecked=false）；真实签名前必须运行 verify-proposal --config。',
+  PREVIOUS_ROUND_NOT_SETTLED: '上一轮尚未结算（未成功结束），不能开下一轮。',
+  PREVIOUS_ROUND_SETTLED_TOO_EARLY: '上一轮结算时间早于观察期结束；不能作为后续定价依据。',
+  OBSERVATION_WINDOW_NOT_COMPLETE: '当前复核时间尚未到上一轮观察窗口结束。',
+  PREVIOUS_ROUND_ABORTED: '上一轮已中止；没有业主书面规则时拒绝开下一轮。',
+  PREVIOUS_ROUND_NOT_SUCCEEDED: '上一轮不是 SUCCEEDED；默认策略要求上一轮成功结算。',
+  PREVIOUS_ROUND_TIMING_INVALID: '上一轮 stakeCloseAt/结算时间等 timing 无效。',
+  PENDING_DEPOSITS: '仍有待确认入金（DepositPending=250）；先处理 ack/bounce 或人工授权流程，期间不要开轮/结算。',
+  BUDGET_NOT_READY: '奖励预算为 0 或未就绪；暂停并核对 get_reward_pool_budget/协议状态。',
+  BUDGET_INCONSISTENT: '预算 getter 之间不一致；停止并人工核对。',
+  PROTOCOL_ENDED: '协议已结束（endAt 已到）；不能再开轮。',
+  ROUND_ID_OVERFLOW: '轮次号溢出或超出上限。',
+  TIMING_CONFIG_MISMATCH: 'policy.timing 与链上治理/轮次时间不一致；停止并核对真实部署。',
+  ROUND_OPENER_MISMATCH: '链上 roundOpener 与预期不一致；停止。',
+  KEEPER_MISMATCH: '链上 keeper 与预期不一致；停止。',
+  TEAM_WALLET_MISMATCH: '链上 teamWallet 与预期不一致；停止。',
+  PRICING_UNAVAILABLE: '主源 24h TWAP 不可用，无法推导 base/target。',
+  FIRST_ROUND_PRICE_MISMATCH: '首轮固定价不等于 0.00116→0.00174；拒绝。',
+  FIRST_ROUND_FLAG_MISMATCH: '首轮标志/轮次号不一致。',
+  TARGET_RULE_MISMATCH: '目标价不符合 ceil(3×base/2) 规则。',
+  TARGET_OUTSIDE_CONTRACT_CORRIDOR: '目标价超出合约走廊 [floor(base×1.30), base×2.00]。',
+  TARGET_OVERFLOW: '目标价溢出 uint128。',
+  REQUESTED_TARGET_MISMATCH: '请求的目标价与规则推导值不一致。',
+  REQUESTED_TARGET_INVALID: '请求的目标价非法。',
+  INVALID_BASE_PRICE: '基准价必须为正。',
+  INVALID_ADDRESS: '地址格式无效。',
+  INVALID_FIELD: '字段无效。',
+  INVALID_INTEGER: '整数字段无效。',
+  INTEGER_OUT_OF_RANGE: '整数超出范围。',
+  ROUND_ID_MISMATCH: '轮次号与链上状态/提案不一致。',
+  ROUND_STATE_INVALID: '轮次状态非法。',
+  ROUND_STATE_UNAVAILABLE: '无法读取轮次状态。',
+  ROUND_NOT_OPENED: '轮次尚未开启。',
+  OPEN_ROUND_BODY_MISSING: '提案缺少 OpenRound body。',
+  OPEN_ROUND_BODY_INVALID: 'OpenRound body 字段无效。',
+  OPEN_ROUND_BODY_MISMATCH: 'OpenRound body 重编码/哈希与提案不一致；作废。',
+  PLAN_INVALID: 'plan 结构无效。',
+  PLAN_MISMATCH: 'plan 与重新决策不一致；作废。',
+  PLAN_FIELD_MISMATCH: 'plan 字段与规则不一致。',
+  QUERY_ID_MISMATCH: 'queryId 与 evidenceHash/plan 不一致。',
+  DECISION_FAILED: '规则决策失败。',
+  DECISION_NOT_ALLOWED: '规则决策不允许开轮（allowed=false）。',
+  TOO_EARLY: '尚未到结算/中止的允许时间，不能提前处理。',
+  DISPUTED_HOUR: '两源对某观察小时是否达标或价格偏差存在分歧；暂停并人工核查。',
+  OBSERVATION_DATA_REQUIRED: '缺少观察窗逐小时数据，不能结算。',
+  OBSERVATION_DATA_INCOMPLETE: '观察窗逐小时数据不完整，不能结算。',
+  NO_ACTIVE_ROUND: '当前没有 ACTIVE 轮次可观察/结算。',
+  OBSERVATION_TIMING_NOT_HOURLY: '观察窗与小时桶/目标小时数不对齐，无法按小时计达标。',
+  PRECHECK_UNAVAILABLE: '无法生成结算预检。',
+});
+
+function reasonGuide(code) {
+  return REASON_GUIDES[code] || '未列入中文速查表的校验未通过；请按原因码查 docs/95 或暂停并交业主复核。';
+}
+
+/**
+ * Build the owner-facing threshold recommendation template.
+ * EXAMPLE ONLY: exampleOnly:true, productionDefault:false, PENDING_OWNER_APPROVAL.
+ * This object is NOT an `a9-open-round-config/1` config. The tool never applies these
+ * values unless the owner explicitly writes approved numbers into a reviewed live config.
+ */
+export function buildThresholdRecommendations() {
+  const recommendations = [
+    {
+      key: 'twap.windowSeconds', configPath: 'policy.twap.windowSeconds', title: 'TWAP 窗口长度',
+      recommendedInitial: 86400, unit: '秒',
+      purpose: '固定 24h 等长小时桶窗口；首轮仅作健康与池价交叉，后续轮用于定价。',
+      formula: 'windowStart = windowEnd - 86400。首轮 windowEnd = floor((asOf - firstRoundEndLagSeconds) / 3600) * 3600；后续轮 windowEnd = prevRound.stakeCloseAt + observationSeconds。',
+      tooLoose: '不适用：缩短窗口会改变“上一轮 24h 均价 × 1.5”的业主规则。',
+      tooTight: '不适用：拉长窗口同样偏离规则与 docs/25。',
+    },
+    {
+      key: 'twap.bucketSeconds', configPath: 'policy.twap.bucketSeconds', title: 'TWAP 小时桶长度',
+      recommendedInitial: 3600, unit: '秒',
+      purpose: '24 个等长 1h 桶；与币安/OKX 1H K 线、docs/25 小时样本一致。',
+      formula: 'bucket i 覆盖 [windowStart + i*3600, windowStart + (i+1)*3600)，endSec 严格等于 windowStart + (i+1)*3600。',
+      tooLoose: '更粗的桶无法与 24h 小时均价口径、1H 行情和结算小时对齐。',
+      tooTight: '更细的桶需 24h 仍为 24 桶则窗口 <24h，违反规则；至少不要改为非整点。',
+    },
+    {
+      key: 'twap.minSamples', configPath: 'policy.twap.minSamples', title: '最少样本 / 小时覆盖',
+      recommendedInitial: 24, unit: '个桶',
+      purpose: '24 小时窗口必须 24 个连续、无缺、无重、无多余的小时桶；缺桶拒绝、不插值。',
+      formula: '样本数 == windowSeconds / bucketSeconds == 24；检查 endSec 升序、连续且与 window 对齐。',
+      tooLoose: '允许缺桶会造成 TWAP 只代表部分时段，容易被少数时段价格操纵。',
+      tooTight: '固定 24 已是完整覆盖；不能超过 24 否则永远拒绝。',
+    },
+    {
+      key: 'twap.firstRoundEndLagSeconds', configPath: 'policy.twap.firstRoundEndLagSeconds', title: '首轮窗口结束滞后',
+      recommendedInitial: 0, unit: '秒',
+      purpose: '首轮固定价不依赖 TWAP；该参数只决定健康证据窗截止到哪个已收盘整点。',
+      formula: '首轮 windowEnd = floor((asOf - lag) / 3600) * 3600；lag 允许 0..3599。样例 asOf=00:01、lag=0 → 取截至 00:00 的 24 个已收盘小时。',
+      tooLoose: 'lag 过大让证据窗更旧，但仍须满足 maxSampleAgeSeconds；可能错把上上个小时当最新。',
+      tooTight: 'lag=0 时若所用来源小时线在整点后尚未发布，会因缺最后一桶被拒绝；可等 1–2 分钟后重采，或经业主批准设为 3600。',
+    },
+    {
+      key: 'sources.minIndependentSources', configPath: 'policy.sources.minIndependentSources', title: '最少独立 A9 来源数',
+      recommendedInitial: 2, unit: '个',
+      purpose: '至少两个真正独立的来源同时提供完整 24h A9 小时序列；当前真实 A9 为 0 个。',
+      formula: '来源 id 唯一且 origin（scheme://host/pathname）互不相同，且人工确认上游/运营方独立；逐小时与 TWAP 均核对。',
+      tooLoose: '设为 1 等于单点行情，无法发现错价、断流或单源操纵。',
+      tooTight: '2 是规则下限；3 更稳但当前没有已验收的真实 A9 来源，先不要空配。',
+    },
+    {
+      key: 'sources.minIndependentGramSources', configPath: 'policy.sources.minIndependentGramSources', title: '最少独立 GRAM/USD 来源数',
+      recommendedInitial: 2, unit: '个',
+      purpose: '至少两个独立 GRAM/USD 读数，用于池两侧 USD 价值与池隐含价。GRAM 在 STON.fi 显示层映射到原生 TON（待业主确认同一资产）。',
+      formula: '两个不同 origin 的 GRAM/USD 读数；|g_primary - g_other| × 10000 / g_primary ≤ maxGramSourceGapBps。',
+      tooLoose: '单源汇率错价会把池深度与滑点算错，或让池隐含价交叉失效。',
+      tooTight: 'GRAM 即期在不同交易所本身有报价差；2 源并设偏差上限是必要最低配。',
+    },
+    {
+      key: 'sources.maxSourceGapBps', configPath: 'policy.sources.maxSourceGapBps', title: '两源逐小时/TWAP 最大偏差',
+      recommendedInitial: 100, unit: 'bps（1 bp = 0.01%）',
+      purpose: '主源与每个副源在 24 个逐小时价格及 24h TWAP 上的偏差上限。',
+      formula: '|p_primary - p_other| × 10000 ≤ p_primary × maxSourceGapBps（逐小时与 TWAP 各自判定；以主源为分母）。',
+      tooLoose: '允许两源明显不一致时仍开轮，等于放弃独立交叉；每源偏差可掩盖错价。',
+      tooTight: '把正常基差/不同口径（小时收盘 vs 小时 TWAP）误判为冲突，导致频繁阻断。',
+      recompute: 'fixture first：1/116000×10000=0.0862 bps；second：100/170001×10000=5.8823 bps，TWAP 5.8252 bps。100 bps 对样例有余量；真实 A9 尚无来源，未验证。',
+    },
+    {
+      key: 'sources.maxGramSourceGapBps', configPath: 'policy.sources.maxGramSourceGapBps', title: 'GRAM/USD 两源最大偏差',
+      recommendedInitial: 100, unit: 'bps',
+      purpose: 'GRAM/USD 两个独立来源之间的即期偏差上限。',
+      formula: '|g_primary - g_other| × 10000 ≤ g_primary × maxGramSourceGapBps。',
+      tooLoose: '汇率口径错（GRAM vs 同名 jetton、旧 TON 交易对）可能漏检。',
+      tooTight: '交易所即期买卖价差/更新时差会造成误阻断。',
+      recompute: '2026-12-19 01:1x UTC 即期只读：Binance GRAMUSDT 0.7510、OKX GRAM-USDT 0.7515、CoinGecko the-open-network 0.749997、KuCoin 0.75、CMC 0.75150；对 Binance 最大差约 13.36 bps，均 <100 bps。仅为即期快照，不是 24h TWAP，也不是生产验收。',
+    },
+    {
+      key: 'sources.maxAdjacentJumpBps', configPath: 'policy.sources.maxAdjacentJumpBps', title: '同源相邻小时最大跳变',
+      recommendedInitial: 1200, unit: 'bps（12%）',
+      purpose: '同源相邻整点小时价格的最大涨跌幅；用于发现错价、单位错误或数据故障。',
+      formula: '|p_i - p_{i-1}| × 10000 ≤ p_{i-1} × maxAdjacentJumpBps，对 23 对相邻小时逐对检查。',
+      tooLoose: '错价/小数点错位（如 10×）可能混入 24h TWAP，仍被放行。',
+      tooTight: '新币早期真实波动可能超过 12%，会把正常行情误判为异常；首轮固定价不受此影响但仍会阻断健康检查。',
+      recompute: 'fixture second 最大 170001→172001：2000/170001×10000=117.65 bps；first=0。1200 bps 是 docs/25 暂定 12%；真实 A9 上线后按实际小时波动 p99 复核。',
+    },
+    {
+      key: 'sources.maxSampleAgeSeconds', configPath: 'policy.sources.maxSampleAgeSeconds', title: '行情/池/链快照最大年龄',
+      recommendedInitial: 120, unit: '秒',
+      purpose: '行情快照、池快照与链上快照距复核时钟 asOfSec 的最大年龄。',
+      formula: 'asOfSec - generatedAtSec ≤ maxSampleAgeSeconds（池/链同样按 observedAtSec）。',
+      tooLoose: '允许过旧快照，可能用已变化的池储备或来源数据开出错误价格。',
+      tooTight: '真实网络/公共 RPC 抖动（TonCenter 无 key 易 429）会频繁误阻断；120s 是 docs/25 暂定。',
+      recompute: 'fixture 来源 age=15s/14s、池=10s、链=5s，均 ≤120；真实 TonCenter 8 次突发只读探测出现 4 次 HTTP 429（Ratelimit exceed），实时前需 API key/限速/重试。',
+    },
+    {
+      key: 'sources.maxFutureSkewSeconds', configPath: 'policy.sources.maxFutureSkewSeconds', title: '允许的未来时钟偏移',
+      recommendedInitial: 0, unit: '秒',
+      purpose: '快照/链上时间早于本地时钟的容差；拒绝来自未来或时钟异常的数据。',
+      formula: 'generatedAtSec - asOfSec ≤ maxFutureSkewSeconds（同时检查链/池 observedAtSec）。',
+      tooLoose: '容忍未来时间戳会让伪造/错误时钟的来源通过新鲜度检查。',
+      tooTight: '0 要求本机 NTP 与 RPC 时钟基本一致；若出现系统时钟漂移，应先校准时钟而不是放宽。',
+    },
+    {
+      key: 'sources.maxPoolSpotGapBps', configPath: 'policy.sources.maxPoolSpotGapBps', title: '池隐含价 vs 主源最新小时价偏差',
+      recommendedInitial: 500, unit: 'bps（5%）',
+      purpose: '池储备隐含的 A9 价与主源最新小时价的交叉核对，发现错池/错汇率/陈旧池。',
+      formula: '|reserveGram × gramUsdE8 / reserveA9 - primaryLatestHourPrice| × 10000 ≤ primaryLatestHourPrice × maxPoolSpotGapBps。',
+      tooLoose: '允许池价与外部行情长期脱节（可能错池、池被搬空或汇率错）。',
+      tooTight: '真实池会随交易偏移；5% 初始宽限约 5× 源间偏差，等真实池有成交后再收紧。',
+      recompute: 'fixture first/second：500 bps 上限，实际 0 bps。EX: 若真实池为 1,000,000 A9 / 1,544 GRAM、GRAM=0.7515，隐含价 116031 E8，对 116000 偏差约 2 bps → 通过。',
+    },
+    {
+      key: 'depth.minSideUsdE8', configPath: 'policy.depth.minSideUsdE8', title: '池较低一侧最低 USD 价值',
+      recommendedInitial: '100000000000', unit: 'USD E8（= $1,000.00）',
+      purpose: '池两侧中较低一侧的 USD 价值下限；docs/25 的演练警戒线。',
+      formula: 'min(floor(reserveA9Raw × a9UsdE8 / 1e9), floor(reserveGramNano × gramUsdE8 / 1e9)) ≥ minSideUsdE8。',
+      tooLoose: '池太浅，单笔大额卖出滑点/操纵成本低，开轮价格容易被操纵。',
+      tooTight: '需要更多 GRAM/资金占用；当前 GRAM ≈ $0.75，$1,000 对应约 1,331 GRAM，若同时要求与 1,000,000 A9 等值（$1,160）则约需 1,544 GRAM。',
+      recompute: 'fixture 两侧各 $1,160（1,000,000 A9 × 0.00116；580 GRAM × 2.0）；上界通过：$1,160 ≥ $1,000。真实建池按当时 GRAM/USD 重算，不沿用 2 USD 假设。',
+    },
+    {
+      key: 'depth.minPoolA9Raw', configPath: 'policy.depth.minPoolA9Raw', title: '池最小 A9 储备',
+      recommendedInitial: '1000000000000000', unit: 'raw（= 1,000,000 A9）',
+      purpose: '池 A9 储备下限；用 docs/25 初始池 1,000,000 A9 作为起点。',
+      formula: 'reserveA9Raw ≥ minPoolA9Raw；在首轮 base 0.00116 下 1,000,000 A9 的 A9 侧价值=$1,160。',
+      tooLoose: 'A9 储备过低时 1,000 A9 参考卖单滑点可能超限，且深度不足。',
+      tooTight: '需要更多 A9 初始池；若仅满足 $1,000 下限，最低约 862,069 A9。',
+      recompute: '1,000,000 × 0.00116 = $1,160；仅达 $1,000 所需 A9 = $1,000/0.00116 ≈ 862,069 A9。是否按 1,000,000 建池由业主按资金/销售款决定。',
+    },
+    {
+      key: 'depth.minPoolGramNano', configPath: 'policy.depth.minPoolGramNano', title: '池最小 GRAM 储备',
+      recommendedInitial: '1544000000000', unit: 'nano GRAM（= 1,544 GRAM）',
+      purpose: '池 GRAM 储备下限。因 2026-12-19 实时 GRAM≈0.7515 USD，不能沿用 docs/25 假设 2 USD 时的 580 GRAM。',
+      formula: '若要求 1,000,000 A9 在首轮 0.00116 下等值：GRAM_min = ceil(1,000,000 × 0.00116 / gramUsd) ≈ 1,544 GRAM（0.7515 时）；仅达 $1,000 下限需 ≈1,331 GRAM。建池时按当时价重算。',
+      tooLoose: 'GRAM 储备过低会让池隐含价显著低于 base，触发池价差阻断；580 GRAM@0.7515 仅约 $436。',
+      tooTight: '需要业主准备更多 GRAM；GRM 价格变动时静态下限可能需重新审批。',
+      recompute: '1,000,000 × 0.00116 / 0.7515 = 1,543.5795 GRAM → 向上取整 1,544 GRAM。此时池隐含价 = 1,544 × 0.7515 / 1,000,000 = 0.00116031 ≈ 116031 E8（对 116000 约 2 bps）。',
+    },
+    {
+      key: 'depth.referenceSellA9Raw', configPath: 'policy.depth.referenceSellA9Raw', title: '滑点估算参考卖出 A9',
+      recommendedInitial: '1000000000000', unit: 'raw（= 1,000 A9）',
+      purpose: '滑点估算的单笔卖出规模；必须与业主预计的单笔/运营卖出规模匹配，不是行情阈值。',
+      formula: '按常积池：inEff = sell × (10000 - swapFeeBps) / 10000；outGram = reserveGram × inEff / (reserveA9 + inEff)；slippageBps = 10000 - floor(outGram × reserveA9 × 10000 / (sell × reserveGram))。',
+      tooLoose: '参考卖单太小会低估真实大额卖出的滑点；太大则会因非代表性小额被误阻断。',
+      tooTight: '不适用：这是输入规模，不是越紧越安全；由业主按运营规模确定。',
+      recompute: '样例 1,000 A9 占 1,000,000 A9 池 0.1%，fixture 滑点 40 bps。300 bps 上限下，1,000,000 A9 池单笔约可到 27,918 A9；100 bps 上限约 7,091 A9。',
+    },
+    {
+      key: 'depth.maxSlippageBps', configPath: 'policy.depth.maxSlippageBps', title: '参考卖出最大滑点',
+      recommendedInitial: 300, unit: 'bps（3%）',
+      purpose: '按参考卖单估算的常积滑点上限；超过则视为池深度不足。',
+      formula: 'slippageBps（见 referenceSellA9Raw 公式）≤ maxSlippageBps。',
+      tooLoose: '允许池很浅或参考卖单相对池过大，实际交易冲击成本高。',
+      tooTight: '正常参考卖单即被阻断；fixture 1,000 A9→40 bps，300 bps 有 260 bps 余量。',
+      recompute: '1,000,000 A9 池、30 bps fee：卖 1,000 A9→40 bps；卖 7,091 A9→100 bps；卖 27,918 A9→300 bps；卖 28,000 A9→301 bps（不通过）。',
+    },
+    {
+      key: 'depth.swapFeeBps', configPath: 'policy.depth.swapFeeBps', title: '滑点估算用池手续费',
+      recommendedInitial: 30, unit: 'bps（0.30%）',
+      purpose: '滑点估算的保守手续费假设；真实 STON.fi 池/路由费率与 A9 池类型尚未验收。',
+      formula: 'inEff = sell × (10000 - swapFeeBps) / 10000；用于 outGram 与 slippageBps 计算。',
+      tooLoose: '低估手续费→低估实际成本/滑点。',
+      tooTight: '高估手续费→滑点略高，容易误阻断但更保守；确认实际费率后应按真实值更新。',
+      recompute: 'STON.fi 公开 /v1/pools 快照样本字段：lp_fee=7、protocol_fee=3（单位/含义待 ABI 验收）；当前 30 bps 比样本更高、偏保守。真实 A9 池费率未知。',
+    },
+    {
+      key: 'validitySeconds', configPath: 'policy.validitySeconds', title: 'preview/提案有效期',
+      recommendedInitial: 900, unit: '秒',
+      purpose: '自 asOfSec 起 preview 与待批提案的有效期；review 与 verify-proposal 都强制 now ≤ expiresAtSec。',
+      formula: 'expiresAtSec = asOfSec + validitySeconds；now ∈ [asOfSec, expiresAtSec]。',
+      tooLoose: '证据/提案可被更久后复用；链上状态变化靠 verify-proposal 重查，人工误用旧签名风险上升。',
+      tooTight: 'docs/25 暂定 300s 对 2/3 人工多签偏紧（5 分钟内完成两方复核/签名很难），会反复重采。',
+      recompute: '建议起点 900s（15 分钟），并强制签名前重新运行 verify-proposal；若实际多签流程超过 15 分钟，作废重采而不是放宽。300s 仅为 docs/25 历史暂定值，不是生产默认。',
+    },
+    {
+      key: 'requirePreviousRoundSucceeded', configPath: 'policy.requirePreviousRoundSucceeded', title: '要求上一轮 SUCCEEDED',
+      recommendedInitial: true, unit: '布尔',
+      purpose: '后续轮默认只允许在上一轮成功结算后开启；FAILED/ABORTED 后的定价/开启规则须业主另行书面确认。',
+      formula: 'prevRound.status == SUCCEEDED 且 minQualifiedCandles 一致；否则拒绝（PREVIOUS_ROUND_NOT_SUCCEEDED / ABORTED）。',
+      tooLoose: '允许失败/中止轮直接开下一轮会把未结/异常状态带入定价，可能沿用无效 TWAP。',
+      tooTight: '若业主确认失败/中止后也要继续，需要书面新规则并改工具；默认保守拒绝。',
+    },
+    {
+      key: 'timing.stakeDurationSeconds', configPath: 'policy.timing.stakeDurationSeconds', title: '锁仓时长（timing）',
+      recommendedInitial: 86400, unit: '秒',
+      purpose: '与常规档 timing 对齐；真实部署参数需核对。',
+      formula: '来自 V174_TIMING_PROFILES.regular / 部署记录；无直接 getter 暴露，需部署确认后写入。',
+      tooLoose: '与真实合约不一致会使窗口/结算时间判断错误。', tooTight: '同上；必须等于真实部署。',
+    },
+    {
+      key: 'timing.observationSeconds', configPath: 'policy.timing.observationSeconds', title: '观察时长（timing）',
+      recommendedInitial: 43200, unit: '秒',
+      purpose: '决定后续轮 24h TWAP 窗口的结束位置和各观察小时桶；必须与真实部署一致。',
+      formula: '后续轮 windowEnd = prevRound.stakeCloseAt + observationSeconds；观察窗 [stakeCloseAt, stakeCloseAt+observationSeconds]。',
+      tooLoose: '错配会让窗口锚点偏移，TWAP 不再对应合约冲价期。', tooTight: '错配同样会锚错窗口；不能自行猜测。',
+    },
+    {
+      key: 'timing.abortTimeoutSeconds', configPath: 'policy.timing.abortTimeoutSeconds', title: '超时中止等待（timing）',
+      recommendedInitial: 604800, unit: '秒',
+      purpose: '须与链上 get_governance_config.abortTimeoutSeconds 完全一致；用于 AbortRound 只读提示。',
+      formula: 'abortEligibleAtSec = stakeCloseAt + observationSeconds + abortTimeoutSeconds；与治理 getter 比对。',
+      tooLoose: '错配会让超时提示提前/过晚。', tooTight: '错配会误报可中止时间；必须等真实部署确认。',
+    },
+    {
+      key: 'timing.candleCount', configPath: 'policy.timing.candleCount', title: '观察小时桶数（timing）',
+      recommendedInitial: 12, unit: '个',
+      purpose: '常规档观察 12 个小时桶；须与真实部署/观察时长对齐。',
+      formula: 'candleCount = observationSeconds / bucketSeconds（43200/3600 = 12）。',
+      tooLoose: '与真实部署不一致会导致结算达标数口径错误。', tooTight: '同上；需部署确认。',
+    },
+    {
+      key: 'timing.minQualifiedCandles', configPath: 'policy.timing.minQualifiedCandles', title: '通过所需最少达标小时数',
+      recommendedInitial: 8, unit: '个',
+      purpose: '常规档 12 个观察小时中需 ≥8 个达到 target；须与真实部署/结算口径一致。',
+      formula: 'qualifiedCandles ≥ minQualifiedCandles（docs/25 示例 8）；合约只接受治理提交的 qualifiedCandles，不自行数行情。',
+      tooLoose: '与真实规则不一致会把未达标轮次误判为通过。', tooTight: '同上；真实值须部署确认。',
+    },
+    {
+      key: 'timing.vestingSeconds', configPath: 'policy.timing.vestingSeconds', title: '线性释放时长（timing）',
+      recommendedInitial: 1209600, unit: '秒',
+      purpose: '须与 get_round.vestingSeconds / 真实部署一致。',
+      formula: '与 get_round 返回的 vestingSeconds 比对（TIMING_CONFIG_MISMATCH）。',
+      tooLoose: '错配会误判轮次参数。', tooTight: '同上；必须等于真实部署。',
+    },
+    {
+      key: 'timing.earlyWindowSeconds', configPath: 'policy.timing.earlyWindowSeconds', title: '早鸟窗口（timing）',
+      recommendedInitial: 21600, unit: '秒',
+      purpose: '须与 get_round.earlyWindowSeconds / 真实部署一致。',
+      formula: '与 get_round 返回的 earlyWindowSeconds 比对（TIMING_CONFIG_MISMATCH）。',
+      tooLoose: '错配会误判轮次参数。', tooTight: '同上；必须等于真实部署。',
+    },
+  ];
+
+  return {
+    schema: THRESHOLD_RECOMMENDATIONS_SCHEMA,
+    exampleOnly: true,
+    productionDefault: false,
+    status: 'PENDING_OWNER_APPROVAL',
+    notAConfig: true,
+    title: 'A9 v17.5 D-04 开轮阈值建议模板（仅建议，不是生产配置）',
+    note: '本模板由 open-round.mjs thresholds-example 生成，所有数值均为“起点建议/待业主审批”，不是生产默认、不是已批准配置，也不能直接作为 a9-open-round-config/1 使用。当前工具没有隐含生产默认：live 配置缺少任一 policy 字段 → POLICY_INCOMPLETE；exampleOnly=true → 拒绝实时 preview。真实 A9 主网尚未部署、无真实 A9/GRAM 池、无已验收的真实 A9 独立行情源 → 真实开轮必须保持禁止。',
+    approvalRequired: '业主逐项书面批准后，由业主/运维把批准的数值写入受审 live config；本工具不修改 config、不自动开轮。',
+    basis: '示例计算来自隔离 fixture（docs/25）与 2026-12-19 01:1x UTC 对公开只读接口的探测；均非生产验收。',
+    fixtureRecompute: {
+      note: '以下为 docs/25 隔离 fixture 的复算值（exampleOnly），用于理解阈值量级，不是真实 A9 市场数据。',
+      first: {
+        maxSourceGapBps: 0.0862, maxTwapGapBps: 0.0862, maxGramSourceGapBps: 5,
+        maxAdjacentJumpBps: 0, referenceSellSlippageBps: 40, lowerSideUsd: '1160.00', poolSpotGapBps: 0,
+      },
+      second: {
+        maxSourceGapBps: 5.8823, maxTwapGapBps: 5.8252, maxGramSourceGapBps: 10,
+        maxAdjacentJumpBps: 117.65, referenceSellSlippageBps: 40, lowerSideUsd: '1740.01', poolSpotGapBps: 0,
+      },
+      liveGramSpot: {
+        observedAtUtc: '2026-12-19T01:15Z',
+        values: {
+          'binance GRAMUSDT': '0.7510', 'okx GRAM-USDT': '0.7515', 'coingecko the-open-network': '0.749997',
+          'kucoin GRAM-USDT': '0.75', 'coinmarketcap gram': '0.7515007',
+        },
+        maxGapVsBinanceBps: 13.36,
+        note: '仅即期价快照交叉（非 24h TWAP）；用于说明 GRAM 现价约 0.75 USD，不是生产验收。',
+      },
+      poolFundingRecalc: {
+        note: 'docs/25 以 GRAM=2 USD 假设的 580 GRAM 不能直接用于当前真实建池测算；以下为按 0.7515 USD/GRAM 的静态示例，业主建池前须按当时价格重算。',
+        gramUsd: '0.7515',
+        a9Pool: '1,000,000 A9',
+        baseUsdPerA9: '0.00116',
+        equalValueGram: '1,544 GRAM (implied price ≈ 116031 E8, ≈2 bps vs 116000)',
+        minSide1000UsdGram: '≈1,331 GRAM',
+        referenceSell1000A9SlippageBps: '40 (1,000,000 A9 pool, 30 bps fee)',
+      },
+    },
+    recommendations: recommendations.map((row) => ({ ...row, ownerApprovalRequired: true })),
+  };
+}
+
+// --- report formatting helpers -------------------------------------------------
+
+function groupDigits(digits) {
+  return String(digits).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function reportUnits(raw, decimals = 0) {
+  if (raw === null || raw === undefined) return '—';
+  let s;
+  try { s = BigInt(raw).toString(); } catch { return String(raw); }
+  let neg = false;
+  if (s.startsWith('-')) { neg = true; s = s.slice(1); }
+  s = s.padStart(decimals + 1, '0');
+  const intPart = s.slice(0, s.length - decimals) || '0';
+  const frac = decimals > 0 ? s.slice(s.length - decimals).replace(/0+$/, '') : '';
+  return `${neg ? '-' : ''}${intPart}${frac ? `.${frac}` : ''}`;
+}
+
+function reportGrouped(raw, decimals = 0) {
+  const s = reportUnits(raw, decimals);
+  if (s === '—') return s;
+  const [i, f] = s.split('.');
+  return `${groupDigits(i)}${f === undefined ? '' : `.${f}`}`;
+}
+
+function reportPriceE8(raw) {
+  if (raw === null || raw === undefined) return '—';
+  return reportUnits(raw, 8);
+}
+
+function reportUsdAmount(raw) {
+  if (raw === null || raw === undefined) return '—';
+  const s = reportUnits(raw, 8);
+  const [i, f = ''] = s.split('.');
+  return `$${groupDigits(i)}.${(f + '00').slice(0, 2)}`;
+}
+
+function reportBps(n) {
+  if (n === null || n === undefined || !Number.isFinite(Number(n))) return '—';
+  const v = Number(n);
+  return `${v < 10 ? v.toFixed(4) : v.toFixed(2)} bps`;
+}
+
+function reportGapBps(primaryRaw, otherRaw) {
+  try {
+    const p = BigInt(primaryRaw);
+    const o = BigInt(otherRaw);
+    if (p <= 0n) return null;
+    const abs = p >= o ? p - o : o - p;
+    return Number((abs * 10000n * 10000n) / p) / 10000;
+  } catch {
+    return null;
+  }
+}
+
+function reportGapWithin(primaryRaw, otherRaw, limitBps) {
+  try {
+    const p = BigInt(primaryRaw);
+    const o = BigInt(otherRaw);
+    if (p <= 0n) return false;
+    const abs = p >= o ? p - o : o - p;
+    return abs * 10000n <= p * BigInt(limitBps);
+  } catch {
+    return false;
+  }
+}
+
+function reportTimeUtc(sec) {
+  if (!Number.isSafeInteger(sec) || sec <= 0) return '—';
+  return new Date(sec * 1000).toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC');
+}
+
+function reportTimeCst(sec) {
+  if (!Number.isSafeInteger(sec) || sec <= 0) return '—';
+  return `${new Date((sec + 8 * 3600) * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC+8`;
+}
+
+function reportTimeBoth(sec) {
+  if (!Number.isSafeInteger(sec) || sec <= 0) return '—';
+  return `${reportTimeUtc(sec)} / ${reportTimeCst(sec)}`;
+}
+
+const ROUND_STATUS_TEXT = Object.freeze({
+  0: 'UNOPENED（未开启）',
+  1: 'ACTIVE（进行中）',
+  2: 'SUCCEEDED（已成功结算）',
+  3: 'FAILED（未达标）',
+  4: 'ABORTED（已中止）',
+});
+
+function reportRoundStatusText(status) {
+  return ROUND_STATUS_TEXT[Number(status)] ?? `未知状态 ${String(status)}`;
+}
+
+function reportStripInternal(info) {
+  const { _map: _map, _hours: _hours, ...rest } = info;
+  return rest;
+}
+
+/**
+ * Recompute the per-source / per-pair facts shown on the owner review page.
+ * Pure function over evidence + decision.calculation; no network.
+ */
+function analyzeSourcesForReport(evidence, calculation) {
+  const sources = Array.isArray(evidence?.sources) ? evidence.sources.filter(isPlainObject) : [];
+  const policy = isPlainObject(evidence?.policy) ? evidence.policy : {};
+  const sp = isPlainObject(policy.sources) ? policy.sources : {};
+  const window = isPlainObject(evidence?.window) ? evidence.window : null;
+  const asOfSec = Number.isSafeInteger(evidence?.asOfSec) ? evidence.asOfSec : null;
+  const bucketSeconds = window?.bucketSeconds ?? policy.twap?.bucketSeconds ?? 3600;
+  const expectedBuckets = window?.expectedBuckets ?? null;
+  const expectedEnds = window && Number.isSafeInteger(window.windowStartSec)
+    ? Array.from({ length: window.expectedBuckets }, (_, i) => window.windowStartSec + (i + 1) * window.bucketSeconds)
+    : null;
+  const expectedSet = expectedEnds ? new Set(expectedEnds) : null;
+  const maxAge = Number.isSafeInteger(sp.maxSampleAgeSeconds) ? sp.maxSampleAgeSeconds : null;
+  const maxFuture = Number.isSafeInteger(sp.maxFutureSkewSeconds) ? sp.maxFutureSkewSeconds : null;
+  const maxJump = Number.isSafeInteger(sp.maxAdjacentJumpBps) ? sp.maxAdjacentJumpBps : null;
+  const maxGap = Number.isSafeInteger(sp.maxSourceGapBps) ? sp.maxSourceGapBps : null;
+  const maxGramGap = Number.isSafeInteger(sp.maxGramSourceGapBps) ? sp.maxGramSourceGapBps : null;
+
+  const infoById = new Map();
+  const infoFor = (src) => {
+    const id = String(src?.id ?? 'unknown');
+    if (infoById.has(id)) return infoById.get(id);
+    const hours = [];
+    for (const h of Array.isArray(src?.hours) ? src.hours : []) {
+      let endSec;
+      let price;
+      if (Array.isArray(h)) { endSec = Number(h[0]); price = h[1]; }
+      else if (isPlainObject(h)) { endSec = Number(h.endSec); price = h.priceUsdE8; }
+      if (Number.isSafeInteger(endSec)) hours.push({ endSec, priceUsdE8: String(price) });
+    }
+    hours.sort((a, b) => a.endSec - b.endSec);
+    const map = new Map(hours.map((h) => [h.endSec, h.priceUsdE8]));
+    const generatedAtSec = Number.isSafeInteger(Number(src?.generatedAtSec)) ? Number(src.generatedAtSec) : null;
+    const ageSec = asOfSec !== null && generatedAtSec !== null ? asOfSec - generatedAtSec : null;
+    const ageOk = ageSec === null || maxAge === null ? null : ageSec <= maxAge;
+    const futureOk = generatedAtSec === null || maxFuture === null || asOfSec === null ? null : generatedAtSec <= asOfSec + maxFuture;
+    let sum = 0n;
+    let sumOk = true;
+    for (const h of hours) {
+      try { sum += BigInt(h.priceUsdE8); } catch { sumOk = false; break; }
+    }
+    const complete = expectedBuckets === null ? hours.length > 0 : hours.length === expectedBuckets;
+    const twap = sumOk && complete && hours.length > 0 ? (sum / BigInt(hours.length)).toString() : null;
+    let maxJumpValue = null;
+    let maxJumpEndSec = null;
+    let jumpOk = maxJump === null ? null : true;
+    let pairCount = 0;
+    for (let i = 1; i < hours.length; i += 1) {
+      if (bucketSeconds && hours[i].endSec - hours[i - 1].endSec !== bucketSeconds) continue;
+      try {
+        const p = BigInt(hours[i - 1].priceUsdE8);
+        const c = BigInt(hours[i].priceUsdE8);
+        const abs = p >= c ? p - c : c - p;
+        const bps = Number((abs * 10000n * 10000n) / p) / 10000;
+        pairCount += 1;
+        if (maxJumpValue === null || bps > maxJumpValue) { maxJumpValue = bps; maxJumpEndSec = hours[i].endSec; }
+        if (maxJump !== null && abs * 10000n > p * BigInt(maxJump)) jumpOk = false;
+      } catch {
+        if (maxJump !== null) jumpOk = false;
+      }
+    }
+    let missingCount = null;
+    let extraCount = null;
+    let coverageOk = null;
+    if (expectedEnds) {
+      missingCount = expectedEnds.filter((e) => !map.has(e)).length;
+      extraCount = hours.filter((h) => !expectedSet.has(h.endSec)).length;
+      coverageOk = missingCount === 0 && extraCount === 0;
+    }
+    const info = {
+      id,
+      origin: src.origin ?? null,
+      provider: src.provider ?? null,
+      priceBasis: src.priceBasis ?? null,
+      label: src.label ?? null,
+      rawDigest: src.rawDigest ?? null,
+      generatedAtSec,
+      ageSec,
+      ageOk,
+      futureOk,
+      generatedBeforeWindow: window && generatedAtSec !== null ? generatedAtSec < window.windowEndSec : null,
+      sampleCount: hours.length,
+      expectedBuckets,
+      coverageOk,
+      missingCount,
+      extraCount,
+      twap,
+      maxJumpBps: maxJumpValue,
+      maxJumpEndSec,
+      jumpOk,
+      jumpPairCount: pairCount,
+      gramUsdE8: src.gramUsdE8 !== undefined && src.gramUsdE8 !== null ? String(src.gramUsdE8) : null,
+      _map: map,
+      _hours: hours,
+    };
+    infoById.set(id, info);
+    return info;
+  };
+  for (const s of sources) infoFor(s);
+
+  const calcSources = isPlainObject(calculation?.sources) ? calculation.sources : {};
+  const a9FromCalc = Array.isArray(calcSources.a9Candidates)
+    ? calcSources.a9Candidates.filter((id) => infoById.has(id) && infoById.get(id).sampleCount > 0)
+    : [];
+  const allA9 = [...infoById.values()].filter((i) => i.sampleCount > 0).map((i) => i.id);
+  const candidateIds = a9FromCalc.length ? a9FromCalc : allA9;
+  const primaryId = calcSources.primarySourceId && candidateIds.includes(calcSources.primarySourceId)
+    ? calcSources.primarySourceId
+    : (candidateIds[0] ?? null);
+  const secondaryIds = candidateIds.filter((id) => id !== primaryId);
+  const primary = primaryId ? infoById.get(primaryId) : null;
+
+  const pairRows = [];
+  for (const sid of secondaryIds) {
+    const other = infoById.get(sid);
+    if (!other) continue;
+    let rowMax = null;
+    let rowMaxEnd = null;
+    let compared = 0;
+    let allWithin = maxGap === null ? null : true;
+    const ends = expectedEnds ?? [...new Set([...(primary?._hours.map((h) => h.endSec) ?? []), ...other._hours.map((h) => h.endSec)])].sort((a, b) => a - b);
+    for (const end of ends) {
+      const p = primary?._map.get(end);
+      const o = other._map.get(end);
+      if (p === undefined || o === undefined) continue;
+      compared += 1;
+      const bps = reportGapBps(p, o);
+      if (bps !== null && (rowMax === null || bps > rowMax)) { rowMax = bps; rowMaxEnd = end; }
+      if (maxGap !== null && !reportGapWithin(p, o, maxGap)) allWithin = false;
+    }
+    let twapGap = null;
+    let twapWithin = null;
+    if (primary?.twap && other.twap) {
+      twapGap = reportGapBps(primary.twap, other.twap);
+      if (maxGap !== null) twapWithin = reportGapWithin(primary.twap, other.twap, maxGap);
+    }
+    const comparedAll = expectedBuckets !== null ? compared === expectedBuckets : compared > 0;
+    const ok = maxGap === null || rowMax === null ? null : (comparedAll && allWithin === true && twapWithin !== false);
+    pairRows.push({
+      primaryId,
+      secondaryId: sid,
+      compared,
+      expectedBuckets,
+      maxGapBps: rowMax,
+      maxGapHourEndSec: rowMaxEnd,
+      hoursWithin: maxGap === null ? null : allWithin,
+      twapGapBps: twapGap,
+      twapWithin,
+      limitBps: maxGap,
+      ok,
+    });
+  }
+
+  const hourlyEnds = expectedEnds
+    ?? [...new Set([
+      ...(primary?._hours.map((h) => h.endSec) ?? []),
+      ...secondaryIds.flatMap((id) => infoById.get(id)?._hours.map((h) => h.endSec) ?? []),
+    ])].sort((a, b) => a - b);
+  const hourlyRows = hourlyEnds.map((end) => {
+    const pr = primary?._map.get(end) ?? null;
+    const secondaries = secondaryIds.map((sid) => {
+      const o = infoById.get(sid)?._map.get(end) ?? null;
+      let bps = null;
+      let within = null;
+      if (pr !== null && o !== null) {
+        bps = reportGapBps(pr, o);
+        if (maxGap !== null) within = reportGapWithin(pr, o, maxGap);
+      }
+      return { id: sid, priceUsdE8: o, gapBps: bps, withinLimit: within };
+    });
+    return { endSec: end, primaryPriceUsdE8: pr, secondaries };
+  });
+
+  const gramFromCalc = Array.isArray(calcSources.gramCandidates)
+    ? calcSources.gramCandidates.filter((id) => infoById.has(id) && infoById.get(id).gramUsdE8 !== null)
+    : [];
+  const gramInfoList = [...infoById.values()].filter((i) => i.gramUsdE8 !== null);
+  const gramIds = gramFromCalc.length ? gramFromCalc : gramInfoList.map((i) => i.id);
+  const primaryGramId = calcSources.primaryGramSourceId && gramIds.includes(calcSources.primaryGramSourceId)
+    ? calcSources.primaryGramSourceId
+    : (gramIds[0] ?? null);
+  const primaryGram = primaryGramId ? infoById.get(primaryGramId) : null;
+  const gramRows = gramInfoList.map((i) => {
+    let gapBps = null;
+    let withinLimit = null;
+    if (primaryGram && i.id !== primaryGramId && primaryGram.gramUsdE8 !== null && i.gramUsdE8 !== null) {
+      gapBps = reportGapBps(primaryGram.gramUsdE8, i.gramUsdE8);
+      if (maxGramGap !== null) withinLimit = reportGapWithin(primaryGram.gramUsdE8, i.gramUsdE8, maxGramGap);
+    }
+    return {
+      ...reportStripInternal(i),
+      gramUsdText: reportPriceE8(i.gramUsdE8),
+      gapBps,
+      withinLimit,
+      isPrimary: i.id === primaryGramId,
+    };
+  });
+
+  return {
+    primarySourceId: primaryId,
+    primaryGramSourceId: primaryGramId,
+    candidateIds,
+    secondaryIds,
+    sourceRows: [...infoById.values()].filter((i) => i.sampleCount > 0).map(reportStripInternal),
+    gramRows,
+    pairRows,
+    hourlyRows,
+    sourceErrors: (Array.isArray(evidence?.sourceErrors) ? evidence.sourceErrors : []).map((e) => ({
+      id: e?.id ?? 'unknown',
+      code: e?.code ?? 'SOURCE_UNAVAILABLE',
+      chinese: reasonGuide(e?.code ?? 'SOURCE_UNAVAILABLE'),
+      message: e?.message ?? '',
+    })),
+    thresholds: {
+      minIndependentSources: sp.minIndependentSources ?? null,
+      minIndependentGramSources: sp.minIndependentGramSources ?? null,
+      maxSourceGapBps: maxGap,
+      maxGramSourceGapBps: maxGramGap,
+      maxAdjacentJumpBps: maxJump,
+      maxSampleAgeSeconds: maxAge,
+      maxFutureSkewSeconds: maxFuture,
+      maxPoolSpotGapBps: sp.maxPoolSpotGapBps ?? null,
+    },
+  };
+}
+
+function buildDepthCheckRows(depth) {
+  if (!depth) return [];
+  const th = depth.thresholds ?? {};
+  const checks = depth.checks ?? {};
+  const defs = [
+    ['minReserveA9', 'A9 储备 ≥ 下限', `${reportGrouped(depth.reserveA9Raw, 9)} A9（${depth.reserveA9Raw} raw）`, `≥ ${reportGrouped(th.minPoolA9Raw, 9)} A9（${th.minPoolA9Raw} raw）`],
+    ['minReserveGram', 'GRAM 储备 ≥ 下限', `${reportGrouped(depth.reserveGramNano, 9)} GRAM（${depth.reserveGramNano} nano）`, `≥ ${reportGrouped(th.minPoolGramNano, 9)} GRAM（${th.minPoolGramNano} nano）`],
+    ['minA9SideUsd', 'A9 侧 USD 价值 ≥ 下限', reportUsdAmount(depth.a9SideUsdE8), `≥ ${reportUsdAmount(th.minSideUsdE8)}`],
+    ['minGramSideUsd', 'GRAM 侧 USD 价值 ≥ 下限', reportUsdAmount(depth.gramSideUsdE8), `≥ ${reportUsdAmount(th.minSideUsdE8)}`],
+    ['maxSlippage', '参考卖出估计滑点 ≤ 上限', `${depth.referenceSell?.slippageBps ?? '—'} bps`, `≤ ${th.maxSlippageBps ?? '—'} bps`],
+    ['maxPoolSpotGap', '池隐含价 vs 主源最新小时价 ≤ 上限', reportBps(Number(depth.poolSpotGapBps)), `≤ ${th.maxPoolSpotGapBps ?? '—'} bps`],
+  ];
+  return defs.map(([key, label, actual, limit]) => ({ key, label, actual, limit, pass: checks[key] === true }));
+}
+
+function buildPolicyRows(policy) {
+  const p = isPlainObject(policy) ? policy : {};
+  const tw = isPlainObject(p.twap) ? p.twap : {};
+  const s = isPlainObject(p.sources) ? p.sources : {};
+  const d = isPlainObject(p.depth) ? p.depth : {};
+  const t = isPlainObject(p.timing) ? p.timing : {};
+  return [
+    { field: 'twap.windowSeconds', value: tw.windowSeconds, note: '24h 窗口（规则）' },
+    { field: 'twap.bucketSeconds', value: tw.bucketSeconds, note: '小时桶' },
+    { field: 'twap.minSamples', value: tw.minSamples, note: '完整 24 桶' },
+    { field: 'twap.firstRoundEndLagSeconds', value: tw.firstRoundEndLagSeconds, note: '首轮证据窗回退' },
+    { field: 'sources.minIndependentSources', value: s.minIndependentSources, note: 'A9 独立来源数' },
+    { field: 'sources.minIndependentGramSources', value: s.minIndependentGramSources, note: 'GRAM/USD 独立来源数' },
+    { field: 'sources.maxSourceGapBps', value: s.maxSourceGapBps, note: '逐时/TWAP 两源偏差上限 bps' },
+    { field: 'sources.maxGramSourceGapBps', value: s.maxGramSourceGapBps, note: 'GRAM/USD 两源偏差上限 bps' },
+    { field: 'sources.maxAdjacentJumpBps', value: s.maxAdjacentJumpBps, note: '同源相邻小时跳变上限 bps' },
+    { field: 'sources.maxSampleAgeSeconds', value: s.maxSampleAgeSeconds, note: '快照最大年龄 秒' },
+    { field: 'sources.maxFutureSkewSeconds', value: s.maxFutureSkewSeconds, note: '未来时钟容差 秒' },
+    { field: 'sources.maxPoolSpotGapBps', value: s.maxPoolSpotGapBps, note: '池隐含价偏差上限 bps' },
+    { field: 'depth.minSideUsdE8', value: `${d.minSideUsdE8 ?? '—'}（${reportUsdAmount(d.minSideUsdE8)}）`, note: '较低一侧 USD 下限' },
+    { field: 'depth.minPoolA9Raw', value: `${d.minPoolA9Raw ?? '—'}（${reportGrouped(d.minPoolA9Raw, 9)} A9）`, note: '池 A9 储备下限' },
+    { field: 'depth.minPoolGramNano', value: `${d.minPoolGramNano ?? '—'}（${reportGrouped(d.minPoolGramNano, 9)} GRAM）`, note: '池 GRAM 储备下限' },
+    { field: 'depth.referenceSellA9Raw', value: `${d.referenceSellA9Raw ?? '—'}（${reportGrouped(d.referenceSellA9Raw, 9)} A9）`, note: '滑点估算参考卖出' },
+    { field: 'depth.maxSlippageBps', value: d.maxSlippageBps, note: '参考卖出滑点上限 bps' },
+    { field: 'depth.swapFeeBps', value: d.swapFeeBps, note: '滑点估算用手续费 bps' },
+    { field: 'timing.stakeDurationSeconds', value: t.stakeDurationSeconds, note: '锁仓时长' },
+    { field: 'timing.observationSeconds', value: t.observationSeconds, note: '观察时长' },
+    { field: 'timing.abortTimeoutSeconds', value: t.abortTimeoutSeconds, note: '超时中止等待' },
+    { field: 'timing.candleCount', value: t.candleCount, note: '观察小时桶数' },
+    { field: 'timing.minQualifiedCandles', value: t.minQualifiedCandles, note: '最少达标小时数' },
+    { field: 'timing.vestingSeconds', value: t.vestingSeconds, note: '线性释放时长' },
+    { field: 'timing.earlyWindowSeconds', value: t.earlyWindowSeconds, note: '早鸟窗口' },
+    { field: 'validitySeconds', value: p.validitySeconds, note: 'preview/提案有效期 秒' },
+    { field: 'requirePreviousRoundSucceeded', value: p.requirePreviousRoundSucceeded, note: '后续轮要求上一轮 SUCCEEDED' },
+  ].map((row) => ({ ...row, value: row.value === undefined || row.value === null ? '—' : String(row.value) }));
+}
+
+/**
+ * Build the owner-facing review data object from an existing preview file and an optional
+ * unsigned proposal file. Pure/offline: no network, no signing, no broadcast.
+ *
+ * The report recomputes evidence/preview/proposal hashes and re-derives per-source gaps and
+ * pool checks from the evidence. If any recorded hash does not match, the report is marked
+ * blocked (integrityOk:false) even if decision.allowed was true in the file.
+ */
+export async function buildReviewReport({ preview, proposal = null, extra = null } = {}) {
+  if (!isPlainObject(preview) || preview.schema !== PREVIEW_SCHEMA) {
+    fail('PREVIEW_INVALID', `preview.schema must be "${PREVIEW_SCHEMA}"`);
+  }
+  if (!isPlainObject(preview.evidence) || !isPlainObject(preview.decision)) {
+    fail('PREVIEW_INVALID', 'preview.evidence and preview.decision are required');
+  }
+  const asOfSec = intFrom(preview.asOfSec, 'preview.asOfSec', { min: 1, max: 0xffffffff });
+  const expiresAtSec = intFrom(preview.expiresAtSec, 'preview.expiresAtSec', { min: 1, max: 0xffffffff });
+  const evidence = preview.evidence;
+  const policy = isPlainObject(evidence.policy) ? evidence.policy : {};
+  const chain = isPlainObject(evidence.chain) ? evidence.chain : {};
+  const protocolState = isPlainObject(chain.protocolState) ? chain.protocolState : {};
+  const chainRound = isPlainObject(chain.currentRound) ? chain.currentRound : {};
+  const poolSchedule = isPlainObject(chain.poolSchedule) ? chain.poolSchedule : {};
+  const governance = isPlainObject(chain.governanceConfig) ? chain.governanceConfig : {};
+  const expected = isPlainObject(evidence.expected) ? evidence.expected : {};
+  const contracts = isPlainObject(evidence.contracts) ? evidence.contracts : {};
+  const calculation = isPlainObject(preview.decision.calculation)
+    ? preview.decision.calculation
+    : (isPlainObject(preview.calculation) ? preview.calculation : null);
+  const plan = isPlainObject(preview.plan) ? preview.plan : null;
+  const exampleOnly = preview.exampleOnly === true || evidence.exampleOnly === true || String(preview.mode || '').startsWith('fixture');
+  const firstRound = plan?.firstRound === true
+    || calculation?.firstRound === true
+    || Number(protocolState.currentRoundId) === 0;
+  const nextRoundId = Number.isSafeInteger(plan?.nextRoundId)
+    ? plan.nextRoundId
+    : (Number.isSafeInteger(Number(protocolState.currentRoundId)) ? Number(protocolState.currentRoundId) + 1 : null);
+
+  // --- hash recomputation -----------------------------------------------------
+  const hashChecks = [];
+  let evidenceRecomputed = null;
+  let previewRecomputed = null;
+  let evidenceHashOk = false;
+  let previewHashOk = false;
+  try { evidenceRecomputed = evidenceDigest(evidence); evidenceHashOk = evidenceRecomputed === preview.evidenceHash; } catch { /* reported below */ }
+  try { previewRecomputed = previewDigest(preview); previewHashOk = previewRecomputed === preview.previewHash; } catch { /* reported below */ }
+  hashChecks.push({
+    key: 'evidenceHash', label: '证据哈希 evidenceHash', recorded: preview.evidenceHash ?? null, recomputed: evidenceRecomputed, ok: evidenceHashOk,
+  });
+  hashChecks.push({
+    key: 'previewHash', label: '预览哈希 previewHash', recorded: preview.previewHash ?? null, recomputed: previewRecomputed, ok: previewHashOk,
+  });
+
+  let chainSnapshotHash = null;
+  let computedChainSnapshotHash = null;
+  try { computedChainSnapshotHash = chainStateDigest(chain); } catch { /* reported below */ }
+  let proposalInfo = null;
+  let proposalOk = true;
+  if (proposal !== null && proposal !== undefined) {
+    if (!isPlainObject(proposal) || proposal.schema !== PROPOSAL_SCHEMA) {
+      fail('PROPOSAL_INVALID', `proposal.schema must be "${PROPOSAL_SCHEMA}"`);
+    }
+    let digest = null;
+    let digestOk = false;
+    try { digest = proposalDigest(proposal); digestOk = digest === proposal.proposalDigest; } catch { /* reported below */ }
+    const bindsPreview = proposal.previewHash === preview.previewHash && proposal.evidenceHash === preview.evidenceHash;
+    let snapDigest = null;
+    let snapOk = false;
+    try {
+      snapDigest = chainStateDigest(proposal.chainSnapshot);
+      snapOk = snapDigest === proposal.chainSnapshotHash && (computedChainSnapshotHash === null || snapDigest === computedChainSnapshotHash);
+    } catch { /* reported below */ }
+    chainSnapshotHash = proposal.chainSnapshotHash ?? null;
+    proposalOk = digestOk && bindsPreview && snapOk;
+    const approval = isPlainObject(proposal.approval) ? proposal.approval : {};
+    const signatures = Array.isArray(approval.signatures) ? approval.signatures.length : null;
+    proposalInfo = {
+      present: true,
+      schema: proposal.schema,
+      approver: proposal.approver ?? null,
+      requestedApprover: approval.requestedApprover ?? null,
+      approvedBy: approval.approvedBy ?? null,
+      approvalState: approval.approvalState ?? null,
+      signatures,
+      broadcastByTool: approval.broadcastByTool === true,
+      createdAtSec: proposal.createdAtSec ?? null,
+      expiresAtSec: proposal.expiresAtSec ?? null,
+      proposalDigest: proposal.proposalDigest ?? null,
+      proposalDigestRecomputed: digest,
+      proposalDigestOk: digestOk,
+      bindsPreview,
+      chainSnapshotHash: proposal.chainSnapshotHash ?? null,
+      chainSnapshotHashOk: snapOk,
+      exampleOnly: proposal.exampleOnly === true,
+      unsignedPending: approval.approvedBy === null
+        && approval.approvalState === 'PENDING_HUMAN_MULTISIG'
+        && signatures === 0
+        && approval.broadcastByTool !== true,
+    };
+    hashChecks.push({
+      key: 'proposalDigest', label: '提案摘要 proposalDigest', recorded: proposal.proposalDigest ?? null, recomputed: digest, ok: digestOk,
+    });
+    hashChecks.push({
+      key: 'chainSnapshotHash', label: '链上快照哈希 chainSnapshotHash', recorded: proposal.chainSnapshotHash ?? null, recomputed: snapDigest, ok: snapOk,
+    });
+    hashChecks.push({
+      key: 'proposalBinding', label: '提案绑定 evidenceHash/previewHash',
+      recorded: `evidence ${proposal.evidenceHash ?? '—'} / preview ${proposal.previewHash ?? '—'}`,
+      recomputed: `evidence ${preview.evidenceHash ?? '—'} / preview ${preview.previewHash ?? '—'}`,
+      ok: bindsPreview,
+    });
+  } else {
+    chainSnapshotHash = computedChainSnapshotHash;
+    hashChecks.push({
+      key: 'chainSnapshotHash', label: '链上快照哈希（尚未 review，仅由 evidence.chain 复算）',
+      recorded: null, recomputed: computedChainSnapshotHash, ok: computedChainSnapshotHash !== null ? null : false,
+    });
+  }
+
+  // --- pricing / corridor / window --------------------------------------------
+  const pricingBase = plan?.basePriceUsdE8 ?? calculation?.basePriceUsdE8 ?? null;
+  const pricingTarget = plan?.targetPriceUsdE8 ?? calculation?.targetPriceUsdE8 ?? null;
+  const corridor = plan?.corridor ?? calculation?.corridor ?? null;
+  const twap = plan?.pricing?.twap ?? calculation?.twap ?? null;
+  const pricing = {
+    rule: plan?.pricing?.rule ?? calculation?.pricingRule ?? null,
+    firstRound,
+    basePriceUsdE8: pricingBase === null ? null : String(pricingBase),
+    targetPriceUsdE8: pricingTarget === null ? null : String(pricingTarget),
+    baseUsdText: reportPriceE8(pricingBase),
+    targetUsdText: reportPriceE8(pricingTarget),
+    targetFormula: plan?.pricing?.targetFormula ?? calculation?.targetFormula ?? null,
+    targetRounding: plan?.pricing?.targetRounding ?? calculation?.targetRounding ?? null,
+    targetMultipleBps: plan?.pricing?.targetMultipleBps ?? corridor?.targetMultipleBps ?? null,
+    twap: twap ? { ...twap } : null,
+    corridor: corridor ? { ...corridor } : null,
+  };
+  const windowSec = Number.isSafeInteger(plan?.window?.windowStartSec)
+    ? plan.window
+    : (Number.isSafeInteger(calculation?.window?.windowStartSec) ? calculation.window : (Number.isSafeInteger(evidence.window?.windowStartSec) ? evidence.window : null));
+  const windowInfo = windowSec ? {
+    windowStartSec: windowSec.windowStartSec,
+    windowEndSec: windowSec.windowEndSec,
+    bucketSeconds: windowSec.bucketSeconds,
+    expectedBuckets: windowSec.expectedBuckets,
+    firstRoundEndLagSeconds: policy.twap?.firstRoundEndLagSeconds ?? null,
+    validitySeconds: policy.validitySeconds ?? null,
+    asOfSec,
+    expiresAtSec,
+  } : {
+    firstRoundEndLagSeconds: policy.twap?.firstRoundEndLagSeconds ?? null,
+    validitySeconds: policy.validitySeconds ?? null,
+    asOfSec,
+    expiresAtSec,
+  };
+
+  const sources = analyzeSourcesForReport(evidence, calculation);
+
+  // --- pool / depth ------------------------------------------------------------
+  const evidencePool = isPlainObject(evidence.pool) ? evidence.pool : {};
+  const calcPool = isPlainObject(calculation?.pool) ? calculation.pool : {};
+  const depth = isPlainObject(calculation?.depth) ? calculation.depth : null;
+  const poolObservedAtSec = evidencePool.observedAtSec ?? calcPool.observedAtSec ?? null;
+  const pool = {
+    configured: evidencePool.configured === true || contracts.poolAddress !== null && contracts.poolAddress !== undefined,
+    address: calcPool.address ?? evidencePool.address ?? contracts.poolAddress ?? null,
+    deployed: evidencePool.deployed === true,
+    observedAtSec: Number.isSafeInteger(poolObservedAtSec) ? poolObservedAtSec : null,
+    ageSec: Number.isSafeInteger(poolObservedAtSec) ? asOfSec - poolObservedAtSec : null,
+    method: evidencePool.method ?? calcPool.method ?? null,
+    blockSeqno: evidencePool.blockSeqno ?? calcPool.blockSeqno ?? null,
+    reserveA9Raw: evidencePool.reserveA9Raw ?? depth?.reserveA9Raw ?? null,
+    reserveGramNano: evidencePool.reserveGramNano ?? depth?.reserveGramNano ?? null,
+    probeFailed: evidencePool.probeFailed === true,
+    probeError: evidencePool.probeError ?? null,
+    accountState: evidencePool.accountState ?? null,
+    depth,
+    checks: buildDepthCheckRows(depth),
+    ok: depth ? depth.ok === true : false,
+  };
+
+  // --- budget / chain summary ---------------------------------------------------
+  const budgetRaw = plan?.budget ?? calculation?.budget ?? null;
+  const budget = budgetRaw ? {
+    rewardFundedRaw: budgetRaw.rewardFundedRaw ?? null,
+    teamFundedRaw: budgetRaw.teamFundedRaw ?? null,
+    baseRewardRaw: budgetRaw.baseRewardRaw ?? null,
+    carryRaw: budgetRaw.carryRaw ?? null,
+    budgetRaw: budgetRaw.budgetRaw ?? null,
+    positive: budgetRaw.positive === true,
+  } : null;
+  const chainObservedAtSec = Number.isSafeInteger(chain.observedAtSec) ? chain.observedAtSec : null;
+  const chainSummary = {
+    blockSeqno: chain.block?.seqno ?? null,
+    observedAtSec: chainObservedAtSec,
+    ageSec: chainObservedAtSec === null ? null : asOfSec - chainObservedAtSec,
+    protocolState: {
+      currentRoundId: protocolState.currentRoundId ?? null,
+      successCount: protocolState.successCount ?? null,
+      poolRemainingRaw: protocolState.poolRemainingRaw ?? null,
+      carryRaw: protocolState.carryRaw ?? null,
+      teamPoolRemainingRaw: protocolState.teamPoolRemainingRaw ?? null,
+      teamCarryRaw: protocolState.teamCarryRaw ?? null,
+      lastSuccessAt: protocolState.lastSuccessAt ?? null,
+      endAt: protocolState.endAt ?? null,
+    },
+    poolSchedule: {
+      scheduledRounds: poolSchedule.scheduledRounds ?? null,
+      scheduledSettled: poolSchedule.scheduledSettled ?? null,
+      remainingSlots: poolSchedule.remainingSlots ?? null,
+      roundActive: poolSchedule.roundActive ?? null,
+      carryOnly: poolSchedule.carryOnly ?? null,
+    },
+    currentRound: {
+      status: chainRound.status ?? null,
+      statusText: chainRound.status === undefined || chainRound.status === null ? '—' : reportRoundStatusText(chainRound.status),
+      targetPriceUsdE8: chainRound.targetPriceUsdE8 ?? null,
+      twap24hUsdE8: chainRound.twap24hUsdE8 ?? null,
+      stakeOpenAt: chainRound.stakeOpenAt ?? null,
+      stakeCloseAt: chainRound.stakeCloseAt ?? null,
+      settledAt: chainRound.settledAt ?? null,
+      pendingDeposits: chainRound.pendingDeposits ?? null,
+      totalStakeRaw: chainRound.totalStakeRaw ?? null,
+      rewardBudgetRaw: chainRound.rewardBudgetRaw ?? null,
+      qualifiedCandles: chainRound.qualifiedCandles ?? null,
+    },
+    rewardPoolBudget: isPlainObject(chain.rewardPoolBudget) ? { ...chain.rewardPoolBudget } : null,
+    governanceConfig: {
+      keeper: governance.keeper ?? null,
+      roundOpener: governance.roundOpener ?? null,
+      teamWallet: governance.teamWallet ?? null,
+      treasury: governance.treasury ?? null,
+      abortTimeoutSeconds: governance.abortTimeoutSeconds ?? null,
+    },
+  };
+
+  // --- OpenRound body + proposal binding ---------------------------------------
+  let openRound = null;
+  let bodyOk = true;
+  let bodyError = null;
+  if (plan?.openRound) {
+    try {
+      const body = await buildOpenRoundBody({
+        queryId: plan.openRound.queryId,
+        twap24hUsdE8: plan.openRound.twap24hUsdE8,
+        targetPriceUsdE8: plan.openRound.targetPriceUsdE8,
+      });
+      openRound = {
+        name: 'OpenRound',
+        opcode: body.opcode,
+        queryId: body.queryId,
+        twap24hUsdE8: body.twap24hUsdE8,
+        targetPriceUsdE8: body.targetPriceUsdE8,
+        bodyBits: body.bodyBits,
+        bodyBocBase64: body.bodyBocBase64,
+        bodyBocSha256: body.bodyBocSha256,
+        bodyCellHash: body.bodyCellHash,
+        note: body.note,
+      };
+    } catch (error) {
+      bodyOk = false;
+      bodyError = error?.message || String(error);
+    }
+  }
+  if (proposalInfo && openRound) {
+    const po = proposal.openRound ?? {};
+    const matches = po.queryId === openRound.queryId
+      && po.twap24hUsdE8 === openRound.twap24hUsdE8
+      && po.targetPriceUsdE8 === openRound.targetPriceUsdE8
+      && po.bodyBocSha256 === openRound.bodyBocSha256
+      && po.bodyCellHash === openRound.bodyCellHash;
+    proposalInfo.bodyMatches = matches;
+    proposalInfo.bodyBocSha256 = po.bodyBocSha256 ?? null;
+    proposalInfo.bodyCellHash = po.bodyCellHash ?? null;
+    hashChecks.push({
+      key: 'openRoundBody', label: '提案 OpenRound body 与重编码逐字段/哈希一致',
+      recorded: `queryId ${po.queryId ?? '—'} / bodyBocSha256 ${po.bodyBocSha256 ?? '—'}`,
+      recomputed: `queryId ${openRound.queryId} / bodyBocSha256 ${openRound.bodyBocSha256}`,
+      ok: matches,
+    });
+    if (!matches) bodyOk = false;
+  }
+
+  const integrityOk = evidenceHashOk && previewHashOk && proposalOk && bodyOk;
+  const decisionAllowed = preview.decision.allowed === true;
+  const allowed = decisionAllowed && integrityOk;
+  const reasons = (Array.isArray(preview.decision.reasons) ? preview.decision.reasons : []).map((r) => ({
+    code: String(r?.code ?? 'UNKNOWN'),
+    chinese: reasonGuide(r?.code),
+    technical: String(r?.message ?? ''),
+    detail: r?.detail ?? null,
+  }));
+  if (!integrityOk) {
+    const failed = hashChecks.filter((h) => h.ok === false).map((h) => h.key);
+    reasons.push({
+      code: 'REPORT_INTEGRITY_FAILURE',
+      chinese: reasonGuide('REPORT_INTEGRITY_FAILURE'),
+      technical: `hash/body checks failed: ${failed.join(', ') || 'unknown'}${bodyError ? `; bodyError=${bodyError}` : ''}`,
+      detail: { failedChecks: failed, bodyError },
+    });
+  }
+  const reasonCodes = [...new Set(reasons.map((r) => r.code))];
+
+  // --- settlement precheck (display only; never sends) --------------------------
+  const settle = preview.settlementPrecheck;
+  const settlement = settle && settle.applicable === true ? {
+    applicable: true,
+    roundId: settle.roundId ?? null,
+    asOfSec: settle.asOfSec ?? null,
+    roundStatus: settle.roundStatus ?? null,
+    roundStatusText: reportRoundStatusText(settle.roundStatus),
+    canSubmitSettle: settle.canSubmitSettle === true,
+    pendingDeposits: settle.pendingDeposits ?? null,
+    observation: isPlainObject(settle.observation) ? {
+      status: settle.observation.status ?? null,
+      windowStartSec: settle.observation.windowStartSec ?? null,
+      windowEndSec: settle.observation.windowEndSec ?? null,
+      qualifiedCandles: settle.observation.qualifiedCandles ?? null,
+      passed: settle.observation.passed ?? null,
+      candleHash: settle.observation.candleHash ?? null,
+      disputedHours: Array.isArray(settle.observation.disputedHours) ? settle.observation.disputedHours : [],
+      bucketCount: Array.isArray(settle.observation.buckets) ? settle.observation.buckets.length : null,
+    } : null,
+    timing: isPlainObject(settle.timing) ? { ...settle.timing } : null,
+    reasons: (Array.isArray(settle.reasons) ? settle.reasons : []).map((r) => ({
+      code: String(r?.code ?? 'UNKNOWN'), chinese: reasonGuide(r?.code), message: String(r?.message ?? ''),
+    })),
+    actions: isPlainObject(settle.actions) ? Object.entries(settle.actions).map(([name, a]) => ({
+      name,
+      eligible: a?.eligible === true,
+      senderRole: a?.senderRole ?? null,
+      minValueNano: a?.minValueNano ?? null,
+      note: a?.note ?? null,
+    })) : [],
+    recommended: settle.recommended ?? null,
+    guidance: settle.guidance ?? null,
+  } : null;
+
+  // --- hashes object ------------------------------------------------------------
+  const hashes = {
+    evidenceHash: preview.evidenceHash ?? null,
+    previewHash: preview.previewHash ?? null,
+    proposalDigest: proposalInfo?.proposalDigest ?? null,
+    chainSnapshotHash: chainSnapshotHash ?? null,
+    computedChainSnapshotHash: computedChainSnapshotHash ?? null,
+    bodyBocSha256: openRound?.bodyBocSha256 ?? null,
+    bodyCellHash: openRound?.bodyCellHash ?? null,
+    bodyBocBase64: openRound?.bodyBocBase64 ?? null,
+    bodyBits: openRound?.bodyBits ?? null,
+  };
+
+  // --- owner checklist / operator sequence --------------------------------------
+  const expiresText = reportTimeBoth(expiresAtSec);
+  const corridorText = corridor
+    ? `[${corridor.minTargetUsdE8 ?? '—'}, ${corridor.maxTargetUsdE8 ?? '—'}]（targetMultipleBps=${corridor.targetMultipleBps ?? '—'}，inside=${corridor.inside ?? '—'}）`
+    : '—（未计算出走廊）';
+  const checklist = [
+    '确认本页顶部模式：若标注「' + FIXTURE_BANNER + '」，仅可用于测试/演练，禁止用于真实签名或开轮；真实运营只能用 exampleOnly:false 的受审 live 配置。',
+    `确认本轮为${firstRound ? '首轮（固定 base 0.00116 → target 0.00174）' : '后续轮（上一轮已结算 24h TWAP × 1.5）'}；roundId=${nextRoundId ?? '—'}、protocolState.currentRoundId=${chainSummary.protocolState.currentRoundId ?? '—'}、poolSchedule.roundActive=${chainSummary.poolSchedule.roundActive ?? '—'}、currentRound.status=${chainSummary.currentRound.statusText}。`,
+    `核对定价与走廊：base=${pricing.basePriceUsdE8 ?? '—'}（${pricing.baseUsdText} USD/A9）、target=${pricing.targetPriceUsdE8 ?? '—'}（${pricing.targetUsdText} USD/A9）、走廊 ${corridorText}；用原始 24 小时样本独立复算 TWAP 与 target 取整。`,
+    '人工确认至少两个 A9 24h 来源与两个 GRAM/USD 来源真正独立（不同 origin、不同上游/运营方）；核对逐时偏差、TWAP 偏差、相邻跳变与快照新鲜度均在上限内；名称不同不构成独立。',
+    '核对池地址、池 getter 方法/槽位、A9 与 GRAM 储备、两侧 USD 深度、参考卖出滑点、池隐含价 vs 主源最新小时价；确认真实池 ABI 与 GRAM 资产类型（STON.fi 显示层映射到原生 TON）已由业主书面确认。',
+    '核对奖励预算（rewardFunded/teamFunded/base/carry/positive）、pendingDeposits=0、治理角色 roundOpener/keeper/teamWallet 与预期一致；核对 chainSnapshotHash 与当前链上一致。',
+    `在临近签名前重新运行 verify-proposal（本页不校验当前链上状态是否已变）：要求 ok=true、chainStateChecked=true、now ≤ ${expiresText}；链上状态变化则旧提案作废，重新 preview→review→verify。`,
+    `逐项核对 OpenRound 待签字段：opcode=${openRound?.opcode ?? '0x52540001'}、queryId=${openRound?.queryId ?? '—'}、twap24hUsdE8=${openRound?.twap24hUsdE8 ?? '—'}、targetPriceUsdE8=${openRound?.targetPriceUsdE8 ?? '—'}、bodyBocSha256=${openRound?.bodyBocSha256 ?? '—'}、bodyCellHash=${openRound?.bodyCellHash ?? '—'}；确认与多签钱包中将要签署的 body/调用完全一致。`,
+    '2/3 多签逐笔确认（本仓库未实现多签接口）：业主在外部多签钱包中对 RoundController 逐笔创建 OpenRound 调用；每位签名人独立核对本页字段、body 哈希、目标合约、有效期与附加 TON；不批量签、不预签空白交易。工具不创建多签提案、不收集签名、不签名、不广播。',
+    `批准人/审批状态：指定复核人=${proposalInfo?.approver ?? '未指定（preview 阶段，需 review --approver 指定）'}；approvedBy=${proposalInfo?.approvedBy === null ? 'null（工具不代签）' : (proposalInfo?.approvedBy ?? '—')}；approvalState=${proposalInfo?.approvalState ?? '—'}；签名数=${proposalInfo?.signatures ?? 0}。真实多签批准由业主在外部完成并另行留痕。`,
+    '执行后取得真实 txHash，运行 receipt-check 核对 tx body / EvRoundOpened / get_round 并保存输出；失败、过期或链上状态变化：作废提案并重跑 preview→review→verify，不重放旧签名。',
+    '记录本次复核人、复核时间、决定（开/不开）、preview/proposal/verify/receipt 文件与哈希、来源 rawDigest、真实多签执行记录与 txHash；异常未解释清楚时不开轮。',
+  ];
+  const operatorSteps = [
+    '真实只读 preview（exampleOnly:false 受审配置；仅 GET 行情 + 只读 getter）：node operations/open-round.mjs preview --config <live-config.json> --out <preview.json>',
+    '生成本复核页（离线）：node operations/open-round.mjs report --preview <preview.json> --out <review-dir>',
+    '人工逐项核对本页与 docs/85 §7、docs/95 清单；确认模式非隔离样例、阈值已由业主批准、来源独立性已人工确认、真实池 ABI 已确认。',
+    '生成未签名待批提案：node operations/open-round.mjs review --preview <preview.json> --approver "<owner reviewer>" --out <proposal.json>',
+    '再次生成含提案信息的复核页（可选）：node operations/open-round.mjs report --preview <preview.json> --proposal <proposal.json> --out <review-dir>',
+    '临近签名前只读核验当前链上快照：node operations/open-round.mjs verify-proposal --proposal <proposal.json> --config <live-config.json>（要求 ok=true、chainStateChecked=true、未过期）',
+    '业主在外部 2/3 多签钱包逐笔核对并创建/批准/执行 OpenRound 调用（opcode 0x52540001、queryId、twap24hUsdE8、targetPriceUsdE8 与 body hash）；至少 2/3 签名；工具不参与签名/广播。',
+    '执行后取 txHash：node operations/open-round.mjs receipt-check --proposal <proposal.json> --tx-hash <txHash> --config <live-config.json>；保存回执与证据。',
+  ];
+  const warnings = [...(Array.isArray(preview.warnings) ? preview.warnings.filter((w) => typeof w === 'string') : [])];
+  if (!exampleOnly && preview.productionReady !== true) {
+    warnings.push('LIVE_READ_ONLY_NOT_PRODUCTION_READY: productionReady is not true; owner approvals are still required.');
+  }
+
+  const report = {
+    schema: REPORT_SCHEMA,
+    readOnly: true,
+    authorized: false,
+    manualReviewRequired: true,
+    generatedBy: 'operations/open-round.mjs report',
+    exampleOnly,
+    mode: preview.mode ?? evidence.mode ?? null,
+    banner: exampleOnly ? FIXTURE_BANNER : '实时只读采集（仍需人工复核与 2/3 多签批准）',
+    productionReady: preview.productionReady === true,
+    decisionAllowed,
+    integrityOk,
+    allowed,
+    blocked: !allowed,
+    asOfSec,
+    expiresAtSec,
+    asOfText: reportTimeBoth(asOfSec),
+    expiresText,
+    network: preview.network ?? evidence.network ?? null,
+    contracts,
+    expected,
+    round: { roundId: nextRoundId, nextRoundId, firstRound },
+    pricing,
+    window: windowInfo,
+    sources,
+    pool,
+    budget,
+    chain: chainSummary,
+    reasons,
+    reasonCodes,
+    settlement,
+    openRound,
+    hashes,
+    hashChecks,
+    proposal: proposalInfo,
+    policy: {
+      twap: isPlainObject(policy.twap) ? { ...policy.twap } : null,
+      sources: isPlainObject(policy.sources) ? { ...policy.sources } : null,
+      depth: isPlainObject(policy.depth) ? { ...policy.depth } : null,
+      timing: isPlainObject(policy.timing) ? { ...policy.timing } : null,
+      validitySeconds: policy.validitySeconds ?? null,
+      requirePreviousRoundSucceeded: policy.requirePreviousRoundSucceeded ?? null,
+    },
+    policyRows: buildPolicyRows(policy),
+    settlement: settlement ? { ...settlement } : null,
+    checklist,
+    operatorSteps,
+    warnings,
+    sourceErrors: sources.sourceErrors,
+    /** Optional caller-supplied context (e.g. source probe note); never fetched by report. */
+    extra: extra ?? null,
+  };
+  return report;
+}
+
+// --- report content blocks (shared by Markdown + HTML renderers) ---------------
+
+function reportCell(text, tone = null) {
+  return { text: text === null || text === undefined ? '—' : String(text), tone };
+}
+
+function reportPassText(ok, yes = '通过', no = '未通过', unknown = '无法判定') {
+  if (ok === true) return yes;
+  if (ok === false) return no;
+  return unknown;
+}
+
+function reportAgeText(ageSec) {
+  return ageSec === null || ageSec === undefined ? '—' : `${ageSec} s`;
+}
+
+const SETTLEMENT_ACTION_LABELS = Object.freeze({
+  SettleRound: '结算 SettleRound',
+  AbortRound: '超时中止 AbortRound',
+  EmergencyAbortRound: '紧急中止 EmergencyAbortRound',
+  CancelEmptyRound: '取消空轮 CancelEmptyRound',
+});
+
+/**
+ * Turn a review report object into neutral content blocks. Both the Markdown and HTML
+ * renderers consume the same blocks, so the two outputs always carry the same facts.
+ */
+export function buildReportBlocks(report) {
+  if (!isPlainObject(report) || report.schema !== REPORT_SCHEMA) fail('REPORT_INVALID', `report.schema must be "${REPORT_SCHEMA}"`);
+  const p = report.pricing ?? {};
+  const w = report.window ?? {};
+  const s = report.sources ?? {};
+  const pool = report.pool ?? {};
+  const depth = pool.depth ?? null;
+  const corridor = p.corridor ?? null;
+  const tw = p.twap ?? null;
+  const budget = report.budget ?? null;
+  const chain = report.chain ?? {};
+  const openRound = report.openRound ?? null;
+  const proposal = report.proposal ?? null;
+  const settlement = report.settlement ?? null;
+  const sections = [];
+  const section = (id, title, blocks) => sections.push({ id, title, blocks });
+  const kv = (rows) => ({ type: 'kv', rows: rows.map(([label, value]) => [String(label), String(value ?? '—')]) });
+  const pBlock = (text) => ({ type: 'p', text });
+  const callout = (tone, title, text) => ({ type: 'callout', tone, title, text });
+  const table = (headers, rows) => ({ type: 'table', headers, rows });
+  const list = (items, ordered = false) => ({ type: 'list', items, ordered });
+  const h3 = (text) => ({ type: 'h3', text });
+  const code = (text) => ({ type: 'code', text });
+
+  // ---- 1. conclusion + blocking reasons ---------------------------------------
+  {
+    const blocks = [];
+    if (report.exampleOnly) {
+      blocks.push(callout('warn', FIXTURE_BANNER, '本页所有价格、池储备、地址、哈希与阈值均来自隔离 fixture 或示例计算，不是真实行情或真实池；仅用于工具验证/演练，禁止用于真实签名、开轮或运营验收。'));
+    }
+    if (report.blocked) {
+      blocks.push(callout('bad', '已阻断开轮（blocked=true）', `decision.allowed=${report.decisionAllowed}，integrityOk=${report.integrityOk}；共 ${report.reasons.length} 项阻断原因。不得据此签名或开轮；先解决全部原因并重新 preview。`));
+    } else {
+      blocks.push(callout('ok', '预计算通过（allowed=true），但这不是授权', '仍须人工逐项复核、2/3 多签逐笔确认，并在签名前重新运行 verify-proposal；工具不签名、不广播、不自动开轮。'));
+    }
+    blocks.push(callout('info', '只读边界', '本页离线生成，未访问网络；工具不签名、不广播、不自动开轮、不建池/加池、不 swap；真实 2/3 多签创建/审批/执行接口尚未实现（见 docs/95）。'));
+    blocks.push(kv([
+      ['本页结论', report.allowed ? 'allowed=true（允许预计算，非授权）' : 'allowed=false（阻断，不得开轮）'],
+      ['decision.allowed / 文件完整性', `decisionAllowed=${report.decisionAllowed} / integrityOk=${report.integrityOk}`],
+      ['数据模式', `${report.mode ?? '—'} / ${report.banner}`],
+      ['生产就绪 productionReady', report.productionReady ? 'true' : 'false（仍需人工复核与多签批准）'],
+      ['轮次', `roundId=${report.round?.roundId ?? '—'}，nextRoundId=${report.round?.nextRoundId ?? '—'}，firstRound=${report.round?.firstRound ?? '—'}`],
+      ['证据时点 asOfSec', `${report.asOfSec}（${report.asOfText}）`],
+      ['有效期至 expiresAtSec', `${report.expiresAtSec}（${report.expiresText}）`],
+      ['网络 / 合约绑定', `network=${report.network ?? '—'}；controller=${report.contracts?.roundController ?? '—'}；jettonMaster=${report.contracts?.jettonMaster ?? '—'}；pool=${report.contracts?.poolAddress ?? '未配置/null'}；teamWallet=${report.contracts?.teamWallet ?? '—'}`],
+    ]));
+    if (report.reasons.length > 0) {
+      blocks.push(h3(`阻断原因（${report.reasons.length} 项）`));
+      blocks.push(table(
+        ['#', '原因码', '中文说明', '技术详情'],
+        report.reasons.map((r, i) => [String(i + 1), reportCell(r.code, 'bad'), r.chinese, r.technical || '—']),
+      ));
+      blocks.push(pBlock('任何一条阻断原因未解释并解决前都不得开轮、不得作为签名依据；“allowed=false” 时本工具不会生成可执行 OpenRound 待签内容。'));
+    } else {
+      blocks.push(pBlock('decision.reasons 为空：未发现规则阻断。仍需人工复核清单逐项确认与 2/3 多签逐笔确认；allowed=true 不是资金授权。'));
+    }
+    section('s1', '一、结论与阻断原因', blocks);
+  }
+
+  // ---- 2. pricing + corridor ---------------------------------------------------
+  {
+    const blocks = [];
+    if (p.firstRound) {
+      blocks.push(pBlock('定价规则（首轮固定）：base = 0.00116 USD/A9（E8 116000），target = 0.00174 USD/A9（E8 174000）。24h 行情在首轮仅用于市场健康与池价交叉核对，不参与定价；即使传入走廊内的其他 target 也必须拒绝。'));
+    } else {
+      blocks.push(pBlock('定价规则（后续轮）：base = floor(上一轮已结算 24h 小时桶 TWAP 均值)；target = ceil(3×base/2)（E8 整数，半单位向上）。窗口锚定上一轮 stakeCloseAt + observationSeconds，不随复核延迟移动。'));
+    }
+    blocks.push(kv([
+      ['轮次类型', p.firstRound ? '首轮（固定价规则）' : '后续轮（24h TWAP × 1.5）'],
+      ['基准价 basePriceUsdE8', `${p.basePriceUsdE8 ?? '—'}（${p.baseUsdText} USD/A9）`],
+      ['目标价 targetPriceUsdE8', `${p.targetPriceUsdE8 ?? '—'}（${p.targetUsdText} USD/A9）`],
+      ['目标公式 / 取整', `${p.targetFormula ?? '—'} / ${p.targetRounding ?? '—'}`],
+      ['目标倍数 targetMultipleBps', p.targetMultipleBps ?? '—'],
+      ['定价规则标识', p.rule ?? '—'],
+    ]));
+    if (tw) {
+      blocks.push(h3('24h TWAP 复算（主源小时桶均值）'));
+      blocks.push(kv([
+        ['主源 sourceId', tw.sourceId ?? '—'],
+        ['方法 / 桶数 / 桶长', `${tw.method ?? '—'} / ${tw.bucketCount ?? '—'} 桶 / ${tw.bucketSeconds ?? '—'} 秒`],
+        ['窗口长度 windowSeconds', tw.windowSeconds ?? '—'],
+        ['sumWeightedUsdE8', tw.sumWeightedUsdE8 ?? '—'],
+        ['meanFloorUsdE8（floor）', `${tw.meanFloorUsdE8 ?? '—'}（${reportPriceE8(tw.meanFloorUsdE8)} USD/A9）`],
+        ['取整 rounding', tw.rounding ?? '—'],
+        ['是否用于定价 usedForPricing', tw.usedForPricing === true ? 'true（后续轮 base）' : 'false（首轮固定价；仅健康/池价交叉）'],
+      ]));
+      blocks.push(pBlock(`复算：mean = floor(Σ price_i / ${tw.bucketCount ?? 24}) = floor(${tw.sumWeightedUsdE8 ?? '—'} / ${tw.bucketCount ?? 24}) = ${tw.meanFloorUsdE8 ?? '—'} E8；target = ${p.firstRound ? '固定 174000' : 'ceil(3×base/2) = floor((3×base+1)/2)'} = ${p.targetPriceUsdE8 ?? '—'} E8。`));
+    } else {
+      blocks.push(pBlock('TWAP 计算结果不可用（见阻断原因）；无法复算 base/target。'));
+    }
+    blocks.push(h3('合约走廊检查'));
+    if (corridor) {
+      blocks.push(table(
+        ['检查项', 'E8 值', 'USD/A9', '说明'],
+        [
+          ['基准 base', corridor.basePriceUsdE8 ?? '—', reportPriceE8(corridor.basePriceUsdE8), ''],
+          ['目标 target', corridor.targetPriceUsdE8 ?? '—', reportPriceE8(corridor.targetPriceUsdE8), ''],
+          ['走廊下限 floor(base×1.30)', corridor.minTargetUsdE8 ?? '—', reportPriceE8(corridor.minTargetUsdE8), 'min = floor(base×13000/10000)'],
+          ['走廊上限 base×2.00', corridor.maxTargetUsdE8 ?? '—', reportPriceE8(corridor.maxTargetUsdE8), 'max = base×20000/10000'],
+          ['目标倍数 bps', corridor.targetMultipleBps ?? '—', '', '目标 ×10000 / base'],
+          ['是否在走廊内 inside', reportCell(corridor.inside === true ? '是（通过）' : '否（阻断）', corridor.inside === true ? 'ok' : 'bad'), '', ''],
+        ],
+      ));
+      blocks.push(pBlock(`合约硬规则：target ∈ [floor(base×1.30), base×2.00]。本页 target=${corridor.targetPriceUsdE8 ?? '—'}，inside=${corridor.inside ?? '—'}；走廊不可由配置放宽。`));
+    } else {
+      blocks.push(pBlock('未能计算走廊（base/target 不可用）；不得开轮。'));
+    }
+    section('s2', '二、首轮/后续轮定价、公式与走廊', blocks);
+  }
+
+  // ---- 3. window + samples -----------------------------------------------------
+  {
+    const blocks = [];
+    blocks.push(kv([
+      ['窗口起点 windowStartSec', w.windowStartSec !== undefined ? `${w.windowStartSec}（${reportTimeBoth(w.windowStartSec)}）` : '—'],
+      ['窗口终点 windowEndSec', w.windowEndSec !== undefined ? `${w.windowEndSec}（${reportTimeBoth(w.windowEndSec)}）` : '—'],
+      ['小时桶 / 期望桶数', `${w.bucketSeconds ?? '—'} 秒 / ${w.expectedBuckets ?? '—'} 桶`],
+      ['首轮结束滞后 firstRoundEndLagSeconds', w.firstRoundEndLagSeconds ?? '—'],
+      ['asOfSec / expiresAtSec', `${report.asOfSec} / ${report.expiresAtSec}（有效期 ${w.validitySeconds ?? '—'} 秒）`],
+      ['窗口锚定规则', p.firstRound
+        ? '首轮：floor((asOfSec - firstRoundEndLagSeconds)/3600)×3600，取最近已收盘整点向前 24h；仅用于健康/池价交叉。'
+        : '后续轮：windowEnd = 上一轮 stakeCloseAt + observationSeconds；windowStart = windowEnd - 86400；不因结算/复核延迟移动。'],
+    ]));
+    blocks.push(h3('来源样本与新鲜度'));
+    if (s.sourceRows.length === 0) {
+      blocks.push(pBlock('无可用 24h 来源序列（已阻断）。'));
+    } else {
+      blocks.push(table(
+        ['来源 id', '生成时间 generatedAtSec', '距 asOf', '年龄判定', '未来偏移判定', '样本/期望', '窗口覆盖', '相邻最大跳变', '跳变判定'],
+        s.sourceRows.map((r) => [
+          r.id,
+          r.generatedAtSec !== null ? `${r.generatedAtSec}（${reportTimeUtc(r.generatedAtSec)}）` : '—',
+          reportAgeText(r.ageSec),
+          reportCell(reportPassText(r.ageOk, '通过', '过旧', '—'), r.ageOk === true ? 'ok' : (r.ageOk === false ? 'bad' : null)),
+          reportCell(reportPassText(r.futureOk, '通过', '来自未来', '—'), r.futureOk === true ? 'ok' : (r.futureOk === false ? 'bad' : null)),
+          `${r.sampleCount ?? 0}/${r.expectedBuckets ?? '—'}`,
+          reportCell(r.coverageOk === true ? '完整通过' : (r.coverageOk === false ? `缺 ${r.missingCount ?? '?'} / 多 ${r.extraCount ?? '?'}` : '—'), r.coverageOk === true ? 'ok' : (r.coverageOk === false ? 'bad' : null)),
+          r.maxJumpBps === null ? '—' : reportBps(r.maxJumpBps),
+          reportCell(reportPassText(r.jumpOk, '通过', '超限', '—'), r.jumpOk === true ? 'ok' : (r.jumpOk === false ? 'bad' : null)),
+        ]),
+      ));
+      blocks.push(pBlock(`样本要求：完整 ${w.expectedBuckets ?? 24} 个连续小时桶（minSamples=${report.policy?.twap?.minSamples ?? '—'}），缺桶/重复/偏移直接阻断，不插值、不补零；快照年龄 ≤ ${s.thresholds?.maxSampleAgeSeconds ?? '—'} 秒、未来偏移 ≤ ${s.thresholds?.maxFutureSkewSeconds ?? '—'} 秒、相邻小时跳变 ≤ ${s.thresholds?.maxAdjacentJumpBps ?? '—'} bps。`));
+      blocks.push(h3('24 小时逐时价格与两源偏差（可复算）'));
+      const secondaryIds = s.secondaryIds ?? [];
+      const hourlyHeaders = ['小时结束（UTC）', `主源 ${s.primarySourceId ?? '—'} 价格 E8`];
+      for (const sid of secondaryIds) hourlyHeaders.push(`副源 ${sid} 价格 E8`, '偏差 bps');
+      const hourlyTableRows = (s.hourlyRows ?? []).map((row) => {
+        const cells = [reportTimeUtc(row.endSec), row.primaryPriceUsdE8 ?? '—'];
+        for (const sid of secondaryIds) {
+          const sec = (row.secondaries ?? []).find((x) => x.id === sid) ?? {};
+          cells.push(sec.priceUsdE8 ?? '—');
+          cells.push(sec.gapBps === null || sec.gapBps === undefined
+            ? '—'
+            : reportCell(reportBps(sec.gapBps), sec.withinLimit === true ? 'ok' : (sec.withinLimit === false ? 'bad' : null)));
+        }
+        return cells;
+      });
+      if (hourlyTableRows.length > 0) blocks.push(table(hourlyHeaders, hourlyTableRows));
+      else blocks.push(pBlock('无可用的逐小时行（来源窗口不完整）。'));
+      blocks.push(pBlock(`偏差公式：|p_primary - p_secondary| × 10000 / p_primary（bps，主源为分母）；上限 maxSourceGapBps=${s.thresholds?.maxSourceGapBps ?? '—'} bps。逐小时与 24h TWAP 均须在限内。`));
+    }
+    section('s3', '三、24 小时时间窗、样本与新鲜度', blocks);
+  }
+
+  // ---- 4. two sources + GRAM ---------------------------------------------------
+  {
+    const blocks = [];
+    blocks.push(pBlock('独立性：至少两个 A9 24h 来源与两个 GRAM/USD 来源；id 唯一、origin（scheme://host/pathname）不同只是机器校验，仍需人工确认上游/运营方不共享。改名字或同源镜像不构成独立。'));
+    blocks.push(h3('A9 24h 来源明细'));
+    if (s.sourceRows.length === 0) {
+      blocks.push(pBlock('无 A9 24h 来源（当前真实 A9 主网未部署，独立行情源未确认）。'));
+    } else {
+      blocks.push(table(
+        ['来源 id', 'origin', 'provider / 口径', '生成时间（UTC）', '年龄', 'TWAP E8 / USD', '相邻最大跳变', 'rawDigest'],
+        s.sourceRows.map((r) => [
+          r.id,
+          r.origin ?? '—',
+          `${r.provider ?? '—'} / ${r.priceBasis ?? '—'}`,
+          `${r.generatedAtSec ?? '—'} / ${r.generatedAtSec !== null && r.generatedAtSec !== undefined ? reportTimeUtc(r.generatedAtSec) : '—'}`,
+          reportAgeText(r.ageSec),
+          r.twap !== null && r.twap !== undefined ? `${r.twap} / ${reportPriceE8(r.twap)}` : '—（样本不完整）',
+          r.maxJumpBps === null ? '—' : reportBps(r.maxJumpBps),
+          r.rawDigest ?? '—',
+        ]),
+      ));
+    }
+    blocks.push(h3('两源逐时 / TWAP 偏差核对'));
+    if (s.pairRows.length === 0) {
+      blocks.push(pBlock('没有可比较的副源（来源不足；已阻断）。'));
+    } else {
+      blocks.push(table(
+        ['主源 → 副源', '逐时最大偏差', '出现小时（UTC）', '逐时判定', 'TWAP 偏差', 'TWAP 判定', '比较样本', '结论'],
+        s.pairRows.map((r) => [
+          `${r.primaryId ?? '—'} → ${r.secondaryId}`,
+          reportBps(r.maxGapBps),
+          r.maxGapHourEndSec !== null && r.maxGapHourEndSec !== undefined ? `${r.maxGapHourEndSec}（${reportTimeUtc(r.maxGapHourEndSec)}）` : '—',
+          reportCell(reportPassText(r.hoursWithin, '通过', '超限', '—'), r.hoursWithin === true ? 'ok' : (r.hoursWithin === false ? 'bad' : null)),
+          reportBps(r.twapGapBps),
+          reportCell(reportPassText(r.twapWithin, '通过', '超限', '—'), r.twapWithin === true ? 'ok' : (r.twapWithin === false ? 'bad' : null)),
+          `${r.compared ?? 0}/${r.expectedBuckets ?? '—'}`,
+          reportCell(reportPassText(r.ok, '通过', '未通过', '无法判定'), r.ok === true ? 'ok' : (r.ok === false ? 'bad' : 'warn')),
+        ]),
+      ));
+      blocks.push(pBlock(`偏差上限 maxSourceGapBps=${s.thresholds?.maxSourceGapBps ?? '—'} bps；两源 TWAP 也必须 ≤ 上限。`));
+    }
+    blocks.push(h3('GRAM/USD 来源与偏差'));
+    if (s.gramRows.length === 0) {
+      blocks.push(pBlock('无 GRAM/USD 来源（已阻断）。'));
+    } else {
+      blocks.push(table(
+        ['来源 id', 'origin', '生成时间（UTC）', '年龄', 'GRAM/USD E8 / USD', '对主 GRAM 源偏差', '判定', 'rawDigest'],
+        s.gramRows.map((r) => [
+          r.id,
+          r.origin ?? '—',
+          r.generatedAtSec !== null && r.generatedAtSec !== undefined ? `${r.generatedAtSec} / ${reportTimeUtc(r.generatedAtSec)}` : '—',
+          reportAgeText(r.ageSec),
+          r.gramUsdE8 === null ? '—' : `${r.gramUsdE8} / ${r.gramUsdText}`,
+          r.isPrimary ? '—（主 GRAM 源）' : reportBps(r.gapBps),
+          r.isPrimary ? '主源' : reportCell(reportPassText(r.withinLimit, '通过', '超限', '—'), r.withinLimit === true ? 'ok' : (r.withinLimit === false ? 'bad' : null)),
+          r.rawDigest ?? '—',
+        ]),
+      ));
+      blocks.push(pBlock(`GRAM/USD 偏差上限 maxGramSourceGapBps=${s.thresholds?.maxGramSourceGapBps ?? '—'} bps；至少 ${s.thresholds?.minIndependentGramSources ?? '—'} 个独立来源。GRAM 资产类型提示：STON.fi /v1/assets 当前将原生 TON 显示为 GRAM（symbol=GRAM、kind=Ton、default_symbol=true、priority=95、contract=EQAAAA…AM9c），是否等同 A9 协议 GRAM 须由业主书面确认；在确认前不得把 TON/USD 当作生产 GRAM 价。`));
+    }
+    if (s.sourceErrors.length > 0) {
+      blocks.push(h3('来源错误 sourceErrors'));
+      blocks.push(table(
+        ['来源 id', '原因码', '中文说明', '技术详情'],
+        s.sourceErrors.map((e) => [e.id, reportCell(e.code, 'bad'), e.chinese, e.message || '—']),
+      ));
+      blocks.push(pBlock('任一来源失败会触发 SOURCE_UNAVAILABLE / 独立源不足；不要用零值、旧快照或补值继续，等待后重新只读采集。'));
+    }
+    section('s4', '四、两源价格、偏差、GRAM/USD 交叉', blocks);
+  }
+
+  // ---- 5. pool / depth / slippage ---------------------------------------------
+  {
+    const blocks = [];
+    blocks.push(kv([
+      ['池是否配置 / 已部署', `configured=${pool.configured === true} / deployed=${pool.deployed === true}${pool.probeFailed ? ' / probeFailed=true' : ''}`],
+      ['池地址 poolAddress', pool.address ?? '未配置（null）'],
+      ['储备 getter method', pool.method ?? '—（未配置/未验证 ABI）'],
+      ['池快照时点 / 年龄', pool.observedAtSec !== null && pool.observedAtSec !== undefined ? `${pool.observedAtSec}（${reportTimeUtc(pool.observedAtSec)}）/ ${reportAgeText(pool.ageSec)}` : '—'],
+      ['池快照 blockSeqno', pool.blockSeqno ?? '—'],
+      ['A9 储备（raw / 可读）', pool.reserveA9Raw !== null && pool.reserveA9Raw !== undefined ? `${pool.reserveA9Raw} / ${reportGrouped(pool.reserveA9Raw, 9)} A9` : '—'],
+      ['GRAM 储备（nano / 可读）', pool.reserveGramNano !== null && pool.reserveGramNano !== undefined ? `${pool.reserveGramNano} / ${reportGrouped(pool.reserveGramNano, 9)} GRAM` : '—'],
+      ...(pool.probeError ? [['池探测错误', pool.probeError]] : []),
+    ]));
+    if (!depth) {
+      blocks.push(callout('bad', '未计算池深度', '无池、池未部署、getter 失败、储备无效或行情不足 → 不得开轮。工具不建池、不加池、不 swap；是否在 STON.fi 建池由业主人工决定。'));
+    } else {
+      const rs = depth.referenceSell ?? {};
+      blocks.push(h3('池价、深度与参考卖出滑点（常积模型估算，不执行 swap）'));
+      blocks.push(kv([
+        ['深度计算用 A9 价 a9UsdForDepthE8', `${depth.a9UsdForDepthE8 ?? '—'}（${reportPriceE8(depth.a9UsdForDepthE8)} USD/A9，取自最新主源小时）`],
+        ['深度计算用 GRAM 价 gramUsdE8', `${depth.gramUsdE8 ?? '—'}（${reportPriceE8(depth.gramUsdE8)} USD/GRAM）`],
+        ['A9 侧 USD 价值 a9SideUsdE8', `${depth.a9SideUsdE8 ?? '—'}（${reportUsdAmount(depth.a9SideUsdE8)}）`],
+        ['GRAM 侧 USD 价值 gramSideUsdE8', `${depth.gramSideUsdE8 ?? '—'}（${reportUsdAmount(depth.gramSideUsdE8)}）`],
+        ['较低一侧 USD lowerSideUsdE8', `${depth.lowerSideUsdE8 ?? '—'}（${reportUsdAmount(depth.lowerSideUsdE8)}）`],
+        ['池隐含 A9 价 poolImpliedA9UsdE8', `${depth.poolImpliedA9UsdE8 ?? '—'}（${reportPriceE8(depth.poolImpliedA9UsdE8)} USD/A9）`],
+        ['池价偏差 poolSpotGapBps', `${depth.poolSpotGapBps ?? '—'} bps（上限 ${depth.thresholds?.maxPoolSpotGapBps ?? '—'} bps）`],
+      ]));
+      blocks.push(pBlock(`参考卖出：${reportGrouped(rs.sellA9Raw, 9)} A9（raw ${rs.sellA9Raw ?? '—'}）；手续费 ${rs.swapFeeBps ?? '—'} bps；有效输入 inEff=${reportGrouped(rs.inEffA9Raw, 9)} A9；预计得到 ${reportGrouped(rs.outGramNano, 9)} GRAM；估计滑点 ${rs.slippageBps ?? '—'} bps（上限 ${rs.maxSlippageBps ?? '—'} bps）。`));
+      blocks.push(table(
+        ['检查项', '实际值', '阈值', '判定'],
+        pool.checks.map((c) => [c.label, c.actual, c.limit, reportCell(reportPassText(c.pass, '通过', '未通过'), c.pass ? 'ok' : 'bad')]),
+      ));
+      blocks.push(pBlock(`公式（与 market-oracle.mjs computePoolDepth 一致）：inEff = sell × (10000 - feeBps) / 10000；outGram = reserveGram × inEff / (reserveA9 + inEff)；slippageBps = 10000 - floor(outGram × reserveA9 × 10000 / (sell × reserveGram))；两侧 USD = reserve × usdE8 / 1e9；池隐含价 = reserveGram × gramUsdE8 / reserveA9。实际 STON.fi AMM 公式/费率/税/路由与真实 getter ABI 未验收，本估算不是成交承诺；工具不执行 swap。`));
+    }
+    section('s5', '五、池储备、深度、参考卖出滑点与池价交叉', blocks);
+  }
+
+  // ---- 6. budget + chain state -------------------------------------------------
+  {
+    const blocks = [];
+    if (budget) {
+      blocks.push(h3('奖励预算（get_reward_pool_budget / get_protocol_state 复算）'));
+      blocks.push(table(
+        ['字段', '原始值（raw）', '可读值'],
+        [
+          ['rewardFundedRaw', budget.rewardFundedRaw ?? '—', `${reportGrouped(budget.rewardFundedRaw, 9)} A9`],
+          ['teamFundedRaw', budget.teamFundedRaw ?? '—', `${reportGrouped(budget.teamFundedRaw, 9)} A9`],
+          ['baseRewardRaw', budget.baseRewardRaw ?? '—', `${reportGrouped(budget.baseRewardRaw, 9)} A9`],
+          ['carryRaw', budget.carryRaw ?? '—', `${reportGrouped(budget.carryRaw, 9)} A9`],
+          ['budgetRaw', budget.budgetRaw ?? '—', `${reportGrouped(budget.budgetRaw, 9)} A9`],
+          ['positive（预算 > 0）', String(budget.positive === true), budget.positive === true ? '是（通过）' : '否（阻断）'],
+        ],
+      ));
+      blocks.push(pBlock(`预算公式按合约 rewardBudgetParts：base = rewardPoolRemaining / remainingSlots（向下取整），budgetRaw = base + carry；要求与 get_protocol_state/get_pool_schedule 一致且 >0。`));
+    } else {
+      blocks.push(pBlock('无可用奖励预算（见阻断原因）；不得开轮。'));
+    }
+    blocks.push(h3('链上快照（只读 getter；本页不校验当前链上是否已变化，签名前须 verify-proposal）'));
+    blocks.push(kv([
+      ['block.seqno / observedAtSec / 年龄', `${chain.blockSeqno ?? '—'} / ${chain.observedAtSec ?? '—'}（${chain.observedAtSec ? reportTimeUtc(chain.observedAtSec) : '—'}）/ ${reportAgeText(chain.ageSec)}`],
+      ['protocolState.currentRoundId / successCount', `${chain.protocolState?.currentRoundId ?? '—'} / ${chain.protocolState?.successCount ?? '—'}`],
+      ['protocolState.endAt / poolRemainingRaw', `${chain.protocolState?.endAt ?? '—'} / ${chain.protocolState?.poolRemainingRaw ?? '—'}`],
+      ['poolSchedule.roundActive / remainingSlots', `${chain.poolSchedule?.roundActive ?? '—'} / ${chain.poolSchedule?.remainingSlots ?? '—'}`],
+      ['currentRound.status', `${chain.currentRound?.statusText ?? '—'}（${chain.currentRound?.status ?? '—'}）`],
+      ['currentRound.target / twap', `${chain.currentRound?.targetPriceUsdE8 ?? '—'} / ${chain.currentRound?.twap24hUsdE8 ?? '—'}`],
+      ['currentRound.stakeOpenAt / stakeCloseAt', `${chain.currentRound?.stakeOpenAt ?? '—'} / ${chain.currentRound?.stakeCloseAt ?? '—'}`],
+      ['currentRound.pendingDeposits', chain.currentRound?.pendingDeposits ?? '—'],
+      ['governance roundOpener / expected', `${chain.governanceConfig?.roundOpener ?? '—'} / ${report.expected?.roundOpener ?? '—'}`],
+      ['governance keeper / expected', `${chain.governanceConfig?.keeper ?? '—'} / ${report.expected?.keeper ?? '—'}`],
+      ['governance teamWallet / treasury', `${chain.governanceConfig?.teamWallet ?? '—'} / ${chain.governanceConfig?.treasury ?? '—'}`],
+      ['governance abortTimeoutSeconds', chain.governanceConfig?.abortTimeoutSeconds ?? '—'],
+    ]));
+    section('s6', '六、奖励预算、链上快照与角色', blocks);
+  }
+
+  // ---- 7. OpenRound + hashes + proposal ---------------------------------------
+  {
+    const blocks = [];
+    if (openRound) {
+      blocks.push(pBlock('以下仅为未签名待签内容；本页不生成签名、不包装多签、不广播。真实多签可能包装外层消息/改写 queryId，执行前必须逐字段核对。'));
+      blocks.push(kv([
+        ['消息名 / opcode', `${openRound.name ?? 'OpenRound'} / ${openRound.opcode ?? '0x52540001'}`],
+        ['queryId', openRound.queryId ?? '—'],
+        ['twap24hUsdE8（= base）', openRound.twap24hUsdE8 ?? '—'],
+        ['targetPriceUsdE8', openRound.targetPriceUsdE8 ?? '—'],
+        ['bodyBits', openRound.bodyBits ?? '—'],
+        ['bodyBocSha256（BoC 字节 sha256）', openRound.bodyBocSha256 ?? '—'],
+        ['bodyCellHash（cell 表示哈希）', openRound.bodyCellHash ?? '—'],
+      ]));
+      blocks.push(h3('body BOC（base64；未签名 OpenRound 单根 cell）'));
+      blocks.push(code(openRound.bodyBocBase64 ?? '—'));
+      blocks.push(pBlock('body 编码：opcode 0x52540001 (32 bits) + queryId uint64 + twap24hUsdE8 uint128 + targetPriceUsdE8 uint128 = 352 bits。首轮 twap24hUsdE8 填 116000（使合约按固定 base 记录）；后续填 meanFloor。'));
+    } else {
+      blocks.push(callout('bad', '未生成 OpenRound 待签内容', 'decision.allowed=false 或 plan 缺失：不得手写/伪造 body 绕过规则。先解决阻断原因并重新 preview。'));
+    }
+    blocks.push(h3('哈希与完整性复算（canonical JSON；去掉自身哈希字段后 sha256）'));
+    blocks.push(table(
+      ['校验项', '记录值', '复算值', '判定'],
+      report.hashChecks.map((h) => [
+        h.label,
+        h.recorded ?? '—（未记录）',
+        h.recomputed ?? '—',
+        reportCell(reportPassText(h.ok, '一致/通过', '不一致/未通过', '未校验'), h.ok === true ? 'ok' : (h.ok === false ? 'bad' : 'warn')),
+      ]),
+    ));
+    blocks.push(pBlock(`evidenceHash 绑定全部定价/来源/池/策略/链上字段；previewHash 绑定 preview 其余字段；proposalDigest 绑定提案其余字段；body 哈希绑定待签 OpenRound。任何不一致都须作废重来，绝不手改证据或哈希。`));
+    if (proposal) {
+      blocks.push(h3('待批提案（未签名）'));
+      blocks.push(kv([
+        ['指定复核人 approver', proposal.approver ?? '—'],
+        ['已批准人 approvedBy', proposal.approvedBy === null ? 'null（工具不代签）' : (proposal.approvedBy ?? '—')],
+        ['审批状态 approvalState', proposal.approvalState ?? '—'],
+        ['签名数 signatures / broadcastByTool', `${proposal.signatures ?? '—'} / ${proposal.broadcastByTool === true}`],
+        ['提案创建时间 createdAtSec', proposal.createdAtSec !== null && proposal.createdAtSec !== undefined ? `${proposal.createdAtSec}（${reportTimeBoth(proposal.createdAtSec)}）` : '—'],
+        ['提案有效期 expiresAtSec', proposal.expiresAtSec !== null && proposal.expiresAtSec !== undefined ? `${proposal.expiresAtSec}（${reportTimeBoth(proposal.expiresAtSec)}）` : '—'],
+        ['proposalDigest', proposal.proposalDigest ?? '—'],
+        ['提案是否满足未签名待批语义', proposal.unsignedPending ? '是（approvedBy=null / PENDING_HUMAN_MULTISIG / signatures=0）' : '否（可能被外部修改，请人工核查，勿当作本工具产物）'],
+      ]));
+      blocks.push(pBlock('提案字段 approval.approvedBy 恒为 null、signatures 为空、approvalState=PENDING_HUMAN_MULTISIG、broadcastByTool=false；真实批准与签名必须由业主在外部多签流程完成，工具不采集、不验证、不伪造签名。'));
+    } else {
+      blocks.push(pBlock('尚未提供 --proposal：批准人/approval/提案摘要待 review 生成；当前没有已签名或已批准记录。'));
+    }
+    section('s7', '七、OpenRound 待签内容、BOC 摘要与哈希完整性', blocks);
+  }
+
+  // ---- 8. manual checklist + 2/3 multisig -------------------------------------
+  {
+    const blocks = [];
+    blocks.push(kv([
+      ['指定复核人 approver', proposal?.approver ?? '未指定（preview 阶段；运行 review --approver <name> 指定）'],
+      ['已批准人 approvedBy', proposal ? (proposal.approvedBy === null ? 'null（工具不代签）' : String(proposal.approvedBy)) : '—（尚未 review）'],
+      ['审批状态 approvalState', proposal?.approvalState ?? '—（尚未 review）'],
+      ['签名数 signatures', proposal ? String(proposal.signatures ?? 0) : '0'],
+      ['有效期 expiresAtSec', `${report.expiresAtSec}（${report.expiresText}）`],
+      ['证据哈希 evidenceHash', report.hashes?.evidenceHash ?? '—'],
+      ['queryId', openRound?.queryId ?? '—'],
+      ['bodyBocSha256', openRound?.bodyBocSha256 ?? '—'],
+    ]));
+    blocks.push(callout('warn', '2/3 多签缺口（未实现、未验收）', '本仓库未实现多签提案创建、审批收集、签名生成或执行广播接口；真实多签钱包类型/ABI、外层消息/queryId 处理、附加 TON 值均未验证。工具只产出未签名提案 JSON 与待签 OpenRound body；approval.approvedBy 恒为 null、signatures=[]、approvalState=PENDING_HUMAN_MULTISIG、broadcastByTool=false。真实 2/3 多签创建/审批/签名/执行完全由业主在外部多签钱包逐笔手动完成，本工具不参与。详见 docs/95「多签/逐笔确认」。'));
+    blocks.push(h3('逐项人工复核清单（每项 ☐ 均须人工确认）'));
+    blocks.push(list(report.checklist.map((item) => `☐ ${item}`)));
+    blocks.push(h3('当前可行的业主操作序列'));
+    blocks.push(list(report.operatorSteps, true));
+    blocks.push(h3('需补齐的真实接口/验收项（未完成前真实开轮保持禁止）'));
+    blocks.push(list([
+      '多签：真实 2/3 多签钱包类型/地址/ABI、提案创建编码、外层消息与 queryId 处理、附加 TON 值、签名收集/审批状态查询、执行接口与失败恢复；逐笔确认的签名人身份/时间/哈希绑定审计。',
+      '真实主网只读 RPC：真实部署后的 get_protocol_state / get_pool_schedule / get_reward_pool_budget / get_governance_config / get_round / 池 getter；TonCenter 限流/API key/重试与真实延迟。',
+      '真实 A9 主网部署（JettonMaster / RoundController / 池地址）与真实 STON.fi A9/GRAM 池、真实池 getter ABI、GRAM 资产类型（是否原生 TON）。',
+      '真实 A9 独立行情源（当前未确认）与经业主批准的 GRAM/USD 来源；真实 24h 小时数据口径、对齐与样本完整性。',
+      '真实 2/3 多签执行后的 OpenRound 回执：tx body / EvRoundOpened / get_round 与 receipt-check 主网验证。',
+      '业主对全部阈值、深度/滑点、参考卖出规模、资金与建池方案、失败/中止后规则的书面批准。',
+    ]));
+    section('s8', '八、人工复核清单与 2/3 多签逐笔确认', blocks);
+  }
+
+  // ---- 9. policy + declarations ------------------------------------------------
+  {
+    const blocks = [];
+    blocks.push(table(
+      ['配置字段', '本页取值（来自 preview.evidence.policy）', '说明'],
+      report.policyRows.map((r) => [r.field, r.value, r.note ?? '']),
+    ));
+    blocks.push(callout('info', '无隐含生产默认值', 'policy 中每个字段都必须显式提供：缺失 → POLICY_INCOMPLETE；未知字段 → POLICY_INVALID；范围非法 → POLICY_INVALID。sample/exampleOnly=true 的配置会被 live preview 拒绝（EXAMPLE_CONFIG_REQUIRES_FIXTURE_MODE）。本页取值若是隔离样例，仅为演练值，不是生产默认，也不是已批准阈值。建议起点模板：node operations/open-round.mjs thresholds-example（exampleOnly:true、PENDING_OWNER_APPROVAL、productionDefault:false，不是 config）。'));
+    if (report.exampleOnly) {
+      blocks.push(callout('warn', FIXTURE_BANNER, '本页价格、池储备、地址、阈值、哈希全部是隔离 fixture 构造值；没有真实 A9 行情、没有真实池、没有真实主网回执；禁止将本页用作真实开轮运营验收。'));
+    }
+    blocks.push(h3('未验证项 / 本页没有证明什么'));
+    blocks.push(list([
+      '真实 A9 独立行情源：尚未确认（2026-12-19 只读探测 Binance/OKX/CoinGecko/KuCoin/CoinMarketCap/GeckoTerminal/DexScreener 均未发现当前 A9 协议的真实来源；主网 JettonMaster 计划地址 uninitialized）。',
+      '真实 GRAM/USD 来源：CEX 公开即期报价可达，但尚未作为生产来源验收/审批，也未完成 24h 历史数据口径验证；GRAM 是否即原生 TON 需业主确认。',
+      '真实 STON.fi A9/GRAM 池：不存在（STON.fi 资产/池列表无计划 A9 jetton master；无真实池地址、无真实 getter ABI/槽位/资产类型验证）。',
+      '真实 2/3 多签 OpenRound 创建/审批/执行接口：未实现、未验证（本工具不签名、不广播）。',
+      '真实 TonCenter 主网 getter 全链路与回执事件索引：未对真实部署验证；公共无 key 突测出现 HTTP 429。',
+      '真实阈值/深度/滑点/参考卖出规模/资金与建池方案：全部待业主审批。',
+      '真实运营验收：本轮仅在隔离 fixture 上验证；不得用 fixture 或模拟行情冒充真实运营验收。',
+    ]));
+    if (report.warnings.length > 0) {
+      blocks.push(h3('工具 warnings（原始英文）'));
+      blocks.push(list(report.warnings));
+    }
+    section('s9', '九、阈值来源、声明与未验证项', blocks);
+  }
+
+  // ---- appendix: active-round settlement precheck (display only) --------------
+  if (settlement) {
+    const blocks = [];
+    blocks.push(callout('warn', '活动轮结算预检（只读提示）', '当前存在活动轮时，本页开轮结论仍为阻断；以下仅作人工处理 Settle/Abort 的参考。工具不编码、不签名、不发送 SettleRound / AbortRound / EmergencyAbortRound / CancelEmptyRound；合约不校验行情，qualifiedCandles 需人工核实。'));
+    blocks.push(kv([
+      ['roundId / roundStatus', `${settlement.roundId ?? '—'} / ${settlement.roundStatusText ?? '—'}`],
+      ['canSubmitSettle', settlement.canSubmitSettle === true ? 'true（仅提示，不发送）' : 'false'],
+      ['pendingDeposits', settlement.pendingDeposits ?? '—'],
+      ['observation.status', settlement.observation?.status ?? '—'],
+      ['observation.windowStart / windowEnd', `${settlement.observation?.windowStartSec ?? '—'}（${settlement.observation?.windowStartSec ? reportTimeUtc(settlement.observation.windowStartSec) : '—'}） / ${settlement.observation?.windowEndSec ?? '—'}（${settlement.observation?.windowEndSec ? reportTimeUtc(settlement.observation.windowEndSec) : '—'}）`],
+      ['qualifiedCandles / passed', `${settlement.observation?.qualifiedCandles ?? '—'} / ${settlement.observation?.passed ?? '—'}`],
+      ['candleHash', settlement.observation?.candleHash ?? '—'],
+      ['observation timing', settlement.timing ? JSON.stringify(settlement.timing) : '—'],
+      ['recommended / guidance', `${settlement.recommended ?? '—'} / ${settlement.guidance ?? '—'}`],
+    ]));
+    if (settlement.reasons.length > 0) {
+      blocks.push(table(
+        ['原因码', '中文说明', '技术详情'],
+        settlement.reasons.map((r) => [reportCell(r.code, 'bad'), r.chinese, r.message || '—']),
+      ));
+    }
+    if (settlement.actions.length > 0) {
+      blocks.push(table(
+        ['动作', 'eligible', '发送角色', '最低附 TON（nano）', '说明'],
+        settlement.actions.map((a) => [
+          SETTLEMENT_ACTION_LABELS[a.name] ?? a.name,
+          reportCell(a.eligible ? '可提交（仅提示）' : '不可提交', a.eligible ? 'warn' : 'bad'),
+          a.senderRole ?? '—',
+          a.minValueNano ?? '—',
+          a.note ?? '—',
+        ]),
+      ));
+    }
+    section('s10', '附：活动轮结算预检（只读提示，不是开轮建议）', blocks);
+  }
+
+  return sections;
+}
+
+// --- Markdown renderer --------------------------------------------------------
+
+function mdEscape(value) {
+  return String(value === null || value === undefined ? '—' : value)
+    .replace(/\r?\n/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function mdCell(cell) {
+  const raw = isPlainObject(cell) ? cell.text : cell;
+  return mdEscape(raw).replace(/\|/g, '\\|');
+}
+
+function mdTable(headers, rows) {
+  const out = [];
+  out.push(`| ${headers.map((h) => mdEscape(h).replace(/\|/g, '\\|')).join(' | ')} |`);
+  out.push(`| ${headers.map(() => '---').join(' | ')} |`);
+  for (const row of rows) out.push(`| ${row.map(mdCell).join(' | ')} |`);
+  return out.join('\n');
+}
+
+function mdBlock(block) {
+  if (block.type === 'p') return mdEscape(block.text);
+  if (block.type === 'h3') return `### ${mdEscape(block.text)}`;
+  if (block.type === 'kv') return mdTable(['项目', '值'], block.rows);
+  if (block.type === 'table') return mdTable(block.headers, block.rows);
+  if (block.type === 'list') {
+    return block.items.map((item, i) => (block.ordered ? `${i + 1}. ${mdEscape(item)}` : `- ${mdEscape(item)}`)).join('\n');
+  }
+  if (block.type === 'callout') return `> **${mdEscape(block.title)}** ${mdEscape(block.text)}`;
+  if (block.type === 'code') return '```\n' + String(block.text).replace(/```/g, '` ` `') + '\n```';
+  return '';
+}
+
+/** Render the review report as Markdown (offline, self-contained text; no external assets). */
+export function renderReviewMarkdown(report) {
+  const sections = buildReportBlocks(report);
+  const lines = [];
+  lines.push('# A9 v17.5 开轮复核页（只读 · 未签名 · 未广播）');
+  lines.push('');
+  lines.push(`> **${mdEscape(report.banner)}**`);
+  if (report.exampleOnly) lines.push('>', '> 本页所有价格、池储备、地址、哈希与阈值均来自隔离 fixture 或示例计算，不是真实行情或真实池；禁止用于真实签名、开轮或运营验收。');
+  lines.push('');
+  lines.push(`- schema：${report.schema}；exampleOnly=${report.exampleOnly}；allowed=${report.allowed}；blocked=${report.blocked}；decisionAllowed=${report.decisionAllowed}；integrityOk=${report.integrityOk}`);
+  lines.push(`- 证据时点 asOfSec：${report.asOfSec}（${report.asOfText}）；有效期至 expiresAtSec：${report.expiresAtSec}（${report.expiresText}）`);
+  lines.push(`- 生成：${report.generatedBy}（离线只读；不发起网络请求、不签名、不广播、不自动开轮）`);
+  lines.push('');
+  for (const section of sections) {
+    lines.push(`## ${section.title}`);
+    lines.push('');
+    for (const block of section.blocks) {
+      lines.push(mdBlock(block));
+      lines.push('');
+    }
+  }
+  lines.push('---');
+  lines.push('本页由 `operations/open-round.mjs report` 生成：只读、离线、不构成签名/广播/开轮授权；详细规则见 `docs/85-D04-行情与开轮工具.md` 与 `docs/95-D04-真实数据核实与开轮复核入口.md`。');
+  lines.push('');
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+// --- self-contained HTML renderer (no external scripts/fonts/CDN; CSP-safe) ----
+
+function htmlEscape(value) {
+  return String(value === null || value === undefined ? '—' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function htmlCell(cell) {
+  if (isPlainObject(cell)) {
+    const text = htmlEscape(cell.text);
+    return cell.tone ? `<span class="tone ${cell.tone}">${text}</span>` : text;
+  }
+  return htmlEscape(cell);
+}
+
+function htmlTable(headers, rows, { kv = false } = {}) {
+  const head = headers.map((h) => `<th scope="col">${htmlEscape(h)}</th>`).join('');
+  const body = rows.map((row) => `<tr>${row.map((cell) => `<td>${htmlCell(cell)}</td>`).join('')}</tr>`).join('\n');
+  return `<div class="table-wrap"><table${kv ? ' class="kv"' : ''}><thead><tr>${head}</tr></thead><tbody>\n${body}\n</tbody></table></div>`;
+}
+
+function htmlBlock(block) {
+  if (block.type === 'p') return `<p>${htmlEscape(block.text)}</p>`;
+  if (block.type === 'h3') return `<h3>${htmlEscape(block.text)}</h3>`;
+  if (block.type === 'kv') {
+    const rows = block.rows.map(([label, value]) => `<tr><th scope="row">${htmlEscape(label)}</th><td>${htmlEscape(value)}</td></tr>`).join('\n');
+    return `<div class="table-wrap"><table class="kv"><tbody>\n${rows}\n</tbody></table></div>`;
+  }
+  if (block.type === 'table') return htmlTable(block.headers, block.rows);
+  if (block.type === 'list') {
+    const tag = block.ordered ? 'ol' : 'ul';
+    return `<${tag}>\n${block.items.map((item) => `<li>${htmlEscape(item)}</li>`).join('\n')}\n</${tag}>`;
+  }
+  if (block.type === 'callout') {
+    return `<div class="callout ${block.tone || 'info'}"><div class="callout-title">${htmlEscape(block.title)}</div><div class="callout-text">${htmlEscape(block.text).replace(/\n/g, '<br>')}</div></div>`;
+  }
+  if (block.type === 'code') return `<pre class="code">${htmlEscape(block.text)}</pre>`;
+  return '';
+}
+
+const REPORT_CSS = `
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+html { background: #f3f5f8; }
+body { margin: 0; background: #f3f5f8; color: #18212c; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; line-height: 1.58; font-size: 14px; }
+.page { max-width: 1140px; margin: 0 auto; padding: 26px 20px 56px; }
+.page-head { background: #ffffff; border: 1px solid #d6dde6; border-radius: 12px; padding: 22px 24px; margin-bottom: 16px; box-shadow: 0 1px 2px rgba(16, 24, 40, .04); }
+.eyebrow { font-size: 12px; letter-spacing: .08em; color: #59697c; }
+h1 { font-size: 27px; line-height: 1.25; margin: 6px 0 2px; }
+.subtitle { color: #48596b; font-size: 15px; }
+.banner { border-radius: 9px; padding: 12px 15px; margin-top: 12px; border: 1px solid; font-weight: 600; }
+.banner.warn { background: #fff7e6; border-color: #edc272; color: #744600; }
+.banner.bad { background: #fef0ef; border-color: #e5a19a; color: #8a1c14; }
+.banner.ok { background: #ecf8f1; border-color: #93c9a8; color: #145a34; }
+.banner.info { background: #eef5fb; border-color: #b7cee2; color: #244b6b; }
+.meta { margin: 14px 0 0; padding: 0; list-style: none; color: #47586a; font-size: 13px; }
+.meta li { margin: 3px 0; overflow-wrap: anywhere; }
+.meta code, code, .code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+.section { background: #ffffff; border: 1px solid #d6dde6; border-radius: 12px; padding: 18px 22px 6px; margin: 16px 0; box-shadow: 0 1px 2px rgba(16, 24, 40, .04); }
+.section > h2 { font-size: 19px; margin: 0 0 10px; padding-left: 10px; border-left: 5px solid #2e5d8a; line-height: 1.35; }
+h3 { font-size: 15px; margin: 18px 0 6px; color: #1e3a56; }
+p { margin: 8px 0 12px; }
+ul, ol { margin: 8px 0 14px; padding-left: 24px; }
+li { margin: 5px 0; overflow-wrap: anywhere; }
+.table-wrap { overflow-x: auto; margin: 8px 0 14px; }
+table { border-collapse: collapse; width: 100%; background: #ffffff; font-size: 13px; }
+th, td { border: 1px solid #d7dee7; padding: 6px 8px; text-align: left; vertical-align: top; word-break: break-word; overflow-wrap: anywhere; }
+thead th { background: #eef2f6; color: #26394d; font-weight: 600; white-space: nowrap; }
+table.kv th { width: 31%; background: #f6f8fa; color: #33485d; font-weight: 600; }
+table.kv tbody tr:nth-child(even) td { background: #fbfcfd; }
+.callout { border-radius: 9px; padding: 11px 14px; margin: 10px 0 14px; border: 1px solid; }
+.callout-title { font-weight: 700; margin-bottom: 3px; }
+.callout.warn { background: #fff7e6; border-color: #edc272; color: #6f4300; }
+.callout.bad { background: #fef0ef; border-color: #e5a19a; color: #821a12; }
+.callout.ok { background: #ecf8f1; border-color: #93c9a8; color: #145a34; }
+.callout.info { background: #eef5fb; border-color: #b7cee2; color: #244b6b; }
+.tone.ok { color: #146c3a; font-weight: 600; }
+.tone.bad { color: #b3261e; font-weight: 600; }
+.tone.warn { color: #8a5a00; font-weight: 600; }
+.code { background: #0f172a; color: #e5edf7; border-radius: 8px; padding: 12px 14px; margin: 8px 0 14px; white-space: pre-wrap; word-break: break-all; font-size: 12px; line-height: 1.5; }
+.footer { color: #5c6c7d; font-size: 12px; margin-top: 22px; border-top: 1px solid #d6dde6; padding-top: 12px; }
+@media print { html, body { background: #ffffff; } .page { max-width: none; padding: 0; } .page-head, .section { box-shadow: none; break-inside: avoid; } .section { margin: 10px 0; } }
+`;
+
+/** Render the review report as a self-contained static HTML page (offline, no scripts/assets). */
+export function renderReviewHtml(report) {
+  const sections = buildReportBlocks(report);
+  const head = [
+    '<!doctype html>',
+    '<html lang="zh-CN">',
+    '<head>',
+    '<meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src \'none\'; font-src \'none\'; connect-src \'none\'; base-uri \'none\'; form-action \'none\'">',
+    '<meta name="referrer" content="no-referrer">',
+    `<title>A9 v17.5 开轮复核页 — ${htmlEscape(report.blocked ? '已阻断' : '预计算通过（非授权）')}</title>`,
+    `<style>${REPORT_CSS}</style>`,
+    '</head>',
+    '<body>',
+    '<main class="page">',
+    '<header class="page-head">',
+    '<div class="eyebrow">A9 Protocol v17.5 · D-04 只读复核材料</div>',
+    '<h1>开轮复核页</h1>',
+    '<div class="subtitle">只读 · 未签名 · 未广播 · 不自动开轮 · 不建池/加池 · 不 swap</div>',
+  ];
+  if (report.exampleOnly) head.push(`<div class="banner warn">${htmlEscape(FIXTURE_BANNER)} — 本页所有价格、池储备、地址、哈希与阈值均为隔离 fixture/示例，不是真实行情或真实池；禁止用于真实签名、开轮或运营验收。</div>`);
+  if (report.blocked) {
+    head.push(`<div class="banner bad">已阻断开轮：decision.allowed=${report.decisionAllowed}，integrityOk=${report.integrityOk}，共 ${report.reasons.length} 项阻断原因。不得据此签名或开轮。</div>`);
+  } else {
+    head.push('<div class="banner ok">预计算通过（allowed=true），但这不是授权：仍须人工逐项复核、2/3 多签逐笔确认，并在签名前重新运行 verify-proposal。</div>');
+  }
+  head.push('<div class="banner info">离线只读：本页不发起网络请求；工具不签名、不广播、不自动开轮、不建池/加池、不 swap；真实 2/3 多签创建/审批/执行接口尚未实现（见 docs/95）。</div>');
+  head.push('<ul class="meta">');
+  head.push(`<li>schema：${htmlEscape(report.schema)}；exampleOnly=${report.exampleOnly}；allowed=${report.allowed}；blocked=${report.blocked}；productionReady=${report.productionReady}</li>`);
+  head.push(`<li>证据时点 asOfSec：${report.asOfSec}（${htmlEscape(report.asOfText)}）；有效期至 expiresAtSec：${report.expiresAtSec}（${htmlEscape(report.expiresText)}）</li>`);
+  head.push(`<li>生成：${htmlEscape(report.generatedBy)}（离线只读；不签名、不广播、不自动开轮）</li>`);
+  head.push('</ul>');
+  head.push('</header>');
+  const body = sections.map((section) => `<section class="section" id="${htmlEscape(section.id)}">\n<h2>${htmlEscape(section.title)}</h2>\n${section.blocks.map(htmlBlock).join('\n')}\n</section>`).join('\n');
+  const footer = '<footer class="footer">本页由 operations/open-round.mjs report 生成：只读、离线、不构成签名/广播/开轮授权。详细规则见 docs/85-D04-行情与开轮工具.md 与 docs/95-D04-真实数据核实与开轮复核入口.md。</footer>';
+  return [...head, body, footer, '</main>', '</body>', '</html>', ''].join('\n');
+}
+
+/** Machine-readable summary for `report --out <dir>` (safe to print to stdout). */
+export function reportSummary(report, files = null) {
+  return {
+    schema: REPORT_SUMMARY_SCHEMA,
+    ok: true,
+    readOnly: true,
+    authorized: false,
+    manualReviewRequired: true,
+    exampleOnly: report.exampleOnly === true,
+    banner: report.banner,
+    mode: report.mode ?? null,
+    allowed: report.allowed === true,
+    blocked: report.blocked === true,
+    decisionAllowed: report.decisionAllowed === true,
+    integrityOk: report.integrityOk === true,
+    reasonCodes: report.reasonCodes ?? [],
+    roundId: report.round?.roundId ?? null,
+    firstRound: report.round?.firstRound === true,
+    basePriceUsdE8: report.pricing?.basePriceUsdE8 ?? null,
+    targetPriceUsdE8: report.pricing?.targetPriceUsdE8 ?? null,
+    queryId: report.openRound?.queryId ?? null,
+    bodyBocSha256: report.openRound?.bodyBocSha256 ?? null,
+    bodyCellHash: report.openRound?.bodyCellHash ?? null,
+    evidenceHash: report.hashes?.evidenceHash ?? null,
+    previewHash: report.hashes?.previewHash ?? null,
+    proposalDigest: report.hashes?.proposalDigest ?? null,
+    chainSnapshotHash: report.hashes?.chainSnapshotHash ?? null,
+    approver: report.proposal?.approver ?? null,
+    approvalState: report.proposal?.approvalState ?? null,
+    approvedBy: report.proposal?.approvedBy ?? null,
+    signatures: report.proposal?.signatures ?? 0,
+    files: files ?? null,
+    warnings: report.warnings ?? [],
+  };
+}
+
 export default {
   decideOpenRound,
   previewFromFixture,

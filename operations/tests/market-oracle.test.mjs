@@ -35,6 +35,16 @@ import {
   buildObservationFromSources,
   buildSettlementPrecheck,
   createReadOnlyFetchGuard,
+  createProposal,
+  buildThresholdRecommendations,
+  THRESHOLD_RECOMMENDATIONS_SCHEMA,
+  REPORT_SCHEMA,
+  REPORT_SUMMARY_SCHEMA,
+  buildReviewReport,
+  buildReportBlocks,
+  renderReviewMarkdown,
+  renderReviewHtml,
+  reportSummary,
 } from '../lib/market-oracle.mjs';
 import {
   makeExampleFixture, EXAMPLE_FIXTURES, EXAMPLE_POLICY, EXAMPLE_ADDRESSES,
@@ -925,4 +935,234 @@ test('read-only fetch guard allows GET reads and read-only get-method RPC only',
   assert.deepEqual(resolveTwapWindow({ policy, chain, asOfSec: EXAMPLE_AS_OF_SEC }), expectedWindow2);
   const second = normalizeChainSnapshot(makeExampleFixture('second').chain);
   assert.deepEqual(resolveTwapWindow({ policy, chain: second, asOfSec: EXAMPLE_AS_OF_SEC + 10000 }), expectedWindow2);
+});
+
+test('threshold recommendations: exampleOnly pending template covers required fields and is not a config/default', async () => {
+  const t = buildThresholdRecommendations();
+  assert.equal(t.schema, THRESHOLD_RECOMMENDATIONS_SCHEMA);
+  assert.equal(t.exampleOnly, true);
+  assert.equal(t.productionDefault, false);
+  assert.equal(t.status, 'PENDING_OWNER_APPROVAL');
+  assert.equal(t.notAConfig, true);
+  assert.ok(t.recommendations.length >= 20);
+  const byPath = new Map(t.recommendations.map((r) => [r.configPath, r]));
+  for (const path of [
+    'policy.twap.windowSeconds', 'policy.twap.bucketSeconds', 'policy.twap.minSamples', 'policy.twap.firstRoundEndLagSeconds',
+    'policy.sources.minIndependentSources', 'policy.sources.minIndependentGramSources', 'policy.sources.maxSourceGapBps',
+    'policy.sources.maxGramSourceGapBps', 'policy.sources.maxAdjacentJumpBps', 'policy.sources.maxSampleAgeSeconds',
+    'policy.sources.maxFutureSkewSeconds', 'policy.sources.maxPoolSpotGapBps',
+    'policy.depth.minSideUsdE8', 'policy.depth.minPoolA9Raw', 'policy.depth.minPoolGramNano',
+    'policy.depth.referenceSellA9Raw', 'policy.depth.maxSlippageBps', 'policy.depth.swapFeeBps',
+    'policy.validitySeconds', 'policy.requirePreviousRoundSucceeded',
+  ]) {
+    assert.ok(byPath.has(path), `missing recommended field ${path}`);
+  }
+  for (const row of t.recommendations) {
+    assert.equal(row.ownerApprovalRequired, true, `${row.key} must require owner approval`);
+    assert.ok(row.purpose && row.formula && row.tooLoose && row.tooTight, `${row.key} must explain purpose/formula/tradeoffs`);
+    assert.notEqual(row.recommendedInitial, undefined);
+  }
+  assert.equal(byPath.get('policy.sources.maxSourceGapBps').recommendedInitial, 100);
+  assert.equal(byPath.get('policy.sources.maxGramSourceGapBps').recommendedInitial, 100);
+  assert.equal(byPath.get('policy.sources.maxAdjacentJumpBps').recommendedInitial, 1200);
+  assert.equal(byPath.get('policy.sources.maxSampleAgeSeconds').recommendedInitial, 120);
+  assert.equal(byPath.get('policy.sources.maxFutureSkewSeconds').recommendedInitial, 0);
+  assert.equal(byPath.get('policy.validitySeconds').recommendedInitial, 900, 'recommended initial validity leaves room for 2/3 human review');
+  assert.equal(byPath.get('policy.twap.firstRoundEndLagSeconds').recommendedInitial, 0);
+  assert.equal(byPath.get('policy.depth.minSideUsdE8').recommendedInitial, '100000000000');
+  assert.equal(byPath.get('policy.depth.minPoolA9Raw').recommendedInitial, '1000000000000000');
+  assert.equal(byPath.get('policy.depth.minPoolGramNano').recommendedInitial, '1544000000000', 'recomputed from live GRAM~0.7515, not the 2 USD fixture');
+  assert.equal(byPath.get('policy.depth.referenceSellA9Raw').recommendedInitial, '1000000000000');
+  assert.equal(byPath.get('policy.depth.maxSlippageBps').recommendedInitial, 300);
+  assert.equal(t.fixtureRecompute.liveGramSpot.values['okx GRAM-USDT'], '0.7515');
+  assert.equal(t.fixtureRecompute.note.includes('exampleOnly'), true);
+
+  // The template is NOT an a9-open-round-config/1 config and must never be accepted as one.
+  assert.throws(() => normalizeConfig(t), (e) => e instanceof MarketOracleError && e.code === 'CONFIG_INVALID');
+
+  // Existing fail-closed behaviour: missing thresholds are POLICY_INCOMPLETE; unknown policy keys are invalid.
+  const missing = makeExampleFixture('first');
+  delete missing.config.policy.sources.maxPoolSpotGapBps;
+  assert.throws(() => previewFromFixture(missing), (e) => e instanceof MarketOracleError && e.code === 'POLICY_INCOMPLETE');
+  const typo = makeExampleFixture('first');
+  typo.config.policy.sources = { ...typo.config.policy.sources, maxSourceGapBpsTypo: 100 };
+  assert.throws(() => previewFromFixture(typo), (e) => e instanceof MarketOracleError && e.code === 'POLICY_INVALID');
+
+  // exampleOnly=true still refuses live network reads before any fetch.
+  const liveAttempt = { ...makeExampleFixture('first').config, rpc: { apiBase: 'https://toncenter.example.invalid/api/v2' } };
+  let fetched = 0;
+  await assert.rejects(
+    () => previewLive({ config: liveAttempt, fetchImpl: async () => { fetched += 1; throw new Error('must not fetch'); } }),
+    (e) => e instanceof MarketOracleError && e.code === 'EXAMPLE_CONFIG_REQUIRES_FIXTURE_MODE',
+  );
+  assert.equal(fetched, 0);
+});
+
+test('review report builder: first/second/active/no-pool carry pricing, sources, depth, hashes and Chinese blockers', async () => {
+  const firstPreview = previewOf('first');
+  const first = await buildReviewReport({ preview: firstPreview });
+  assert.equal(first.schema, REPORT_SCHEMA);
+  assert.equal(first.readOnly, true);
+  assert.equal(first.authorized, false);
+  assert.equal(first.manualReviewRequired, true);
+  assert.equal(first.exampleOnly, true);
+  assert.equal(first.banner, '隔离样例，不是真实数据');
+  assert.equal(first.allowed, true);
+  assert.equal(first.blocked, false);
+  assert.equal(first.integrityOk, true);
+  assert.equal(first.pricing.basePriceUsdE8, '116000');
+  assert.equal(first.pricing.targetPriceUsdE8, '174000');
+  assert.equal(first.pricing.baseUsdText, '0.00116');
+  assert.equal(first.pricing.targetUsdText, '0.00174');
+  assert.equal(first.pricing.corridor.inside, true);
+  assert.equal(first.settlement, null);
+  assert.ok(first.openRound && first.openRound.queryId === firstPreview.plan.openRound.queryId);
+  assert.equal(first.openRound.opcode, '0x52540001');
+  assert.match(first.openRound.bodyBocSha256, /^[0-9a-f]{64}$/);
+  assert.match(first.openRound.bodyCellHash, /^[0-9a-f]{64}$/);
+  assert.equal(first.hashChecks.find((h) => h.key === 'evidenceHash').ok, true);
+  assert.equal(first.hashChecks.find((h) => h.key === 'previewHash').ok, true);
+  assert.equal(first.hashes.evidenceHash, firstPreview.evidenceHash);
+  assert.equal(first.hashes.previewHash, firstPreview.previewHash);
+  assert.equal(first.sources.primarySourceId, 'fixture-primary');
+  assert.equal(first.sources.pairRows[0].secondaryId, 'fixture-secondary');
+  assert.ok(first.sources.pairRows[0].maxGapBps > 0.08 && first.sources.pairRows[0].maxGapBps < 0.1);
+  assert.equal(first.sources.pairRows[0].ok, true);
+  assert.equal(first.sources.hourlyRows.length, 24);
+  assert.equal(first.sources.gramRows.length, 2);
+  assert.equal(first.pool.checks.length, 6);
+  assert.equal(first.pool.checks.every((c) => c.pass === true), true);
+  assert.equal(first.reasons.length, 0);
+  assert.ok(first.checklist.some((x) => x.includes('2/3 多签')));
+  assert.ok(first.checklist.some((x) => x.includes('批准人')));
+  assert.ok(first.operatorSteps.length >= 6);
+
+  const blocks = buildReportBlocks(first);
+  assert.ok(blocks.length >= 9);
+  assert.ok(blocks.some((s) => s.title.includes('定价')));
+  assert.ok(blocks.some((s) => s.title.includes('人工复核清单')));
+  const md = renderReviewMarkdown(first);
+  for (const needle of [
+    '隔离样例，不是真实数据', '未签名', '不广播', '人工复核清单', '2/3 多签逐笔确认', '0x52540001',
+    '0.00116', '0.00174', '证据哈希', '批准人', 'queryId', first.openRound.queryId,
+    first.openRound.bodyBocSha256, firstPreview.evidenceHash, firstPreview.previewHash,
+  ]) {
+    assert.ok(md.includes(needle), `markdown missing ${needle}`);
+  }
+  const html = renderReviewHtml(first);
+  for (const needle of [
+    '隔离样例，不是真实数据', '0.00116', '0.00174', '0x52540001', '2/3 多签',
+    first.openRound.queryId, firstPreview.evidenceHash, firstPreview.previewHash,
+    'Content-Security-Policy', '未签名',
+  ]) {
+    assert.ok(html.includes(needle), `html missing ${needle}`);
+  }
+  assert.equal(/<script/i.test(html), false);
+  assert.equal(/<link/i.test(html), false);
+  assert.equal(/\shref=/i.test(html), false);
+  assert.equal(/\ssrc=/i.test(html), false);
+  assert.equal(/@import/i.test(html), false);
+  assert.equal(/url\(/i.test(html), false);
+  assert.equal(/<iframe/i.test(html), false);
+
+  const summary = reportSummary(first, { markdown: { path: '/tmp/example.md' } });
+  assert.equal(summary.schema, REPORT_SUMMARY_SCHEMA);
+  assert.equal(summary.allowed, true);
+  assert.equal(summary.blocked, false);
+  assert.equal(summary.exampleOnly, true);
+  assert.equal(summary.queryId, first.openRound.queryId);
+  assert.equal(summary.proposalDigest, null);
+  assert.equal(summary.signatures, 0);
+
+  // Later round: TWAP pricing used, 171667 -> 257501, still allowed on the isolated sample.
+  const second = await buildReviewReport({ preview: previewOf('second') });
+  assert.equal(second.allowed, true);
+  assert.equal(second.pricing.firstRound, false);
+  assert.equal(second.pricing.basePriceUsdE8, '171667');
+  assert.equal(second.pricing.targetPriceUsdE8, '257501');
+  assert.equal(second.pricing.twap.usedForPricing, true);
+  assert.equal(second.pricing.corridor.inside, true);
+  assert.ok(second.sources.pairRows[0].maxGapBps > 5.8 && second.sources.pairRows[0].maxGapBps < 6);
+  const secondMd = renderReviewMarkdown(second);
+  for (const needle of ['171667', '257501', '4120024', '后续轮', '隔离样例，不是真实数据']) {
+    assert.ok(secondMd.includes(needle), `second markdown missing ${needle}`);
+  }
+
+  // Active round: report renders even when blocked, with readable Chinese blockers and settlement appendix.
+  const active = await buildReviewReport({ preview: previewOf('active') });
+  assert.equal(active.allowed, false);
+  assert.equal(active.decisionAllowed, false);
+  assert.equal(active.blocked, true);
+  assert.ok(active.reasonCodes.includes('ROUND_ALREADY_ACTIVE'));
+  assert.ok(active.reasonCodes.includes('PREVIOUS_ROUND_NOT_SETTLED'));
+  assert.equal(active.openRound, null);
+  assert.ok(active.reasons.every((r) => typeof r.chinese === 'string' && r.chinese.length > 5));
+  assert.ok(active.reasons.some((r) => r.chinese.includes('已有 ACTIVE 轮次')));
+  assert.ok(active.settlement && active.settlement.applicable === true);
+  assert.equal(active.settlement.observation.qualifiedCandles, 8);
+  const activeMd = renderReviewMarkdown(active);
+  assert.ok(activeMd.includes('已阻断开轮'));
+  assert.ok(activeMd.includes('ROUND_ALREADY_ACTIVE'));
+  assert.ok(activeMd.includes('活动轮结算预检'));
+  assert.ok(activeMd.includes('不签名'));
+  const activeHtml = renderReviewHtml(active);
+  assert.ok(activeHtml.includes('已阻断开轮'));
+  assert.ok(activeHtml.includes('ROUND_ALREADY_ACTIVE'));
+  assert.ok(activeHtml.includes('活动轮结算预检'));
+
+  // No-pool: blocked with NO_POOL, no depth and no fabricated OpenRound body.
+  const noPool = await buildReviewReport({ preview: previewOf('no-pool') });
+  assert.equal(noPool.allowed, false);
+  assert.deepEqual(noPool.reasonCodes, ['NO_POOL']);
+  assert.equal(noPool.pool.depth, null);
+  assert.equal(noPool.openRound, null);
+  const noPoolMd = renderReviewMarkdown(noPool);
+  assert.ok(noPoolMd.includes('NO_POOL'));
+  assert.ok(noPoolMd.includes('未配置或未部署 STON.fi A9/GRAM 池'));
+  assert.ok(noPoolMd.includes('隔离样例，不是真实数据'));
+  assert.ok(renderReviewHtml(noPool).includes('隔离样例，不是真实数据'));
+});
+
+test('review report with unsigned proposal binds approval fields and blocks on tampered preview/proposal', async () => {
+  const preview = previewOf('first');
+  const proposal = await createProposal({ preview, approver: 'owner-example', nowSec: EXAMPLE_AS_OF_SEC });
+  const report = await buildReviewReport({ preview, proposal });
+  assert.equal(report.allowed, true);
+  assert.equal(report.proposal.present, true);
+  assert.equal(report.proposal.approver, 'owner-example');
+  assert.equal(report.proposal.approvedBy, null);
+  assert.equal(report.proposal.approvalState, 'PENDING_HUMAN_MULTISIG');
+  assert.equal(report.proposal.signatures, 0);
+  assert.equal(report.proposal.broadcastByTool, false);
+  assert.equal(report.proposal.unsignedPending, true);
+  assert.equal(report.proposal.bodyMatches, true);
+  assert.equal(report.hashChecks.find((h) => h.key === 'proposalDigest').ok, true);
+  assert.equal(report.hashChecks.find((h) => h.key === 'openRoundBody').ok, true);
+  assert.ok(report.hashes.proposalDigest);
+  const md = renderReviewMarkdown(report);
+  assert.ok(md.includes('owner-example'));
+  assert.ok(md.includes('PENDING_HUMAN_MULTISIG'));
+  assert.ok(md.includes('null（工具不代签）'));
+  const html = renderReviewHtml(report);
+  assert.ok(html.includes('owner-example'));
+  assert.ok(html.includes('PENDING_HUMAN_MULTISIG'));
+
+  // Tampered preview plan → previewHash mismatch; the report must not present itself as allowed.
+  const tamperedPreview = clone(preview);
+  tamperedPreview.plan.targetPriceUsdE8 = '174001';
+  const t1 = await buildReviewReport({ preview: tamperedPreview });
+  assert.equal(t1.integrityOk, false);
+  assert.equal(t1.allowed, false);
+  assert.equal(t1.blocked, true);
+  assert.ok(t1.reasonCodes.includes('REPORT_INTEGRITY_FAILURE'));
+  assert.ok(renderReviewMarkdown(t1).includes('REPORT_INTEGRITY_FAILURE'));
+
+  // Tampered proposal (approver changed) → proposalDigest mismatch; blocked.
+  const tamperedProposal = clone(proposal);
+  tamperedProposal.approver = 'mallory';
+  const t2 = await buildReviewReport({ preview, proposal: tamperedProposal });
+  assert.equal(t2.integrityOk, false);
+  assert.equal(t2.allowed, false);
+  assert.ok(t2.reasonCodes.includes('REPORT_INTEGRITY_FAILURE'));
+  assert.equal(t2.hashChecks.find((h) => h.key === 'proposalDigest').ok, false);
 });

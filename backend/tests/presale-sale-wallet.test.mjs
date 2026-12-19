@@ -342,6 +342,9 @@ test('D-03 frontend verifyOrder trusts the quote payTo (teamWallet) and accepts 
     presaleHotWallet: { enabled: true, address: HOT, deliveryFeeNano: '60000000', refundFeeNano: '30000000',
       open: true, allowedSkus: sku.skuId ? [sku.skuId] : Object.values(CHEST_MALL_CATALOG).map(item => item.skuId) },
     presaleSaleWallet: { address: TEAM, legacyHotWalletAddress: HOT, sameAsHotWallet: false },
+    // D-08: the real /api/config carries the server SKU catalog; verifyOrder now
+    // reads the authoritative chest price from it instead of a client price table.
+    chestMall: { skus: Object.values(CHEST_MALL_CATALOG) },
   };
   const order = {
     orderId: 'a'.repeat(32), skuId: 'chest_bronze', network: 'mainnet', walletAddress: BUYER,

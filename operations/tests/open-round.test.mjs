@@ -20,6 +20,9 @@ import {
   evidenceDigest,
   chainStateDigest,
   normalizeHexHash,
+  sha256Hex,
+  REPORT_SCHEMA,
+  THRESHOLD_RECOMMENDATIONS_SCHEMA,
 } from '../lib/market-oracle.mjs';
 import {
   makeExampleFixture, EXAMPLE_ADDRESSES, EXAMPLE_POLICY, EXAMPLE_AS_OF_SEC,
@@ -800,4 +803,237 @@ test('CLI live receipt-check via fake TonCenter get_round + v3 transactions: rea
   assert.ok(log.some((r) => r.path === '/api/v2/runGetMethod' && r.body?.method === 'get_round' && String(r.body?.stack?.[0]?.[1]) === '1'));
   assert.ok(log.some((r) => r.path === '/api/v3/transactions' && r.method === 'GET' && r.search.includes(txHash)));
   assert.ok(!log.some((r) => /sendBoc|sendTransaction|transfer|swap|broadcast/i.test(r.path)));
+});
+
+test('CLI report --example: first/second allowed with review files; active/no-pool blocked exit 1 with Chinese reasons; stdout mode prints Markdown', (t) => {
+  const dir = tempDir(t);
+  const firstDir = join(dir, 'review-first');
+  const first = runCli(['report', '--example', 'first', '--out', firstDir]);
+  assert.equal(first.status, 0, first.stderr + first.stdout);
+  assert.equal(first.json.schema, 'a9-open-round-report-summary/1');
+  assert.equal(first.json.readOnly, true);
+  assert.equal(first.json.authorized, false);
+  assert.equal(first.json.manualReviewRequired, true);
+  assert.equal(first.json.exampleOnly, true);
+  assert.equal(first.json.banner, '隔离样例，不是真实数据');
+  assert.equal(first.json.allowed, true);
+  assert.equal(first.json.blocked, false);
+  assert.equal(first.json.decisionAllowed, true);
+  assert.equal(first.json.integrityOk, true);
+  assert.equal(first.json.reasonCodes.length, 0);
+  assert.equal(first.json.firstRound, true);
+  assert.equal(first.json.basePriceUsdE8, '116000');
+  assert.equal(first.json.targetPriceUsdE8, '174000');
+  assert.match(first.json.queryId, /^\d+$/);
+  assert.match(first.json.bodyBocSha256, /^[0-9a-f]{64}$/);
+  assert.match(first.json.bodyCellHash, /^[0-9a-f]{64}$/);
+  assert.equal(first.json.proposalDigest, null);
+  assert.equal(existsSync(first.json.files.markdown.path), true);
+  assert.equal(existsSync(first.json.files.html.path), true);
+  assert.equal(existsSync(first.json.files.json.path), true);
+  const md = readFileSync(first.json.files.markdown.path, 'utf8');
+  const html = readFileSync(first.json.files.html.path, 'utf8');
+  const report = JSON.parse(readFileSync(first.json.files.json.path, 'utf8'));
+  assert.equal(report.schema, REPORT_SCHEMA);
+  assert.equal(report.exampleOnly, true);
+  assert.equal(report.allowed, true);
+  assert.equal(report.pricing.basePriceUsdE8, '116000');
+  assert.equal(report.pricing.targetPriceUsdE8, '174000');
+  assert.equal(first.json.files.markdown.sha256, 'sha256:' + sha256Hex(md));
+  assert.equal(first.json.files.html.sha256, 'sha256:' + sha256Hex(html));
+  assert.equal(first.json.files.json.sha256, 'sha256:' + sha256Hex(JSON.stringify(report, null, 2) + '\n'));
+
+  for (const needle of [
+    '# A9 v17.5 开轮复核页', '隔离样例，不是真实数据', '未签名', '不广播', '人工复核清单', '2/3 多签逐笔确认',
+    '0x52540001', '0.00116', '0.00174', '证据哈希', '批准人', 'queryId', '人工确认', '批准人/审批状态',
+    first.json.queryId, first.json.bodyBocSha256, first.json.evidenceHash, first.json.previewHash,
+  ]) {
+    assert.ok(md.includes(needle), `report markdown missing ${needle}`);
+  }
+  for (const needle of [
+    '隔离样例，不是真实数据', '未签名', '0.00116', '0.00174', '0x52540001', '2/3 多签', '人工复核清单',
+    'Content-Security-Policy', first.json.queryId, first.json.evidenceHash, first.json.previewHash,
+  ]) {
+    assert.ok(html.includes(needle), `report html missing ${needle}`);
+  }
+  assert.equal(/<script/i.test(html), false, 'report HTML must not contain scripts');
+  assert.equal(/<link/i.test(html), false, 'report HTML must not contain external links');
+  assert.equal(/\shref=/i.test(html), false, 'report HTML must not contain href links');
+  assert.equal(/\ssrc=/i.test(html), false, 'report HTML must not reference external resources');
+  assert.equal(/@import/i.test(html), false, 'report HTML must not import external CSS');
+  assert.equal(/url\(/i.test(html), false, 'report HTML CSS must not fetch urls');
+  assert.equal(/<iframe/i.test(html), false, 'report HTML must not contain iframes');
+
+  const second = runCli(['report', '--example', 'second', '--out', join(dir, 'review-second')]);
+  assert.equal(second.status, 0, second.stderr + second.stdout);
+  assert.equal(second.json.firstRound, false);
+  assert.equal(second.json.basePriceUsdE8, '171667');
+  assert.equal(second.json.targetPriceUsdE8, '257501');
+  const secondMd = readFileSync(second.json.files.markdown.path, 'utf8');
+  for (const needle of ['171667', '257501', '4120024', '后续轮', '隔离样例，不是真实数据']) {
+    assert.ok(secondMd.includes(needle), `second report missing ${needle}`);
+  }
+
+  const active = runCli(['report', '--example', 'active', '--out', join(dir, 'review-active')]);
+  assert.equal(active.status, 1, 'blocked report must exit 1 (files are still written)');
+  assert.equal(active.json.allowed, false);
+  assert.equal(active.json.blocked, true);
+  assert.equal(active.json.decisionAllowed, false);
+  assert.equal(active.json.integrityOk, true);
+  assert.ok(active.json.reasonCodes.includes('ROUND_ALREADY_ACTIVE'));
+  assert.ok(active.json.reasonCodes.includes('PREVIOUS_ROUND_NOT_SETTLED'));
+  assert.equal(active.json.queryId, null);
+  assert.equal(active.json.proposalDigest, null);
+  const activeMd = readFileSync(active.json.files.markdown.path, 'utf8');
+  const activeHtml = readFileSync(active.json.files.html.path, 'utf8');
+  for (const needle of ['已阻断开轮', 'ROUND_ALREADY_ACTIVE', 'PREVIOUS_ROUND_NOT_SETTLED', '活动轮结算预检', '不签名']) {
+    assert.ok(activeMd.includes(needle), `active report markdown missing ${needle}`);
+  }
+  for (const needle of ['已阻断开轮', 'ROUND_ALREADY_ACTIVE', '活动轮结算预检', '隔离样例，不是真实数据']) {
+    assert.ok(activeHtml.includes(needle), `active report html missing ${needle}`);
+  }
+
+  const noPool = runCli(['report', '--example', 'no-pool', '--out', join(dir, 'review-nopool')]);
+  assert.equal(noPool.status, 1, 'no-pool report must exit 1');
+  assert.equal(noPool.json.allowed, false);
+  assert.equal(noPool.json.blocked, true);
+  assert.deepEqual(noPool.json.reasonCodes, ['NO_POOL']);
+  assert.equal(noPool.json.exampleOnly, true);
+  assert.equal(noPool.json.queryId, null);
+  const noPoolMd = readFileSync(noPool.json.files.markdown.path, 'utf8');
+  assert.ok(noPoolMd.includes('未配置或未部署 STON.fi A9/GRAM 池'));
+  assert.ok(noPoolMd.includes('隔离样例，不是真实数据'));
+  assert.ok(noPoolMd.includes('NO_POOL'));
+  assert.ok(readFileSync(noPool.json.files.html.path, 'utf8').includes('隔离样例，不是真实数据'));
+
+  // Without --out: Markdown on stdout, no JSON summary.
+  const stdoutFirst = runCli(['report', '--example', 'first']);
+  assert.equal(stdoutFirst.status, 0, stdoutFirst.stderr + stdoutFirst.stdout);
+  assert.equal(stdoutFirst.json, null);
+  assert.ok(stdoutFirst.stdout.startsWith('# A9 v17.5 开轮复核页'));
+  for (const needle of ['隔离样例，不是真实数据', '0.00116', '0.00174', '2/3 多签', '未签名', '不广播']) {
+    assert.ok(stdoutFirst.stdout.includes(needle), `stdout report missing ${needle}`);
+  }
+  const stdoutActive = runCli(['report', '--example', 'active']);
+  assert.equal(stdoutActive.status, 1);
+  assert.ok(stdoutActive.stdout.includes('ROUND_ALREADY_ACTIVE'));
+  assert.ok(stdoutActive.stdout.includes('已阻断开轮'));
+
+  // Usage errors exit 2 and never write a review page.
+  assert.equal(runCli(['report']).status, 2);
+  assert.equal(runCli(['report', '--example', 'first', '--fixtures', join(dir, 'x.json')]).status, 2);
+  assert.equal(runCli(['report', '--config', join(dir, 'c.json')]).status, 2);
+  assert.equal(runCli(['report', '--preview', join(dir, 'nope.json')]).status, 2);
+  assert.equal(runCli(['report', '--example', 'first', '--now-sec', String(EXAMPLE_AS_OF_SEC)]).status, 2);
+});
+
+test('CLI report --proposal shows unsigned multisig fields; tampered preview/proposal blocked; thresholds-example is an example template not a config', (t) => {
+  const dir = tempDir(t);
+  const previewPath = join(dir, 'preview.json');
+  const previewRun = runCli(['preview', '--example', 'first', '--out', previewPath]);
+  assert.equal(previewRun.status, 0, previewRun.stderr + previewRun.stdout);
+  const proposalPath = join(dir, 'proposal.json');
+  const reviewRun = runCli(['review', '--preview', previewPath, '--approver', 'owner-example', '--out', proposalPath]);
+  assert.equal(reviewRun.status, 0, reviewRun.stderr + reviewRun.stdout);
+
+  const reviewDir = join(dir, 'review');
+  const res = runCli(['report', '--preview', previewPath, '--proposal', proposalPath, '--out', reviewDir]);
+  assert.equal(res.status, 0, res.stderr + res.stdout);
+  assert.equal(res.json.allowed, true);
+  assert.equal(res.json.approver, 'owner-example');
+  assert.equal(res.json.approvalState, 'PENDING_HUMAN_MULTISIG');
+  assert.equal(res.json.approvedBy, null);
+  assert.equal(res.json.signatures, 0);
+  assert.ok(res.json.proposalDigest);
+  const md = readFileSync(res.json.files.markdown.path, 'utf8');
+  const html = readFileSync(res.json.files.html.path, 'utf8');
+  for (const needle of ['owner-example', 'PENDING_HUMAN_MULTISIG', 'null（工具不代签）', '0x52540001', '待批提案', '批准人']) {
+    assert.ok(md.includes(needle), `proposal report markdown missing ${needle}`);
+  }
+  assert.ok(md.includes(res.json.queryId));
+  assert.ok(html.includes('owner-example') && html.includes('PENDING_HUMAN_MULTISIG'));
+  assert.ok(html.includes('0x52540001'));
+
+  // Tampered preview plan → previewHash mismatch; report blocked with explicit integrity reason.
+  const preview = JSON.parse(readFileSync(previewPath, 'utf8'));
+  preview.plan.targetPriceUsdE8 = '174001';
+  const tamperedPreviewPath = join(dir, 'preview-tampered.json');
+  writeFileSync(tamperedPreviewPath, JSON.stringify(preview));
+  const tp = runCli(['report', '--preview', tamperedPreviewPath, '--out', join(dir, 'review-tampered-preview')]);
+  assert.equal(tp.status, 1, tp.stderr + tp.stdout);
+  assert.equal(tp.json.allowed, false);
+  assert.equal(tp.json.blocked, true);
+  assert.equal(tp.json.integrityOk, false);
+  assert.ok(tp.json.reasonCodes.includes('REPORT_INTEGRITY_FAILURE'));
+  assert.ok(readFileSync(tp.json.files.markdown.path, 'utf8').includes('REPORT_INTEGRITY_FAILURE'));
+  assert.ok(readFileSync(tp.json.files.markdown.path, 'utf8').includes('哈希复算不一致'));
+
+  // Tampered proposal (approver changed) → proposalDigest mismatch; blocked.
+  const proposal = JSON.parse(readFileSync(proposalPath, 'utf8'));
+  proposal.approver = 'mallory';
+  const tamperedProposalPath = join(dir, 'proposal-tampered.json');
+  writeFileSync(tamperedProposalPath, JSON.stringify(proposal));
+  const tq = runCli(['report', '--preview', previewPath, '--proposal', tamperedProposalPath, '--out', join(dir, 'review-tampered-proposal')]);
+  assert.equal(tq.status, 1, tq.stderr + tq.stdout);
+  assert.equal(tq.json.integrityOk, false);
+  assert.equal(tq.json.allowed, false);
+  assert.ok(tq.json.reasonCodes.includes('REPORT_INTEGRITY_FAILURE'));
+
+  // thresholds-example CLI output + file; the template is NOT an a9-open-round-config/1 config.
+  const thresholdsPath = join(dir, 'thresholds.json');
+  const thr = runCli(['thresholds-example', '--out', thresholdsPath]);
+  assert.equal(thr.status, 0, thr.stderr + thr.stdout);
+  assert.equal(thr.json.schema, THRESHOLD_RECOMMENDATIONS_SCHEMA);
+  assert.equal(thr.json.exampleOnly, true);
+  assert.equal(thr.json.productionDefault, false);
+  assert.equal(thr.json.status, 'PENDING_OWNER_APPROVAL');
+  assert.ok(thr.json.recommendations.length >= 20);
+  assert.deepEqual(JSON.parse(readFileSync(thresholdsPath, 'utf8')), thr.json);
+  assert.ok(thr.json.recommendations.some((r) => r.configPath === 'policy.depth.minPoolGramNano'));
+  assert.ok(thr.json.recommendations.some((r) => r.configPath === 'policy.sources.maxSourceGapBps'));
+  assert.ok(thr.json.recommendations.some((r) => r.configPath === 'policy.validitySeconds'));
+  const asConfig = runCli(['preview', '--config', thresholdsPath]);
+  assert.equal(asConfig.status, 2, 'threshold template must not be accepted as a live config');
+  assert.equal(asConfig.json.error.code, 'CONFIG_INVALID');
+  assert.equal(runCli(['thresholds-example', '--example', 'first']).status, 2);
+});
+
+test('CLI report and thresholds-example make ZERO network calls (fetch spy)', (t) => {
+  const dir = tempDir(t);
+  const spyLog = join(dir, 'fetch-spy.log');
+  const preload = join(dir, 'fetch-spy.mjs');
+  writeFileSync(preload, [
+    "import { appendFileSync } from 'node:fs';",
+    'globalThis.fetch = async (...args) => {',
+    "  appendFileSync(process.env.A9_FETCH_SPY_LOG, 'FETCH ' + String(args[0]) + '\\n');",
+    "  throw new Error('network forbidden in this test');",
+    '};',
+  ].join('\n'));
+  const env = { A9_FETCH_SPY_LOG: spyLog, NODE_OPTIONS: `--import=file://${preload}` };
+
+  const outDir = join(dir, 'review');
+  const report = runCli(['report', '--example', 'first', '--out', outDir], { env });
+  assert.equal(report.status, 0, report.stderr + report.stdout);
+  assert.equal(report.json.allowed, true);
+  assert.equal(existsSync(spyLog), false, 'report --example must not call global fetch');
+  assert.equal(existsSync(join(outDir, 'open-round-review.html')), true);
+
+  const thr = runCli(['thresholds-example'], { env });
+  assert.equal(thr.status, 0, thr.stderr + thr.stdout);
+  assert.equal(thr.json.exampleOnly, true);
+  assert.equal(existsSync(spyLog), false, 'thresholds-example must not call global fetch');
+
+  // Reading an existing preview file is offline too.
+  const previewPath = join(dir, 'preview.json');
+  writeFileSync(previewPath, JSON.stringify(previewFromFixture(makeExampleFixture('first'))));
+  const fromFile = runCli(['report', '--preview', previewPath, '--out', join(dir, 'review-file')], { env });
+  assert.equal(fromFile.status, 0, fromFile.stderr + fromFile.stdout);
+  assert.equal(existsSync(spyLog), false, 'report --preview must not call global fetch');
+
+  // A blocked preview report is offline as well and still writes the review page.
+  const activeOut = join(dir, 'review-active');
+  const active = runCli(['report', '--example', 'active', '--out', activeOut], { env });
+  assert.equal(active.status, 1, active.stderr + active.stdout);
+  assert.equal(existsSync(spyLog), false, 'blocked report must not call global fetch');
+  assert.equal(existsSync(join(activeOut, 'open-round-review.html')), true);
 });

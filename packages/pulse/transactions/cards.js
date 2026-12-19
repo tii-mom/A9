@@ -1,5 +1,6 @@
 import { raw, scale } from '../js/money.js';
 import { cardFace } from '../js/primitives.js';
+import { failureNotice } from './notices.js';
 import {
   V15_GAS, buildA9FusionFeeTx, buildDualA9MarketTransferTx, canonicalTonAddress, parseTonAddress,
 } from '../../../backend/src/vendor/v15-tx.js';
@@ -42,11 +43,25 @@ function validMemo(id, memo) {
     memo.startsWith('A9MKT:' + id + ':') && /^[a-f0-9]{8}$/.test(memo.slice(-8)) && memo.length === id.length + 15;
 }
 
-function lockedPlan(original, response, wallet, settings) {
+// D-08: market fees come from the server's `/api/config.questCards`, never
+// from client literals. A fee pair is usable only when both values are
+// positive integer basis points (<= 100%) and the discounted fee does not
+// exceed the standard fee. The accepted values for one lock are exactly
+// `marketFeeBps` or `marketDiscountFeeBps`; the bps themselves are unchanged.
+export function marketFeeConfig(settings) {
+  const feeBps = settings?.marketFeeBps;
+  const discountFeeBps = settings?.marketDiscountFeeBps;
+  const valid = value => Number.isInteger(value) && value > 0 && value <= 10000;
+  if (!valid(feeBps) || !valid(discountFeeBps) || discountFeeBps > feeBps) return null;
+  return {feeBps, discountFeeBps};
+}
+
+export function lockedPlan(original, response, wallet, settings) {
   const { listing, dualTransferPlan:plan, frontendCountdownSec, backendLockSec } = response;
   const seller = plan?.sellerTransfer;
   const team = plan?.teamFeeTransfer;
   const { feeBps, orderMemo:memo, lockUntil, askA9Raw:ask } = listing;
+  const fees = marketFeeConfig(settings);
   check(listing.status === 'LOCKED' && listing.paymentSubmitted === false && !listing.reconcileStatus &&
     ['listingId','cardId','tier','askA9Raw','faceValueRaw'].every(field => original[field] === listing[field]) &&
     address(listing.buyerWalletAddress) === wallet && listing.buyerWalletKey === wallet &&
@@ -54,8 +69,8 @@ function lockedPlan(original, response, wallet, settings) {
     validMemo(listing.listingId, memo) && plan?.memo === memo && seller?.memo === memo && team?.memo === memo &&
     address(seller.to) === original.sellerWalletKey && address(team.to) === address(settings.teamWalletAddress) &&
     new Set([wallet,address(seller.to),address(team.to)]).size === 3 &&
-    [settings.marketFeeBps,settings.marketDiscountFeeBps].includes(feeBps) && Number.isInteger(feeBps) &&
-    feeBps > 0 && feeBps <= settings.marketFeeBps &&
+    fees !== null && [fees.feeBps,fees.discountFeeBps].includes(feeBps) && Number.isInteger(feeBps) &&
+    feeBps > 0 && feeBps <= fees.feeBps &&
     team.a9AmountRaw === fee(ask, feeBps) && listing.teamFeeA9Raw === team.a9AmountRaw &&
     seller.a9AmountRaw === (BigInt(ask) - BigInt(team.a9AmountRaw)).toString() &&
     listing.sellerNetA9Raw === seller.a9AmountRaw);
@@ -102,10 +117,11 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   const team = address(settings.teamWalletAddress);
   const signedIn = Boolean(wallet && address(wallet) === wallet);
   const active = () => root.isConnected && host.contains(root);
+  const fees = marketFeeConfig(settings);
   const enabled = key => active() && signedIn && canPay === true && config?.network === 'mainnet' &&
     config.protocolVersion === 'v17.5' && settings.enabled === true && settings[key] === true &&
     Boolean(team && team !== wallet && team === address(settings.teamWalletAddress)) &&
-    (key !== 'marketEnabled' || (settings.marketFeeBps === 400 && settings.marketDiscountFeeBps === 200));
+    (key !== 'marketEnabled' || fees !== null);
   const connected = () => check(signedIn && active(), 'WALLET_CHANGED');
   const allowed = key => check(enabled(key), 'CARD_PAYMENT_DISABLED');
   const readOnly = t('当前仅可查看，暂未开放新交易。','View only. New transactions are unavailable.');
@@ -115,6 +131,8 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   const networkFee = t('随交易附带，网络费另计','Attached, plus network fees');
   const tierName = item => t(item.labelZh || item.zh, item.labelEn || item.en) || item.tier;
   function failure(error) {
+    const shared = failureNotice(error, t);
+    if (shared) return shared;
     switch (error?.code) {
       case 'CARD_ORDER_MISMATCH': return t('订单信息有变，已停止操作。请刷新后核对原单。','Order details changed. Refresh and check the original order.');
       case 'SIGNING_INTENT_EXPIRED': return t('付款时间已过，请核对原单。','Payment window closed. Check the original order.');
