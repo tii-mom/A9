@@ -9,10 +9,17 @@ import {
   CleanupError, CLEANUP_PHASES, PROTECTED_RULES, assertInventoryProtections, buildCleanupPlan,
   evaluateExecutionGate, loadInventory, renderPlanText, runAuthorizedCleanup, runCli,
 } from '../cloudflare-cleanup.mjs';
+import {
+  buildInventoryComparison, isReadOnlyWranglerArgs,
+} from '../cloudflare-inventory.mjs';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const CLEANUP_PATH = join(ROOT, 'operations/cloudflare-cleanup.mjs');
-const ACTUAL_INVENTORY_PATH = join(ROOT, 'output/cloudflare-inventory-20261218-v2.json');
+const ACTUAL_INVENTORY_CANDIDATES = [
+  join(ROOT, 'output/cloudflare-inventory-20261219.json'),
+  join(ROOT, 'output/cloudflare-inventory-20261218-v2.json'),
+];
+const ACTUAL_INVENTORY_PATH = ACTUAL_INVENTORY_CANDIDATES.find((p) => existsSync(p)) || ACTUAL_INVENTORY_CANDIDATES[0];
 const NOW = new Date('2026-12-18T12:00:00.000Z');
 const FUTURE = '2027-01-01T00:00:00.000Z';
 const PAST = '2026-12-17T00:00:00.000Z';
@@ -470,4 +477,154 @@ test('真实盘点文件（若已生成）：保护项与生成计划一致，�
     assert.ok(r, `missing protected rule resource ${rule.type}:${rule.name}`);
     assert.equal(r.class, 'keep');
   }
+
+  // 第三轮快照（若已生成）：对比、全量 backup-required 计数、在途标记与书签只读证据必须齐全。
+  if (actual.comparison) {
+    assert.equal(actual.comparison.schema, 'a9-cloudflare-inventory-diff/1');
+    assert.equal(actual.comparison.totals.current, actual.resources.length);
+    assert.ok(Array.isArray(actual.comparison.added));
+    assert.ok(Array.isArray(actual.comparison.removed));
+    assert.ok(Array.isArray(actual.comparison.changed));
+    assert.ok(actual.comparison.added.every((r) => r.inA9Scope === true && r.cleanupId && r.type));
+    assert.equal(actual.comparison.focus.newProduction.timeTravelBookmark.to, actual.newProductionVerification.timeTravelBookmark);
+    assert.deepEqual(actual.comparison.focus.newProduction.dataPlaneFieldsChanged, []);
+
+    const backupD1 = actual.resources.filter((r) => r.type === 'd1' && r.class === 'backup-required');
+    assert.equal(backupD1.length, 23);
+    assert.ok(backupD1.every((r) => r.counts && r.counts.status !== 'not-checked'), '23 个 backup-required 旧库均应完成只读计数或明确记录不可用原因');
+    assert.ok(backupD1.every((r) => r.timeTravel && typeof r.timeTravel === 'object'), '旧库应附只读书签或不可用原因');
+
+    const flagged = backupD1.filter((r) => r.inFlightFlags.length > 0);
+    assert.ok(flagged.length >= 4, '应保留 bronze/v17-candidate/v13/c-lab-ledger 的在途提示');
+    const flagNames = new Set(flagged.map((r) => r.name));
+    for (const n of ['a9-bronze-testnet-main', 'a9mini-v17-candidate', 'a9-testnet-v13', 'a9-c-lab-ledger']) {
+      assert.ok(flagNames.has(n), `${n} 应有在途/未结 flags`);
+    }
+    const plan = buildCleanupPlan({ inventory: actual });
+    assert.ok(plan.summary.targetsWithInFlightFlags >= 4);
+    const bronze = plan.targets.find((t) => t.cleanupId === 'd1:1d84e595-f13d-4fef-9e66-67981566cea2');
+    assert.ok(bronze, 'bronze D1 应仍在 backup-required 计划中');
+    assert.ok(bronze.inFlightFlags.some((f) => f.includes('PENDING_PAYMENT')));
+    assert.ok(bronze.blockers.some((b) => b.includes('PENDING_PAYMENT')));
+    assert.match(renderPlanText(plan, { inventoryPath: 'actual.json' }), /在途\/未结（删除前必须人工核清）|在途\/未结责任未清/);
+
+    // 即使授权与回执表面齐全，存在未结责任的库也必须在任何执行动作前被门禁拒绝。
+    const targetId = 'd1:1d84e595-f13d-4fef-9e66-67981566cea2';
+    const auth = { allowedResourceIds: [targetId], approvedBy: '测试夹具（非真实授权）', expiresAt: '2027-01-01T00:00:00Z' };
+    const receipt = { receipts: { [targetId]: { sha256: 'a'.repeat(64), backedUpAt: '2026-12-18T00:00:00.000Z', restoreVerified: true } } };
+    expectCode(() => evaluateExecutionGate({ inventory: actual, ids: targetId, authorization: auth, backupReceipt: receipt, now: new Date('2026-12-19T00:00:00.000Z') }), 'IN_FLIGHT_UNRESOLVED');
+  }
+});
+
+test('第三轮只读白名单：Wrangler 仅允许既有只读子命令；导出/删除/部署/secret 写入/SQL 写语句一律拒绝', () => {
+  const allowed = [
+    ['--version'], ['whoami'], ['d1', 'list', '--json'], ['d1', 'info', 'a9-fast-t31', '--json'],
+    ['d1', 'time-travel', 'info', 'a9-fast-t31', '--json'],
+    ['d1', 'execute', 'a9-fast-t31', '--remote', '--json', '--command', "SELECT COUNT(*) AS c FROM sqlite_master WHERE type='table'"],
+    ['deployments', 'status', '--name', 'a9-official-web', '--json'],
+    ['deployments', 'list', '--name', 'a9-official-web', '--json'],
+    ['versions', 'view', '02d3fe8b-6047-4735-afa0-2f06ce5a2708', '--name', 'a9-official-web', '--json'],
+    ['secret', 'list', '--name', 'a9-official-web', '--format', 'json'],
+    ['pages', 'project', 'list', '--json'], ['pages', 'deployment', 'list', '--project-name', 'a9-mini-app', '--json'],
+    ['queues', 'list'], ['queues', 'info', 'a9-c-lab-jobs'], ['kv', 'namespace', 'list'], ['r2', 'bucket', 'list'],
+  ];
+  for (const args of allowed) assert.equal(isReadOnlyWranglerArgs(args), true, `应允许只读命令：${args.join(' ')}`);
+
+  const rejected = [
+    ['deploy'], ['delete', 'a9-official-web'], ['d1', 'delete', 'a9-fast-t31'],
+    ['d1', 'export', 'a9-fast-t31', '--remote', '--output', '/tmp/x.sql'],
+    ['d1', 'execute', 'a9-fast-t31', '--remote', '--json', '--command', 'DELETE FROM presale_orders'],
+    ['d1', 'execute', 'a9-fast-t31', '--remote', '--json', '--command', 'UPDATE presale_orders SET status=1'],
+    ['d1', 'execute', 'a9-fast-t31', '--remote', '--json', '--command', 'INSERT INTO x VALUES (1)'],
+    ['d1', 'execute', 'a9-fast-t31', '--remote', '--json', '--command', 'PRAGMA writable_schema=ON'],
+    ['d1', 'execute', 'a9-fast-t31', '--remote', '--json', '--command', 'SELECT 1; DELETE FROM presale_orders'],
+    ['d1', 'execute', 'a9-fast-t31', '--remote', '--json', '--command', 'WITH x AS (SELECT 1) DELETE FROM presale_orders'],
+    ['d1', 'execute', 'a9-fast-t31', '--remote', '--json', '--command', 'SELECT 1 -- harmless comment\n; DELETE FROM presale_orders'],
+    ['d1', 'execute', 'a9-fast-t31', '--remote', '--json'], // missing --command
+    ['d1', 'migrate', 'a9-fast-t31', '--remote'], ['d1', 'backup', 'a9-fast-t31'],
+    ['secret', 'put', 'A9_BOT_TOKEN', '--name', 'x'], ['pages', 'deploy', 'dist'], ['pages', 'project', 'delete', 'a9-mini-app'],
+    ['queues', 'create', 'x'], ['queues', 'delete', 'a9-c-lab-jobs'], ['kv', 'key', 'put', '--namespace-id', 'x', 'k', '--value', 'v'],
+    ['kv', 'namespace', 'delete', '--namespace-id', 'x'], ['r2', 'bucket', 'delete', 'x'], ['r2', 'object', 'put', 'x/k', '--file', 'f'],
+    ['tail', 'a9-official-web', '--format', 'pretty'], ['rollback', 'x'], ['triggers', 'deploy', 'x'],
+    ['d1', 'list', '--json', 'extra'], ['whoami; rm -rf /'],
+  ];
+  for (const args of rejected) assert.equal(isReadOnlyWranglerArgs(args), false, `应拒绝非只读命令：${args.join(' ')}`);
+});
+
+test('第三轮快照对比：按 cleanupId 精确记录新增/消失/变化；非 A9 仅计数不列名', () => {
+  const prev = {
+    generatedAt: '2026-12-18T15:07:47.727Z',
+    newProductionVerification: { status: 'ok', uuid: D1_PROD.id, appTableCount: 78, timeTravelBookmark: 'old-bookmark' },
+    summary: { totalResourcesRecorded: 5, a9ScopeResources: 4, outOfScopeResources: 1, byClass: { keep: 2, 'clean-first': 1, 'clean-after-switch': 1, forbidden: 1 }, a9ByClass: { keep: 2, 'clean-first': 1, 'clean-after-switch': 1 } },
+    resources: [
+      mk('d1', D1_PROD.name, D1_PROD.id, 'keep', { cleanupActionable: false, requiresBackup: true }),
+      mk('d1', D1_CLEAN.name, D1_CLEAN.id, 'clean-first', { size: 1000, counts: { status: 'not-checked', checkedAt: 't1' } }),
+      mk('worker', WORKER_NAME, WORKER_NAME, 'clean-after-switch', { currentDeploymentId: 'd-old' }),
+      mk('dns-zone', 'a9.lat', ZONE_ID, 'keep', { cleanupActionable: false, requiresBackup: false }),
+      mk('d1', 'non-a9-secret-name', '11111111-1111-4111-8111-111111111111', 'forbidden', { inA9Scope: false, cleanupActionable: false, requiresBackup: false }),
+    ],
+  };
+  const curr = {
+    generatedAt: '2026-12-19T01:05:58.000Z',
+    newProductionVerification: { status: 'ok', uuid: D1_PROD.id, appTableCount: 78, timeTravelBookmark: 'new-bookmark' },
+    summary: { totalResourcesRecorded: 7, a9ScopeResources: 5, outOfScopeResources: 2, byClass: { keep: 2, 'clean-first': 2, 'clean-after-switch': 1, forbidden: 2 }, a9ByClass: { keep: 2, 'clean-first': 2, 'clean-after-switch': 1 } },
+    resources: [
+      mk('d1', D1_PROD.name, D1_PROD.id, 'keep', { cleanupActionable: false, requiresBackup: true }),
+      // 大小/计数变化（checkedAt 变化不应单独算变化）
+      mk('d1', D1_CLEAN.name, D1_CLEAN.id, 'clean-first', { size: 2000, counts: { status: 'ok', metrics: { orders_total: 1 }, checkedAt: 't2' } }),
+      mk('worker', WORKER_NAME, WORKER_NAME, 'clean-after-switch', { currentDeploymentId: 'd-new' }),
+      mk('dns-zone', 'a9.lat', ZONE_ID, 'keep', { cleanupActionable: false, requiresBackup: false }),
+      // 新增 A9 资源 + 新增/变化非 A9（仅计数）
+      mk('d1', 'a9-new-test-db', '22222222-2222-4222-8222-222222222222', 'clean-first', { size: 10 }),
+      mk('d1', 'non-a9-new-name', '33333333-3333-4333-8333-333333333333', 'forbidden', { inA9Scope: false, cleanupActionable: false, requiresBackup: false }),
+      mk('d1', 'non-a9-secret-name', '11111111-1111-4111-8111-111111111111', 'forbidden', { inA9Scope: false, cleanupActionable: false, requiresBackup: false, size: 999 }),
+    ],
+  };
+  const diff = buildInventoryComparison(prev, curr, { baselinePath: 'output/cloudflare-inventory-20261218-v2.json' });
+  assert.equal(diff.schema, 'a9-cloudflare-inventory-diff/1');
+  assert.equal(diff.totals.added, 1);
+  assert.equal(diff.totals.removed, 0);
+  assert.equal(diff.totals.changed, 2);
+  assert.deepEqual(diff.added.map((r) => r.cleanupId), ['d1:22222222-2222-4222-8222-222222222222']);
+  assert.deepEqual(diff.totals.nonA9, { addedCount: 1, removedCount: 0, changedCount: 1 });
+  assert.deepEqual(diff.focus.newProduction.timeTravelBookmark, { from: 'old-bookmark', to: 'new-bookmark', changed: true });
+  assert.deepEqual(diff.focus.newProduction.dataPlaneFieldsChanged, []);
+  assert.deepEqual(diff.summaryDelta.byClass, { 'clean-first': 1, forbidden: 1 });
+  assert.deepEqual(diff.summaryDelta.a9ByClass, { 'clean-first': 1 });
+  const d1Change = diff.changed.find((c) => c.cleanupId === `d1:${D1_CLEAN.id}`);
+  assert.ok(d1Change.changes.some((c) => c.field === 'size' && c.from === 1000 && c.to === 2000));
+  assert.ok(d1Change.changes.some((c) => c.field === 'counts'));
+  assert.ok(diff.changed.find((c) => c.cleanupId === `worker:${WORKER_NAME}`).changes.some((c) => c.field === 'currentDeploymentId'));
+  // 非 A9 的名称/ID 不得出现在对比结果中。
+  const serialized = JSON.stringify(diff);
+  assert.ok(!serialized.includes('non-a9-secret-name'));
+  assert.ok(!serialized.includes('non-a9-new-name'));
+  assert.ok(!serialized.includes('11111111-1111-4111-8111-111111111111'));
+  assert.ok(!serialized.includes('33333333-3333-4333-8333-333333333333'));
+});
+
+test('第三轮清理门禁：在途/未结或计数不可用（in-flight flags）的 D1 在任何执行前被拒绝，其他候选不受影响', () => {
+  const fixture = makeFixture();
+  const flagged = mk('d1', 'a9-flagged-inflight', '44444444-4444-4444-8444-444444444444', 'backup-required', {
+    inFlightFlags: ['在途/未终态订单：PENDING_PAYMENT=1'],
+    blockers: ['在途/未结责任未清，删除前须人工核对并留档：在途/未终态订单：PENDING_PAYMENT=1'],
+  });
+  fixture.resources.push(flagged);
+  const id = `d1:${flagged.id}`;
+  const auth = validAuth([id]);
+  const receipt = validReceipt(id);
+  const plan = buildCleanupPlan({ inventory: fixture, ids: id, now: NOW });
+  assert.deepEqual(plan.targets[0].inFlightFlags, ['在途/未终态订单：PENDING_PAYMENT=1']);
+  assert.equal(plan.summary.targetsWithInFlightFlags, 1);
+  expectCode(() => evaluateExecutionGate({ inventory: fixture, ids: id, authorization: auth, backupReceipt: receipt, now: NOW }), 'IN_FLIGHT_UNRESOLVED');
+  const runner = makeFakeRunner();
+  // runAuthorizedCleanup 的 gate 在任何 runner 调用前拒绝。
+  return expectRejected(runAuthorizedCleanup({ inventory: fixture, ids: id, authorization: auth, backupReceipt: receipt, runner, now: NOW }), 'IN_FLIGHT_UNRESOLVED').then(() => {
+    assert.deepEqual(runner.calls, []);
+    // 无 flags 的其他精确目标在同一门禁下仍可校验（证明不是全量禁用门禁）。
+    const cleanId = `d1:${D1_CLEAN.id}`;
+    const ok = evaluateExecutionGate({ inventory: fixture, ids: cleanId, authorization: validAuth([cleanId]), backupReceipt: validReceipt(cleanId), now: NOW });
+    assert.equal(ok.plan.targets.length, 1);
+    assert.deepEqual(ok.plan.targets[0].inFlightFlags, []);
+  });
 });

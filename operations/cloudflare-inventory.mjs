@@ -15,12 +15,14 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_OUT = resolve(REPO_ROOT, 'output/cloudflare-inventory-20261218-v2.json');
+const DEFAULT_OUT = resolve(REPO_ROOT, 'output/cloudflare-inventory-20261219.json');
 const LEGACY_INVENTORY_PATH = resolve(REPO_ROOT, 'output/cloudflare-inventory-20261218.json');
+// 第三轮对比基线：上一轮最终快照 v2（若存在）；旧 v1 仍只用于 Wrangler 无法枚举的旧 routes/domains/Pages 创建时间。
+const PREVIOUS_INVENTORY_PATH = resolve(REPO_ROOT, 'output/cloudflare-inventory-20261218-v2.json');
 const WRANGLER_BIN = process.env.A9_WRANGLER_BIN || '/Users/yu1/.npm/_npx/c943b712072b77c4/node_modules/.bin/wrangler';
 
 // ---------------------------------------------------------------------------
@@ -152,6 +154,19 @@ export function assertReadOnlySql(sql) {
   return true;
 }
 
+/** Single gate for every Wrangler invocation: exact allowlist + SELECT-only for D1 execute. */
+export function isReadOnlyWranglerArgs(args) {
+  if (!Array.isArray(args) || !args.length || !args.every((a) => typeof a === 'string')) return false;
+  const joined = args.join(' ');
+  if (!READ_ONLY_ALLOWLIST.some((re) => re.test(joined))) return false;
+  if (args[0] === 'd1' && args[1] === 'execute') {
+    const idx = args.indexOf('--command');
+    if (idx < 0 || idx + 1 >= args.length) return false;
+    try { assertReadOnlySql(args[idx + 1]); } catch { return false; }
+  }
+  return true;
+}
+
 function stripAnsi(text) {
   return String(text ?? '').replace(/\x1b\[[0-9;]*m/g, '');
 }
@@ -169,10 +184,9 @@ function sanitizeError(result) {
 
 function runWrangler(args, { timeoutMs = 180000 } = {}) {
   const joined = args.join(' ');
-  if (!READ_ONLY_ALLOWLIST.some((re) => re.test(joined))) {
+  if (!isReadOnlyWranglerArgs(args)) {
     return Promise.reject(new Error(`WRANGLER_ARGUMENT_NOT_READ_ONLY: ${joined.slice(0, 80)}`));
   }
-  if (args[0] === 'd1' && args[1] === 'execute') assertReadOnlySql(args[args.indexOf('--command') + 1]);
   return new Promise((resolvePromise) => {
     let stdout = '';
     let stderr = '';
@@ -484,15 +498,33 @@ const Q_NEW_PROD_SEEDS = `SELECT
  (SELECT COUNT(*) FROM quest_card_transparency_state) AS quest_card_transparency_state,
  (SELECT COUNT(*) FROM d1_migrations) AS d1_migrations`;
 
+/** Build a SELECT-only row-count query from actual sqlite_master table names (legacy/special schema fallback). */
+export function buildTableCountSql(tableNames) {
+  const safe = [...new Set((tableNames || []).map(String))].filter((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n));
+  if (!safe.length) return null;
+  const ident = (n) => `"${n.replace(/"/g, '""')}"`;
+  const sql = `SELECT ${safe.map((n) => `(SELECT COUNT(*) FROM ${ident(n)}) AS ${ident(n)}`).join(', ')}`;
+  assertReadOnlySql(sql);
+  return sql;
+}
+
 // 只挑关键旧业务/状态库做少量只读聚合计数（不逐库全查）。
-const KEY_D1_CHECKS = [
+const PRIMARY_KEY_D1 = [
   { name: 'a9mini-v15-prod', kind: 'current', generic: true },
   { name: 'a9-v174-c-prod', kind: 'current', generic: true },
   { name: 'a9-v174-c-business', kind: 'current', generic: true },
   { name: 'a9-c-lab-ledger', kind: 'current', generic: true },
-  { name: 'a9-bronze-testnet-main', kind: 'current', generic: false },
-  { name: 'a9mini-v17-candidate', kind: 'current', generic: false },
+  { name: 'a9-bronze-testnet-main', kind: 'current', generic: true },
+  { name: 'a9mini-v17-candidate', kind: 'current', generic: true },
   { name: 'a9-testnet-v13', kind: 'v13', generic: false },
+];
+// 第三轮扩展：23 个 backup-required 旧库全部做只读聚合计数（其余非关键旧库仍未计数，不做完整对账）。
+const KEY_D1_CHECKS = [
+  ...PRIMARY_KEY_D1,
+  ...[...D1_BACKUP_REQUIRED]
+    .filter((name) => !PRIMARY_KEY_D1.some((spec) => spec.name === name))
+    .sort()
+    .map((name) => ({ name, kind: 'current', generic: true })),
 ];
 
 async function d1Select(dbName, sql) {
@@ -622,7 +654,28 @@ async function auditD1Database(spec) {
   }
   const [m, s] = await Promise.all([d1Select(spec.name, Q_CURRENT_METRICS), d1Select(spec.name, Q_CURRENT_STATUS)]);
   if (!m.ok || !s.ok) {
-    return { checkedAt, status: 'inaccessible/unknown', kind: 'current-schema-aggregate-counts', error: m.error || s.error, flags: ['只读计数失败：不得视为无在途责任'], note: '读取失败或表结构不符；未猜测任何数值。' };
+    const tables = await d1Select(spec.name, Q_SQLITE_TABLES);
+    const tableNames = tables.ok ? tables.rows.map((r) => r.name) : [];
+    // `_cf_KV` is D1-internal and rejected by the SQLite authorizer for direct SELECT; count only user tables.
+    const countableTables = tableNames.filter((n) => !n.startsWith('_cf_'));
+    const countSql = countableTables.length ? buildTableCountSql(countableTables) : null;
+    const rowCounts = countSql ? await d1Select(spec.name, countSql) : { ok: false, error: 'NO_SAFE_TABLES' };
+    return {
+      checkedAt,
+      status: rowCounts.ok ? 'legacy-schema-row-counts' : 'inaccessible/unknown',
+      kind: rowCounts.ok ? 'legacy-schema-table-row-counts' : 'current-schema-aggregate-counts',
+      error: m.error || s.error,
+      currentSchemaMetricsAvailable: false,
+      schemaProbe: tables.ok ? { tableCount: tables.rows.length, tables: tableNames } : { error: tables.error },
+      tableRowCounts: rowCounts.ok ? rowCounts.rows[0] : null,
+      tableRowCountsError: rowCounts.ok ? null : rowCounts.error,
+      flags: [rowCounts.ok
+        ? '当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对'
+        : '只读计数失败：不得视为无在途责任'],
+      note: rowCounts.ok
+        ? '当前 schema 关键聚合查询因表结构不同不适用；仅按 sqlite_master 实际表逐一只读 COUNT(*) 行数，未读取任何数据行；关键业务状态/未结责任须按该库实际 schema 在备份窗口人工核对。'
+        : '读取失败或表结构不符；未猜测任何数值；已尝试只读 sqlite_master 表名与逐表计数探测，均未成功。',
+    };
   }
   let generic = null;
   if (spec.generic) {
@@ -752,7 +805,7 @@ function mergeLegacyBaseline(legacy) {
   return { pagesCreated, routes, domains, zoneId };
 }
 
-export async function buildResources({ account, d1List, pagesList, queuesList, queueInfoByName, kvList: kvNamespaces, r2List: r2Buckets, workerProbes, newCandidates, baseline, prodVerification, keyChecks, probes }) {
+export async function buildResources({ account, d1List, pagesList, queuesList, queueInfoByName, kvList: kvNamespaces, r2List: r2Buckets, workerProbes, newCandidates, baseline, prodVerification, keyChecks, probes, d1Bookmarks = new Map() }) {
   const resources = [];
   const add = (r) => { resources.push(r); return r; };
 
@@ -913,6 +966,10 @@ export async function buildResources({ account, d1List, pagesList, queuesList, q
     const counts = check ? { ...check } : db.name === 'a9-mainnet'
       ? { ...(keyChecks.find((k) => k.name === 'a9-mainnet') || {}) }
       : { status: 'not-checked', note: '非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。' };
+    const inFlightFlags = Array.isArray(check?.flags) ? check.flags : [];
+    const timeTravel = isNew
+      ? { checkedAt: prodVerification?.checkedAt || null, bookmark: prodVerification?.timeTravelBookmark || null, source: 'newProductionVerification' }
+      : (d1Bookmarks.get(db.name) || null);
     const r = add(baseResource({
       type: 'd1', name: db.name, id: db.uuid, uuid: db.uuid, created: db.created_at ?? null,
       size: db.file_size ?? null, sizeBytes: db.file_size ?? null, cls, inA9Scope: true,
@@ -930,6 +987,9 @@ export async function buildResources({ account, d1List, pagesList, queuesList, q
       cleanupActionable: !isNew && cls !== 'unknown',
       requiresAuthorization: true, requiresBackup: !isNew,
       counts,
+      inFlightFlags,
+      ...(inFlightFlags.length ? { blockers: inFlightFlags.map((f) => `在途/未结责任未清，删除前须人工核对并留档：${f}`) } : {}),
+      timeTravel,
       ...(isNew ? { verification: prodVerification } : {}),
     }));
     d1Resources.push(r);
@@ -1188,13 +1248,208 @@ export function summarizeInventory(resources, probes, account) {
 }
 
 // ---------------------------------------------------------------------------
+// Comparison with previous inventory (pure; A9 details only; non-A9 counts only)
+// ---------------------------------------------------------------------------
+function normalizeCountsForCompare(counts) {
+  if (!counts || typeof counts !== 'object') return null;
+  const copy = JSON.parse(JSON.stringify(counts));
+  delete copy.checkedAt;
+  return copy;
+}
+
+function comparableFields(r) {
+  const base = {
+    class: r.class,
+    inA9Scope: r.inA9Scope === true,
+    cleanupActionable: r.cleanupActionable === true,
+    requiresBackup: r.requiresBackup === true,
+  };
+  if (r.type === 'd1') {
+    return {
+      ...base,
+      uuid: r.uuid ?? r.id ?? null,
+      size: r.size ?? null,
+      boundByWorkers: r.boundByWorkers ?? [],
+      counts: normalizeCountsForCompare(r.counts),
+    };
+  }
+  if (r.type === 'worker') {
+    return {
+      ...base,
+      currentDeploymentId: r.currentDeploymentId ?? null,
+      currentVersionId: r.currentVersionId ?? null,
+      versionNumber: r.versionNumber ?? null,
+      deploymentsObserved: r.deploymentsObserved ?? null,
+      bindsD1: r.bindsD1 ?? [],
+      bindsKv: r.bindsKv ?? [],
+      bindsQueues: r.bindsQueues ?? [],
+      bindsServices: r.bindsServices ?? [],
+      bindsDurableObjects: r.bindsDurableObjects ?? [],
+      dependsOn: [...(r.dependsOn ?? [])].sort(),
+      requiredBy: [...(r.requiredBy ?? [])].sort(),
+      secretNames: r.secretNames ?? [],
+      secretCount: r.secretCount ?? 0,
+    };
+  }
+  if (r.type === 'pages-project') {
+    return {
+      ...base,
+      latestDeploymentId: r.latestDeploymentId ?? null,
+      latestDeploymentSource: r.latestDeploymentSource ?? null,
+      latestDeploymentEnvironment: r.latestDeploymentEnvironment ?? null,
+      deploymentCountObserved: r.deploymentCountObserved ?? null,
+      domains: r.domains ?? [],
+      customDomains: r.customDomains ?? [],
+    };
+  }
+  if (r.type === 'queue') {
+    return { ...base, producers: r.producers ?? [], consumers: r.consumers ?? [], dependsOn: [...(r.dependsOn ?? [])].sort() };
+  }
+  if (r.type === 'kv-namespace') {
+    return { ...base, boundByWorkers: r.boundByWorkers ?? [], dependsOn: [...(r.dependsOn ?? [])].sort() };
+  }
+  if (r.type === 'public-endpoint') {
+    return { ...base, probeStatus: r.probeStatus ?? null, probeError: r.probeError ?? null, bytes: r.bytes ?? null, sha256: r.sha256 ?? null };
+  }
+  if (r.type === 'worker-route' || r.type === 'worker-custom-domain') {
+    return { ...base, worker: r.worker ?? null };
+  }
+  return base;
+}
+
+function compactDiffValue(value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'object') return value;
+  const text = JSON.stringify(value);
+  if (text.length <= 600) return value;
+  return { truncatedJson: text.slice(0, 520), jsonLength: text.length };
+}
+
+function compareResourceFields(previous, current) {
+  const prevFields = comparableFields(previous);
+  const currFields = comparableFields(current);
+  const changes = [];
+  for (const key of Object.keys(currFields)) {
+    // Newly added evidence fields absent from the previous snapshot are not resource state changes.
+    if (!(key in prevFields)) continue;
+    if (JSON.stringify(prevFields[key]) !== JSON.stringify(currFields[key])) {
+      changes.push({ field: key, from: compactDiffValue(prevFields[key]), to: compactDiffValue(currFields[key]) });
+    }
+  }
+  return changes;
+}
+
+function classDelta(prevByClass = {}, currByClass = {}) {
+  const delta = {};
+  for (const cls of CLASSES) {
+    const diff = (currByClass[cls] || 0) - (prevByClass[cls] || 0);
+    if (diff !== 0) delta[cls] = diff;
+  }
+  return delta;
+}
+
+/**
+ * Deterministic diff keyed by exact cleanupId. Non-A9 resources are counted only (never named/ID'd here).
+ * Time-of-run probes/evidence strings are excluded by design; only stable resource metadata is compared.
+ */
+export function buildInventoryComparison(previous, current, { baselinePath = null } = {}) {
+  if (!previous || !Array.isArray(previous.resources) || !current || !Array.isArray(current.resources)) {
+    throw new Error('INVENTORY_COMPARISON_INVALID');
+  }
+  const prevBy = new Map(previous.resources.map((r) => [r.cleanupId, r]));
+  const currBy = new Map(current.resources.map((r) => [r.cleanupId, r]));
+  const ref = (r) => ({ cleanupId: r.cleanupId, type: r.type, name: r.name, id: r.id ?? null, class: r.class, inA9Scope: true });
+  const added = [];
+  const removed = [];
+  const changed = [];
+  const nonA9 = { addedCount: 0, removedCount: 0, changedCount: 0 };
+  for (const [id, r] of currBy) {
+    const p = prevBy.get(id);
+    if (!p) {
+      if (r.inA9Scope !== false) added.push(ref(r)); else nonA9.addedCount += 1;
+      continue;
+    }
+    const anyA9 = r.inA9Scope !== false || p.inA9Scope !== false;
+    const fields = compareResourceFields(p, r);
+    if (!fields.length) continue;
+    if (anyA9) changed.push({ ...ref(r), changes: fields }); else nonA9.changedCount += 1;
+  }
+  for (const [id, p] of prevBy) {
+    if (currBy.has(id)) continue;
+    if (p.inA9Scope !== false) removed.push(ref(p)); else nonA9.removedCount += 1;
+  }
+  added.sort((a, b) => a.cleanupId.localeCompare(b.cleanupId));
+  removed.sort((a, b) => a.cleanupId.localeCompare(b.cleanupId));
+  changed.sort((a, b) => a.cleanupId.localeCompare(b.cleanupId));
+
+  const focus = {};
+  const prevProd = previous.newProductionVerification || {};
+  const currProd = current.newProductionVerification || {};
+  const prodFields = ['status', 'uuid', 'name', 'createdAt', 'databaseSize', 'appTableCount', 'sqliteMasterTableCount', 'migrations', 'seedCounts'];
+  const prodChanged = [];
+  for (const field of prodFields) {
+    if (prevProd[field] !== undefined && JSON.stringify(prevProd[field]) !== JSON.stringify(currProd[field])) {
+      prodChanged.push({ field, from: compactDiffValue(prevProd[field]), to: compactDiffValue(currProd[field]) });
+    }
+  }
+  focus.newProduction = {
+    dataPlaneFieldsChanged: prodChanged,
+    timeTravelBookmark: { from: prevProd.timeTravelBookmark ?? null, to: currProd.timeTravelBookmark ?? null, changed: (prevProd.timeTravelBookmark ?? null) !== (currProd.timeTravelBookmark ?? null) },
+  };
+  const oldD1 = current.resources.filter((r) => r.type === 'd1' && r.name !== NEW_PROD_D1 && r.inA9Scope !== false);
+  focus.oldD1Bookmarks = {
+    recorded: oldD1.filter((r) => r.timeTravel?.bookmark).length,
+    unavailable: oldD1.filter((r) => !r.timeTravel?.bookmark).map((r) => ({ name: r.name, uuid: r.uuid, error: r.timeTravel?.error || 'NOT_RECORDED' })),
+  };
+
+  const prevSummary = previous.summary || {};
+  const currSummary = current.summary || {};
+  const delta = {
+    totalResourcesRecorded: (currSummary.totalResourcesRecorded || 0) - (prevSummary.totalResourcesRecorded || 0),
+    a9ScopeResources: (currSummary.a9ScopeResources || 0) - (prevSummary.a9ScopeResources || 0),
+    outOfScopeResources: (currSummary.outOfScopeResources || 0) - (prevSummary.outOfScopeResources || 0),
+    byClass: classDelta(prevSummary.byClass, currSummary.byClass),
+    a9ByClass: classDelta(prevSummary.a9ByClass, currSummary.a9ByClass),
+  };
+
+  return {
+    schema: 'a9-cloudflare-inventory-diff/1',
+    baselinePath,
+    baselineGeneratedAt: previous.generatedAt ?? null,
+    currentGeneratedAt: current.generatedAt ?? null,
+    method: '按 cleanupId（type:id/uuid）精确对比；只比较稳定资源元数据，忽略探测时间/相对时间文案/evidence 文本/checkedAt。非 A9 仅计数不列名。',
+    totals: {
+      previous: previous.resources.length,
+      current: current.resources.length,
+      added: added.length,
+      removed: removed.length,
+      changed: changed.length,
+      unchanged: [...currBy.keys()].filter((id) => prevBy.has(id)).length - changed.length - nonA9.changedCount,
+      nonA9,
+    },
+    summaryDelta: delta,
+    added,
+    removed,
+    changed,
+    focus,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
-export async function runInventory({ outPath = DEFAULT_OUT, now = () => new Date(), fetchProbes = true } = {}) {
+export async function runInventory({ outPath = DEFAULT_OUT, baselinePath = null, now = () => new Date(), fetchProbes = true } = {}) {
   const startedAt = now().toISOString();
   const account = await collectAccount();
   const legacy = existsSync(LEGACY_INVENTORY_PATH) ? parseJson(await readFile(LEGACY_INVENTORY_PATH, 'utf8')) : null;
   const baseline = mergeLegacyBaseline(legacy);
+  const resolvedBaselinePath = baselinePath
+    ? resolve(REPO_ROOT, baselinePath)
+    : (existsSync(PREVIOUS_INVENTORY_PATH) ? PREVIOUS_INVENTORY_PATH : (existsSync(LEGACY_INVENTORY_PATH) ? LEGACY_INVENTORY_PATH : null));
+  const previousInventory = resolvedBaselinePath && existsSync(resolvedBaselinePath)
+    ? parseJson(await readFile(resolvedBaselinePath, 'utf8'))
+    : null;
+  const baselineDisplayPath = resolvedBaselinePath ? (relative(REPO_ROOT, resolvedBaselinePath) || resolvedBaselinePath) : null;
 
   const [d1List, pagesList, queuesList, kvNamespaces, r2Buckets] = await Promise.all([
     listD1(), listPages(), listQueues(), kvList(), r2List(),
@@ -1213,12 +1468,24 @@ export async function runInventory({ outPath = DEFAULT_OUT, now = () => new Date
   // New production D1 read-only verification.
   const prodVerification = await verifyNewProdD1(account.accountId);
 
-  // Key old D1 aggregate counts (read-only).
-  const keyChecks = [];
-  for (const spec of KEY_D1_CHECKS) {
-    // eslint-disable-next-line no-await-in-loop
-    keyChecks.push({ name: spec.name, ...(await auditD1Database(spec)) });
+  // Old A9 D1 Time Travel bookmarks (read-only; evidence for backup window reference only).
+  const d1Bookmarks = new Map();
+  {
+    const oldD1Targets = d1List.filter((db) => BASELINE_D1.includes(db.name));
+    await mapLimit(oldD1Targets, 4, async (db) => {
+      const res = await runWrangler(['d1', 'time-travel', 'info', db.name, '--json']);
+      const checkedAt = now().toISOString();
+      if (res.ok) {
+        const parsed = parseJson(res.stdout);
+        d1Bookmarks.set(db.name, { checkedAt, bookmark: parsed?.bookmark || null, error: parsed?.bookmark ? null : 'BOOKMARK_UNAVAILABLE' });
+      } else {
+        d1Bookmarks.set(db.name, { checkedAt, bookmark: null, error: sanitizeError(res) });
+      }
+    });
   }
+
+  // Old D1 aggregate counts (read-only; all 23 backup-required DBs + table list for a9-mainnet).
+  const keyChecks = await mapLimit(KEY_D1_CHECKS, 2, async (spec) => ({ name: spec.name, ...(await auditD1Database(spec)) }));
   // Schema-only check for a9-mainnet (tiny skeleton; not in key counts).
   {
     const r = await d1Select('a9-mainnet', Q_SQLITE_TABLES);
@@ -1239,9 +1506,11 @@ export async function runInventory({ outPath = DEFAULT_OUT, now = () => new Date
 
   const { resources } = await buildResources({
     account, d1List, pagesList, queuesList, queueInfoByName, kvList: kvNamespaces, r2List: r2Buckets,
-    workerProbes, newCandidates: candidateProbes, baseline, prodVerification, keyChecks, probes: publicProbes,
+    workerProbes, newCandidates: candidateProbes, baseline, prodVerification, keyChecks, probes: publicProbes, d1Bookmarks,
   });
 
+  const backupCount = [...D1_BACKUP_REQUIRED].length;
+  const cleanFirstD1Count = [...D1_CLEAN_FIRST].length;
   const limitations = {
     scopeDefinition: 'A9 范围来自 docs/75、上一轮 output/cloudflare-inventory-20261218.json 基线以及显式已知的新 v17.5 资源；不使用名称前缀/正则匹配生成清理范围。',
     accountWideWorkerEnumeration: 'unavailable：wrangler 4.174.0 没有列出账号全部 Worker 的只读子命令；只逐名复核旧基线 35 个 Worker，并探测 a9-v175-prod-api / a9-v175-prod-web / a9-v175-status-20261218 三个候选名。账号内非 A9 Worker 未枚举；如另有新建 Worker 未在候选清单中，本清单不会发现。',
@@ -1254,19 +1523,25 @@ export async function runInventory({ outPath = DEFAULT_OUT, now = () => new Date
     webhooks: 'unavailable/outside：Telegram Webhook 由 Bot API 管理，本轮未访问、未改动；Cloudflare 账号级 Webhook/通知未枚举。',
     workersBindings: '绑定以各 Worker 最新版本（wrangler versions view resources.bindings）为准；历史版本、已删除版本或外部服务可能仍有引用。service 名称依赖按绑定字面值记录。',
     plainTextBindings: 'plain_text 绑定只保留名称与类型；未记录任何值。secret_text 只保留名称。',
-    d1Counts: '只读聚合检查了 7 个关键旧库（a9mini-v15-prod、a9-v174-c-prod、a9-v174-c-business、a9-c-lab-ledger、a9-bronze-testnet-main、a9mini-v17-candidate、a9-testnet-v13），另检查 a9-mainnet 表名（仅 _cf_KV、0 业务表）；其余 32 个旧库未做聚合计数（16 个 backup-required 未计数 + 16 个 clean-first 未计数，a9-mainnet 仅表名检查），不得视为无在途责任。未导出任何 D1 行。',
+    d1Counts: `第三轮只读聚合检查了全部 ${backupCount} 个 backup-required 旧库（含 7 个重点在途库与其余恢复/会话/告警/测试库；旧 v13 按其实际 schema 口径），另检查 a9-mainnet 表名（仅 _cf_KV、0 业务表）；${cleanFirstD1Count} 个 clean-first 旧测试/演练/暂存库未做聚合计数，不得视为无在途责任。若 schema 不匹配则记录 inaccessible/unknown 并附只读表名探测，不按 0 处理。未导出任何 D1 行。`,
+    d1Bookmarks: '旧 A9 D1 的 Time Travel 书签为读取时点只读证据（见各 D1 资源 timeTravel），不可用时逐库记录 error，不代表有备份；备份窗口必须重新逐库获取并记录。新生产库书签见 newProductionVerification.timeTravelBookmark。',
     d1InactiveOrMissingTables: '若计数查询失败或表不存在，记录为 inaccessible/unknown，不按 0 处理。',
     queueBacklog: 'unavailable：wrangler queues info 不返回积压消息数量或正文；未读取队列消息。',
     kvValues: '未读取任何 KV 键/值；KV 备份与内容核对需要单独授权。',
     r2Ownership: 'R2 仅按旧基线确认 A9 相关为 0；quest-assets 与 quest-assets-dev 名称可能与 A9 任务卡素材有关，归入 unknown；未读取对象。',
     probes: '公网探测为本机只读 GET，可能受本机网络/代理影响；仅作当前行为佐证，不替代 Cloudflare 控制台状态。',
     noCloudflareMutation: '本脚本只读：未部署、未删除、未改域/路由/DNS、未注入密钥、未迁移、未导出 D1、未改任何业务开关。',
+    comparison: 'comparison 与上一轮 output/cloudflare-inventory-20261218-v2.json 按 cleanupId 精确对比；非 A9 仅计数不列名；探测时间/相对时间文案/evidence 文本/checkedAt 不参与比较。',
   };
 
   const summary = summarizeInventory(resources, publicProbes, account);
+  const generatedAt = now().toISOString();
+  const comparison = previousInventory
+    ? buildInventoryComparison(previousInventory, { resources, summary, newProductionVerification: prodVerification, generatedAt }, { baselinePath: baselineDisplayPath })
+    : null;
   const inventory = {
     schema: 'a9-cloudflare-readonly-inventory/2',
-    generatedAt: now().toISOString(),
+    generatedAt,
     startedAt,
     method: 'Wrangler read-only subcommands (existing OAuth) + public unauthenticated HTTP probes; no Cloudflare mutation, no D1 export, no credential values',
     wranglerVersion: account.wranglerVersion,
@@ -1282,11 +1557,12 @@ export async function runInventory({ outPath = DEFAULT_OUT, now = () => new Date
       forbidden: '非 A9 资源：禁删，不纳入清理，不生成命令',
     },
     summary,
+    comparison,
     newProductionVerification: prodVerification,
     keyOldD1Checks: keyChecks,
     publicProbes,
     limitations,
-    baselineSource: existsSync(LEGACY_INVENTORY_PATH) ? 'output/cloudflare-inventory-20261218.json（上一轮只读基线；仅用于 Wrangler 无法枚举的 routes/domains/zone 与旧 Pages 创建时间）' : '内嵌基线常量（旧盘点文件不在本机）',
+    baselineSource: existsSync(LEGACY_INVENTORY_PATH) ? 'output/cloudflare-inventory-20261218.json（历史只读基线；仅用于 Wrangler 无法枚举的 routes/domains/zone 与旧 Pages 创建时间）' : '内嵌基线常量（旧盘点文件不在本机）',
     resources,
   };
   assertInventoryInvariants(inventory);
@@ -1299,7 +1575,7 @@ export async function runInventory({ outPath = DEFAULT_OUT, now = () => new Date
 // CLI
 // ---------------------------------------------------------------------------
 function parseCli(argv) {
-  const out = { out: DEFAULT_OUT, help: false };
+  const out = { out: DEFAULT_OUT, baseline: null, help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') { out.help = true; continue; }
@@ -1307,6 +1583,13 @@ function parseCli(argv) {
       const value = argv[i + 1];
       if (!value || value.startsWith('--')) throw new Error('--out requires a path');
       out.out = resolve(REPO_ROOT, value);
+      i += 1;
+      continue;
+    }
+    if (arg === '--baseline') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) throw new Error('--baseline requires a path');
+      out.baseline = resolve(REPO_ROOT, value);
       i += 1;
       continue;
     }
@@ -1320,11 +1603,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     let args;
     try { args = parseCli(process.argv.slice(2)); } catch (error) { console.error(`✘ ${error.message}`); process.exit(2); }
     if (args.help) {
-      console.log('用法：node operations/cloudflare-inventory.mjs [--out output/cloudflare-inventory-20261218-v2.json]');
+      console.log('用法：node operations/cloudflare-inventory.mjs [--out output/cloudflare-inventory-20261219.json] [--baseline output/cloudflare-inventory-20261218-v2.json]');
       console.log('只读盘点；不执行任何 Cloudflare 写操作，不导出 D1 数据，不记录任何 secret/plain_text 值。');
+      console.log('默认与上一轮 v2 快照按 cleanupId 精确对比；D1 仅 SELECT 聚合计数与只读 Time Travel 书签。');
       return;
     }
-    const { inventory, outPath } = await runInventory({ outPath: args.out });
+    const { inventory, outPath } = await runInventory({ outPath: args.out, baselinePath: args.baseline });
     const s = inventory.summary;
     console.log(`✔ Cloudflare 只读盘点完成（未改动任何云端资源）`);
     console.log(`  Wrangler ${inventory.wranglerVersion}；账号 ${inventory.account.maskedId}；用时 ${Math.round((Date.parse(inventory.generatedAt) - Date.parse(inventory.startedAt)) / 1000)}s`);
@@ -1332,6 +1616,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.log(`  记录资源 ${s.totalResourcesRecorded} 项：A9 范围 ${s.a9ScopeResources}，范围外 ${s.outOfScopeResources}`);
     console.log(`  分类：${Object.entries(s.byClass).map(([k, v]) => `${k}=${v}`).join('  ')}`);
     console.log(`  A9 范围分类：${Object.entries(s.a9ByClass).map(([k, v]) => `${k}=${v}`).join('  ')}`);
+    if (inventory.comparison) {
+      const c = inventory.comparison;
+      console.log(`  与上一轮 ${c.baselinePath || '(baseline)'} 对比：A9 新增=${c.added.length} 消失=${c.removed.length} 变化=${c.changed.length}；非 A9 仅计数 新增=${c.totals.nonA9.addedCount} 消失=${c.totals.nonA9.removedCount} 变化=${c.totals.nonA9.changedCount}`);
+      console.log(`  新生产 D1 对比：数据面字段变化=${c.focus.newProduction.dataPlaneFieldsChanged.length}；书签 ${c.focus.newProduction.timeTravelBookmark.from || 'n/a'} → ${c.focus.newProduction.timeTravelBookmark.to || 'n/a'}`);
+      console.log(`  旧 D1 Time Travel 书签：已读取=${c.focus.oldD1Bookmarks.recorded}，不可用=${c.focus.oldD1Bookmarks.unavailable.length}`);
+    }
     console.log(`  新生产 D1：${inventory.newProductionVerification.status}；appTableCount=${inventory.newProductionVerification.appTableCount ?? 'n/a'}；uuid=${inventory.newProductionVerification.uuid ?? 'n/a'}`);
     console.log(`  关键旧库计数：${inventory.keyOldD1Checks.map((k) => `${k.name}=${k.status}${k.flags?.length ? `[${k.flags.length}项提示]` : ''}`).join('；')}`);
   };

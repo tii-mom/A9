@@ -69,6 +69,14 @@ A9_PRESALE_MAX_ORDER_TON = "500"
 #   inventory.hardStopA9Raw；pilot/public 必须显式且 hardStop >= 2,500 A9、<= lowInventoryA9Raw。
 A9_PRESALE_MIN_A9_RAW = "2500000000000"
 A9_HARD_STOP_A9_RAW = "1000000000000000"
+# D-03 退款准备金与发货 gas 预算（nanoGRAM，0.1 GRAM）：Worker/daemon/overview 共用；
+# 可调但不得低于链上最低 gas 需求。缺省代码默认 100000000（0.1 GRAM），模板显式固定。
+A9_HOT_WALLET_MIN_GRAM_NANO = "100000000"
+A9_REFUND_RESERVE_BUFFER_NANO = "100000000"
+# D-07 运营告警：默认 0 表示旧心跳缺 refundReserve 字段不误报；=1 时未知准备金也升级告警。
+A9_ALERT_REFUND_RESERVE_REQUIRED = "0"
+# 仅健康检查展示的 Telegram Webhook 公开地址（不包含 secret/Bot Token）。
+A9_TELEGRAM_WEBHOOK_URL = "https://api.a9.lat/api/telegram/webhook"
 A9_PRESALE_OPEN = "0"
 A9_WEB_CHECKOUT_APPROVED = "0"
 A9_TELEGRAM_GRAM_CHECKOUT_APPROVED = "0"

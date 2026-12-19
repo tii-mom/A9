@@ -1,0 +1,1900 @@
+{
+  "schema": "a9-cloudflare-cleanup-authorization-list/1",
+  "generatedFrom": {
+    "inventory": "output/cloudflare-inventory-20261219.json",
+    "inventorySha256": "23f8e6356d76bbf601d40d299e4b65d821da2b4641fd7b34c331d8dc8dfdb4e5",
+    "inventoryGeneratedAt": "2026-12-19T01:18:11.557Z",
+    "previousInventory": "output/cloudflare-inventory-20261218-v2.json",
+    "previousInventorySha256": "13d50eae14b445facaf5adf6359f0f73824e01ce2d73cd3ee4dd7781eccf1747"
+  },
+  "readOnly": true,
+  "deletionAuthorizedThisRound": false,
+  "executed": false,
+  "note": "本清单仅为待业主逐批/逐 ID 授权的清理范围与依赖顺序；本轮没有执行任何删除/停用/解绑。备份授权 ≠ 删除授权；每批必须单独取得精确 ID 授权；不得按前缀/通配符批量。",
+  "hardRules": [
+    "精确 cleanupId 逐项白名单；名称前缀/通配符/正则/未知 ID 一律拒绝；同名的 Worker 与 Pages 必须带类型。",
+    "所有 D1 删除前必须有有效备份回执（sha256/backedUpAt/restoreVerified:true）；当前工具门禁还会对 inFlightFlags 非空目标以 IN_FLIGHT_UNRESOLVED 拒绝，必须先人工清零/确认并重新只读盘点。",
+    "Queue/KV 删除需可验证回执；Wrangler 无法导出消息/KV 值，当前不列入可批准删除；DLQ 内容未知，保留。",
+    "old routes/custom domains/endpoint 为控制台人工项，当前工具不生成删除命令；须先控制台核对当前真实 ID/目标；域名本身（a9.lat/www.a9.lat/api.a9.lat）与 zone/NS 永不删。",
+    "先执行 C0（备份齐全的无依赖测试资源），C1 只在真实主网部署+新站关闭态验收+逐域切换稳定后；旧目标（a9-official-web、a9mini-v15-worker-production、a9-mini-app 旧部署 354d924d-...）必须保留到稳定观察结束。"
+  ],
+  "batches": [
+    {
+      "batch": "C0",
+      "phase": "clean-first",
+      "title": "先清理：无已知当前依赖的已备份旧测试资源（23 项：16 D1 + 1 Worker + 6 Pages）",
+      "intro": "只有在本批所有 D1 备份回执/隔离还原/对账齐全，且逐 ID 授权后才可执行；建议先执行 D1 备份（B4）→ 授权删除 C0。需逐项删除前只读复查 ID/UUID/部署版本；任何前置失败即停。D1 删除不可逆（依赖备份重建），Worker/Pages 删除后原部署记录需靠归档/源码重建。",
+      "count": 23,
+      "items": [
+        {
+          "batch": "C0",
+          "cleanupId": "d1:fb04fa9d-0a2e-44f3-adbf-1e90903646b2",
+          "type": "d1",
+          "name": "a9-cards-t26-1585e19",
+          "id": "fb04fa9d-0a2e-44f3-adbf-1e90903646b2",
+          "uuid": "fb04fa9d-0a2e-44f3-adbf-1e90903646b2",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:035c6db5-076b-4e04-b95f-d70731839eca",
+          "type": "d1",
+          "name": "a9-drill",
+          "id": "035c6db5-076b-4e04-b95f-d70731839eca",
+          "uuid": "035c6db5-076b-4e04-b95f-d70731839eca",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:fdb0f0b4-33a1-4d2a-93e6-1b164ca42d03",
+          "type": "d1",
+          "name": "a9-fast-t31",
+          "id": "fdb0f0b4-33a1-4d2a-93e6-1b164ca42d03",
+          "uuid": "fdb0f0b4-33a1-4d2a-93e6-1b164ca42d03",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:39fca8d8-6ade-450e-91ac-0de4bed85fea",
+          "type": "d1",
+          "name": "a9-mainnet",
+          "id": "39fca8d8-6ade-450e-91ac-0de4bed85fea",
+          "uuid": "39fca8d8-6ade-450e-91ac-0de4bed85fea",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:605ac663-4794-4487-97a1-d9d302c2bc0c",
+          "type": "d1",
+          "name": "a9-order-t15-2081e5a",
+          "id": "605ac663-4794-4487-97a1-d9d302c2bc0c",
+          "uuid": "605ac663-4794-4487-97a1-d9d302c2bc0c",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:7d32e57a-d2e0-4628-82b8-0d5c5ee12fbc",
+          "type": "d1",
+          "name": "a9-order-t21-6d398e2",
+          "id": "7d32e57a-d2e0-4628-82b8-0d5c5ee12fbc",
+          "uuid": "7d32e57a-d2e0-4628-82b8-0d5c5ee12fbc",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:58e2fb7f-782d-48d7-9cae-12191d31ce98",
+          "type": "d1",
+          "name": "a9-staging-79da8be",
+          "id": "58e2fb7f-782d-48d7-9cae-12191d31ce98",
+          "uuid": "58e2fb7f-782d-48d7-9cae-12191d31ce98",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:bb0ac092-fe0c-4b58-ae58-96ccd638bb44",
+          "type": "d1",
+          "name": "a9-staging-app-79da8be",
+          "id": "bb0ac092-fe0c-4b58-ae58-96ccd638bb44",
+          "uuid": "bb0ac092-fe0c-4b58-ae58-96ccd638bb44",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:a1453e38-3ba4-4149-a417-28974358e4a5",
+          "type": "d1",
+          "name": "a9-testnet",
+          "id": "a1453e38-3ba4-4149-a417-28974358e4a5",
+          "uuid": "a1453e38-3ba4-4149-a417-28974358e4a5",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:0d61caf7-583c-420c-8123-178ec13d4611",
+          "type": "d1",
+          "name": "a9-testnet-run2",
+          "id": "0d61caf7-583c-420c-8123-178ec13d4611",
+          "uuid": "0d61caf7-583c-420c-8123-178ec13d4611",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:fd5dcbcb-6673-4b91-a4a8-654f3f8f6142",
+          "type": "d1",
+          "name": "a9-testnet-run5",
+          "id": "fd5dcbcb-6673-4b91-a4a8-654f3f8f6142",
+          "uuid": "fd5dcbcb-6673-4b91-a4a8-654f3f8f6142",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:a131f9b3-9ca4-4a15-b966-8b8abd0078d5",
+          "type": "d1",
+          "name": "a9-testnet-run6",
+          "id": "a131f9b3-9ca4-4a15-b966-8b8abd0078d5",
+          "uuid": "a131f9b3-9ca4-4a15-b966-8b8abd0078d5",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:229e7ac6-e4ea-4902-9ef4-a677acbaa1d2",
+          "type": "d1",
+          "name": "a9-testnet-v12",
+          "id": "229e7ac6-e4ea-4902-9ef4-a677acbaa1d2",
+          "uuid": "229e7ac6-e4ea-4902-9ef4-a677acbaa1d2",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:94cde6de-f111-4473-b57b-062a01c9615b",
+          "type": "d1",
+          "name": "a9-testnet-v12b",
+          "id": "94cde6de-f111-4473-b57b-062a01c9615b",
+          "uuid": "94cde6de-f111-4473-b57b-062a01c9615b",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:9889570a-d134-44bc-8161-02b7e22f8db6",
+          "type": "d1",
+          "name": "a9-testnet-v12c",
+          "id": "9889570a-d134-44bc-8161-02b7e22f8db6",
+          "uuid": "9889570a-d134-44bc-8161-02b7e22f8db6",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "d1:41cff95f-9c75-494d-b7bf-0af0c8304bd0",
+          "type": "d1",
+          "name": "a9-v17-testnet-candidate",
+          "id": "41cff95f-9c75-494d-b7bf-0af0c8304bd0",
+          "uuid": "41cff95f-9c75-494d-b7bf-0af0c8304bd0",
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "not-checked",
+          "backupBatchReference": null
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "worker:a9-testmeta-c3f6381",
+          "type": "worker",
+          "name": "a9-testmeta-c3f6381",
+          "id": "a9-testmeta-c3f6381",
+          "uuid": null,
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "pages-project:a9-arena-review-7f29",
+          "type": "pages-project",
+          "name": "a9-arena-review-7f29",
+          "id": "a9-arena-review-7f29",
+          "uuid": null,
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "pages-project:a9-pulse-web-t16-c4d7d40",
+          "type": "pages-project",
+          "name": "a9-pulse-web-t16-c4d7d40",
+          "id": "a9-pulse-web-t16-c4d7d40",
+          "uuid": null,
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "pages-project:a9-readonly-20261212-62e4e24",
+          "type": "pages-project",
+          "name": "a9-readonly-20261212-62e4e24",
+          "id": "a9-readonly-20261212-62e4e24",
+          "uuid": null,
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "pages-project:a9-testnet-t27-3e9e032",
+          "type": "pages-project",
+          "name": "a9-testnet-t27-3e9e032",
+          "id": "a9-testnet-t27-3e9e032",
+          "uuid": null,
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "pages-project:a9-v174-c-test",
+          "type": "pages-project",
+          "name": "a9-v174-c-test",
+          "id": "a9-v174-c-test",
+          "uuid": null,
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C0",
+          "cleanupId": "pages-project:a9-verify-fbfeb35",
+          "type": "pages-project",
+          "name": "a9-verify-fbfeb35",
+          "id": "a9-verify-fbfeb35",
+          "uuid": null,
+          "class": "clean-first",
+          "reason": "clean-first：旧测试/演练/暂存/仅 pages.dev 资源，无已知当前依赖；仍须逐 ID 授权 +（D1）备份回执。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        }
+      ]
+    },
+    {
+      "batch": "C1a",
+      "phase": "clean-after-switch",
+      "title": "切域稳定后（最高谨慎）：旧线上入口/旧 API/旧 app Pages（3 个可执行资源 + 2 条旧路由需控制台）",
+      "intro": "仅当真实主网部署完成、新 Worker/Pages 先以关闭态部署并验收、api.a9.lat → a9.lat → www.a9.lat → app.a9.lat 逐域切换稳定，且新站同等提供 https://app.a9.lat/a9.json（200，内容/url 正确）与 /assets/token/a9-token-2048.png（200，SHA 一致）并归档旧部署 354d924d-99f5-440c-b024-31e3fa1b2ef2 后，才可获授权删除。两条旧路由须在控制台核对当前 ID 后解绑/删除（本工具不生成自动删除命令）；域名 a9.lat/www.a9.lat/api.a9.lat 永不删除，仅改绑。",
+      "count": 5,
+      "items": [
+        {
+          "batch": "C1a",
+          "cleanupId": "worker:a9-official-web",
+          "type": "worker",
+          "name": "a9-official-web",
+          "id": "a9-official-web",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧线上/入口资源；必须先切域稳定并验证 metadata/图标接管；旧目标保留至稳定观察结束。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1a",
+          "cleanupId": "worker:a9mini-v15-worker-production",
+          "type": "worker",
+          "name": "a9mini-v15-worker-production",
+          "id": "a9mini-v15-worker-production",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧线上/入口资源；必须先切域稳定并验证 metadata/图标接管；旧目标保留至稳定观察结束。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:a4bb4edf-1f3c-44a2-94d7-ec73aac60bcd"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1a",
+          "cleanupId": "pages-project:a9-mini-app",
+          "type": "pages-project",
+          "name": "a9-mini-app",
+          "id": "a9-mini-app",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧线上/入口资源；必须先切域稳定并验证 metadata/图标接管；旧目标保留至稳定观察结束。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1a",
+          "cleanupId": "worker-route:488d85cd12d54e218ec8bf7255cdaaf9",
+          "type": "worker-route",
+          "name": "a9.lat/*",
+          "id": "488d85cd12d54e218ec8bf7255cdaaf9",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧线上/入口资源；必须先切域稳定并验证 metadata/图标接管；旧目标保留至稳定观察结束。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1a",
+          "cleanupId": "worker-route:6270820bee9e423f86d196e7ef2c57fb",
+          "type": "worker-route",
+          "name": "www.a9.lat/*",
+          "id": "6270820bee9e423f86d196e7ef2c57fb",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧线上/入口资源；必须先切域稳定并验证 metadata/图标接管；旧目标保留至稳定观察结束。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        }
+      ]
+    },
+    {
+      "batch": "C1b",
+      "phase": "clean-after-switch",
+      "title": "test.a9.lat 退役：旧 c-lab 测试集群（11 Worker + 1 Pages + 2 条旧 test 路由 + 虚拟端点；Queue/KV 暂不可删）",
+      "intro": "随 test.a9.lat 退役；先核对并停用旧路由/Cron（Cron 需控制台），停/删依赖方与生产消费侧（executor、consumer、telemetry 等），再删被依赖 runner/observer/shop-signer/readback/receiver 等；Queue a9-c-lab-jobs 与 KV a9-c-lab-shop-signer-tunnel 在未另行完成内容备份/无积压及回执前不列入可批准删除；DLQ 为 unknown 保留。D1 a9-c-lab-ledger/sessions/alerts 必须按 B1 备份、在途清零并另获授权后才删。",
+      "count": 15,
+      "items": [
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-api",
+          "type": "worker",
+          "name": "a9-c-lab-api",
+          "id": "a9-c-lab-api",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:540a3d77-0e4a-400e-9a99-a65f962db99d",
+            "d1:e32a0ef2-4a21-44ee-8882-236810f8c887",
+            "worker:a9-c-lab-executor",
+            "worker:a9-c-lab-observer",
+            "worker:a9-c-lab-runner",
+            "worker:a9-c-lab-watch"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-consumer",
+          "type": "worker",
+          "name": "a9-c-lab-consumer",
+          "id": "a9-c-lab-consumer",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:540a3d77-0e4a-400e-9a99-a65f962db99d",
+            "worker:a9-c-lab-observer",
+            "worker:a9-c-lab-runner"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-executor",
+          "type": "worker",
+          "name": "a9-c-lab-executor",
+          "id": "a9-c-lab-executor",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:540a3d77-0e4a-400e-9a99-a65f962db99d",
+            "queue:a9-c-lab-jobs",
+            "worker:a9-c-lab-observer",
+            "worker:a9-c-lab-runner",
+            "worker:a9-c-lab-shop-signer"
+          ],
+          "requiredBy": [
+            "a9-c-lab-api"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-observer",
+          "type": "worker",
+          "name": "a9-c-lab-observer",
+          "id": "a9-c-lab-observer",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:540a3d77-0e4a-400e-9a99-a65f962db99d",
+            "worker:a9-c-lab-readback",
+            "worker:a9-c-lab-telemetry",
+            "worker:a9-c-lab-runner"
+          ],
+          "requiredBy": [
+            "a9-c-lab-api",
+            "a9-c-lab-consumer",
+            "a9-c-lab-executor",
+            "a9-c-lab-watch"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-pulse31",
+          "type": "worker",
+          "name": "a9-c-lab-pulse31",
+          "id": "a9-c-lab-pulse31",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-c-lab-readback",
+            "worker:a9-c-lab-receiver",
+            "worker:a9-c-lab-telemetry"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-readback",
+          "type": "worker",
+          "name": "a9-c-lab-readback",
+          "id": "a9-c-lab-readback",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:bb8be000-e6db-48ba-8afc-1cf606d5ea98"
+          ],
+          "requiredBy": [
+            "a9-c-lab-observer",
+            "a9-c-lab-pulse31"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-receiver",
+          "type": "worker",
+          "name": "a9-c-lab-receiver",
+          "id": "a9-c-lab-receiver",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:bb8be000-e6db-48ba-8afc-1cf606d5ea98"
+          ],
+          "requiredBy": [
+            "a9-c-lab-pulse31",
+            "a9-c-lab-watch"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-runner",
+          "type": "worker",
+          "name": "a9-c-lab-runner",
+          "id": "a9-c-lab-runner",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [
+            "a9-c-lab-api",
+            "a9-c-lab-consumer",
+            "a9-c-lab-executor",
+            "a9-c-lab-observer",
+            "a9-c-lab-watch"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-shop-signer",
+          "type": "worker",
+          "name": "a9-c-lab-shop-signer",
+          "id": "a9-c-lab-shop-signer",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "kv-namespace:057797a9a7f14989a4791f47efcd0e4c"
+          ],
+          "requiredBy": [
+            "a9-c-lab-executor"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-telemetry",
+          "type": "worker",
+          "name": "a9-c-lab-telemetry",
+          "id": "a9-c-lab-telemetry",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [
+            "a9-c-lab-observer",
+            "a9-c-lab-pulse31"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker:a9-c-lab-watch",
+          "type": "worker",
+          "name": "a9-c-lab-watch",
+          "id": "a9-c-lab-watch",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:540a3d77-0e4a-400e-9a99-a65f962db99d",
+            "worker:a9-c-lab-receiver",
+            "worker:a9-c-lab-observer",
+            "worker:a9-c-lab-runner"
+          ],
+          "requiredBy": [
+            "a9-c-lab-api"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "pages-project:a9-pulse-mini-t16-c4d7d40",
+          "type": "pages-project",
+          "name": "a9-pulse-mini-t16-c4d7d40",
+          "id": "a9-pulse-mini-t16-c4d7d40",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker-route:a90e9680b9f540c8ae837986588d3b64",
+          "type": "worker-route",
+          "name": "test.a9.lat/a9-testnet/*",
+          "id": "a90e9680b9f540c8ae837986588d3b64",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "worker-route:0568adc5ff0743cb9deecf0ee9247afc",
+          "type": "worker-route",
+          "name": "test.a9.lat/api/*",
+          "id": "0568adc5ff0743cb9deecf0ee9247afc",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1b",
+          "cleanupId": "public-endpoint:https://test.a9.lat/",
+          "type": "public-endpoint",
+          "name": "https://test.a9.lat/",
+          "id": "https://test.a9.lat/",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 c-lab / test.a9.lat 集群；随 test.a9.lat 退役；须按依赖顺序先停生产者/消费侧并确认旧路由/Cron 处理。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        }
+      ]
+    },
+    {
+      "batch": "C1c",
+      "phase": "clean-after-switch",
+      "title": "旧 v174 测试集群（10 个 Worker；旧 D1 按 B1/B3 备份后另批）",
+      "intro": "先删/停前端与被依赖方（mini/web → read；private-mini/private-web → api-prod；account/check → v174-c-test D1；phone → 两个 phone 库），再处理 api-prod/business/account/check/read/phone 等；旧 D1 a9-v174-c-* 全部按备份批次先备份、核对（recovery-late/restore 有在途 flags）后另获授权。",
+      "count": 10,
+      "items": [
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-account",
+          "type": "worker",
+          "name": "a9-v174-c-account",
+          "id": "a9-v174-c-account",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:0b908874-552d-4029-9715-388d3c083be4"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-api-prod",
+          "type": "worker",
+          "name": "a9-v174-c-api-prod",
+          "id": "a9-v174-c-api-prod",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:20288a31-b8b6-4ea7-a6f3-1b789d37bacf"
+          ],
+          "requiredBy": [
+            "a9-v174-c-private-mini",
+            "a9-v174-c-private-web"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-business",
+          "type": "worker",
+          "name": "a9-v174-c-business",
+          "id": "a9-v174-c-business",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:a04d2aac-1f33-4a88-a6b1-2d0ea491acdf"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-check",
+          "type": "worker",
+          "name": "a9-v174-c-check",
+          "id": "a9-v174-c-check",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:0b908874-552d-4029-9715-388d3c083be4"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-mini",
+          "type": "worker",
+          "name": "a9-v174-c-mini",
+          "id": "a9-v174-c-mini",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-v174-c-read"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-phone",
+          "type": "worker",
+          "name": "a9-v174-c-phone",
+          "id": "a9-v174-c-phone",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:4e428117-7cc8-45b6-9728-b27da3f89b57",
+            "d1:b2f59ca6-5fc4-4c64-9d58-47734d404c0f"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-private-mini",
+          "type": "worker",
+          "name": "a9-v174-c-private-mini",
+          "id": "a9-v174-c-private-mini",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-v174-c-api-prod"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-private-web",
+          "type": "worker",
+          "name": "a9-v174-c-private-web",
+          "id": "a9-v174-c-private-web",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-v174-c-api-prod"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-read",
+          "type": "worker",
+          "name": "a9-v174-c-read",
+          "id": "a9-v174-c-read",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [
+            "a9-v174-c-mini",
+            "a9-v174-c-web"
+          ],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1c",
+          "cleanupId": "worker:a9-v174-c-web",
+          "type": "worker",
+          "name": "a9-v174-c-web",
+          "id": "a9-v174-c-web",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v174 测试/私有测试 Worker；需按 service 依赖顺序先删依赖方并先备份绑定 D1。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-v174-c-read"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        }
+      ]
+    },
+    {
+      "batch": "C1d",
+      "phase": "clean-after-switch",
+      "title": "旧 v17 测试网候选（1 Worker + 1 Pages；D1 a9mini-v17-candidate 按 B1 先处理）",
+      "intro": "a9-v17-testnet-candidate 为旧候选页且是旧 candidate Worker 的 API/ton_proof 域；a9mini-v17-candidate 有 ANOMALY=93、未结束宝箱 5、VERIFIED 质押 1 等未结提示，必须先备份、人工核对责任并清零/留档，再另获授权删除；未知/未核清前保持保留。",
+      "count": 2,
+      "items": [
+        {
+          "batch": "C1d",
+          "cleanupId": "worker:a9-v17-testnet-candidate",
+          "type": "worker",
+          "name": "a9-v17-testnet-candidate",
+          "id": "a9-v17-testnet-candidate",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v17 测试候选；绑定 D1 存在未结/异常责任，清零前不得删库，Worker/Pages 待退役授权。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:a408ed6c-01b7-4786-9019-7dd64f49c242"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1d",
+          "cleanupId": "pages-project:a9-v17-testnet-candidate",
+          "type": "pages-project",
+          "name": "a9-v17-testnet-candidate",
+          "id": "a9-v17-testnet-candidate",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧 v17 测试候选；绑定 D1 存在未结/异常责任，清零前不得删库，Worker/Pages 待退役授权。",
+          "inFlightFlags": [],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        }
+      ]
+    },
+    {
+      "batch": "C1e",
+      "phase": "clean-after-switch",
+      "title": "旧 verify/QA/readonly/isolated/account 测试 Worker（8 个；绑定 D1 先行备份）",
+      "intro": "各自为旧验证/QA/账号/隔离测试面，无当前线上域名依赖；先备份其全部绑定 D1（含 schema 需按实际结构核对的 21c20bf/39f14f5 等）并核对在途/退款/未结，再按精确 ID 授权停/删。",
+      "count": 8,
+      "items": [
+        {
+          "batch": "C1e",
+          "cleanupId": "worker:a9-account-t13-719ed5c",
+          "type": "worker",
+          "name": "a9-account-t13-719ed5c",
+          "id": "a9-account-t13-719ed5c",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧测试/验证 Worker；无线上域名依赖，先备份并核对绑定 D1 后在切换稳定后清理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:c0fd3a2a-e7e4-4c50-98d0-4bfd785d2d5e"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1e",
+          "cleanupId": "worker:a9-isolated-c3f6381",
+          "type": "worker",
+          "name": "a9-isolated-c3f6381",
+          "id": "a9-isolated-c3f6381",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧测试/验证 Worker；无线上域名依赖，先备份并核对绑定 D1 后在切换稳定后清理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:a698f65a-ae46-4567-95d9-fbf5d4ead48d"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1e",
+          "cleanupId": "worker:a9-qa-f7dcef9",
+          "type": "worker",
+          "name": "a9-qa-f7dcef9",
+          "id": "a9-qa-f7dcef9",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧测试/验证 Worker；无线上域名依赖，先备份并核对绑定 D1 后在切换稳定后清理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:ccc22581-ed68-43ae-aff2-d2ba36a6e1f8"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1e",
+          "cleanupId": "worker:a9-qa-pilot-mac-8d6c4b2f",
+          "type": "worker",
+          "name": "a9-qa-pilot-mac-8d6c4b2f",
+          "id": "a9-qa-pilot-mac-8d6c4b2f",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧测试/验证 Worker；无线上域名依赖，先备份并核对绑定 D1 后在切换稳定后清理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:31670814-7b82-4e04-b8e9-f1b8ee155d82"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1e",
+          "cleanupId": "worker:a9-readonly-20261212-62e4e24",
+          "type": "worker",
+          "name": "a9-readonly-20261212-62e4e24",
+          "id": "a9-readonly-20261212-62e4e24",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧测试/验证 Worker；无线上域名依赖，先备份并核对绑定 D1 后在切换稳定后清理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:37822eec-1e1b-4659-825a-f88c17b3404a"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1e",
+          "cleanupId": "worker:a9-verify-21c20bf",
+          "type": "worker",
+          "name": "a9-verify-21c20bf",
+          "id": "a9-verify-21c20bf",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧测试/验证 Worker；无线上域名依赖，先备份并核对绑定 D1 后在切换稳定后清理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:87b9892f-f038-4305-a20b-b1318d57e6a1"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1e",
+          "cleanupId": "worker:a9-verify-39f14f5",
+          "type": "worker",
+          "name": "a9-verify-39f14f5",
+          "id": "a9-verify-39f14f5",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧测试/验证 Worker；无线上域名依赖，先备份并核对绑定 D1 后在切换稳定后清理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        },
+        {
+          "batch": "C1e",
+          "cleanupId": "worker:a9-verify-fbfeb35",
+          "type": "worker",
+          "name": "a9-verify-fbfeb35",
+          "id": "a9-verify-fbfeb35",
+          "uuid": null,
+          "class": "clean-after-switch",
+          "reason": "旧测试/验证 Worker；无线上域名依赖，先备份并核对绑定 D1 后在切换稳定后清理。",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "d1:578dd159-ac1c-4495-a175-884be5a188be"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": false
+        }
+      ]
+    },
+    {
+      "batch": "C2",
+      "phase": "backup-required",
+      "title": "备份完成 + 在途/未结责任核清 + 旧服务退役后：旧业务/状态 D1（23 库；当前 11 库带 flags，门禁拒绝删除）",
+      "intro": "这 23 个 D1 全部先按 B1/B2/B3 备份、隔离还原、对账；当前 11 库仍有在途/未结或旧 schema 计数不可用 flags（工具门禁 IN_FLIGHT_UNRESOLVED 直接拒绝），其余 12 库也必须在旧绑定 Worker 停用/删除、旧线上依赖切换稳定、备份回执有效并另获逐 ID 删除授权后才可删。任何未清零/未备份者保留。",
+      "count": 23,
+      "items": [
+        {
+          "batch": "C2",
+          "cleanupId": "d1:1d84e595-f13d-4fef-9e66-67981566cea2",
+          "type": "d1",
+          "name": "a9-bronze-testnet-main",
+          "id": "1d84e595-f13d-4fef-9e66-67981566cea2",
+          "uuid": "1d84e595-f13d-4fef-9e66-67981566cea2",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=在途/非终态订单：PENDING_PAYMENT=1",
+          "inFlightFlags": [
+            "在途/非终态订单：PENDING_PAYMENT=1"
+          ],
+          "dependsOn": [
+            "worker:a9-bronze-testnet-gateway"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:bb8be000-e6db-48ba-8afc-1cf606d5ea98",
+          "type": "d1",
+          "name": "a9-c-lab-alerts",
+          "id": "bb8be000-e6db-48ba-8afc-1cf606d5ea98",
+          "uuid": "bb8be000-e6db-48ba-8afc-1cf606d5ea98",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "dependsOn": [
+            "worker:a9-c-lab-readback",
+            "worker:a9-c-lab-receiver"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "legacy-schema-row-counts",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:540a3d77-0e4a-400e-9a99-a65f962db99d",
+          "type": "d1",
+          "name": "a9-c-lab-ledger",
+          "id": "540a3d77-0e4a-400e-9a99-a65f962db99d",
+          "uuid": "540a3d77-0e4a-400e-9a99-a65f962db99d",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=入金决策非正常终态：ANOMALY=1；未关闭质押意图：VERIFIED=3",
+          "inFlightFlags": [
+            "入金决策非正常终态：ANOMALY=1",
+            "未关闭质押意图：VERIFIED=3"
+          ],
+          "dependsOn": [
+            "worker:a9-c-lab-api",
+            "worker:a9-c-lab-consumer",
+            "worker:a9-c-lab-executor",
+            "worker:a9-c-lab-observer",
+            "worker:a9-c-lab-watch"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:e32a0ef2-4a21-44ee-8882-236810f8c887",
+          "type": "d1",
+          "name": "a9-c-lab-sessions",
+          "id": "e32a0ef2-4a21-44ee-8882-236810f8c887",
+          "uuid": "e32a0ef2-4a21-44ee-8882-236810f8c887",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "dependsOn": [
+            "worker:a9-c-lab-api"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "legacy-schema-row-counts",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:eb390ee6-489a-472e-904a-2503041833e8",
+          "type": "d1",
+          "name": "a9-testnet-v13",
+          "id": "eb390ee6-489a-472e-904a-2503041833e8",
+          "uuid": "eb390ee6-489a-472e-904a-2503041833e8",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=presale_purchases 未 settled：decided=5，sending=1；含应退金额的 purchases：11；refund_receipts=0；refund_ledger 行数：3",
+          "inFlightFlags": [
+            "presale_purchases 未 settled：decided=5，sending=1",
+            "含应退金额的 purchases：11；refund_receipts=0",
+            "refund_ledger 行数：3"
+          ],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:b2f59ca6-5fc4-4c64-9d58-47734d404c0f",
+          "type": "d1",
+          "name": "a9-v174-c-phone-lab-test",
+          "id": "b2f59ca6-5fc4-4c64-9d58-47734d404c0f",
+          "uuid": "b2f59ca6-5fc4-4c64-9d58-47734d404c0f",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "dependsOn": [
+            "worker:a9-v174-c-phone"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "legacy-schema-row-counts",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:5689e438-62bd-4742-8a7a-6d06eb7de454",
+          "type": "d1",
+          "name": "a9-v174-c-recovery-late",
+          "id": "5689e438-62bd-4742-8a7a-6d06eb7de454",
+          "uuid": "5689e438-62bd-4742-8a7a-6d06eb7de454",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=在途/非终态订单：PENDING_PAYMENT=1；入金决策非正常终态：ANOMALY=1",
+          "inFlightFlags": [
+            "在途/非终态订单：PENDING_PAYMENT=1",
+            "入金决策非正常终态：ANOMALY=1"
+          ],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:b2bf8136-8057-42eb-882c-c72953c310a0",
+          "type": "d1",
+          "name": "a9-v174-c-restore",
+          "id": "b2bf8136-8057-42eb-882c-c72953c310a0",
+          "uuid": "b2bf8136-8057-42eb-882c-c72953c310a0",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=未结束宝箱：ACTIVE=1，LOCKED=3",
+          "inFlightFlags": [
+            "未结束宝箱：ACTIVE=1，LOCKED=3"
+          ],
+          "dependsOn": [],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:87b9892f-f038-4305-a20b-b1318d57e6a1",
+          "type": "d1",
+          "name": "a9-verify-21c20bf",
+          "id": "87b9892f-f038-4305-a20b-b1318d57e6a1",
+          "uuid": "87b9892f-f038-4305-a20b-b1318d57e6a1",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "dependsOn": [
+            "worker:a9-verify-21c20bf"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "legacy-schema-row-counts",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b",
+          "type": "d1",
+          "name": "a9-verify-39f14f5",
+          "id": "c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b",
+          "uuid": "c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "dependsOn": [
+            "worker:a9-verify-39f14f5"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "legacy-schema-row-counts",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:a408ed6c-01b7-4786-9019-7dd64f49c242",
+          "type": "d1",
+          "name": "a9mini-v17-candidate",
+          "id": "a408ed6c-01b7-4786-9019-7dd64f49c242",
+          "uuid": "a408ed6c-01b7-4786-9019-7dd64f49c242",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=入金决策非正常终态：ANOMALY=93；未结束宝箱：LOCKED=4，READY=1；未关闭质押意图：VERIFIED=1",
+          "inFlightFlags": [
+            "入金决策非正常终态：ANOMALY=93",
+            "未结束宝箱：LOCKED=4，READY=1",
+            "未关闭质押意图：VERIFIED=1"
+          ],
+          "dependsOn": [
+            "worker:a9-v17-testnet-candidate"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B1",
+          "backupBatch": "B1"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:a04d2aac-1f33-4a88-a6b1-2d0ea491acdf",
+          "type": "d1",
+          "name": "a9-v174-c-business",
+          "id": "a04d2aac-1f33-4a88-a6b1-2d0ea491acdf",
+          "uuid": "a04d2aac-1f33-4a88-a6b1-2d0ea491acdf",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-v174-c-business"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B2",
+          "backupBatch": "B2"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:20288a31-b8b6-4ea7-a6f3-1b789d37bacf",
+          "type": "d1",
+          "name": "a9-v174-c-prod",
+          "id": "20288a31-b8b6-4ea7-a6f3-1b789d37bacf",
+          "uuid": "20288a31-b8b6-4ea7-a6f3-1b789d37bacf",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-v174-c-api-prod"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B2",
+          "backupBatch": "B2"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:a4bb4edf-1f3c-44a2-94d7-ec73aac60bcd",
+          "type": "d1",
+          "name": "a9mini-v15-prod",
+          "id": "a4bb4edf-1f3c-44a2-94d7-ec73aac60bcd",
+          "uuid": "a4bb4edf-1f3c-44a2-94d7-ec73aac60bcd",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9mini-v15-worker-production"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B2",
+          "backupBatch": "B2"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:c0fd3a2a-e7e4-4c50-98d0-4bfd785d2d5e",
+          "type": "d1",
+          "name": "a9-account-t13-719ed5c",
+          "id": "c0fd3a2a-e7e4-4c50-98d0-4bfd785d2d5e",
+          "uuid": "c0fd3a2a-e7e4-4c50-98d0-4bfd785d2d5e",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-account-t13-719ed5c"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B3",
+          "backupBatch": "B3"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+          "type": "d1",
+          "name": "a9-bronze-testnet-sessions",
+          "id": "edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+          "uuid": "edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-bronze-testnet-gateway"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B3",
+          "backupBatch": "B3"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:a698f65a-ae46-4567-95d9-fbf5d4ead48d",
+          "type": "d1",
+          "name": "a9-isolated-c3f6381",
+          "id": "a698f65a-ae46-4567-95d9-fbf5d4ead48d",
+          "uuid": "a698f65a-ae46-4567-95d9-fbf5d4ead48d",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-isolated-c3f6381"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B3",
+          "backupBatch": "B3"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:ccc22581-ed68-43ae-aff2-d2ba36a6e1f8",
+          "type": "d1",
+          "name": "a9-qa-f7dcef9-empty",
+          "id": "ccc22581-ed68-43ae-aff2-d2ba36a6e1f8",
+          "uuid": "ccc22581-ed68-43ae-aff2-d2ba36a6e1f8",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-qa-f7dcef9"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B3",
+          "backupBatch": "B3"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:31670814-7b82-4e04-b8e9-f1b8ee155d82",
+          "type": "d1",
+          "name": "a9-qa-silver-r5-20261211-8d6c4b2f",
+          "id": "31670814-7b82-4e04-b8e9-f1b8ee155d82",
+          "uuid": "31670814-7b82-4e04-b8e9-f1b8ee155d82",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-qa-pilot-mac-8d6c4b2f"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B3",
+          "backupBatch": "B3"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:37822eec-1e1b-4659-825a-f88c17b3404a",
+          "type": "d1",
+          "name": "a9-readonly-20261212-62e4e24",
+          "id": "37822eec-1e1b-4659-825a-f88c17b3404a",
+          "uuid": "37822eec-1e1b-4659-825a-f88c17b3404a",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-readonly-20261212-62e4e24"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B3",
+          "backupBatch": "B3"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:4e428117-7cc8-45b6-9728-b27da3f89b57",
+          "type": "d1",
+          "name": "a9-v174-c-phone-auth-test",
+          "id": "4e428117-7cc8-45b6-9728-b27da3f89b57",
+          "uuid": "4e428117-7cc8-45b6-9728-b27da3f89b57",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-v174-c-phone"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B3",
+          "backupBatch": "B3"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:0b908874-552d-4029-9715-388d3c083be4",
+          "type": "d1",
+          "name": "a9-v174-c-test",
+          "id": "0b908874-552d-4029-9715-388d3c083be4",
+          "uuid": "0b908874-552d-4029-9715-388d3c083be4",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-v174-c-account",
+            "worker:a9-v174-c-check"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B3",
+          "backupBatch": "B3"
+        },
+        {
+          "batch": "C2",
+          "cleanupId": "d1:578dd159-ac1c-4495-a175-884be5a188be",
+          "type": "d1",
+          "name": "a9-verify-fbfeb35",
+          "id": "578dd159-ac1c-4495-a175-884be5a188be",
+          "uuid": "578dd159-ac1c-4495-a175-884be5a188be",
+          "class": "backup-required",
+          "reason": "备份回执 + 在途/未结责任核清 + 旧绑定 Worker 退役 + 精确 ID 删除授权后；当前 flags=无",
+          "inFlightFlags": [],
+          "dependsOn": [
+            "worker:a9-verify-fbfeb35"
+          ],
+          "requiredBy": [],
+          "requiresBackupReceipt": true,
+          "countsStatus": "ok",
+          "backupBatchReference": "B3",
+          "backupBatch": "B3"
+        }
+      ]
+    }
+  ],
+  "heldPendingOwnerDecision": {
+    "bronze": {
+      "reason": "旧青铜测试网是否随 test.a9.lat 一并退役未获业主指示；且 a9-bronze-testnet-main 有 PENDING_PAYMENT=1 未核清；先全部保留，不列入任何可批准删除批次。",
+      "cleanupIds": [
+        "worker:a9-bronze-testnet-gateway",
+        "pages-project:a9-bronze-testnet-web",
+        "d1:1d84e595-f13d-4fef-9e66-67981566cea2",
+        "d1:edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+        "worker-custom-domain:55e741c5805dd59ddeee7b44a5d9553b8288c543",
+        "worker-route:d5eccd140a484df491d7afeb3d22d778",
+        "public-endpoint:https://bronze-testnet.a9.lat/"
+      ],
+      "items": [
+        {
+          "cleanupId": "worker:a9-bronze-testnet-gateway",
+          "type": "worker",
+          "name": "a9-bronze-testnet-gateway",
+          "class": "clean-after-switch",
+          "id": "a9-bronze-testnet-gateway",
+          "notes": "旧青铜测试网网关（custom domain/route）；退役范围待业主确认。"
+        },
+        {
+          "cleanupId": "pages-project:a9-bronze-testnet-web",
+          "type": "pages-project",
+          "name": "a9-bronze-testnet-web",
+          "class": "clean-after-switch",
+          "id": "a9-bronze-testnet-web",
+          "notes": "旧青铜测试网页（gateway 的 A9_TESTNET_WEB_ORIGIN）；退役范围待业主确认。"
+        },
+        {
+          "cleanupId": "d1:1d84e595-f13d-4fef-9e66-67981566cea2",
+          "type": "d1",
+          "name": "a9-bronze-testnet-main",
+          "class": "backup-required",
+          "id": "1d84e595-f13d-4fef-9e66-67981566cea2",
+          "notes": "旧 A9 状态库；当前最新 Worker 版本绑定：a9-bronze-testnet-gateway。必须逐库导出+隔离还原+对账；旧线上依赖切换稳定且另获删除授权后才可删。"
+        },
+        {
+          "cleanupId": "d1:edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+          "type": "d1",
+          "name": "a9-bronze-testnet-sessions",
+          "class": "backup-required",
+          "id": "edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+          "notes": "旧 A9 状态库；当前最新 Worker 版本绑定：a9-bronze-testnet-gateway。必须逐库导出+隔离还原+对账；旧线上依赖切换稳定且另获删除授权后才可删。"
+        },
+        {
+          "cleanupId": "worker-custom-domain:55e741c5805dd59ddeee7b44a5d9553b8288c543",
+          "type": "worker-custom-domain",
+          "name": "bronze-testnet.a9.lat",
+          "class": "unknown",
+          "id": "55e741c5805dd59ddeee7b44a5d9553b8288c543",
+          "notes": "旧青铜测试网专用子域绑定；是否退役未获业主指示；先保留待确认。本轮未复核。"
+        },
+        {
+          "cleanupId": "worker-route:d5eccd140a484df491d7afeb3d22d778",
+          "type": "worker-route",
+          "name": "bronze-testnet.a9.lat/api/*",
+          "class": "unknown",
+          "id": "d5eccd140a484df491d7afeb3d22d778",
+          "notes": "旧青铜测试网路由；是否随 test.a9.lat 退役待业主确认。旧基线证据，本轮未复核，不生成自动命令。"
+        },
+        {
+          "cleanupId": "public-endpoint:https://bronze-testnet.a9.lat/",
+          "type": "public-endpoint",
+          "name": "https://bronze-testnet.a9.lat/",
+          "class": "unknown",
+          "id": "https://bronze-testnet.a9.lat/",
+          "notes": "旧青铜测试网子域；是否随 test.a9.lat 一并退役未获业主指示；先保留，单独确认。"
+        }
+      ]
+    },
+    "unknown": {
+      "reason": "归属/内容/退役范围未确认，Wrangler 无法备份/读取/删除；全部保留待业主确认。",
+      "items": [
+        {
+          "cleanupId": "public-endpoint:https://bronze-testnet.a9.lat/",
+          "type": "public-endpoint",
+          "name": "https://bronze-testnet.a9.lat/",
+          "class": "unknown",
+          "id": "https://bronze-testnet.a9.lat/",
+          "notes": "旧青铜测试网子域；是否随 test.a9.lat 一并退役未获业主指示；先保留，单独确认。"
+        },
+        {
+          "cleanupId": "worker:a9-login-7b2cb32",
+          "type": "worker",
+          "name": "a9-login-7b2cb32",
+          "class": "unknown",
+          "id": "a9-login-7b2cb32",
+          "notes": "绑定 Durable Object CHECKS/LoginCheck；DO 命名空间与存储无法用 Wrangler 备份/删除，归入 unknown 待业主确认。 含 Durable Object 绑定：删除 Worker 前须先处理对应 DO 命名空间（Wrangler 无删除命令），且 DO 状态无法用 Wrangler 导出。"
+        },
+        {
+          "cleanupId": "queue:020ea4c0318a4c1889b8b32c94894ad4",
+          "type": "queue",
+          "name": "a9-c-lab-dlq",
+          "class": "unknown",
+          "id": "020ea4c0318a4c1889b8b32c94894ad4",
+          "notes": "死信队列，可能含失败任务消息；Wrangler 无法读取/导出消息正文或积压数量；归入 unknown，先保留待业主确认。"
+        },
+        {
+          "cleanupId": "r2-bucket:quest-assets",
+          "type": "r2-bucket",
+          "name": "quest-assets",
+          "class": "unknown",
+          "id": "quest-assets",
+          "notes": "名称可能与 A9 旧任务卡素材有关，但旧基线 R2（名称含 a9）为 0，归属未证实；先保留待业主确认，不纳入清理、不读取对象。"
+        },
+        {
+          "cleanupId": "r2-bucket:quest-assets-dev",
+          "type": "r2-bucket",
+          "name": "quest-assets-dev",
+          "class": "unknown",
+          "id": "quest-assets-dev",
+          "notes": "名称可能与 A9 旧任务卡素材有关，但旧基线 R2（名称含 a9）为 0，归属未证实；先保留待业主确认，不纳入清理、不读取对象。"
+        },
+        {
+          "cleanupId": "durable-object-namespace:05039a3c54324b40a1b8d2d70e6764bc",
+          "type": "durable-object-namespace",
+          "name": "LoginCheck (a9-login-7b2cb32/CHECKS)",
+          "class": "unknown",
+          "id": "05039a3c54324b40a1b8d2d70e6764bc",
+          "notes": "从旧 Worker 最新版本绑定新发现的 A9 Durable Object 命名空间；账号级其他 DO 无法通过 Wrangler 枚举。Wrangler 无 DO 备份/删除命令，且对象存储可能含状态；先保留待业主确认，不纳入自动计划。"
+        },
+        {
+          "cleanupId": "worker-route:d5eccd140a484df491d7afeb3d22d778",
+          "type": "worker-route",
+          "name": "bronze-testnet.a9.lat/api/*",
+          "class": "unknown",
+          "id": "d5eccd140a484df491d7afeb3d22d778",
+          "notes": "旧青铜测试网路由；是否随 test.a9.lat 退役待业主确认。旧基线证据，本轮未复核，不生成自动命令。"
+        },
+        {
+          "cleanupId": "worker-custom-domain:55e741c5805dd59ddeee7b44a5d9553b8288c543",
+          "type": "worker-custom-domain",
+          "name": "bronze-testnet.a9.lat",
+          "class": "unknown",
+          "id": "55e741c5805dd59ddeee7b44a5d9553b8288c543",
+          "notes": "旧青铜测试网专用子域绑定；是否退役未获业主指示；先保留待确认。本轮未复核。"
+        }
+      ]
+    }
+  },
+  "manualConsoleOnlyInBatches": [
+    {
+      "cleanupId": "public-endpoint:https://test.a9.lat/",
+      "type": "public-endpoint",
+      "name": "https://test.a9.lat/",
+      "class": "clean-after-switch",
+      "id": "https://test.a9.lat/",
+      "reason": "仅旧基线/控制台人工项，工具 cleanupActionable=false；须先控制台核对现况后人工处理"
+    },
+    {
+      "cleanupId": "worker-route:488d85cd12d54e218ec8bf7255cdaaf9",
+      "type": "worker-route",
+      "name": "a9.lat/*",
+      "class": "clean-after-switch",
+      "id": "488d85cd12d54e218ec8bf7255cdaaf9",
+      "reason": "仅旧基线/控制台人工项，工具 cleanupActionable=false；须先控制台核对现况后人工处理"
+    },
+    {
+      "cleanupId": "worker-route:6270820bee9e423f86d196e7ef2c57fb",
+      "type": "worker-route",
+      "name": "www.a9.lat/*",
+      "class": "clean-after-switch",
+      "id": "6270820bee9e423f86d196e7ef2c57fb",
+      "reason": "仅旧基线/控制台人工项，工具 cleanupActionable=false；须先控制台核对现况后人工处理"
+    },
+    {
+      "cleanupId": "worker-route:a90e9680b9f540c8ae837986588d3b64",
+      "type": "worker-route",
+      "name": "test.a9.lat/a9-testnet/*",
+      "class": "clean-after-switch",
+      "id": "a90e9680b9f540c8ae837986588d3b64",
+      "reason": "仅旧基线/控制台人工项，工具 cleanupActionable=false；须先控制台核对现况后人工处理"
+    },
+    {
+      "cleanupId": "worker-route:0568adc5ff0743cb9deecf0ee9247afc",
+      "type": "worker-route",
+      "name": "test.a9.lat/api/*",
+      "class": "clean-after-switch",
+      "id": "0568adc5ff0743cb9deecf0ee9247afc",
+      "reason": "仅旧基线/控制台人工项，工具 cleanupActionable=false；须先控制台核对现况后人工处理"
+    }
+  ],
+  "deferredContentBackupRequired": [
+    {
+      "type": "queue",
+      "cleanupId": "queue:502497af594d4c009f0a462dc316b359",
+      "name": "a9-c-lab-jobs",
+      "class": "clean-after-switch",
+      "reason": "Wrangler 无法读取/导出消息，当前无法形成可验证备份回执；需控制台确认无积压并另行制定消息备份/清空方案；本轮不列入可批准删除"
+    },
+    {
+      "type": "kv-namespace",
+      "cleanupId": "kv-namespace:057797a9a7f14989a4791f47efcd0e4c",
+      "name": "a9-c-lab-shop-signer-tunnel",
+      "class": "clean-after-switch",
+      "reason": "Wrangler 未读取任何 KV 键值；需另行授权导出/确认键值可弃并形成可验证回执；本轮不列入可批准删除"
+    }
+  ],
+  "baselineDiscrepancies": [
+    {
+      "id": "CD-01",
+      "finding": "旧基线 JSON 的 a9Domains 中，a9.lat 与 www.a9.lat 两个 Workers 自定义域的 service 记录为 `fuse-protocol`（不在 A9 Worker 基线 35 个名称内；账号内还存在同名非 A9 D1，按上一轮范围禁止删除）；而旧基线 5 条 route 中 a9.lat/*、www.a9.lat/* 指向 `a9-official-web`，docs/78 正文把两者都写成了 a9-official-web。",
+      "impact": "本轮 Wrangler 无账户级自定义域/路由只读列表，无法判定当前实际是哪条绑定在服务公网 a9.lat/www.a9.lat；公网 GET 仅证明页面仍为 A9 旧站。切换 a9.lat/www.a9.lat 前必须在控制台/API 记录两条记录及实际目标；回滚目标必须以切换前实际绑定为准，不得盲信旧正文。`fuse-protocol`（及同名 D1）与非 A9 资源全部保留、禁删、不改绑；`a9-official-web` 亦保留到核对完成。",
+      "action": "在控制台补充只读核对 a9.lat/www.a9.lat 的自定义域与 route 当前状态并归档；本轮不删除、不改绑任何一方。"
+    },
+    {
+      "id": "CD-02",
+      "finding": "a9-v174-c-recovery-late、a9-v174-c-restore 上一轮未做关键计数；本轮只读聚合发现 PENDING_PAYMENT=1/ANOMALY=1、未结束宝箱 ACTIVE=1/LOCKED=3、未核销付费意图 1 等未结提示，不能视为“空恢复副本”。",
+      "impact": "两库进入 B1 优先备份批次与 C2 删除前置 flags；清零/人工确认前工具门禁 IN_FLIGHT_UNRESOLVED 拒绝删除。",
+      "action": "B1 备份窗口导出、还原、对账；由业主/业务确认这些测试痕迹是否仍需处理，并留档后再谈删除。"
+    },
+    {
+      "id": "CD-03",
+      "finding": "5 个旧/特殊 schema 库（a9-c-lab-alerts、a9-c-lab-sessions、a9-v174-c-phone-lab-test、a9-verify-21c20bf、a9-verify-39f14f5）当前 schema 关键聚合查询不适用；已按 sqlite_master 实际表名做只读 COUNT(*)，共 3/4/4/41/37 张表，且均非空（如 a9-c-lab-alerts: alert_notifications=319、alert_receipts=4503）。",
+      "impact": "无法用现行 schema 口径判定在途/退款/未结；这些库全部进入 B1 备份批次，且在备份窗口按实际 schema 人工核对/对账前不得删。",
+      "action": "备份时逐表记录行数/结构，旧 v13 风格表按实际字段核对 presale_purchases/claims/stakes/refund_ledger 等业务语义；不得把“不适用”写成通过。"
+    }
+  ],
+  "keepNeverDelete": [
+    {
+      "cleanupId": "cloudflare-account:REDACTED_ACCOUNT",
+      "type": "cloudflare-account",
+      "name": "Cloudflare 账号（邮箱已脱敏）",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "dns-zone:6409724eaee7fffa2bb897fedf7da087",
+      "type": "dns-zone",
+      "name": "a9.lat",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "telegram-bot:@A9_TonBot",
+      "type": "telegram-bot",
+      "name": "@A9_TonBot",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "public-endpoint:https://a9.lat/",
+      "type": "public-endpoint",
+      "name": "https://a9.lat/",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "public-endpoint:https://www.a9.lat/",
+      "type": "public-endpoint",
+      "name": "https://www.a9.lat/",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "public-endpoint:https://app.a9.lat/",
+      "type": "public-endpoint",
+      "name": "https://app.a9.lat/",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "public-endpoint:https://app.a9.lat/a9.json",
+      "type": "public-endpoint",
+      "name": "https://app.a9.lat/a9.json",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "public-endpoint:https://app.a9.lat/assets/token/a9-token-2048.png",
+      "type": "public-endpoint",
+      "name": "https://app.a9.lat/assets/token/a9-token-2048.png",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "public-endpoint:https://api.a9.lat/api/health",
+      "type": "public-endpoint",
+      "name": "https://api.a9.lat/api/health",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "d1:9fecb9bb-06ae-4662-a7c7-d8f15fd019c0",
+      "type": "d1",
+      "name": "a9-v175-prod-ledger",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "pages-project:a9-v175-status-20261218",
+      "type": "pages-project",
+      "name": "a9-v175-status-20261218",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "worker-custom-domain:42085c8ddd606f8bb1b3cc9cab18fb8eac7eeaa2",
+      "type": "worker-custom-domain",
+      "name": "a9.lat",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "worker-custom-domain:f03cb5a5d0a1a182e49324dd5c317bdb1d1ab411",
+      "type": "worker-custom-domain",
+      "name": "www.a9.lat",
+      "class": "keep"
+    },
+    {
+      "cleanupId": "worker-custom-domain:9c3f0b7f67eb28ea5b3fb07f6dabc5e0f9774ab7",
+      "type": "worker-custom-domain",
+      "name": "api.a9.lat",
+      "class": "keep"
+    }
+  ],
+  "forbiddenNonA9": {
+    "count": 120,
+    "note": "非 A9 资源仅计数、不列名/ID、不生成命令、禁删"
+  },
+  "summary": {
+    "actionableByBatch": {
+      "C0": 23,
+      "C1a": 5,
+      "C1b": 15,
+      "C1c": 10,
+      "C1d": 2,
+      "C1e": 8,
+      "C2": 23
+    },
+    "rowsInCleanupBatches": 86,
+    "toolActionableTargets": 85,
+    "toolActionableTargetsInC1": 35,
+    "manualConsoleInC1": 5,
+    "heldBronzeCleanAfterSwitch": 2,
+    "deferredContentBackup": 2,
+    "note": "工具计划 85 = clean-first 23（C0）+ backup-required 23（C2）+ clean-after-switch 39（C1 中工具可执行 35 + bronze Worker/Pages 2 保留项 + Queue/KV 2 待内容备份项）。C1 表中另列 4 旧路由+1 虚拟端点共 5 项人工控制台项（不计入工具计划）。keep 14、unknown 8（A9 6 含 bronze 路由/域名/端点 + 非 A9 R2 2）、非 A9 forbidden 120 全部不在可批准删除范围。"
+  }
+}

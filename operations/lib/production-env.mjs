@@ -52,6 +52,12 @@ export const EXPECTED_PRODUCTION_VARS = Object.freeze({
   // The hard stop is an AND condition with per-SKU requiredA9Raw, not a replacement.
   A9_HARD_STOP_A9_RAW: '1000000000000000',
   A9_PRESALE_MIN_A9_RAW: A9_PRESALE_MIN_DEFAULT_RAW.toString(),
+  // D-03/D-07: reserve/gas-floor safety defaults and optional alert/webhook display
+  // settings; all are non-secret defaults (no required Secrets added).
+  A9_HOT_WALLET_MIN_GRAM_NANO: '100000000',
+  A9_REFUND_RESERVE_BUFFER_NANO: '100000000',
+  A9_ALERT_REFUND_RESERVE_REQUIRED: '0',
+  A9_TELEGRAM_WEBHOOK_URL: 'https://api.a9.lat/api/telegram/webhook',
   A9_PUBLIC_ORIGIN: 'https://app.a9.lat',
   A9_API_ORIGIN: 'https://api.a9.lat',
   A9_TON_PROOF_DOMAINS: 'app.a9.lat,a9.lat,www.a9.lat',

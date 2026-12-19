@@ -11,7 +11,7 @@
 //   以及“合法精确 ID 白名单才会被交给 runner 且逐项 inspect → remove → verify”。
 //
 // 用法：
-//   node operations/cloudflare-cleanup.mjs --inventory output/cloudflare-inventory-20261218-v2.json
+//   node operations/cloudflare-cleanup.mjs --inventory output/cloudflare-inventory-20261219.json
 //   node operations/cloudflare-cleanup.mjs --inventory <file> --phase clean-first
 //   node operations/cloudflare-cleanup.mjs --inventory <file> --ids d1:<uuid>,worker:<name>
 //   node operations/cloudflare-cleanup.mjs --inventory <file> --ids d1:<uuid> --check-gate \
@@ -22,7 +22,9 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const DEFAULT_INVENTORY = resolve(REPO_ROOT, 'output/cloudflare-inventory-20261218-v2.json');
+const LATEST_INVENTORY = resolve(REPO_ROOT, 'output/cloudflare-inventory-20261219.json');
+const PREVIOUS_INVENTORY = resolve(REPO_ROOT, 'output/cloudflare-inventory-20261218-v2.json');
+const DEFAULT_INVENTORY = existsSync(LATEST_INVENTORY) ? LATEST_INVENTORY : PREVIOUS_INVENTORY;
 
 export const CLEANUP_PHASES = ['clean-first', 'backup-required', 'clean-after-switch'];
 export const ALL_CLASSES = ['keep', 'backup-required', 'clean-first', 'clean-after-switch', 'unknown', 'forbidden'];
@@ -270,6 +272,12 @@ export function buildCleanupPlan({ inventory, phase = 'all', ids = null, now = n
 
   const planned = targets.map((r) => {
     const cmd = commandFor(r);
+    const inFlightFlags = Array.isArray(r.inFlightFlags) ? r.inFlightFlags : (Array.isArray(r.counts?.flags) ? r.counts.flags : []);
+    const baseBlockers = Array.isArray(r.blockers) ? r.blockers : [];
+    const blockers = [
+      ...baseBlockers,
+      ...inFlightFlags.filter((f) => !baseBlockers.some((b) => String(b).includes(f))).map((f) => `在途/未结责任未清，删除前须人工核对并留档：${f}`),
+    ];
     return {
       cleanupId: r.cleanupId,
       type: r.type,
@@ -282,7 +290,10 @@ export function buildCleanupPlan({ inventory, phase = 'all', ids = null, now = n
       requiresBackup: requiresBackupFor(r),
       cleanupActionable: true,
       verifiedThisRun: r.verifiedThisRun !== false,
-      blockers: Array.isArray(r.blockers) ? r.blockers : [],
+      blockers,
+      inFlightFlags,
+      countsStatus: r.counts?.status ?? null,
+      timeTravelBookmark: r.timeTravel?.bookmark ?? r.verification?.timeTravelBookmark ?? null,
       notes: r.notes || '',
       command: cmd.command,
       commandKind: cmd.kind,
@@ -330,6 +341,7 @@ export function buildCleanupPlan({ inventory, phase = 'all', ids = null, now = n
       backupRequiredCount: count('backup-required'),
       cleanFirstCount: count('clean-first'),
       cleanAfterSwitchCount: count('clean-after-switch'),
+      targetsWithInFlightFlags: planned.filter((t) => t.inFlightFlags.length > 0).length,
     },
   };
 }
@@ -458,6 +470,10 @@ export function evaluateExecutionGate({ inventory, phase = 'all', ids = null, au
   const index = loadInventory(inventory);
   const plan = buildCleanupPlan({ inventory, phase, ids, now });
   if (!plan.targets.length) throw new CleanupError('NO_TARGETS', '没有可清理目标；拒绝空计划执行');
+  const unresolved = plan.targets.filter((t) => Array.isArray(t.inFlightFlags) && t.inFlightFlags.length > 0);
+  if (unresolved.length) {
+    throw new CleanupError('IN_FLIGHT_UNRESOLVED', `${unresolved.map((t) => `${t.cleanupId}（${t.inFlightFlags.join('；')}）`).join('、')} 仍有在途/未结责任或计数不可用；须先人工核对清零并重新盘点，禁止执行；未调用任何删除动作`);
+  }
   const normalizedAuthorization = validateAuthorization({ authorization, targets: plan.targets, index, now });
   const normalizedBackups = validateBackupReceipt({ backupReceipt, targets: plan.targets, index, now });
   return { plan, authorization: normalizedAuthorization, backups: normalizedBackups };
@@ -524,6 +540,9 @@ export function renderPlanText(plan, { inventoryPath = null } = {}) {
   lines.push('⚠ 备份授权 ≠ 删除授权；真实删除须另行取得精确 ID 授权并通过备份回执门禁，由人工逐项执行、逐项复查并记录。');
   lines.push('');
   lines.push(`计划范围：${plan.phase}；待人工复核目标 ${plan.summary.plannedTargets} 项（其中需备份回执 ${plan.summary.plannedRequiringBackup} 项）。`);
+  if (plan.summary.targetsWithInFlightFlags > 0) {
+    lines.push(`⚠ 其中 ${plan.summary.targetsWithInFlightFlags} 项目前仍有在途/未结或计数不可用提示：仅作备份/核对清单，清零并重新盘点前不得删除（门禁会拒绝）。`);
+  }
   for (const group of plan.groups) {
     lines.push('');
     lines.push(`== 阶段 ${group.phase}（${group.targets.length} 项）==`);
@@ -535,6 +554,7 @@ export function renderPlanText(plan, { inventoryPath = null } = {}) {
       lines.push(`    清理 ID：${target.cleanupId}${target.uuid ? `（uuid=${target.uuid}）` : ''}`);
       lines.push(`    class=${target.class}；需授权=是；需备份回执=${target.requiresBackup ? '是' : '否'}；本轮已验证=${target.verifiedThisRun ? '是' : '否（仅旧基线）'}`);
       if (target.blockers.length) for (const b of target.blockers) lines.push(`    ⚠ 前置：${b}`);
+      if (target.timeTravelBookmark) lines.push(`    当前 Time Travel 书签（读取时点参考，备份窗口须重取）：${target.timeTravelBookmark}`);
       if (target.notes) lines.push(`    说明：${target.notes}`);
       if (target.precheckCommands?.length) {
         lines.push('    人工删除前复核（只读）：');
