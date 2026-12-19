@@ -63,7 +63,7 @@ async function addMainnetMetadata(files) {
   if (token.name !== 'A9' || token.symbol !== 'A9' || token.decimals !== '9' || token.image !== origin + '/' + tokenIcon ||
       manifest.name !== 'A9' || manifest.url !== origin || manifest.iconUrl !== token.image ||
       manifest.termsOfUseUrl !== origin + '/terms.html' || manifest.privacyPolicyUrl !== origin + '/privacy.html' ||
-      createHash('sha256').update(files.get(tokenIcon)).digest('hex') !== 'd736e1085a2417f2488540b166d57b35ec527adfc92e2080d3db5bc403c4840a') {
+      createHash('sha256').update(files.get(tokenIcon)).digest('hex') !== '88e69848d0fd001bfd0575b127ce8a16f833de5c6e246ad262ab66b66e6f0eb4') {
     throw Error('Review mainnet token metadata, icon and wallet manifest');
   }
 }
