@@ -7,7 +7,7 @@
 - 备份结果：**`39 / 39` 成功，`0` 失败，`39 / 39` `PRAGMA integrity_check = ok`**
 - 总导出 SQL 体积：**`75,060,131` 字节（约 `71.6 MiB`）**
 - 保护排除：新生产 D1 `a9-v175-prod-ledger`（UUID `9fecb9bb-06ae-4662-a7c7-d8f15fd019c0`）**未导出、未修改**
-- 删除状态：**未删除任何 Cloudflare 资源（备份 ≠ 删除）**
+- 删除状态：**本备份批次未删除任何 Cloudflare 资源（备份 ≠ 删除）**；后续独立 C0 批已按授权删除 20 项，见 `c0-cleanup-summary-redacted.json`
 
 ## 分批汇总
 

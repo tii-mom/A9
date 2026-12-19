@@ -4,6 +4,8 @@
 > **本页是待业主审批的备份与清理授权单，不是授权本身。** 备份授权 ≠ 删除授权；备份、逐批删除、部署、密钥注入、Webhook 注册、逐域切换各自需要单独授权。本轮未生成真实授权文件、未创建真实备份回执、未执行任何清理。
 > 快照：`output/cloudflare-inventory-20261219.json`（0600，gitignored，原始完整只读快照；SHA-256 `23f8e635…b4e5`）；对比基线：`output/cloudflare-inventory-20261218-v2.json`（上轮最终快照；SHA-256 `13d50eae…1747`）。**旧 output 文件未提交，本轮未修改上轮快照。**
 > 脱敏证据：`release-evidence/cloudflare-20261219/`（摘要、脱敏 A9 清单、备份/清理授权清单 JSON、README、SHA256SUMS；不含任何密钥值、D1 数据行或非 A9 禁删资源明细）。
+>
+> **状态注记（2026-12-19 后续）**：B1–B4 已备份（39/39）、C0 20/20 已清理（保留 3 个非空 B4 库）、CD-01 控制台已核实 `a9.lat`/`www.a9.lat` Custom Domain 底层为 `fuse-protocol`（禁删），依赖 `a9-official-web` 路由拦截；最新状态以 `docs/100`/`docs/101`/`docs/102`/`docs/103` 为准。
 
 ## 0. 给业主的 60 秒结论
 

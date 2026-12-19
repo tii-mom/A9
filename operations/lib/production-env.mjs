@@ -527,6 +527,7 @@ async function runCli() {
       stage: { type: 'string', multiple: true },
       'pilot-allowlist': { type: 'string', multiple: true },
       'pilot-gates': { type: 'string', multiple: true },
+      'bronze-launch-only': { type: 'string', multiple: true },
       'hard-stop-a9-raw': { type: 'string', multiple: true },
       'presale-min-a9-raw': { type: 'string', multiple: true },
       json: { type: 'boolean', default: false },
@@ -548,6 +549,7 @@ async function runCli() {
       '  --stage closed|pilot|public  launch stage (default closed: read-only, all gates 0)',
       '  --pilot-allowlist <EQ...,UQ...>  pilot-only non-empty wallet allowlist (matches config gates.A9_PILOT_ALLOWLIST_WALLETS)',
       '  --pilot-gates <GATE,GATE>  pilot-only payment/business gates switched to "1" (all other gates stay "0")',
+      '  --bronze-launch-only 0|1  pilot-only A9_BRONZE_LAUNCH_ONLY (default 0)',
       '  --hard-stop-a9-raw <N>  reviewed D-05 business hard stop (default A9_HARD_STOP_A9_RAW=1000000000000000 = 1,000,000 A9)',
       '  --presale-min-a9-raw <N>  reviewed D-05 Runner executable floor (default A9_PRESALE_MIN_A9_RAW=2500000000000 = 2,500 A9)',
       '  --worker-name / --d1-name / --pages-name  override approved defaults',
@@ -567,8 +569,16 @@ async function runCli() {
   const stage = once('stage') ?? 'closed';
   const pilotAllowlist = once('pilot-allowlist');
   const pilotGatesText = once('pilot-gates');
-  if (stage !== 'pilot' && (pilotAllowlist !== undefined || pilotGatesText !== undefined)) {
-    throw new Error('--pilot-allowlist and --pilot-gates are only valid with --stage pilot');
+  const bronzeLaunchOnlyRaw = once('bronze-launch-only');
+  if (stage !== 'pilot' && (pilotAllowlist !== undefined || pilotGatesText !== undefined || bronzeLaunchOnlyRaw !== undefined)) {
+    throw new Error('--pilot-allowlist, --pilot-gates and --bronze-launch-only are only valid with --stage pilot');
+  }
+  let bronzeLaunchOnly;
+  if (bronzeLaunchOnlyRaw !== undefined) {
+    if (bronzeLaunchOnlyRaw !== '0' && bronzeLaunchOnlyRaw !== '1') {
+      throw new Error('--bronze-launch-only must be "0" or "1"');
+    }
+    bronzeLaunchOnly = bronzeLaunchOnlyRaw;
   }
   let launch = null;
   if (stage === 'pilot') {
@@ -576,6 +586,7 @@ async function runCli() {
     launch = {
       allowlistWallets: pilotAllowlist ?? '',
       gates: Object.fromEntries(gateNames.map(name => [name, '1'])),
+      bronzeLaunchOnly: bronzeLaunchOnly ?? '0',
     };
   }
   const draft = buildProductionDraft({

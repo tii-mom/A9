@@ -135,7 +135,7 @@ test('preflight CLI fails closed when the real private config and Wrangler are a
   assert.match(result.stdout + result.stderr, /预检失败|error:/);
 });
 
-test('init-local creates a new SQLite baseline once and --prepare only writes the first migration', async () => {
+test('init-local creates a new SQLite baseline once and --prepare writes baseline plus incremental release migrations', async () => {
   const dir = await tempDir();
   const file = join(dir, 'new.sqlite');
   const run = (args, cwd = REPO) => spawnSync(process.execPath, args, { cwd, encoding: 'utf8' });
@@ -157,8 +157,17 @@ test('init-local creates a new SQLite baseline once and --prepare only writes th
   const copyRoot = join(await realpath(dir), 'repo');
   await mkdir(join(copyRoot, 'backend/db'), { recursive: true });
   await mkdir(join(copyRoot, 'backend/src/v175'), { recursive: true });
+  await mkdir(join(copyRoot, 'backend/migrations'), { recursive: true });
   for (const name of ['init-local.mjs', 'baseline.sql', 'seed.sql']) {
     await cp(join(REPO, 'backend/db', name), join(copyRoot, 'backend/db', name));
+  }
+  const incrementalSources = [
+    ['0002_presale_inbound_to_address.sql', '0047_presale_inbound_to_address.sql'],
+    ['0003_auth_session_tg_user_id.sql', '0048_auth_session_tg_user_id.sql'],
+    ['0004_presale_gram_and_card_a9_reserves.sql', '0049_presale_gram_and_card_a9_reserves.sql'],
+  ];
+  for (const [, sourceName] of incrementalSources) {
+    await cp(join(REPO, 'backend/migrations', sourceName), join(copyRoot, 'backend/migrations', sourceName));
   }
   await cp(join(REPO, 'backend/src/v175/database.mjs'), join(copyRoot, 'backend/src/v175/database.mjs'));
   const prepared = run([join(copyRoot, 'backend/db/init-local.mjs'), '--prepare']);
@@ -168,14 +177,19 @@ test('init-local creates a new SQLite baseline once and --prepare only writes th
   assert.equal(await readFile(releaseFile, 'utf8'),
     (await readFile(join(REPO, 'backend/db/baseline.sql'), 'utf8')) + '\n'
       + (await readFile(join(REPO, 'backend/db/seed.sql'), 'utf8')));
-  assert.deepEqual(await readdir(join(copyRoot, 'backend/db/release')), [BASELINE_MIGRATION]);
+  assert.deepEqual((await readdir(join(copyRoot, 'backend/db/release'))).sort(),
+    [BASELINE_MIGRATION, ...incrementalSources.map(([releaseName]) => releaseName)].sort());
+  for (const [releaseName, sourceName] of incrementalSources) {
+    assert.equal(await readFile(join(copyRoot, 'backend/db/release', releaseName), 'utf8'),
+      await readFile(join(REPO, 'backend/migrations', sourceName), 'utf8'));
+  }
   // No wrangler/local config/remote release artifacts are created by --prepare.
   const backendEntries = await readdir(join(copyRoot, 'backend'));
-  assert.deepEqual(backendEntries.sort(), ['db', 'src']);
+  assert.deepEqual(backendEntries.sort(), ['db', 'migrations', 'src']);
   assert.deepEqual((await readdir(join(copyRoot, 'backend/db'))).sort(), ['baseline.sql', 'init-local.mjs', 'release', 'seed.sql']);
-  // Idempotent when the generated content matches; refuses a modified generated file.
+  // Idempotent when the generated content matches; refuses a modified incremental release file.
   assert.equal(run([join(copyRoot, 'backend/db/init-local.mjs'), '--prepare']).status, 0);
-  await writeFile(releaseFile, 'tampered');
+  await writeFile(join(copyRoot, 'backend/db/release', '0002_presale_inbound_to_address.sql'), 'tampered');
   assert.notEqual(run([join(copyRoot, 'backend/db/init-local.mjs'), '--prepare']).status, 0);
 });
 

@@ -1610,7 +1610,7 @@ export default {
             WHERE type = 'table' AND name IN ('auth_wallet_sessions','quest_card_batch_caps','quest_card_supply_anchors',
               'quest_card_supply_reservations','admin_sessions','admin_auth_failures','runner_leases',
               'cron_stage_leases','cron_stage_runs','hot_wallet_inventory_cursors','wallet_payment_intents',
-              'rate_limit_counters','d1_migrations')`).all();
+              'rate_limit_counters','presale_gram_reservations','card_a9_liability_reservations','d1_migrations')`).all();
           const present = new Set((tableRows?.results || []).map((r) => String(r?.name || '')));
           if (!present.has('auth_wallet_sessions')) missingMigrations.push('MIGRATION_0026_MISSING');
           if (!present.has('quest_card_batch_caps') || !present.has('quest_card_supply_anchors')) {
@@ -1621,12 +1621,20 @@ export default {
           if (!present.has('cron_stage_leases') || !present.has('cron_stage_runs')) missingMigrations.push('MIGRATION_0041_MISSING');
           if (!present.has('hot_wallet_inventory_cursors') || !present.has('wallet_payment_intents')) missingMigrations.push('MIGRATION_0042_MISSING');
           if (!present.has('rate_limit_counters')) missingMigrations.push('MIGRATION_0043_MISSING');
+          if (isV175Protocol(env.A9_PROTOCOL_VERSION)) {
+            if (!present.has('presale_gram_reservations')) missingMigrations.push('MIGRATION_0049_MISSING:presale_gram_reservations');
+            if (!present.has('card_a9_liability_reservations')) missingMigrations.push('MIGRATION_0049_MISSING:card_a9_liability_reservations');
+          }
           const requiredColumns = [
             ['auth_wallet_sessions', 'purpose', '0039'],
             ['runner_leases', 'lease_epoch', '0041'],
             ['admin_audit_logs', 'operator_id', '0040'],
             ['presale_orders', 'checkout_quote_json', '0044'],
             ['quest_card_listings', 'team_fee_wallet_address', '0045'],
+            ...(isV175Protocol(env.A9_PROTOCOL_VERSION) ? [
+              ['presale_inbound_txs', 'to_address', '0047'],
+              ['auth_wallet_sessions', 'tg_user_id', '0048'],
+            ] : []),
           ];
           for (const [table, column, version] of requiredColumns) {
             const rows = await env.DB.prepare(`PRAGMA table_info(${table})`).all();

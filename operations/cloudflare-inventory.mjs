@@ -113,9 +113,11 @@ const LEGACY_ROUTES = [
   { id: '0568adc5ff0743cb9deecf0ee9247afc', pattern: 'test.a9.lat/api/*', script: 'a9-c-lab-api' },
   { id: 'd5eccd140a484df491d7afeb3d22d778', pattern: 'bronze-testnet.a9.lat/api/*', script: 'a9-bronze-testnet-gateway' },
 ];
+// 底层 Custom Domain 真实绑定为 fuse-protocol（旧 Demo，禁删）；生效流量由上方 Workers Routes
+// a9.lat/*、www.a9.lat/* → a9-official-web 优先拦截，严禁先删路由（否则回落 fuse-protocol Demo）。
 const LEGACY_DOMAINS = [
-  { id: '42085c8ddd606f8bb1b3cc9cab18fb8eac7eeaa2', hostname: 'a9.lat', service: 'a9-official-web', cert_id: 'ada667c6-337a-40a7-a258-4ba10ae3ca38' },
-  { id: 'f03cb5a5d0a1a182e49324dd5c317bdb1d1ab411', hostname: 'www.a9.lat', service: 'a9-official-web', cert_id: 'a05a00b7-89e3-4260-b403-9bac0cfccaf8' },
+  { id: '42085c8ddd606f8bb1b3cc9cab18fb8eac7eeaa2', hostname: 'a9.lat', service: 'fuse-protocol', cert_id: 'ada667c6-337a-40a7-a258-4ba10ae3ca38' },
+  { id: 'f03cb5a5d0a1a182e49324dd5c317bdb1d1ab411', hostname: 'www.a9.lat', service: 'fuse-protocol', cert_id: 'a05a00b7-89e3-4260-b403-9bac0cfccaf8' },
   { id: '9c3f0b7f67eb28ea5b3fb07f6dabc5e0f9774ab7', hostname: 'api.a9.lat', service: 'a9mini-v15-worker-production', cert_id: '090021e5-f4af-460e-985a-366d2af04fbc' },
   { id: '55e741c5805dd59ddeee7b44a5d9553b8288c543', hostname: 'bronze-testnet.a9.lat', service: 'a9-bronze-testnet-gateway', cert_id: '9f9f5138-e9d6-44b5-9a3c-d99be5dee011' },
 ];

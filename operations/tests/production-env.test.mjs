@@ -400,6 +400,41 @@ test('release migrations (0001 frozen + 0002..0004 incremental) digests are pinn
   );
   assert.notEqual(publicWithPilotFlags.status, 0);
   assert.match(publicWithPilotFlags.stderr, /only valid with --stage pilot/);
+
+  // Pilot bronze-launch-only flag: default 0, explicit 0/1 emitted; invalid values and non-pilot rejected.
+  const pilotBaseArgs = [
+    '--d1-id', D1_ID, '--stage', 'pilot',
+    '--pilot-allowlist', PILOT_ALLOWLIST,
+    '--pilot-gates', 'A9_WEB_CHECKOUT_APPROVED,A9_PRESALE_OPEN',
+    '--jetton-master', JETTON, '--round-controller', CONTROLLER,
+  ];
+  assert.match(pilotCli.stdout, /^A9_BRONZE_LAUNCH_ONLY = "0"$/m);
+  const pilotBronzeOne = cli(...pilotBaseArgs, '--bronze-launch-only', '1');
+  assert.equal(pilotBronzeOne.status, 0, pilotBronzeOne.stderr);
+  assert.match(pilotBronzeOne.stdout, /^A9_BRONZE_LAUNCH_ONLY = "1"$/m);
+  const pilotBronzeZero = cli(...pilotBaseArgs, '--bronze-launch-only', '0');
+  assert.equal(pilotBronzeZero.status, 0, pilotBronzeZero.stderr);
+  assert.match(pilotBronzeZero.stdout, /^A9_BRONZE_LAUNCH_ONLY = "0"$/m);
+  for (const badValue of ['2', 'yes']) {
+    const badBronze = cli(...pilotBaseArgs, '--bronze-launch-only', badValue);
+    assert.notEqual(badBronze.status, 0, `value=${badValue}`);
+    assert.match(badBronze.stderr, /bronze-launch-only/i, `value=${badValue}`);
+    assert.equal(badBronze.stdout, '', `value=${badValue}`);
+  }
+  for (const otherStage of ['closed', 'public']) {
+    const bronzeWrongStage = cli(
+      '--d1-id', D1_ID, '--stage', otherStage, '--bronze-launch-only', '1',
+      '--jetton-master', JETTON, '--round-controller', CONTROLLER,
+    );
+    assert.notEqual(bronzeWrongStage.status, 0, otherStage);
+    assert.match(bronzeWrongStage.stderr, /only valid with --stage pilot/, otherStage);
+  }
+  const pilotBronzeJson = cli(...pilotBaseArgs, '--bronze-launch-only', '1', '--json');
+  assert.equal(pilotBronzeJson.status, 0, pilotBronzeJson.stderr);
+  const pilotBronzeMeta = JSON.parse(pilotBronzeJson.stdout);
+  assert.equal(pilotBronzeMeta.stage, 'pilot');
+  assert.equal(varsBlock(pilotBronzeMeta.toml).A9_BRONZE_LAUNCH_ONLY, '1');
+  assert.match(pilotBronzeMeta.toml, /^A9_BRONZE_LAUNCH_ONLY = "1"$/m);
 });
 
 test('D-05 A9 thresholds: template/draft/CLI carry 1,000,000 A9 hard stop and 2,500 A9 Runner floor; invalid values fail', () => {
