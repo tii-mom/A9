@@ -277,6 +277,8 @@ test('F-02 D1: late payment grace window retains reserve; past grace without inb
     },
   );
   assert.equal(rOld.ok, true);
+  await repo.releaseExpiredOrRefundedReservations(NOW + 11);
+  assert.equal((await repo.getOrder('ord_exp_1')).status, 'EXPIRED');
 
   // 刚过期 100s，仍在 LATE_PAYMENT_RESERVE_GRACE_SEC 窗口内 -> 不可释放给新订单！
   const blockedDuringGrace = await repo.createOrderAtomic(
@@ -294,6 +296,16 @@ test('F-02 D1: late payment grace window retains reserve; past grace without inb
 
   // 超过宽限期且无入账 -> 可安全释放并接新单
   const afterGraceNow = NOW + 10 + LATE_PAYMENT_RESERVE_GRACE_SEC + 1;
+  assert.equal(await repo.releaseExpiredGramReservations(afterGraceNow - 1), 0);
+  assert.ok(await repo._presaleOutstandingGramNano(afterGraceNow) > 0n);
+  const duringScan = await repo.createOrderAtomic(
+    makeOrder('ord_exp_scan', 'memo_exp_scan', { wallet: USER_B, walletKey: USER_B_KEY, now: afterGraceNow, expiresAt: afterGraceNow + 1800 }),
+    makeResv('ord_exp_scan'), { capA9Raw: 100_000_000_000_000_000n, nowSec: afterGraceNow,
+      inventorySnapshot: { presale: { a9Raw: 100_000_000_000_000_000n, gramNano: legNeed, gramCapNano: legNeed } } });
+  assert.equal(duringScan.code, 'HOT_WALLET_LOW_INVENTORY');
+  assert.equal(await repo.releaseExpiredGramReservations(afterGraceNow), 1);
+  assert.equal(await repo.releaseExpiredGramReservations(afterGraceNow + 1), 0);
+  assert.equal(await repo._presaleOutstandingGramNano(afterGraceNow), 0n);
   const okAfterGrace = await repo.createOrderAtomic(
     makeOrder('ord_exp_3', 'memo_exp_3', { skuId: 'chest_legendary', wallet: USER_B, walletKey: USER_B_KEY, now: afterGraceNow, expiresAt: afterGraceNow + 1800 }),
     makeResv('ord_exp_3', 'chest_legendary'),
@@ -411,8 +423,12 @@ test('F-04: old prod release 0001 -> 0002 -> 0003 -> 0004 upgrade preserves data
   assert.equal(histRow.tx_hash, 'hist_tx_1');
   assert.equal(histRow.to_address, null); // 历史未知地址保持 NULL，绝不伪造！
 
-  // 路径 B：全新 baseline 与 migrations 0001..0049
+  // Verify both frozen schemas before the isolated incremental migration.
   const { db: base } = baselineDb(join(BACKEND_ROOT, 'db/baseline.sql'));
+  assert.deepEqual(schemaSnapshot(prod), schemaSnapshot(base));
+  const incremental = readFileSync(join(BACKEND_ROOT, 'migrations/0050_v175_round_oracle.sql'), 'utf8');
+  prod.exec(incremental);
+  base.exec(incremental);
   const { db: mig } = migratedReferenceDb(BACKEND_ROOT);
 
   const snapProd = schemaSnapshot(prod);
@@ -476,4 +492,41 @@ test('F-09 HTTP: /api/me and /api/auth/session distinguish current TG session au
   const webMe = await webClient.get('/api/me');
   assert.equal(webMe.telegramBound, false);
   assert.equal(webMe.telegramWalletLinked, true);
+});
+
+test('gas-only admits all six mainnet intents on a single 1 GRAM snapshot, reserves gas but preserves quotes', async t => {
+  const {db}=await openFreshD1(t);
+  const engine=new PresaleEngine({repo:new D1PresaleRepo({db}),network:'mainnet',hotWalletAddress:HOT_WALLET,
+    saleWalletAddress:USER_B, open:true, gramReserveMode:'gas-only'});
+  const snapshot={presale:{network:'mainnet',ok:true,fetchedAt:NOW,walletAddress:HOT_WALLET,
+    gramNano:'1000000000',a9Raw:'10000000000000000'}};
+  const entries=Object.entries(CHEST_MALL_CATALOG);
+  assert.equal(entries.length,6);
+  let i=0;
+  for (const [skuId,sku] of entries) {
+    const buyer='0:'+(++i+10).toString(16).repeat(64);
+    const order=await engine.createOrderIntent(buyer,null,NOW,{skuId,inventorySnapshot:snapshot,idempotencyKey:'case-'+skuId});
+    assert.equal(String(order.payTonNano),String(sku.totalPayNano));
+    const row=await db.prepare('SELECT * FROM presale_gram_reservations WHERE order_id=?').bind(order.orderId).first();
+    assert.equal(row.principal_nano,String(sku.totalPayNano));
+    assert.equal(row.total_reserved_nano,'50000000');
+    assert.equal(row.status,'RESERVED');
+  }
+  await assert.rejects(engine.createOrderIntent(USER_A,null,NOW,{skuId:'chest_bronze'}),{code:'INVENTORY_SNAPSHOT_UNAVAILABLE'});
+  const strict=new PresaleEngine({repo:engine.repo,network:'mainnet',hotWalletAddress:HOT_WALLET,saleWalletAddress:USER_B,open:true});
+  await assert.rejects(strict.createOrderIntent(USER_A,null,NOW,{skuId:'chest_legendary',inventorySnapshot:snapshot}),{code:'HOT_WALLET_LOW_INVENTORY'});
+});
+
+test('gas-only atomic race at the exact floor still counts open refunds and outstanding gas', async t=>{
+  const {db}=await openFreshD1(t);
+  const repo=new D1PresaleRepo({db});
+  const place=(id,wallet,key,gram)=>repo.createOrderAtomic(makeOrder(id,'memo_'+id,{wallet,walletKey:key}),makeResv(id),
+    {gasOnly:true,capA9Raw:100000000000000000n,userQuotaNano:null,nowSec:NOW,
+      inventorySnapshot:{presale:{a9Raw:100000000000000000n,gramNano:gram}}});
+  assert.equal((await place('below',USER_A,USER_A_KEY,249999999n)).ok,false);
+  const results=await Promise.all([place('gas_a',USER_A,USER_A_KEY,250000000n),place('gas_b',USER_B,USER_B_KEY,250000000n)]);
+  assert.equal(results.filter(r=>r.ok).length,1);
+  await db.prepare("INSERT INTO presale_payouts(payout_id,kind,recipient,amount,query_id,status,created_at,updated_at) VALUES('refund','REFUND',?,'970000000','1','PENDING',?,?)").bind(USER_A,NOW,NOW).run();
+  assert.equal((await place('blocked',USER_A,USER_A_KEY,1000000000n)).ok,false);
+  assert.equal((await place('funded',USER_B,USER_B_KEY,1300000000n)).ok,true);
 });

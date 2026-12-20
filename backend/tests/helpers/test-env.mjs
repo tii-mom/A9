@@ -62,7 +62,7 @@ export function createSqliteD1(sqlFiles = []) {
   };
 }
 
-export const FRESH_SCHEMA = ['../../schema.sql'];
+export const FRESH_SCHEMA = ['../../schema.sql','../../migrations/0050_v175_round_oracle.sql'];
 export const MIGRATIONS = [
   '../../migrations/0001_baseline_v15.sql',
   '../../migrations/0002_p0_identity_presale_state.sql',
@@ -112,6 +112,8 @@ export const MIGRATIONS = [
   '../../migrations/0046_stake_review_queue.sql',
   '../../migrations/0047_presale_inbound_to_address.sql',
   '../../migrations/0048_auth_session_tg_user_id.sql',
+  '../../migrations/0049_presale_gram_and_card_a9_reserves.sql',
+  '../../migrations/0050_v175_round_oracle.sql',
 ];
 export async function createMigratedSqliteD1() {
   const db = createSqliteD1(MIGRATIONS);

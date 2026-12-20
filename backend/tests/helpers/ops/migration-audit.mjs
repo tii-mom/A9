@@ -16,7 +16,7 @@ import { stakeQueueIndexes, matchesStakeIndex } from '../../../src/stake-queue-s
 
 const ROOT = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 
-export const LATEST_MIGRATION = '0049_presale_gram_and_card_a9_reserves.sql';
+export const LATEST_MIGRATION = '0050_v175_round_oracle.sql';
 export const CHECKOUT_QUOTE_TRIGGER = 'presale_orders_checkout_quote_immutable';
 const EXPECTED_CHECKOUT_QUOTE_TRIGGER = `
   CREATE TRIGGER presale_orders_checkout_quote_immutable
@@ -63,6 +63,7 @@ export const REQUIRED_TABLES = [
   'hot_wallet_inventory_cursors', 'wallet_payment_intents', 'rate_limit_counters',
   'quest_card_supply_reservations', 'presale_orders', 'quest_card_listings',
   'presale_gram_reservations', 'card_a9_liability_reservations', 'd1_migrations',
+  'v175_round_price_samples', 'v175_round_settlement_evidence',
 ];
 export const REQUIRED_COLUMNS = [
   ['auth_wallet_sessions', 'purpose'],

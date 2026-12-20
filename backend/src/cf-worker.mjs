@@ -1,5 +1,7 @@
 import { checkStandaloneD1 } from './v175/database.mjs';
 import { createV175ChainReader } from './v175/chain-reader.mjs';
+import { oracleApplies, runRoundOracle } from './v175/round-oracle.mjs';
+import { verifiedSettlementTxHash } from './v175/settlement-receipt.mjs';
 import { newCheckout } from './v175/checkout.mjs';
 import { validateLaunchStageEnv } from './live-funds.mjs';
 import { resolveProtocolVersion, isV174Protocol, isV175Protocol, usesPoolSchedule } from './v15-indexer.mjs';
@@ -557,6 +559,9 @@ export function validateCandidateEnv(env = {}) {
   if (networkError?.code === 'DEPLOYMENT_NETWORK_MISMATCH') return networkError;
   // D-02 runtime guard: launch stage, authoritative live-funds switch and raw gates
   // must be consistent; a hand-edited/half-configured stage fails the whole worker closed.
+  if (!['strict','gas-only'].includes(env.A9_GRAM_RESERVE_MODE ?? 'strict')) {
+    return { ok:false, code:'BAD_RESERVE_MODE', missing:['A9_GRAM_RESERVE_MODE'] };
+  }
   const launchStageError = validateLaunchStageEnv(env);
   if (launchStageError) return launchStageError;
   const fastErrors = fastBindingErrors(env);
@@ -1520,6 +1525,7 @@ export default {
             network: env.A9_NETWORK || null,
             jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS || null,
             inventoryMaxStaleSec: Number(env.A9_RUNNER_HEARTBEAT_MAX_STALE_SEC || 120),
+            gramReserveMode: env.A9_GRAM_RESERVE_MODE,
             requireInventorySnapshot: env.A9_REQUIRE_RUNNER_HEARTBEAT === '1',
             rateA9PerTon: BigInt(env.A9_PRESALE_RATE_A9_PER_TON || '2002'),
             minOrderTon: BigInt(env.A9_PRESALE_MIN_ORDER_TON || '5'),
@@ -1696,6 +1702,7 @@ export default {
         admin: ops.admin,
         db: { bound: hasD1, ok: dbOk, ...(dbError ? { error: dbError } : {}) },
         cacheAgeSec,
+        payouts: dbOk && hasD1 ? await readPayoutHealth(env.DB) : undefined,
         runnerHeartbeats,
       };
     };
@@ -1789,6 +1796,8 @@ export default {
     const router = createApiRouter({
       env,
       stateStore,
+      settlementReader: env.A9_ROUND_ORACLE_ENABLED === '1'
+        ? item => oracleApplies(env,item.roundId) ? verifiedSettlementTxHash(env.DB, env, item) : null : null,
       promoEngine,
       presaleEngine,
       socialStore,
@@ -1891,14 +1900,14 @@ export default {
     };
     const runStage = (options) => runCronStage({ ...options,
       defer: typeof executionCtx?.waitUntil === 'function' ? (promise) => executionCtx.waitUntil(promise) : null });
-    const runAlertStage = async (syncedRounds = []) => runStage({
+    const runAlertStage = async (syncedRounds = [], oracleRounds = []) => runStage({
       db: env.DB, stage: 'alert_sentinel', batchLimit: 50, run: async (ctx) => {
         const db = ctx.db;
         if (env.DB) {
           await fence(ctx)();
           try {
             const broadcaster = buildBroadcaster({ ...env, DB: db }, { hasD1: Boolean(db), beforeSend: fence(ctx) });
-            const alert = await runAdminAlertSentinel({ db, env, broadcaster, syncedRounds,
+            const alert = await runAdminAlertSentinel({ db, env, broadcaster, syncedRounds, oracleRounds,
               nowSec: Math.floor(Date.now() / 1000), obsSec: Number(env.A9_OBS_SECONDS || 43200) });
             if (alert.skipped && alert.reason === 'ADMIN_ALERT_NOT_CONFIGURED') {
               // 非敏感错误码：只记录缺失的名称，不记录值；不抛错以免阻断其它 Cron 阶段。
@@ -2097,6 +2106,7 @@ export default {
       if (failure) throw failure;
       return { backlog: await queueBacklog(db, 'card_rebroadcast') };
     } });
+    let oracleSnapshot;
     const roundSync = await runStage({ db: env.DB, stage: 'round_sync', batchLimit: 12, run: async (ctx) => {
       const db = ctx.db;
       const synced = [];
@@ -2147,6 +2157,7 @@ export default {
         if (protocolResult.status === 'rejected') throw protocolResult.reason;
         if (isV175Protocol(cronProto) && masterResult.status === 'rejected') throw masterResult.reason;
         const cronSnapshot = cronUsesSchedule ? protocolResult.value : null;
+        if (isV175Protocol(cronProto)) oracleSnapshot = cronSnapshot;
         const ps = cronUsesSchedule
           ? {
               ...cronSnapshot.protocolState,
@@ -2286,7 +2297,16 @@ export default {
       return { backlog: failedRoundIds.length, synced, failedRoundIds };
     } });
     // 告警哨兵独立阶段：任何前置阶段失败/超时都不影响它运行（fallback 传空轮次快照）。
-    await runAlertStage(roundSync.detail?.synced ?? []);
+    let oracleRounds = [];
+    if (hasD1 && env.A9_ROUND_ORACLE_ENABLED === '1' && isV175Protocol(env.A9_PROTOCOL_VERSION)
+        && roundSync.status === 'OK' && oracleSnapshot) {
+      try {
+        const stage = await runStage({ db:env.DB, stage:'round_oracle', batchLimit:2, timeoutSec:20,
+          run: ctx => runRoundOracle({ db:ctx.db, env, tc, snapshot:oracleSnapshot, nowSec:Math.floor(Date.now()/1000) }) });
+        oracleRounds = stage.detail?.rounds ?? [];
+      } catch { console.error('ROUND_ORACLE_UNAVAILABLE'); }
+    }
+    await runAlertStage(roundSync.detail?.synced ?? [], oracleRounds);
     } finally {
       if (globalLease) await releaseCronLease(env.DB, globalLease, Math.floor(Date.now() / 1000));
     }
@@ -2379,6 +2399,54 @@ async function evaluateAdminAlertTransition({
   return { alertKey, action: isFiring ? 'fired' : 'recovered' };
 }
 
+// Only aggregate current work. An absent/failed read must never acknowledge delivery.
+export async function readPayoutHealth(db) {
+  try {
+    const row = await db.prepare(`SELECT COUNT(*) AS pending,
+      COUNT(CASE WHEN ambiguous=1 OR last_error='BROADCAST_UNKNOWN' THEN 1 END) AS ambiguous,
+      COUNT(CASE WHEN status IN ('RETRY','FAILED','NEEDS_REVIEW') OR ambiguous=1
+        OR last_error='BROADCAST_UNKNOWN' THEN 1 END) AS failed,
+      COUNT(CASE WHEN status='NEEDS_REVIEW' THEN 1 END) AS review
+      FROM presale_payouts WHERE status IN ('PENDING','BROADCASTING','RETRY','SENT','FAILED','NEEDS_REVIEW')`).first();
+    const { pending, failed, ambiguous, review } = row;
+    if ([pending, failed, ambiguous, review].every(n => Number.isSafeInteger(n) && n >= 0)) {
+      const reason = ambiguous ? 'BROADCAST_UNKNOWN' : review ? 'PAYOUT_NEEDS_REVIEW' : failed ? 'PAYOUT_RETRY' : null;
+      return { degraded: failed > 0, pending, failed, ambiguous, reason };
+    }
+  } catch { /* A database failure is reported separately from a failed delivery. */ }
+  return { degraded: true, pending: null, failed: null, ambiguous: null, reason: 'PAYOUT_DATA_UNAVAILABLE' };
+}
+
+function topupHint(env) {
+  return `请从授权团队销售钱包 ${env.A9_TEAM_WALLET_ADDRESS || ''} 补款，备注 A9:TOPUP:YYYYMMDD:NNN。`;
+}
+
+// The private wake-up and Cron fallback share the same atomic alert claim and recovery.
+async function refundFundingAlert({ db, env, inv, broadcaster, nowSec, rateLimitSec }) {
+  const status = evaluateRefundReserveState(inv);
+  if (status.status === 'UNKNOWN' || !Number.isSafeInteger(inv?.reserve?.pendingRefundCount)) return;
+  const pending = inv.reserve.pendingRefundCount;
+  return evaluateAdminAlertTransition({
+    db, broadcaster, nowSec, rateLimitSec, adminChatId:env.A9_ADMIN_ALERT_TG_ID,
+    alertKey:'refund_funding_required', isFiring: pending > 0 && !status.ok,
+    firingText:`[A9 告警] ${pending} 笔退款待处理，热钱包缺口 ${status.shortfallNano ?? '待核实'} nanoGRAM。${topupHint(env)}如需人工原路退回，须先隔离自动退款、核对链上回执并完成复核，禁止重复退款。`,
+    recoveryText:'[A9 恢复] 待退款资金缺口已解除，请核对最终退款回执。',
+    detail:{ pending, shortfallNano:status.shortfallNano },
+  });
+}
+
+export async function checkPendingRefundFunding(env, nowSec = Math.floor(Date.now()/1000), broadcaster) {
+  if (env.A9_ENVIRONMENT !== 'production' || env.A9_NETWORK !== 'mainnet'
+      || env.A9_GRAM_RESERVE_MODE !== 'gas-only' || !env.A9_ADMIN_ALERT_TG_ID) return;
+  const row = await env.DB.prepare(`SELECT role,network,last_seen_at,meta_json FROM runner_heartbeats
+    WHERE runner_id=? AND network='mainnet' AND role='payout_daemon'`).bind('a9-v175-prod-runner').first();
+  const check = evaluateRunnerHeartbeat(row, {expectedNetwork:'mainnet', nowSec, maxAgeSec:resolveRunnerHeartbeatMaxAgeSec(env)});
+  if (!check.ok && check.reason !== 'STATUS_NOT_OK') return;
+  return refundFundingAlert({ db:env.DB, env, broadcaster:broadcaster ?? buildBroadcaster(env,{hasD1:true}),
+    nowSec, inv:check.meta?.inventory?.presale,
+    rateLimitSec:ADMIN_ALERT_RATE_LIMIT_SEC });
+}
+
 /**
  * 一人运营私人 TG 告警哨兵：
  * 独立于 A9_BROADCAST_ENABLED，仅当配置了 A9_ADMIN_ALERT_TG_ID 时激活。
@@ -2393,6 +2461,7 @@ export async function runAdminAlertSentinel({
   env = {},
   broadcaster,
   syncedRounds = [],
+  oracleRounds = [],
   nowSec = Math.floor(Date.now() / 1000),
   obsSec = Number(env.A9_OBS_SECONDS || 43200),
   rateLimitSec = ADMIN_ALERT_RATE_LIMIT_SEC,
@@ -2463,7 +2532,9 @@ export async function runAdminAlertSentinel({
   const newestHbMeta = hbStale ? null : selected.meta;
   const degraded = newestHbMeta?.status !== 'ok';
   const notLive = needsLive && !live;
-  const cause = hbStale ? '心跳超时或时间异常' : degraded ? '发货服务降级' : '缺少可执行发货的实时心跳';
+  const cause = hbStale ? '心跳超时或时间异常'
+    : newestHbMeta?.signerReady === false ? '签名器自检失败，请检查 Acton、发货脚本及钱包地址'
+    : degraded ? '发货服务降级' : '缺少可执行发货的实时心跳';
   results.push(await evaluateAdminAlertTransition({
     db, broadcaster, adminChatId,
     alertKey: 'payout_daemon_heartbeat',
@@ -2485,6 +2556,18 @@ export async function runAdminAlertSentinel({
     nowSec, rateLimitSec,
   }));
 
+  const payouts = await readPayoutHealth(db);
+  // Queue read errors have their own alarm. Never clear a delivery alarm on an unknown result.
+  if (payouts.failed !== null || queueLimit === 0) results.push(await evaluateAdminAlertTransition({
+    db, broadcaster, adminChatId,
+    alertKey: 'payout_delivery_failure',
+    isFiring: payouts.degraded,
+    firingText: `[A9 告警][${envTag}] ${payouts.reason}，出账异常 ${payouts.failed ?? '未知'} 笔，广播结果不确定 ${payouts.ambiguous ?? '未知'} 笔。请先核对链上回执，避免重复发货。`,
+    recoveryText: `[A9 恢复][${envTag}] 出账异常已解除，待确认 ${payouts.pending} 笔。`,
+    detail: payouts,
+    nowSec, rateLimitSec,
+  }));
+
   // 2) presale_hot_wallet 扣预留后的可用 GRAM / A9 低水位 & 探测失败「库存未知」
   const mainnet = expectedNet === 'mainnet';
   const minGramNano = BigInt(env.A9_HOT_WALLET_ALERT_GRAM_NANO
@@ -2492,7 +2575,9 @@ export async function runAdminAlertSentinel({
   const minA9Raw = BigInt(env.A9_PRESALE_ALERT_A9_RAW
     || (mainnet ? '2000000000000000' : env.A9_PRESALE_MIN_A9_RAW || '2500000000000'));
   const inv = newestHbMeta?.inventory?.presale || null;
+  const gasOnly = env.A9_GRAM_RESERVE_MODE === 'gas-only';
   const probeFailed = !inv
+    || (gasOnly && (!/^\d+$/.test(String(inv.gramNano)) || !/^\d+$/.test(String(inv.a9AvailableRaw ?? inv.a9Raw))))
     || inv.probeFailed === true
     || (inv.ok === false && /probe|unknown|unavailable|error|rpc/i.test(String(inv.reason || '')))
     || (inv.gramAvailableNano === undefined && inv.gramNano === undefined && inv.a9AvailableRaw === undefined && inv.a9Raw === undefined);
@@ -2511,11 +2596,22 @@ export async function runAdminAlertSentinel({
   }));
 
   if (!probeFailed) {
-    const gramAvailRaw = inv.gramAvailableNano ?? inv.gramNano ?? null;
+    // Gas-only monitors the actual account balance. Real refund coverage has its own alert.
+    const gramAvailRaw = gasOnly ? inv.gramNano : inv.gramAvailableNano ?? inv.gramNano ?? null;
     const a9AvailRaw = inv.a9AvailableRaw ?? inv.a9Raw ?? null;
     const gramLow = gramAvailRaw !== null && /^\d+$/.test(String(gramAvailRaw)) && BigInt(gramAvailRaw) < minGramNano;
     const a9Low = a9AvailRaw !== null && /^\d+$/.test(String(a9AvailRaw)) && BigInt(a9AvailRaw) < minA9Raw;
-    const invLow = Boolean(gramLow || a9Low || inv.ok === false);
+    // An earlier A9 warning must never rate-limit a later GRAM warning.
+    if (gasOnly) {
+      results.push(await evaluateAdminAlertTransition({
+        db, broadcaster, adminChatId, nowSec, rateLimitSec,
+        alertKey:'presale_hot_wallet_gram', isFiring:gramLow,
+        firingText:`[A9 告警][${envTag}] 热钱包余额 ${inv.gramNano} nanoGRAM，低于 ${minGramNano} nanoGRAM。${topupHint(env)}`,
+        recoveryText:`[A9 恢复][${envTag}] 热钱包 GRAM 余额已恢复至告警线以上。`,
+        detail:{ gramNano:inv.gramNano, thresholdNano:minGramNano.toString() },
+      }));
+    }
+    const invLow = gasOnly ? a9Low : Boolean(gramLow || a9Low || inv.ok === false);
     results.push(await evaluateAdminAlertTransition({
       db,
       broadcaster,
@@ -2524,11 +2620,11 @@ export async function runAdminAlertSentinel({
       isFiring: invLow,
       firingText: [
         `[A9 告警][${envTag}] presale_hot_wallet 可用余额低于低水位：`,
-        `可用 GRAM(nano): ${gramAvailRaw ?? 'N/A'}（阈值 ${minGramNano.toString()}）`,
+        `${gasOnly ? '链上' : '可用'} GRAM(nano): ${gramAvailRaw ?? 'N/A'}（阈值 ${minGramNano.toString()}）`,
         `可用 A9(raw): ${a9AvailRaw ?? 'N/A'}（阈值 ${minA9Raw.toString()}）`,
         inv.reason ? `原因: ${inv.reason}` : null,
       ].filter(Boolean).join('\n'),
-      recoveryText: `[A9 恢复][${envTag}] presale_hot_wallet 可用 GRAM/A9 库存已恢复至安全水位以上。`,
+      recoveryText: `[A9 恢复][${envTag}] presale_hot_wallet 可用 ${gasOnly ? 'A9' : 'GRAM/A9'} 库存已恢复至安全水位以上。`,
       detail: { gramAvailRaw, a9AvailRaw, gramLow, a9Low },
       nowSec,
       rateLimitSec,
@@ -2539,6 +2635,10 @@ export async function runAdminAlertSentinel({
   // refundReserveShortfallNano / reserve）。只有新版心跳提供这些字段时才判定；旧心跳缺失
   // 视为“未知”，绝不当作 0 或健康——健康页始终暴露 refundReserve.status=UNKNOWN，
   // 需要把“未知”也升级成告警时显式设置 A9_ALERT_REFUND_RESERVE_REQUIRED=1（默认不误报）。
+  if (!probeFailed && !hbStale && env.A9_GRAM_RESERVE_MODE === 'gas-only') {
+    const alert = await refundFundingAlert({ db, env, inv, broadcaster, nowSec, rateLimitSec });
+    if (alert) results.push(alert);
+  }
   const reserveState = evaluateRefundReserveState(inv);
   const reserveAlertRequired = env.A9_ALERT_REFUND_RESERVE_REQUIRED === '1';
   if (!probeFailed && (reserveState.observed || reserveAlertRequired)) {
@@ -2643,15 +2743,37 @@ export async function runAdminAlertSentinel({
     const status = Number(rd.status);
     const stakeCloseAt = Number(rd.stakeCloseAt || 0);
     const obsEnd = stakeCloseAt > 0 ? stakeCloseAt + Number(obsSec || 43200) : 0;
+    const oracle = oracleRounds.find(r => r.roundId === rId);
+    const monitored = oracleApplies(env, rId);
+    if (monitored && obsEnd > 0 && nowSec >= obsEnd && [1,2,3].includes(status)) {
+      const settled = status !== 1;
+      const pending = settled ? oracle?.status !== 'VERIFIED' : oracle?.status !== 'READY';
+      const controller = normalizeTonAddress(env.A9_ROUND_CONTROLLER_ADDRESS);
+      results.push(await evaluateAdminAlertTransition({
+        db, broadcaster, adminChatId,
+        alertKey: `round_oracle:${expectedNet}:${controller}:${rId}`,
+        isFiring: pending,
+        firingText: settled
+          ? `[A9 告警][${envTag}] 第 #${rId} 轮链上已结算，回执尚未匹配，请核对证据，勿重复提交。`
+          : `[A9 告警][${envTag}] 第 #${rId} 轮行情或入金证据未就绪，请暂停结算。`,
+        recoveryText: settled
+          ? `[A9 恢复][${envTag}] 第 #${rId} 轮结算回执已核验。`
+          : `[A9 恢复][${envTag}] 第 #${rId} 轮行情证据已齐备，可离线复算并提交多签审核。`,
+        detail: { roundId:rId, settled }, nowSec, rateLimitSec,
+      }));
+      if (settled && pending) activeDueIds.add(rId);
+    }
     if (status === 1 && obsEnd > 0 && nowSec >= obsEnd) {
       activeDueIds.add(rId);
+      if (monitored && oracle?.status !== 'READY') continue;
+      const advice = monitored ? '行情证据齐备，请离线复算并提交多签审核。' : '请打开本地控制台扫码执行结算。';
       results.push(await evaluateAdminAlertTransition({
         db,
         broadcaster,
         adminChatId,
         alertKey: `round_settle_due:${rId}`,
         isFiring: true,
-        firingText: `[A9 提醒][${envTag}] 第 #${rId} 轮已过 12H 观察期末（obsEnd=${obsEnd}）且链上仍为 ACTIVE，请打开本地控制台扫码执行结算。`,
+        firingText: `[A9 提醒][${envTag}] 第 #${rId} 轮已过 12H 观察期末（obsEnd=${obsEnd}）且链上仍为 ACTIVE，${advice}`,
         recoveryText: `[A9 恢复][${envTag}] 第 #${rId} 轮已完成结算。`,
         detail: { roundId: rId, obsEnd },
         nowSec,

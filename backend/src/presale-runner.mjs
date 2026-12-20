@@ -47,9 +47,10 @@ export class PresalePayoutRunner {
     this.singleCaseRefundConfig = singleCaseRefund === false ? null
       : (singleCaseRefund && typeof singleCaseRefund === 'object' ? { ...singleCaseRefund } : {});
     this.running = false;
+    this.nextErrorSweep = 0;
   }
 
-  async tick(nowSec) {
+  async tick(nowSec, { beforeSend = null } = {}) {
     const tickStartedSec = Math.floor(this.clockMs() / 1000);
     const baseSec = nowSec ?? tickStartedSec;
     const currentSec = () => baseSec + Math.max(0, Math.floor(this.clockMs() / 1000) - tickStartedSec);
@@ -67,6 +68,7 @@ export class PresalePayoutRunner {
       let txs = [];
       let cursorComplete = true;
       let scanComplete = true;
+      let verifiedScan = true;
       const canUseCursor = typeof this.tonCenter.fetchInboundTransfersSince === 'function'
         && typeof this.engine.repo?.getScanCursor === 'function';
       let reconcileOnly = false;
@@ -104,7 +106,9 @@ export class PresalePayoutRunner {
             walletCursorsComplete = pageRes?.canAdvanceCursor !== undefined
               ? Boolean(pageRes.canAdvanceCursor)
               : (pageRes?.reachedCursor !== false && !pageRes?.truncated);
-            walletScanComplete = pageRes?.scanComplete ?? (!pageRes?.truncated && !pageRes?.hasUnfinalized);
+            walletScanComplete = pageRes?.scanComplete !== false && pageRes?.reachedCursor !== false
+              && !pageRes?.truncated && !pageRes?.hasUnfinalized;
+            verifiedScan &&= pageRes?.scanComplete === true;
           } else {
             addressTxs = await this.tonCenter.fetchInboundTransfers(address);
           }
@@ -192,8 +196,18 @@ export class PresalePayoutRunner {
           summary.reservationsReleased = await this.engine.releaseExpiredOrRefundedReservations(nowSec, {
             budgetLedger: this.engine.budgetLedger || null,
           });
+          if (canUseCursor && verifiedScan) {
+            const repo = this.engine.repo;
+            summary.gramReleased = await repo.releaseExpiredGramReservations?.(baseSec) ?? 0;
+            if (baseSec >= this.nextErrorSweep && repo.clearCompletedPayoutErrors) {
+              summary.errorsCleared = await repo.clearCompletedPayoutErrors();
+              this.nextErrorSweep = baseSec + 3600;
+            }
+          }
         }
       }
+      // Keep scanning, recording receipts and resolving previous sends during signer outages.
+      if (beforeSend && !await beforeSend()) reconcileOnly = true;
       const db = this.engine.repo?.db || null;
       const singleCaseConfig = this.singleCaseRefundConfig;
       // 单案退款（已持久化审批）：在旧路径排队/广播前推进 prepare→send→reconcile，
@@ -208,6 +222,7 @@ export class PresalePayoutRunner {
             approvals: singleCaseConfig.approvals || null,
             nowSec: currentSec(),
             reconcileOnly,
+            beforeRefund: this.engine.gasOnly ? beforeSend : null,
             verifier: singleCaseConfig.verifier || this.payoutVerifier || null,
             broadcaster: singleCaseConfig.broadcaster || this.tonRefundBroadcaster || null,
             hotWalletAddress: singleCaseConfig.hotWalletAddress || this.engine.hotWalletAddress || null,
@@ -224,6 +239,7 @@ export class PresalePayoutRunner {
             summary.errors.push({ code: sc.code || 'SINGLE_CASE_REFUND_TICK_FAILED', message: sc.message || sc.code });
           }
           if (Array.isArray(sc.errors)) summary.errors.push(...sc.errors);
+          if (sc.errors?.some(e => e.code === 'ACTON_NOT_STARTED' || e.code === 'REFUND_CLAIM_CHANGED')) reconcileOnly = true;
         } catch (e) {
           summary.errors.push({ code: e?.code || 'SINGLE_CASE_REFUND_TICK_ERROR', message: e?.message || String(e) });
         }
@@ -241,6 +257,7 @@ export class PresalePayoutRunner {
       }
       const ps = await payoutEngine.processPayouts(currentSec(), {
         reconcileOnly,
+        beforeRefund: this.engine.gasOnly ? beforeSend : null,
         a9Broadcaster: reconcileOnly ? null : this.a9Broadcaster,
         refundBroadcaster: legacyRefundBroadcaster,
         verifier: this.payoutVerifier,

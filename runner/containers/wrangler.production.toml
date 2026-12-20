@@ -1,0 +1,50 @@
+name = "a9-v175-prod-runner"
+main = "worker.production.mjs"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["fetch_redirect_error"]
+workers_dev = false
+preview_urls = false
+
+[observability]
+enabled = true
+
+[vars]
+A9_NETWORK = "mainnet"
+LEDGER_ID = "9fecb9bb-06ae-4662-a7c7-d8f15fd019c0"
+RUNNER_MODE = "off"
+RUNNER_CONFIRM = ""
+OPS_CONFIRM_MAINNET = "NO"
+# bootstrap only, signer absent. Each anchor is the reviewed LT:hash before the epoch.
+BOOTSTRAP_CONFIRM = ""
+A9_PRESALE_SCAN_START_UTIME = ""
+HOT_ANCHOR = ""
+SALE_ANCHOR = ""
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "a9-v175-prod-ledger"
+database_id = "9fecb9bb-06ae-4662-a7c7-d8f15fd019c0"
+
+[[services]]
+binding = "FUNDING_ALERT"
+service = "a9-v175-prod-api"
+entrypoint = "FundingAlert"
+
+[[durable_objects.bindings]]
+name = "RUNNER"
+class_name = "Runner"
+
+[[migrations]]
+tag = "runner-v1"
+new_sqlite_classes = ["Runner"]
+
+[[containers]]
+class_name = "Runner"
+scheduling_policy = "default"
+max_instances = 1
+instance_type = "basic"
+image = ".context-production/Dockerfile"
+image_build_context = ".context-production"

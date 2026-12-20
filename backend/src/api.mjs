@@ -28,7 +28,7 @@ import {
 import { GrowthError, renderOgCardPng, renderOgCardSvg, renderOgLandingHtml } from './growth-engine.mjs';
 import { SocialError, parseStartAppParam } from './social-store.mjs';
 import { AuthError, MemoryIdentityStore, allowedProofDomains, createRequestAuth, expectedChainId, extractInitData, verifyTonProof, verifyTelegramInitData } from './auth.mjs';
-import { V17RewardError } from './v17-rewards.mjs';
+import { maskWalletAddress, V17RewardError } from './v17-rewards.mjs';
 import {
   QuestCardError,
   FREE_CHEST_CARD_REWARDS,
@@ -47,7 +47,7 @@ import {
 } from './quest-card-engine.mjs';
 import { PredictionConfigError } from './prediction-config.mjs';
 import { TelegramBroadcaster } from './tg-broadcaster.mjs';
-import { addressKey, normalizeTonAddress } from './ton-address.mjs';
+import { addressKey, formatTonAddress, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { pilotDecision } from './pilot-allowlist.mjs';
 import { AuditLog, clientIpFromHeaders } from './audit-log.mjs';
 import { handleAdminRoutes } from './routes/admin-routes.mjs';
@@ -97,7 +97,10 @@ function publicRoundRead(item, stateStore, nowSec, env) {
   if (isC) {
     if (Number(item.round.status) < 2) detail.qualifiedCandles = null;
     detail.protocolVersion = item.protocolVersion;
-    if (item.protocolVersion === 'v17.5') detail.pendingDeposits = item.round.pendingDeposits;
+    if (item.protocolVersion === 'v17.5') {
+      detail.pendingDeposits = item.round.pendingDeposits;
+      detail.settlementTxHash = null; // The generic cache is not receipt evidence.
+    }
     detail.controller = env.A9_ROUND_CONTROLLER_ADDRESS;
     detail.network = env.A9_NETWORK;
   }
@@ -542,6 +545,7 @@ export function createApiRouter({
   telegramGroupVerifier = null,
   broadcaster = null,
   healthChecker = null,
+  settlementReader = null,
   runnerHeartbeatReader = null,
   candleWriter = null,
   telegramBindingReader = null,
@@ -746,6 +750,14 @@ export function createApiRouter({
             alertDeliveryDegraded: checks?.alertDeliveryDegraded === true,
             webhookConfigured: checks?.webhookConfigured === true,
             refundReserveStatus: checks?.refundReserve?.status || 'UNKNOWN',
+            payouts: checks?.payouts ? {
+              degraded: checks.payouts.degraded === true,
+              pending: Number.isSafeInteger(checks.payouts.pending) ? checks.payouts.pending : null,
+              failed: Number.isSafeInteger(checks.payouts.failed) ? checks.payouts.failed : null,
+              ambiguous: Number.isSafeInteger(checks.payouts.ambiguous) ? checks.payouts.ambiguous : null,
+              reason: ['BROADCAST_UNKNOWN', 'PAYOUT_NEEDS_REVIEW', 'PAYOUT_RETRY', 'PAYOUT_DATA_UNAVAILABLE']
+                .includes(checks.payouts.reason) ? checks.payouts.reason : null,
+            } : undefined,
             runnerHeartbeats: Array.isArray(checks?.runnerHeartbeats)
               ? checks.runnerHeartbeats.map((r) => ({
                   runnerId: r.runnerId,
@@ -978,7 +990,11 @@ export function createApiRouter({
         if (!matchesRoundSource(item, env)) {
           return err('CHAIN_UNAVAILABLE', '链上轮次主控合约归属不匹配，请稍后重试', 503);
         }
-        return ok(publicRoundRead(item, stateStore, nowSec, env));
+        const detail = publicRoundRead(item, stateStore, nowSec, env);
+        if (item.protocolVersion === 'v17.5' && settlementReader && !detail.chainReadStale) {
+          try { detail.settlementTxHash = await settlementReader(item); } catch { /* optional read */ }
+        }
+        return ok(detail);
       }
 
       // ---------------------------------------------------------------------
@@ -991,9 +1007,18 @@ export function createApiRouter({
         // telegramWalletLinked 仅反映历史钱包绑定状态，普通浏览器会话不得借此显示已认证。
         const sessionTg = wallet.telegramUserId ? String(wallet.telegramUserId) : null;
         const walletLinkedTg = await readTelegramBinding(wallet.walletAddress);
+        // Match checkout's wallet attribution. A legacy ref may be a Telegram ID:
+        // only expose an existing short code and a masked, parsed wallet address.
+        const ref = await socialStore?.getReferrer?.(wallet.walletKey);
+        const referrerKey = ref ? await resolveReferrer(ref, wallet.network) : null;
+        const parent = parseTonAddress(referrerKey);
         return ok({
           ...wallet,
-          referralCode: await getReferralCode(wallet),
+          referralCode: await walletSessions.readReferralCode(wallet, wallet.network),
+          hasReferrer: Boolean(ref),
+          referrerCode: parent ? await walletSessions.readReferralCode({ walletKey: referrerKey }, wallet.network) : null,
+          referrerWalletMasked: parent ? maskWalletAddress(formatTonAddress(parent.workchain, parent.hash,
+            { bounceable: false, testOnly: wallet.network === '-3' })) : null,
           telegramBound: Boolean(sessionTg),
           telegramSessionAuthenticated: Boolean(sessionTg),
           telegramWalletLinked: Boolean(walletLinkedTg),

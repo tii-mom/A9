@@ -15,7 +15,8 @@
  *   restoreSql(sql)              → 在全新内存库执行 SQL 并返回 DatabaseSync
  */
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
+import { applyMigrations, FROZEN_THROUGH, migrationFiles } from './build-baseline.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkStandaloneD1 } from '../src/v175/database.mjs';
@@ -118,11 +119,9 @@ export function restoreSql(sql) {
 }
 
 /** 构建“空库顺序执行 migrations 0001..N”的参照库。 */
-export function migratedReferenceDb(rootDir = ROOT) {
+export function migratedReferenceDb(rootDir = ROOT, through = Infinity) {
   const db = new DatabaseSync(':memory:');
-  const dir = join(rootDir, 'migrations');
-  const files = readdirSync(dir).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
-  for (const f of files) db.exec(readFileSync(join(dir, f), 'utf8'));
+  const files = applyMigrations(db, rootDir, through);
   return { db, files };
 }
 
@@ -136,7 +135,7 @@ export function baselineDb(baselinePath = join(ROOT, 'db', 'baseline.sql')) {
 /** 结构一致性主检查：baseline 空库结果 vs migrations 迁移结果；并验证 baseline 重复执行幂等。 */
 export function checkBaseline(rootDir = ROOT, baselinePath = join(rootDir, 'db', 'baseline.sql')) {
   const baselineSql = readFileSync(baselinePath, 'utf8');
-  const migrated = migratedReferenceDb(rootDir);
+  const migrated = migratedReferenceDb(rootDir, FROZEN_THROUGH);
   const expected = schemaSnapshot(migrated.db);
   migrated.db.close();
 
@@ -205,7 +204,9 @@ export function runBackupRestoreDrill(rootDir = ROOT) {
 
   // 还原路径 B：先用 baseline 建空结构，再只导入数据 SQL。
   const baselineSql = readFileSync(join(rootDir, 'db', 'baseline.sql'), 'utf8');
-  const dataOnly = restoreSql(`${baselineSql}\n${exported.dataSql}`);
+  const additions = migrationFiles(rootDir).slice(FROZEN_THROUGH)
+    .map(f => readFileSync(join(rootDir,'migrations',f),'utf8')).join('\n');
+  const dataOnly = restoreSql(`${baselineSql}\n${additions}\n${exported.dataSql}`);
   const dataOnlySchema = schemaSnapshot(dataOnly);
   const dataOnlyOk = compareSnapshots(sourceSchema, dataOnlySchema).equal;
   dataOnly.close();
@@ -238,7 +239,7 @@ if (isMain) {
       if (!dbPath || !existsSync(dbPath)) throw new Error('--db requires an existing SQLite file path');
       const db = new DatabaseSync(dbPath, { readOnly: true });
       try {
-        const { db: ref, files } = migratedReferenceDb();
+        const { db: ref, files } = migratedReferenceDb(ROOT, FROZEN_THROUGH);
         const expected = schemaSnapshot(ref);
         ref.close();
         const actual = schemaSnapshot(db);

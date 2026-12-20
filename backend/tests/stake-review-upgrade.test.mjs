@@ -29,7 +29,8 @@ test('0045 to 0046 preserves prepared, unsigned and settled intents after interr
   assert.deepEqual(await intents(), original);
   db.exec('DROP TRIGGER stop_upgrade');
   const retry = await migrateLocalCandidate(db);
-  assert.equal(retry.appliedNow, 1);
+  assert.equal(retry.appliedNow, plan.length - 45);
+  assert.deepEqual(retry.migrations.slice(45), plan.slice(45).map(item => item.name));
   assert.equal(retry.migrations[45], '0046_stake_review_queue.sql');
   assert.equal((await index()).name, 'idx_stake_queue_review');
   assert.equal((await migrateLocalCandidate(db)).appliedNow, 0);

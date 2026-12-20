@@ -53,6 +53,23 @@ export function createD1HttpClient({
     throw new Error('CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID, and CLOUDFLARE_API_TOKEN are required');
   }
   const baseUrl = `${String(apiBase).replace(/\/+$/, '')}/accounts/${encodeURIComponent(accountId)}/d1/database/${encodeURIComponent(databaseId)}/query`;
+  return createTransport(baseUrl, { authorization: `Bearer ${apiToken}` }, fetchImpl, timeoutMs, maxRetries);
+}
+
+// No Cloudflare management credentials or user-configurable destination in the container.
+const privateClients = new WeakMap();
+export function createRunnerD1Client(fetchImpl = globalThis.fetch, network = 'testnet') {
+  if (!['testnet','mainnet'].includes(network)) throw Error('INVALID_LEDGER_NETWORK');
+  const route = network === 'mainnet' ? '/v1/mainnet/query' : '/v1/query';
+  const db = createTransport('http://ledger.a9.internal' + route, {}, fetchImpl, 15000, 2);
+  privateClients.set(db, network);
+  return db;
+}
+export function isRunnerD1Client(db, network = null) {
+  return privateClients.has(db) && (!network || privateClients.get(db) === network);
+}
+
+function createTransport(baseUrl, headers, fetchImpl, timeoutMs, maxRetries) {
   const doFetch = fetchImpl === globalThis.fetch && typeof globalThis.fetch === 'function'
     ? (...args) => globalThis.fetch(...args)
     : fetchImpl;
@@ -75,7 +92,7 @@ export function createD1HttpClient({
           // A 307/308 redirect can resend the POST outside our retry policy.
           redirect: 'error',
           headers: {
-            authorization: `Bearer ${apiToken}`,
+            ...headers,
             'content-type': 'application/json',
           },
           body: JSON.stringify(payload),

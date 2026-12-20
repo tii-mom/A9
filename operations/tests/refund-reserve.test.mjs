@@ -56,6 +56,8 @@ function seed(db, hotGramNano) {
     VALUES(?,?,?,?,?,?,?,?,?)`);
   inbound.run('in-o1', 'o1', BUYER, '1050000000', 'buy:o1', 'CONFIRM', null, null, NOW - 5);
   inbound.run('in-o2', 'o2', BUYER, '1050000000', 'buy:o2', 'CONFIRM', null, null, NOW - 5);
+  db.prepare('UPDATE presale_inbound_txs SET to_address=? WHERE tx_hash=?').run(TEAM,'in-o1');
+  db.prepare('UPDATE presale_inbound_txs SET to_address=? WHERE tx_hash=?').run(HOT,'in-o2');
   // Refund obligations: i1 pending, i2 sent/in-flight (unknown broadcast).
   inbound.run('i1', null, BUYER, '1050000000', null, 'ANOMALY', 'REFUND_QUEUED', '30000000', NOW - 20);
   inbound.run('i2', null, BUYER, '990000000', null, 'ANOMALY', 'REFUND_QUEUED', '30000000', NOW - 20);
@@ -127,7 +129,8 @@ test('refund-reserve CLI: exact reserve+floor is OK, reports every bucket, tier 
   // Both legacy hot-wallet and new teamWallet quote snapshots are recognised.
   assert.equal(r.quotes.payToCounts[HOT], 1);
   assert.equal(r.quotes.payToCounts[TEAM], 1);
-  assert.equal(r.quotes.inboundRecipientCheck, 'UNAVAILABLE_PRESALE_INBOUND_TXS_HAS_NO_TO_COLUMN');
+  assert.equal(r.quotes.inboundRecipientCheck, 'VERIFIED');
+  assert.equal(r.quotes.checked, 2);
   // Tier table is advisory only.
   assert.equal(r.tierSuggestion.advisoryOnly, true);
   assert.equal(r.tierSuggestion.productionRule, false);
@@ -316,4 +319,16 @@ test('reconcile flags quotes whose payTo is not a configured hot/sale wallet', a
     if (priorHot === undefined) delete process.env.A9_PRESALE_HOT_WALLET_ADDRESS; else process.env.A9_PRESALE_HOT_WALLET_ADDRESS = priorHot;
     if (priorTeam === undefined) delete process.env.A9_TEAM_WALLET_ADDRESS; else process.env.A9_TEAM_WALLET_ADDRESS = priorTeam;
   }
+});
+
+test('reconcile binds each receipt to its own destination, flags swapped roles and missing destinations',t=>{
+  const db=inMemoryLedger(t);
+  const report=()=>reconcile(db,{nowMs:NOW*1000,network:'mainnet'});
+  assert.equal(report().summary.quotes.inboundRecipientCheck,'VERIFIED');
+  db.prepare("UPDATE presale_inbound_txs SET to_address=? WHERE tx_hash='in-o1'").run(HOT);
+  assert.equal(report().summary.quotes.inboundRecipientCheck,'FAILED');
+  assert.ok(report().anomalies.some(x=>x.code==='INBOUND_TO_ADDRESS_MISMATCH'));
+  db.exec("UPDATE presale_inbound_txs SET to_address=NULL WHERE tx_hash='in-o2'");
+  assert.ok(report().anomalies.some(x=>x.code==='INBOUND_TO_ADDRESS_MISSING'));
+  assert.equal(report().summary.quotes.failed,2);
 });

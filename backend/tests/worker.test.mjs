@@ -269,7 +269,7 @@ await test('createActonPromoBroadcaster passes --net and parses PROMO_PAYOUT_TX 
   });
   await assert.rejects(
     () => preFailBc({ recipient: 'EQ_USER_1', jettonAmountRaw: '1000', attachedTonNano: '50000000' }),
-    (e) => e.notSent === true,
+    (e) => e.notSent === false && e.code === 'ACTON_BROADCAST_UNKNOWN',
   );
 });
 
@@ -2900,6 +2900,7 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
     }),
     healthChecker: async () => ({
       ok: true,
+      payouts: { degraded:true, pending:1, failed:1, ambiguous:1, reason:'BROADCAST_UNKNOWN', lastError:'internal' },
       db: { bound: true, ok: true, error: 'internal-secret-err' },
       cacheAgeSec: 2,
       runnerHeartbeats: [{ runnerId: 'r1', role: 'payout_daemon', network: 'testnet', lastSeenAt: 1000, meta: { status: 'ok', lastError: 'secret-stack' } }],
@@ -2915,6 +2916,8 @@ await test('Batch B: claim preview, payout-daemon budget/rebind, Masterchain & p
 
   // /api/health always redacts sensitive internal errors (even when an admin token is sent); detailed diagnostics require audited /api/admin/health
   const pubH = await router({ method: 'GET', pathname: '/api/health', nowSec: 3100 });
+  assert.equal(pubH.status, 200);
+  assert.deepEqual(pubH.body.data.checks.payouts, { degraded:true, pending:1, failed:1, ambiguous:1, reason:'BROADCAST_UNKNOWN' });
   assert.equal(pubH.body.data.checks.db.error, undefined);
   assert.equal(pubH.body.data.checks.runnerHeartbeats[0].meta.lastError, undefined);
   assert.equal(pubH.body.data.checks.runnerHeartbeats[0].meta.status, 'ok');

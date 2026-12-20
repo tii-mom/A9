@@ -217,10 +217,10 @@ function addOrder(db, o) {
 
 function addInbound(db, row) {
   db.prepare(`INSERT INTO presale_inbound_txs
-    (tx_hash, order_id, sender, value_nano, memo, decision, reason, created_at, anomaly_status, refund_to, fee_nano)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    (tx_hash, order_id, sender, value_nano, memo, decision, reason, created_at, anomaly_status, refund_to, fee_nano, to_address)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
     .run(row.txHash, row.orderId ?? null, row.sender, row.valueNano, row.memo ?? null, row.decision,
-      row.reason ?? null, row.createdAt ?? 1, row.anomalyStatus ?? null, row.refundTo ?? null, row.feeNano ?? null);
+      row.reason ?? null, row.createdAt ?? 1, row.anomalyStatus ?? null, row.refundTo ?? null, row.feeNano ?? null, HOT);
 }
 
 function addPayout(db, p) {
@@ -299,6 +299,9 @@ test('reconcile verifies checkout snapshot, wrong network, refund fee and anomal
     db.prepare("INSERT INTO quest_card_chest_jobs(order_id, completed_at, next_attempt_at, status) VALUES ('o1',1,1,'DONE')").run();
     const ok = reconcile(db, { nowMs });
     assert.equal(ok.ok, true, JSON.stringify(ok.anomalies));
+    db.prepare("UPDATE presale_inbound_txs SET to_address=? WHERE tx_hash='in:o1'").run(USER);
+    assert.ok(reconcile(db, { nowMs }).anomalies.some(a => a.code === 'INBOUND_TO_ADDRESS_MISMATCH'));
+    db.prepare("UPDATE presale_inbound_txs SET to_address=? WHERE tx_hash='in:o1'").run(HOT);
     db.exec("UPDATE presale_orders SET refund_ton_nano='1050000001' WHERE order_id='o1'");
     const bad = reconcile(db, { nowMs });
     assert.ok(bad.anomalies.some(a => a.code === 'INBOUND_QUOTE_MISMATCH'));

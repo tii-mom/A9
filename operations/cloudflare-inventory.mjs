@@ -458,6 +458,8 @@ const Q_CURRENT_STATUS = `SELECT
  (SELECT json_group_object(k, c) FROM (SELECT kind||':'||status k, COUNT(*) c FROM presale_payouts GROUP BY kind,status)) AS payouts_by_status,
  (SELECT json_group_object(status, c) FROM (SELECT status, COUNT(*) c FROM wallet_payment_intents GROUP BY status)) AS intents_by_status,
  (SELECT json_group_object(decision, c) FROM (SELECT decision, COUNT(*) c FROM presale_inbound_txs GROUP BY decision)) AS inbound_by_decision,
+ (SELECT COUNT(*) FROM presale_inbound_txs WHERE decision='OTHER_FLOW' AND reason='authorized_internal_topup'
+    AND order_id IS NULL AND anomaly_status IS NULL) AS internal_topups,
  (SELECT json_group_object(status, c) FROM (SELECT status, COUNT(*) c FROM user_chests GROUP BY status)) AS chests_by_status,
  (SELECT json_group_object(status, c) FROM (SELECT status, COUNT(*) c FROM quest_card_stake_intents GROUP BY status)) AS stake_intents_by_status`;
 
@@ -580,7 +582,11 @@ function summarizeCurrentCounts(metrics, statusJson, generic) {
   const stakes = parseJsonField(statusJson.stake_intents_by_status);
   const openOrders = Object.entries(orders).filter(([k]) => !ORDER_TERMINAL.has(k));
   const openPayouts = Object.entries(payouts).filter(([k]) => !k.endsWith(':CONFIRMED'));
-  const openInbound = Object.entries(inbound).filter(([k]) => k !== 'CONFIRM' && k !== 'IGNORE_DUST');
+  // Keep the complete decision totals, exempt only explicitly recognized top-ups from review.
+  const openInbound = Object.entries(inbound)
+    .filter(([k]) => k !== 'CONFIRM' && k !== 'IGNORE_DUST')
+    .map(([k, count]) => [k, k === 'OTHER_FLOW' ? count - Number(statusJson.internal_topups || 0) : count])
+    .filter(([, count]) => count !== 0);
   const openChests = Object.entries(chests).filter(([k]) => ['LOCKED', 'ACTIVE', 'READY'].includes(k));
   const openStakes = Object.entries(stakes).filter(([k]) => !['EXPIRED', 'CANCELLED'].includes(k));
   const openIntents = Object.entries(intents).filter(([k]) => k === 'PENDING');

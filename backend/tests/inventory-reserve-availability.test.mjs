@@ -105,6 +105,11 @@ test('new order admission stops on unknown inventory; existing intent replays an
   assert.equal(replay.body.data.orderId, first.body.data.orderId);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM presale_orders').first()).n, 1);
   rows = [bad, healthy(NOW + 1)];
+  // Fresh evidence alone cannot cover two 1.10 GRAM holds and the 0.20 buffer/floor.
+  const low = await order('new-intent-key');
+  assert.equal(low.status, 503);
+  assert.equal(low.body.error.code, 'HOT_WALLET_LOW_INVENTORY');
+  rows = [bad, healthy(NOW + 2, { gramAvailableNano: '2400000000' })];
   const later = await order('new-intent-key');
   assert.equal(later.status, 200);
   assert.notEqual(later.body.data.orderId, first.body.data.orderId);

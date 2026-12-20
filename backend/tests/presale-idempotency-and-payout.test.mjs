@@ -147,7 +147,7 @@ for (const [name, make] of BACKENDS) {
     const [p] = await engine.repo.listOpenPayouts();
     // 确定性失败 -> RETRY，非模糊
     let attempts = 0;
-    const failing = async () => { attempts += 1; throw Object.assign(new Error('insufficient hot wallet balance'), { deterministic: true }); };
+    const failing = async () => { attempts += 1; throw Object.assign(new Error('insufficient hot wallet balance'), { notSent: true }); };
     await engine.processPayouts(NOW + 3, { a9Broadcaster: failing });
     let row = await engine.repo.getPayout(p.payoutId);
     assert.equal(row.status, PAYOUT_STATUS.RETRY);

@@ -1,0 +1,37 @@
+name = "a9-v175-testnet-staging-runner"
+main = "worker.mjs"
+compatibility_date = "2026-11-01"
+# Testnet.fetch rejects redirects before credentials can leave the allowed origin.
+compatibility_flags = ["fetch_redirect_error"]
+workers_dev = false
+preview_urls = false
+
+[observability]
+enabled = true
+
+[vars]
+RUNNER_MODE = "off"
+
+[triggers]
+crons = ["* * * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "a9-v175-testnet-staging-db"
+database_id = "f3f4a51d-0418-4ff8-b490-f75092ca151a"
+
+[[durable_objects.bindings]]
+name = "RUNNER"
+class_name = "Runner"
+
+[[migrations]]
+tag = "runner-v1"
+new_sqlite_classes = ["Runner"]
+
+[[containers]]
+class_name = "Runner"
+scheduling_policy = "default"
+max_instances = 1
+instance_type = "basic"
+image = ".context/Dockerfile"
+image_build_context = ".context"

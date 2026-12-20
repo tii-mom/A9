@@ -176,8 +176,8 @@ function refundedOrder(t, { fee = 10000000n, missing = false, network = 'mainnet
     memo,inbound_tx_hash,created_at,updated_at,expires_at,refund_ton_nano,checkout_quote_json)
     VALUES('o',?,?,'REFUNDED',?,?,'buy:o','i',?,?,?,'0',?)`)
     .run(buyer, buyer, order.tonNano, order.a9AmountRaw, order.createdAt, order.createdAt, order.expiresAt, quote);
-  db.prepare(`INSERT INTO presale_inbound_txs(tx_hash,order_id,sender,value_nano,decision,memo,created_at)
-    VALUES('i','o',?,'1000000000','REFUND','buy:o',?)`).run(buyer, order.createdAt);
+  db.prepare(`INSERT INTO presale_inbound_txs(tx_hash,order_id,sender,value_nano,decision,memo,created_at,to_address)
+    VALUES('i','o',?,'1000000000','REFUND','buy:o',?,?)`).run(buyer, order.createdAt, '0:' + '3'.repeat(64));
   return { db, buyer };
 }
 

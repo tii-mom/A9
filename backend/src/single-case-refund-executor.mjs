@@ -747,6 +747,23 @@ export function createSingleCaseRefundExecutor({
     } catch (e) {
       broadcastError = e;
     }
+    if (broadcastError?.code === 'ACTON_NOT_STARTED' && broadcastError.notSent === true
+        && !broadcastError.txHash && !broadcastError.signal && !broadcastError.killed) {
+      // A failed OS spawn did not consume the single approval. Never reset a send
+      // whose claim, identity or receipt has changed while the signer was starting.
+      const restored = await db.prepare(
+        `UPDATE presale_payouts SET status='PENDING', attempts=0, ambiguous=0,
+           last_error='ACTON_NOT_STARTED', updated_at=?
+         WHERE payout_id=? AND kind='REFUND' AND order_id=? AND inbound_tx_hash=?
+           AND query_id=? AND recipient=? AND amount=? AND updated_at=?
+           AND status='BROADCASTING' AND attempts=1 AND ambiguous=1 AND tx_hash IS NULL
+           AND last_error='BROADCAST_IN_FLIGHT'
+           AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id=? AND status='REFUND_PENDING'
+                       AND inbound_tx_hash=? AND payout_tx_hash IS NULL)`,
+      ).bind(resolveClock(clock), payout.payoutId, orderId, payout.inboundTxHash, payout.queryId,
+        payout.recipient, payout.amount, now, orderId, payout.inboundTxHash).run();
+      return fail(changesOf(restored) === 1 ? 'ACTON_NOT_STARTED' : 'REFUND_CLAIM_CHANGED');
+    }
     const resultObj = broadcastResult !== null && typeof broadcastResult === 'object' && !Array.isArray(broadcastResult)
       ? broadcastResult : null;
     const broadcastState = resultObj?.state === undefined || resultObj?.state === null
@@ -807,7 +824,7 @@ export function createSingleCaseRefundExecutor({
       };
     }
 
-    const errorText = `BROADCAST_UNKNOWN: ${String(broadcastError?.message || broadcastResult?.error || 'invalid_or_missing_tx_hash').slice(0, 300)}`;
+    const errorText = 'BROADCAST_UNKNOWN';
     const unknownNow = resolveClock(clock);
     await db.batch([
       db.prepare(

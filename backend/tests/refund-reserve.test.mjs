@@ -153,6 +153,8 @@ function baseDaemon(db, hotNano, envPatch = {}, executeFlag = false) {
   const env = { ...ENV, ...envPatch };
   const d = createPayoutDaemon({
     db, env, executeFlag,
+    presaleA9Broadcaster: async () => assert.fail('inventory-only fixture'),
+    presaleRefundBroadcaster: async () => assert.fail('inventory-only fixture'),
     tonCenter: {
       fetchAccountBalanceNano: async () => BigInt(hotNano),
       fetchHotWalletInventoryState: async () => ({ jettonWallet: JETTON, walletLt: '9000', a9BalanceRaw: '90000000000000000' }),

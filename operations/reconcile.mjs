@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ledgerObligations, quotedRefundDue } from '../backend/src/operator-overview.mjs';
 import { readCheckoutQuote } from '../backend/src/presale-checkout-quote.mjs';
-import { addressKey } from '../backend/src/ton-address.mjs';
+import { addressKey, parseTonAddress, normalizeTonAddress } from '../backend/src/ton-address.mjs';
 import { computeRefundReserve } from '../backend/src/refund-reserve.mjs';
 import { resolveRunnerHeartbeatMaxAgeSec } from '../backend/src/readiness.mjs';
 import { readCardLiability, CARD_LIABILITY_TABLES } from './lib/card-liability.mjs';
@@ -103,6 +103,20 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
   const ordersByStatus = {};
   const payoutsByStatus = {};
   const quotePayToCounts = {};
+  const hasTo = all(db, 'PRAGMA table_info(presale_inbound_txs)').some(c=>c.name === 'to_address');
+  let checked = 0, failed = 0;
+  function verifyPayTo(payment, quote, id) {
+    if (!hasTo) return;
+    const to = parseTonAddress(payment?.to_address);
+    const expected = parseTonAddress(quote?.payTo);
+    if (!to || !expected || to.workchain !== 0 || expected.workchain !== 0
+        || (network === 'mainnet' && (to.testOnly || expected.testOnly))
+        || normalizeTonAddress(payment.to_address) !== normalizeTonAddress(quote.payTo)) {
+      failed++;
+      add(!payment?.to_address ? 'INBOUND_TO_ADDRESS_MISSING' : 'INBOUND_TO_ADDRESS_MISMATCH',
+        'receipt destination missing, invalid or not the order quote recipient', id);
+    } else checked++;
+  }
   const allowedPayTo = [process.env.A9_PRESALE_HOT_WALLET_ADDRESS, process.env.A9_PRESALE_SALE_WALLET_ADDRESS, process.env.A9_TEAM_WALLET_ADDRESS]
     .filter(Boolean).map(v => { try { return addressKey(v); } catch { return null; } }).filter(Boolean);
   const allowedPayToSet = new Set(allowedPayTo);
@@ -122,16 +136,14 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
     const feeCovered = refund === 0n && REFUND_DONE_STATUSES.has(o.status) && o.status !== 'REFUND_SENT'
       && !o.payout_tx_hash && !refundByInbound.has(o.inbound_tx_hash) && quotedRefundDue(o, payment, network) === 0n;
     const returning = REFUND_PENDING_STATUSES.has(o.status) || (REFUND_DONE_STATUSES.has(o.status) && !feeCovered);
-    if (delivery || returning) {
+    if (delivery || returning || feeCovered) {
       const quote = readCheckoutQuote({
         orderId:o.order_id, walletKey:o.wallet_key, skuId:o.sku_id, openMode:o.open_mode,
         a9AmountRaw:o.a9_amount_raw, memo:o.memo, createdAt:o.created_at, expiresAt:o.expires_at,
         tonNano:o.ton_nano, checkoutQuoteJson:o.checkout_quote_json,
       });
-      // D-03: both legacy hot-wallet quotes and new teamWallet (sale wallet)
-      // quotes are valid snapshots. `presale_inbound_txs` has no `to` column,
-      // so the on-chain destination can only be proven by the engine's
-      // planInbound guard at write time; record the payTo distribution here.
+      // Compare to the immutable per-order destination, including pre-cutover hot-wallet orders.
+      verifyPayTo(payment, quote, o.order_id);
       if (quote) {
         const payToKey = addressKey(quote.payTo);
         if (payToKey) {
@@ -146,6 +158,7 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
           (delivery ? payment.decision !== 'CONFIRM' : !['REFUND','ANOMALY'].includes(payment.decision))) {
         add('INBOUND_BINDING_MISMATCH','missing or inconsistent payment record',o.order_id);
       }
+      if (feeCovered) continue;
       if (delivery && (!quote || quote.network !== network ||
           quote.walletKey !== addressKey(o.wallet_address) || payment?.value_nano !== quote.payTonNano)) {
         add('INBOUND_QUOTE_MISMATCH','checkout quote or payment mismatch',o.order_id);
@@ -253,8 +266,10 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
     quotes: {
       payToCounts: quotePayToCounts,
       allowedPayTo: allowedPayTo.length ? allowedPayTo : null,
-      inboundRecipientCheck: 'UNAVAILABLE_PRESALE_INBOUND_TXS_HAS_NO_TO_COLUMN',
-      note: '旧单 quote.payTo=presaleHotWallet，新单 quote.payTo=teamWallet(sale wallet)；入站表不存 to，链上收款地址由 planInbound 写库前强校验，事后仅能按 quote 快照分类',
+      inboundRecipientCheck: !hasTo ? 'UNAVAILABLE_PRESALE_INBOUND_TXS_HAS_NO_TO_COLUMN'
+        : failed ? 'FAILED' : checked ? 'VERIFIED' : 'NO_RECEIPTS',
+      checked, failed,
+      note: '按订单快照 payTo 核对实际入账 to_address，旧库缺列时无法确认。',
     },
   };
 

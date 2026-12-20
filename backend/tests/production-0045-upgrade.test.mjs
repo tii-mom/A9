@@ -5,7 +5,7 @@ import { candidateMigrationPlan, migrateLocalCandidate } from './helpers/ops/loc
 
 // Exercise production SQL on synthetic rows. The transaction boundary and receipts
 // here belong to the local candidate runner, not a live D1 deployment.
-test('0043 → 0049 retains historical orders, listings and counters across an interrupted upgrade', async t => {
+test('0043 → 0050 retains historical orders, listings and counters across an interrupted upgrade', async t => {
   const db = createSqliteFileD1(':memory:');
   t.after(() => db.close());
   const rows = async sql => (await db.prepare(sql).all()).results;
@@ -53,9 +53,10 @@ test('0043 → 0049 retains historical orders, listings and counters across an i
   assert.deepEqual(await counters(), oldCounters);
 
   const retry = await migrateLocalCandidate(db);
-  assert.equal(retry.appliedNow, 5);
-  assert.equal(retry.migrations.at(-2), '0048_auth_session_tg_user_id.sql');
-  assert.equal(retry.migrations.at(-1), '0049_presale_gram_and_card_a9_reserves.sql');
+  assert.equal(retry.appliedNow, 6);
+  assert.equal(retry.migrations.at(-3), '0048_auth_session_tg_user_id.sql');
+  assert.equal(retry.migrations.at(-2), '0049_presale_gram_and_card_a9_reserves.sql');
+  assert.equal(retry.migrations.at(-1), '0050_v175_round_oracle.sql');
   assert.equal(retry.schemaVerified, true);
   assert.equal((await migrateLocalCandidate(db)).appliedNow, 0);
   await verifyQuote();

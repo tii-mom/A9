@@ -1,6 +1,8 @@
 // A9 Protocol v15/v16 — Acton-backed promo and presale broadcasters.
 // Runs Acton Tolk scripts asynchronously with strict safety gates and NO synthetic hash fallback.
 import { execFile } from 'node:child_process';
+import { access, constants } from 'node:fs/promises';
+import { normalizeTonAddress } from './ton-address.mjs';
 import { promisify } from 'node:util';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,44 +52,54 @@ function normalizeFullTxHashHex(rawHex) {
   return `0x${clean.padStart(64, '0')}`;
 }
 
-export function isDeterministicPreSendFailure(detail) {
-  return /insufficient hot wallet|insufficient.*inventory|insufficient.*balance|insufficient.*gas|not deployed yet|wallet address mismatch|ops_confirm|missing positive|missing a9_|exceeds single-cell|enoent/i.test(String(detail || ''));
+// No --balance and no signing. Never include wallet list output or process diagnostics in a heartbeat.
+export async function checkActonSigner({ projectRoot, baseEnv, hotWalletName, expectedHotWalletAddress }) {
+  const env = Object.fromEntries(ACTON_ENV_KEYS.filter(k => baseEnv[k] !== undefined).map(k => [k, baseEnv[k]]));
+  const options = { cwd: projectRoot, env, encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' };
+  let actonVersion = null;
+  const fail = lastPreflightError => ({ signerReady: false, actonVersion, walletMatched: false, lastPreflightError });
+  try {
+    const { stdout } = await execFileAsync('acton', ['--version'], options);
+    actonVersion = /^acton (\d+\.\d+\.\d+)(?:\s|$)/.exec(stdout)?.[1] ?? null;
+    if (actonVersion !== '1.1.0') return fail('ACTON_VERSION_MISMATCH');
+  } catch { return fail('ACTON_UNAVAILABLE'); }
+  try {
+    for (const file of ['presale-transfer.tolk', 'presale-refund.tolk']) {
+      await access(resolve(projectRoot, 'scripts', file), constants.R_OK);
+    }
+  } catch { return fail('ACTON_SCRIPT_UNAVAILABLE'); }
+  try {
+    if (env.ACTON_WALLETS_FILE) await access(resolve(projectRoot, env.ACTON_WALLETS_FILE), constants.R_OK);
+    const { stdout } = await execFileAsync('acton', ['wallet', 'list', '--json'], options);
+    const matches = JSON.parse(stdout).wallets.filter(w => w.name === hotWalletName);
+    const expected = normalizeTonAddress(expectedHotWalletAddress);
+    if (!expected || matches.length !== 1 || normalizeTonAddress(matches[0].address) !== expected) {
+      return fail('ACTON_WALLET_MISMATCH');
+    }
+  } catch { return fail('ACTON_WALLET_UNAVAILABLE'); }
+  return { signerReady: true, actonVersion, walletMatched: true, lastPreflightError: null };
 }
 
 async function runActonScript({ network, scriptRelPath, cwd, env, spawnImpl }) {
-  if (typeof spawnImpl === 'function') {
-    const res = spawnImpl('acton', ['script', '--net', network, scriptRelPath], {
-      cwd,
-      env,
-      encoding: 'utf8',
-    });
-    if (res.status !== 0) {
-      const detail = `${res.stderr || res.stdout || ''}`.trim();
-      const err = new Error(`acton script failed (exit=${res.status}): ${detail}`.trim());
-      if (isDeterministicPreSendFailure(detail)) {
-        err.notSent = true;
-        err.deterministic = true;
-      }
-      throw err;
-    }
-    return String(res.stdout || '');
-  }
+  const args = ['script', '--net', network, scriptRelPath];
+  const options = { cwd, env, encoding: 'utf8', timeout: 180000 };
+  let started = false;
   try {
-    const res = await execFileAsync('acton', ['script', '--net', network, scriptRelPath], {
-      cwd,
-      env,
-      encoding: 'utf8',
-      timeout: 180000,
-    });
-    return String(res.stdout || '');
-  } catch (err) {
-    const detail = String(err?.stderr || err?.stdout || err?.message || err).trim();
-    const outErr = new Error(`acton script failed (${scriptRelPath}): ${detail}`);
-    if (isDeterministicPreSendFailure(detail) || err?.code === 'ENOENT') {
-      outErr.notSent = true;
-      outErr.deterministic = true;
+    if (typeof spawnImpl === 'function') {
+      const res = spawnImpl('acton', args, options);
+      started = res.pid > 0 || res.status != null || Boolean(res.signal);
+      if (res.error || res.status !== 0 || res.signal) throw res.error || new Error('ACTON_EXIT');
+      return String(res.stdout || '');
     }
-    throw outErr;
+    const pending = execFileAsync('acton', args, options);
+    pending.child.once('spawn', () => { started = true; });
+    return String((await pending).stdout || '');
+  } catch (err) {
+    // Only the OS can attest to a failed spawn. stderr can contain earlier successes or secrets.
+    const notSent = !started && !err?.signal && !err?.killed && /^spawn /.test(err?.syscall)
+      && ['ENOENT', 'EACCES', 'ENOEXEC', 'ENOTDIR', 'EAGAIN'].includes(err?.code);
+    const code = notSent ? 'ACTON_NOT_STARTED' : 'ACTON_BROADCAST_UNKNOWN';
+    throw Object.assign(new Error(code), { code, notSent });
   }
 }
 
