@@ -261,7 +261,7 @@ export function formatRefundReserveReport(report) {
   lines.push(`[普通 gas 预算] 待履约发货 gas ${formatGramNano(r.fulfillmentGasReserveNano)}（${r.pendingOrderCount ?? '?'} 笔 × ${gramToDecimal(r.fulfillmentGasPerOrderNano)} GRAM）；已广播未确认支出 ${formatGramNano(r.unconfirmedSpendNano)}（A9 未确认 ${r.unconfirmedOrderCount ?? '?'} 笔，A9 本金 ${formatA9Raw(r.unconfirmedA9Raw)}；在途退款已计入上面退款本金/gas，不重复计）；安全 buffer ${formatGramNano(r.safetyBufferNano)}`);
   lines.push(`[总储备/缺口] 所需总储备 ${formatGramNano(r.requiredTotalGramNano)}；最低 gas 底线 ${formatGramNano(r.minGramFloorNano)}；热钱包余额-总储备 ${formatGramNano(r.surplusGramNano)}；缺口 ${formatGramNano(r.gapGramNano)}；恢复 ok 的建议补足额 ${formatGramNano(r.suggestedTopUpGramNano)}；gateOk=${r.gateOk === true ? 'true' : 'false'}（false 时心跳 inventory.presale.ok=false，既有新单前闸自动停新单）`);
   if (report.quotes?.payToCounts && Object.keys(report.quotes.payToCounts).length) {
-    lines.push(`[订单收款快照分类] ${JSON.stringify(report.quotes.payToCounts)}（旧单 payTo=presaleHotWallet / 新单 payTo=teamWallet；入站表无 to 列，链上到账地址由写库前校验，事后按 quote 快照分类）`);
+    lines.push(`[订单收款快照分类] ${JSON.stringify(report.quotes.payToCounts)}（此处仅按 quote.payTo 分类。发布迁移 0002 新增 presale_inbound_txs.to_address，reconcile.mjs 按订单快照核对实际收款地址。旧库缺列时无法确认）`);
   }
   if (report.anomalies?.length) {
     const codes = [...new Set(report.anomalies.map(a => a.code))].sort();

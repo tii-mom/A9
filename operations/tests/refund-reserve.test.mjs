@@ -143,6 +143,8 @@ test('refund-reserve CLI: exact reserve+floor is OK, reports every bucket, tier 
   assert.match(text.stdout, /\[总储备\/缺口\]/);
   assert.match(text.stdout, /每档参考/);
   assert.match(text.stdout, /订单收款快照分类/);
+  assert.match(text.stdout, /quote\.payTo.*0002.*presale_inbound_txs\.to_address.*reconcile\.mjs.*旧库缺列时无法确认/);
+  assert.doesNotMatch(text.stdout, /入站表无 to 列/);
 });
 
 test('refund-reserve CLI: 1 nano short of reserve is SHORTFALL; 1 nano short of the gas floor is GAS_FLOOR_LOW', async t => {

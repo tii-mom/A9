@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A9 v17.5 上线预算与顺序（唯一预算口径；默认离线只读）。
+// A9 v17.5 上线预算与顺序（保留旧底线计算，另标主网启动计划）。
 //
 // 金额口径：
 //   - 部署预算来自 operations/lib/v175-economics.mjs 的 canonical 参数 +
@@ -20,12 +20,14 @@ import {
   groupRolesByAddress,
 } from './lib/v175-economics.mjs';
 
+const HOT_WALLET_NOTE = '热钱包旧最低底线 0.2 GRAM，主网实际启动计划 1 GRAM';
+
 export const ROLE_NOTES = {
   deployer: '步骤 1/4：部署 JettonMaster 与 RoundController（两个部署附款 0.5 + 1.5 GRAM）',
   treasury: '步骤 2/3/5：MintOnce、永久弃权、82 亿注资；含退回款',
   multisig: '2/3 多签（与 keeper / roundOpener 同一地址）：开轮、结算/中止、治理、应急',
-  presaleHotWallet: '商城热钱包：发货/退款 gas 浮存（每次 TEP-74 约 0.05 GRAM）',
-  teamWallet: '只接收 A9 销售款，不主动发交易时无需常驻 GRAM',
+  presaleHotWallet: HOT_WALLET_NOTE,
+  teamWallet: '销售收款与团队释放，P0-1 补款时需另备本金和 gas',
   keeper: '与 multisig 同址，已合并计一次',
   roundOpener: '与 multisig 同址，已合并计一次',
 };
@@ -67,7 +69,7 @@ export function computeBudget(cfg, { balances = null } = {}) {
     if (roles.includes('deployer')) consider(execution.senders.deployer.recommendedStartNano, 'deployment:deployer（步骤1/4）');
     if (roles.includes('treasury')) consider(execution.senders.treasury.recommendedStartNano, 'deployment:treasury（步骤2/3/5）');
     if (roles.some((r) => sharedOps.roles.includes(r))) consider(nanoFromGramString(sharedOps.minimumGram), 'operations:共享多签浮存（1.0 GRAM）');
-    if (roles.includes('presaleHotWallet')) consider(nanoFromGramString(hot.hotWalletFloatGram), 'inventory:热钱包 gas 浮存（0.2 GRAM）');
+    if (roles.includes('presaleHotWallet')) consider(nanoFromGramString(hot.hotWalletFloatGram), `inventory:${HOT_WALLET_NOTE}`);
     const live = balanceByAddress.get(group.raw) || null;
     const currentBalanceNano = live ? BigInt(live.balanceNano || '0') : null;
     const shortfallNano = currentBalanceNano === null ? null : (requiredNano > currentBalanceNano ? requiredNano - currentBalanceNano : 0n);
@@ -159,7 +161,7 @@ function roles_primary(cfg, role) {
 }
 
 export const LAUNCH_SEQUENCE = [
-  ['0. 本地候选', 'node operations/preflight.mjs --production --config operations/config/mainnet.json --wrangler backend/wrangler.production.toml；目标测试仅针对变更与关键风险，不再用全量重复凑数。'],
+  ['0. 本地候选', 'node operations/preflight.mjs --production --config operations/config/mainnet.public.json --wrangler backend/wrangler.public.toml；目标测试仅针对变更与关键风险，不再用全量重复凑数。'],
   ['1. GitHub', '只推核定 commit；不强推、不合并 main；推后全新克隆复验（本轮不自动推送）。'],
   ['2. 旧资源备份', '按 docs/78 逐库导出旧 A9 有状态资源到仓库外受控目录；记录 SHA-256、恢复书签、隔离还原与对账。备份授权不等于删除授权。'],
   ['3. 旧资源清理', '备份通过且新站切换稳定后，按精确资源 ID 单独取得删除授权；禁止按名称前缀批量删除。test.a9.lat 列入退役。'],
@@ -187,8 +189,8 @@ function printHuman(report) {
   for (const item of report.addressPlan) {
     console.log(`  ${item.address}  [${item.label}]  ${item.requiredStartGram} GRAM${item.configMatchesBudget ? '' : `  ⚠ config min=${item.configMinTonGram} 与预算不一致`}`);
   }
-  console.log(`  库存：商城与池子初始合计上限 10,000,000 A9（${report.inventory.a9CapRaw} raw），从 treasury 剩余 18 亿 A9 单独授权划转；热钱包 gas 浮存 0.2 GRAM（4×0.05）。`);
-  console.log(`\n合计首次准备建议 ${report.planRequirement.totalRecommendedGram} GRAM = 部署 ${report.planRequirement.deploymentRecommendedGram} + 运营浮存 ${gramFromNano(report.planRequirement.operationsFloatNano)}（不含库存，不含长期租金）。`);
+  console.log(`  ${HOT_WALLET_NOTE}。表中金额、合计和缺口均按旧底线计算。商城与池子初始库存合计上限 10,000,000 A9（${report.inventory.a9CapRaw} raw），从 treasury 剩余 18 亿 A9 单独授权划转。`);
+  console.log(`\n旧底线合计 ${report.planRequirement.totalRecommendedGram} GRAM = 部署 ${report.planRequirement.deploymentRecommendedGram} + 运营浮存 ${gramFromNano(report.planRequirement.operationsFloatNano)}（不含库存，不含长期租金）。`);
   if (report.balances) {
     console.log(`\n[链上实时余额 · ${report.balances.generatedAt} · seqno ${report.balances.masterchainSeqno}]`);
     for (const item of report.addressPlan) {

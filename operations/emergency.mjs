@@ -4,51 +4,62 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Commands below are printed only. Run from the repository root after reviewing the actual file.
+const API_CONFIG = 'backend/wrangler.public.toml';
+const PLAN = 'operations/config/mainnet.public.json';
+function deployApi(stage) {
+  // Refuse to redeploy an unchanged public snapshot when the operator intended to close.
+  return `node -e 'if (require("./${PLAN}").launch?.stage !== "${stage}") process.exit(1)' && `
+    + `node operations/preflight.mjs --production --config ${PLAN} --wrangler ${API_CONFIG} && `
+    + `npx wrangler deploy --config ${API_CONFIG} --env production`;
+}
+const CHECK_API = `核对受控配置 ${API_CONFIG} 的 production 环境指向 a9-v175-prod-api、主网 D1 和 src/production-entry.mjs（FundingAlert）。保存当前版本及配置，缺文件、预检失败或目标不符时禁止部署。`;
+const CLOSE_API = `在独立受控工作副本内按原路径准备 ${API_CONFIG} 和 ${PLAN}，同步设为 closed。将 7 个业务开关 A9_PRESALE_OPEN、A9_CHEST_OPEN_ENABLED、A9_BROADCAST_ENABLED、A9_CARD_MARKET_ENABLED、A9_CARD_FUSE_ENABLED、A9_CARD_OFFICIAL_CAP_ENABLED、A9_CARD_STAKE_ENABLED 全部置 "0"，同时将 A9_WEB_CHECKOUT_APPROVED 与 A9_TELEGRAM_GRAM_CHECKOUT_APPROVED 置 "0"。设置 A9_LAUNCH_STAGE=closed、A9_LIVE_FUNDS_ENABLED=0、A9_PUBLIC_READ_ONLY=1、A9_PILOT_MODE=allowlist、A9_PILOT_ALLOWLIST_WALLETS 为空、A9_BRONZE_LAUNCH_ONLY=0，保留 A9_REQUIRE_RUNNER_HEARTBEAT=1。仅在该副本根目录预检和部署，不得覆盖 public 原件。`;
+
 const ACTIONS = {
   'pause-new-orders': {
     title: '暂停新增付费箱订单（保持已付订单履约）',
     when: '低库存、异常出账、对账差异、行情/心跳告警需要止住新增风险时',
     steps: [
-      '先在受控位置备份当前 D1（operations/backup.mjs --remote-plan 给出的命令，需业主授权后执行）。',
-      '把私有 backend/wrangler.production.toml 的 A9_PRESALE_OPEN、A9_CARD_STAKE_ENABLED、A9_WEB_CHECKOUT_APPROVED 与 A9_TELEGRAM_GRAM_CHECKOUT_APPROVED 均置为 "0"，预检后部署新版本。',
-      '不要停止 Mac runner：已付款订单仍需要发货/退款；A9_CHEST_OPEN_ENABLED 等开关保持当前授权状态。',
-      '核对 /api/config 返回 chestMall.presaleOpen=false 或相应字段关闭，核对新下单返回 403/503 类拒绝。',
-      '查看 runner 心跳与 operations/reconcile.mjs 输出，确认在途订单继续完成。',
+      CHECK_API,
+      '仅停卖时，经授权在所有 API 入口拦截 POST /api/presale/intent。核实新下单被拒，已付款订单仍能查询和履约。保留生产 Container Runner 与心跳。',
+      'public 阶段禁止单独关闭部分开关，否则触发 LAUNCH_STAGE_GATES_INCOMPLETE。仅当需要扩大到全站只读且获单独授权时，才使用下列配置和部署命令。先备份 D1。',
+      CLOSE_API,
+      '查看 Runner 心跳与 operations/reconcile.mjs 输出。全站只读会影响其他写入和定时任务，须跟踪在途订单至结案。',
     ],
     commands: [
-      'cd backend && npx wrangler deploy --config wrangler.production.toml --env production',
-      'node operations/monitor.mjs --config operations/config/mainnet.json --db <本地同步库> --json',
+      deployApi('closed'),
+      'node operations/monitor.mjs --config operations/config/mainnet.public.json --db <本地同步库> --json',
     ],
   },
   'pause-all': {
     title: '全量暂停（停单 + 停止发卡/交易/合成/锁仓 + 暂停 runner 签名）',
     when: '确认资金异常、合约/密钥疑似泄漏、账目无法对平时（影响在途订单，必须先评估）',
     steps: [
-      '先备份 D1，并保存当前私有 wrangler.production.toml 与部署版本号（回退依据）。',
-      '在私有 wrangler.production.toml 中将 7 个业务开关 A9_PRESALE_OPEN、A9_CHEST_OPEN_ENABLED、A9_BROADCAST_ENABLED、A9_CARD_MARKET_ENABLED、A9_CARD_FUSE_ENABLED、A9_CARD_OFFICIAL_CAP_ENABLED、A9_CARD_STAKE_ENABLED 全部置 "0"，同时将 A9_WEB_CHECKOUT_APPROVED 与 A9_TELEGRAM_GRAM_CHECKOUT_APPROVED 置 "0"；预检后部署。',
-      '停止 Mac Runner 自动签名；保留 LaunchAgent plist，但停止出账、退款和发卡任务。',
+      CHECK_API,
+      CLOSE_API,
+      '先备份 D1，部署并验证 API 已只读。再经单独授权将 a9-v175-prod-runner 切到 RUNNER_MODE=off，撤销执行确认。核实容器停止、租约释放且旧进程不会重启。仅关闭 API 无法停止独立签名容器。',
       '记录停机时间、在途签名任务与待发货订单；链上已广播交易不可回滚，只能等待/核对。',
       '恢复前必须先完成对账、余额核对与原因确认，再按 resume 步骤逐项开启。',
     ],
     commands: [
-      'cd backend && npx wrangler deploy --config wrangler.production.toml --env production',
-      'A9_RUNNER_APPLY=YES node runner/a9-runner.mjs stop --apply --live',
+      deployApi('closed'),
     ],
     warnings: ['停止 runner 期间已付款订单不会自动发货/退款；恢复后由租约与持久化记录继续，禁止手工重发签名。'],
   },
   resume: {
-    title: '恢复业务（需业主按波次书面授权）',
-    when: '异常已定位修复、对账通过、库存与 TON 租金充足、runner 心跳正常后',
+    title: '恢复业务（需业主单独授权）',
+    when: '原因已修复，余额、在途支付、退款和回执已核对',
     steps: [
-      '确认 runner 心跳新鲜（runner_heartbeats 最近时间 < 120 秒）与链上余额满足 config 中告警线。',
-      '逐项恢复：先 A9_PRESALE_OPEN，再 A9_CHEST_OPEN_ENABLED → A9_CARD_MARKET_ENABLED → A9_CARD_FUSE_ENABLED → A9_CARD_OFFICIAL_CAP_ENABLED → A9_CARD_STAKE_ENABLED → A9_BROADCAST_ENABLED；每开一项，等 10 分钟并核对对账与告警。',
-      '仅当基础只读、订单与出账全部验收后，才在受信任部署配置中打开 liveFundsEnabled 与 A9_PILOT_MODE=public。',
-      '每步记录部署版本与开关快照，附在运营日志。',
+      CHECK_API,
+      '先确认旧 A9mini 无同址自动发币或退款任务，生产 Runner 租约与心跳唯一，签名钱包及储备正常。禁止重置游标。',
+      '恢复已审核的 public 配置快照，与 operations/config/mainnet.public.json 一起预检。确认 A9_LAUNCH_STAGE=public、A9_LIVE_FUNDS_ENABLED=1、A9_PUBLIC_READ_ONLY=0、A9_PILOT_MODE=public、A9_REQUIRE_RUNNER_HEARTBEAT=1 及全套业务与支付开关一致。',
+      '仅停卖且配置未变时无需部署。核实健康、订单查询、收款地址和告警后，按授权撤销下单拦截，持续核对账本。',
     ],
-    commands: ['cd backend && npx wrangler deploy --config wrangler.production.toml --env production', 'node operations/reconcile.mjs --db <本地同步库> --json'],
+    commands: [deployApi('public'), 'node operations/reconcile.mjs --db <本地同步库> --json'],
   },
   'runner-restart': {
-    title: 'Mac Runner 重启/恢复',
+    title: '历史 Mac Runner 重启/恢复（当前主网禁用，禁止与 Container Runner 并行）',
     when: 'Mac 重启后、runner 心跳过期、更新代码后',
     steps: [
       '确认私钥/钱包文件仍在受控路径且权限 600，配置文件未被修改。',
@@ -89,7 +100,7 @@ const ACTIONS = {
     ],
   },
   'inventory-refill': {
-    title: '热钱包库存补充',
+    title: '热钱包 A9 库存补充（不适用于 GRAM 补款）',
     when: '库存低于低库存告警线（自动停单已生效或应主动停单）',
     steps: [
       '先执行 pause-new-orders 防止新增订单继续消耗库存。',
@@ -102,17 +113,17 @@ const ACTIONS = {
     title: '退款准备金/hot 钱包 GRAM 缺口（自动停新单后人工补款）',
     when: 'operations/refund-reserve.mjs 报 SHORTFALL/GAS_FLOOR_LOW，或心跳 inventory.presale.ok=false / reason=LOW_REFUND_RESERVE；热钱包无法保证发货 gas 与退款',
     steps: [
-      '不要停止 Runner：已付款订单仍要发货、已排队退款仍要处理；既有新单前闸会因 ok=false 自动停新单，不要手工绕过。',
-      '只读复算：node operations/refund-reserve.mjs --db <本地同步库> --config operations/config/mainnet.json；核对待退本金、退款 gas、待履约发货 gas、已广播未确认支出、buffer、缺口与建议补足额。',
+      '保留 Runner 核验回执。真实退款余额不足时立即告警，暂停新单和新的 A9 发货，保留待处理退款，禁止绕过保护。',
+      '只读复算：node operations/refund-reserve.mjs --db <本地同步库> --config operations/config/mainnet.public.json；核对待退本金、退款 gas、待履约发货 gas、已广播未确认支出、buffer、缺口与建议补足额。',
       '核对 hot 钱包链上 GRAM 余额与链上已广播/未确认 tx（禁止把未知广播当 0，查链后再决定是否重发，见 payout-stuck）。',
-      '补款来源由业主决定：从 teamWallet/treasury 经多签人工向 presaleHotWallet 转入等于“建议补足额”的 GRAM（建议分两笔小额）；本工具不自动划转、不自动签名。',
-      '补款后等待下一次 Runner 心跳，确认 inventory.presale.ok=true 且 reserve.status=OK；仍失败时保持停新单并升级业主，不恢复新单。',
+      'P0-1 唯一授权补款源为 teamWallet（销售钱包）。核对 A9_INTERNAL_TOPUP_ENABLED=1 且 A9_INTERNAL_TOPUP_SENDERS 仅含该地址。经业主授权直接转原生 GRAM 至 presaleHotWallet，使用精确文本备注 A9:TOPUP:YYYYMMDD:NNN（8 位日期和 3 位序号，无额外空格）。',
+      '核实链上收款方、金额及 OTHER_FLOW / authorized_internal_topup，再确认新鲜心跳 inventory.presale.ok=true、refundReserveStatus=OK 及待退款处理结果。未通过则保持暂停并告警，禁止重复补款。',
       '退款/重复广播：任何带 tx_hash 或 ambiguous=1 的 payout 只能查链/核验回执，严禁手工重发同一 queryId 之外的新退款；重复退款不自动重付。',
     ],
     commands: [
-      'node operations/refund-reserve.mjs --db <本地同步库> --config operations/config/mainnet.json --json',
+      'node operations/refund-reserve.mjs --db <本地同步库> --config operations/config/mainnet.public.json --json',
       'node operations/card-liability.mjs --db <本地同步库> --json',
-      'node operations/monitor.mjs --config operations/config/mainnet.json --db <本地同步库> --json',
+      'node operations/monitor.mjs --config operations/config/mainnet.public.json --db <本地同步库> --json',
     ],
     warnings: ['本手册仅为人工操作步骤；不自动转账、不自动补款、不自动改开关或密钥。', '不要为“已广播未确认”的退款/发货重新签名重发；先按 queryId 查链。'],
   },
