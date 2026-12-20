@@ -1,6 +1,8 @@
 # A9
 
-A9 是基于 TON 的「涨价解锁 / Price-Unlock」协议。本仓库是 A9 的**独立正式候选**：v17.5 四合约、Pulse 双端（官网 + Telegram 小程序）、Cloudflare Worker/D1 后端、Mac 发货 Runner、运营与恢复工具，均可脱离旧的 `A9mini` 单独安装、构建、测试和运维。
+**主网上线必读** · [五个主网钱包与三条铁律](docs/02-主网角色地址确认-v17.5.md)。业主已确认方案 A，复用全部五个地址。新窗口与 Agent 不得因本机 Acton 列表缺项而建议换址或另建钱包。
+
+A9 是基于 TON 的「涨价解锁 / Price-Unlock」协议。本仓库是 A9 的**独立正式候选**：v17.5 四合约、Pulse 双端（官网 + Telegram 小程序）、Cloudflare Worker/D1 后端、Cloudflare Container 发货 Runner、运营与恢复工具，均可脱离旧的 `A9mini` 单独安装、构建、测试和运维。
 
 **状态（2026-12-19 第三轮修复后）：本地工程修复已完成并提交；生产配置未核验/占位符未替换、主网五步未签名广播、真实小额联验未通过、未对公众开放。所有业务开关默认关闭；未执行任何 Cloudflare 写/删/部署/切域、密钥注入、真实 D1 导出、真实主网签名/充值/铸币/注资/弃权、真实资金测试、真实 Telegram/launchd 或业务开放。**
 
@@ -98,6 +100,6 @@ node operations/preflight.mjs --production --config operations/config/mainnet.js
 
 ## 6. 边界
 
-- 仓库不含真实私钥、助记词、Token、真实地址配置；`operations/config/mainnet.example.json` 是占位样例。
+- [主网角色配置](operations/config/mainnet.roles.v175.json)只记录公开信息。`operations/config/mainnet.example.json` 是占位样例。严禁提交钱包文件或凭据。
 - `backend/wrangler.toml` 的 7 项业务开关与前端 `liveFundsEnabled` 默认关闭，名单/心跳守卫生效；URL 参数不能开启资金操作。
 - 真实链上/云端操作须按 `docs/20` 与 `docs/70` 逐项获得业主授权；代码、测试、自动检查与文档本身均不构成授权。

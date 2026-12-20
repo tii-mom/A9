@@ -31,9 +31,10 @@
 
 ## 配置
 
+上线前先读[方案 A 的五个主网地址与三条铁律](../docs/02-主网角色地址确认-v17.5.md)。仅 `presaleHotWallet` 的独立单钱包 Acton 文件可通过 `A9_ACTON_WALLET` Secret 接入生产 Cloudflare Container Runner。其余四个角色由业主外部钱包管理。启用 LIVE 前须核实旧 A9mini 不会并发发币或退款。
+
 - `operations/config/mainnet.example.json`：示例配置（占位地址，`exampleOnly: true`），预检会警告并拒绝 `--production`。
-- 上线前复制为 `operations/config/mainnet.json`（`.gitignore` 已排除）并填真实角色地址、去掉 `exampleOnly`/`placeholder`；配置中不允许出现密钥类字段（预检会报错）。
-- 真实密钥只放 Cloudflare/密钥管理或 Mac 本地 `~/.config/a9/a9-runner.env`（权限 600），不入库。
+- 初次生成本地 `operations/config/mainnet.json` 时，按[公开角色表](config/mainnet.roles.v175.json)核对地址，去掉 `exampleOnly`/`placeholder`。禁止覆盖已有配置或写入任何凭据。
 
 ## 演练与验证
 
