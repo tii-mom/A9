@@ -6,6 +6,7 @@ import { createPayoutDaemon, evaluateDaemonReadiness, recordRunnerHeartbeat } fr
 import { createSqliteD1, createMiniflareD1, MIGRATIONS } from './helpers/test-env.mjs';
 import { confirmedA9Fixture } from './helpers/a9-receipt.mjs';
 import { createActonPromoBroadcaster, checkActonSigner } from '../src/acton-broadcaster.mjs';
+import { formatTonAddress } from '../src/ton-address.mjs';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -77,6 +78,40 @@ esac\n`, { mode: 0o700 });
   assert.equal((await probe()).lastPreflightError, 'ACTON_WALLET_MISMATCH');
   await install('1.1.0', hot);
   assert.deepEqual(await probe(), signerOk());
+});
+
+test('mainnet payout refuses ambiguous, wrong-network and untrusted identity proofs before spawning a transfer', async () => {
+  const bytes = Buffer.alloc(32, 0x11);
+  const owner = formatTonAddress(0, bytes);
+  const testOnly = formatTonAddress(0, bytes, {testOnly:true});
+  const proof = 'A9_SIGNER_ADDRESS=' + owner;
+  let transfers = 0;
+  async function attempt(output, version = '1.1.0') {
+    const send = createActonPromoBroadcaster({
+      network:'mainnet', hotWalletName:'presaleHotWallet', expectedHotWalletAddress:hot,
+      jettonMasterAddress:master, baseEnv:{A9_NETWORK:'mainnet',OPS_CONFIRM:'YES',OPS_CONFIRM_MAINNET:'YES'},
+      spawnImpl(_cmd, args, {env}) {
+        if (args[0] === '--version') return {status:0, stdout:'acton '+version};
+        if (args[0] === 'wallet') return {status:0, stdout:JSON.stringify({
+          wallets:[{name:'presalehotwallet',address:testOnly,kind:'v5r1'}],
+        })};
+        if (args[3].endsWith('/identity.tolk')) return {status:0, stdout:output};
+        transfers++;
+        assert.equal(env.A9_PRESALE_HOT_WALLET_NAME,'presalehotwallet');
+        assert.deepEqual(args,['script','--net','mainnet','scripts/presale-transfer.tolk']);
+        return {status:0, stdout:'PROMO_PAYOUT_TX=0x1'};
+      },
+    });
+    return send({recipient:buyer,jettonAmountRaw:'1',queryId:'123'});
+  }
+  for (const output of ['', proof+'\n'+proof, 'A9_SIGNER_ADDRESS='+testOnly,
+    'A9_SIGNER_ADDRESS='+formatTonAddress(-1,bytes)]) {
+    await assert.rejects(attempt(output),{code:'ACTON_SIGNER_REJECTED',notSent:true});
+  }
+  await assert.rejects(attempt(proof,'1.0.0'),{code:'ACTON_SIGNER_REJECTED',notSent:true});
+  assert.equal(transfers,0);
+  await attempt(proof);
+  assert.equal(transfers,1);
 });
 
 test('signer down still scans and reconciles, then resumes without consuming attempts or duplicating delivery', async t => {

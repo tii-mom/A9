@@ -2035,14 +2035,25 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
 
   // 4) Broadcasters retain required signer settings without passing unrelated credentials.
   const capturedEnvs = [];
-  const fakeSpawn = (_cmd, _args, opts) => {
+  const { formatTonAddress } = await import('../src/ton-address.mjs');
+  const owner = formatTonAddress(0, new Uint8Array(32).fill(0xaa), {testOnly:false});
+  let selected;
+  const fakeSpawn = (_cmd, args, opts) => {
+    if (args[0] === '--version') return { status:0, stdout:'acton 1.1.0' };
+    if (args[0] === 'wallet') return {status:0, stdout:JSON.stringify({wallets:[{name:selected, kind:'v4r2'}]})};
+    assert.deepEqual(args.slice(0,3), ['script','--net','mainnet']);
+    if (args[3].endsWith('/identity.tolk')) {
+      assert.equal(opts.env.TONCENTER_MAINNET_API_KEY, undefined);
+      assert.equal(opts.env.OPS_CONFIRM_MAINNET, undefined);
+      return {status:0, stdout:'A9_SIGNER_ADDRESS=' + owner};
+    }
     capturedEnvs.push(opts.env);
     return { status: 0, stdout: 'PROMO_PAYOUT_TX=0xdeadbeef\nGRAM_REFUND_TX=0xcafebabe\n', stderr: '' };
   };
   const promoBc = createActonPromoBroadcaster({
     network: 'mainnet',
     hotWalletName: 'promoHot',
-    expectedHotWalletAddress: 'EQ_EXPECTED_HOT',
+    expectedHotWalletAddress: HOT,
     jettonMasterAddress: MASTER,
     baseEnv: { OPS_CONFIRM: 'YES', OPS_CONFIRM_MAINNET: 'YES', CUSTOM_SENTINEL: 'ok',
       HOME: '/signer', PATH: '/bin', ACTON_WALLETS_FILE: '/signer/wallets.toml', ACTON_USE_PROXY: '1',
@@ -2050,16 +2061,18 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
     spawnImpl: fakeSpawn,
   });
   await assert.rejects(promoBc({ recipient: BUYER, jettonAmountRaw: '1000' }), /query id/);
+  selected = 'promoHot';
   await promoBc({ recipient: BUYER, jettonAmountRaw: '1000', queryId: '7' });
   const refundBc = createActonGramRefundBroadcaster({
     network: 'mainnet',
     hotWalletName: 'presaleHot',
-    expectedHotWalletAddress: 'EQ_EXPECTED_HOT',
+    expectedHotWalletAddress: HOT,
     baseEnv: { OPS_CONFIRM: 'YES', OPS_CONFIRM_MAINNET: 'YES', CUSTOM_SENTINEL: 'ok',
       HOME: '/signer', PATH: '/bin', ACTON_WALLETS_FILE: '/signer/wallets.toml', ACTON_USE_PROXY: '1',
       TONCENTER_API_KEY: 'rpc-key', CLOUDFLARE_API_TOKEN: 'cf-secret', A9_BOT_TOKEN: 'bot-secret' },
     spawnImpl: fakeSpawn,
   });
+  selected = 'presaleHot';
   await refundBc({ recipient: BUYER, tonNano: '990000000', queryId: '8' });
   assert.equal(capturedEnvs[0].OPS_CONFIRM, 'YES');
   assert.equal(capturedEnvs[0].OPS_CONFIRM_MAINNET, 'YES');

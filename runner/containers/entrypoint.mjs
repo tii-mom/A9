@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createRunnerD1Client } from '../../backend/src/d1-http-client.mjs';
 import { createPayoutDaemon } from '../../backend/src/payout-daemon.mjs';
 import { checkActonSigner, createActonGramRefundBroadcaster, createActonPromoBroadcaster } from '../../backend/src/acton-broadcaster.mjs';
-import { sameAddress, addressKey, parseTonAddress } from '../../backend/src/ton-address.mjs';
+import { addressKey } from '../../backend/src/ton-address.mjs';
 import { leadership, supervise } from './runtime.mjs';
 // The build allowlist includes exactly one profile. A cross-environment image cannot start.
 const network = process.env.A9_NETWORK || 'testnet';
@@ -73,16 +73,10 @@ async function main() {
       ...(process.env.SSL_CERT_FILE ? {SSL_CERT_FILE:process.env.SSL_CERT_FILE} : {}) };
     delete process.env.A9_ACTON_WALLET;
     delete process.env.TONCENTER_API_KEY;
-    // Reject a global wallet bundle even if it contains the expected signer.
-    const { wallets } = JSON.parse(execFileSync('acton',['wallet','list','--json'],{
-      env:{HOME:home,PATH:env.PATH,ACTON_WALLETS_FILE:path},cwd:'/app/contracts/v17.5',
-      encoding:'utf8',stdio:['ignore','pipe','pipe'],timeout:5000,killSignal:'SIGKILL',
-    }));
-    if (!Array.isArray(wallets) || wallets.length !== 1 || wallets[0].name !== env.A9_PRESALE_HOT_WALLET_NAME
-        || (prod && parseTonAddress(wallets[0].address)?.testOnly)
-        || !sameAddress(wallets[0].address,env.A9_PRESALE_HOT_WALLET_ADDRESS)) throw Error('SIGNER_SCOPE_REJECTED');
     const signer = { network, baseEnv:env, projectRoot:'/app/contracts/v17.5',
       hotWalletName:env.A9_PRESALE_HOT_WALLET_NAME, expectedHotWalletAddress:env.A9_PRESALE_HOT_WALLET_ADDRESS };
+    // Startup and heartbeats enforce the same single-wallet, network and testOnly checks.
+    if (!(await checkActonSigner(signer)).signerReady) throw Error('SIGNER_SCOPE_REJECTED');
     const leader = leadership(db, {runnerId:profile.A9_RUNNER_ID});
     const daemon = createPayoutDaemon({db, env, executeFlag:true, logger:{},
       presaleA9Broadcaster:leader.guard(createActonPromoBroadcaster({...signer,jettonMasterAddress:env.A9_JETTON_MASTER_ADDRESS})),

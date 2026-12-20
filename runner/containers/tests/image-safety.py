@@ -97,15 +97,22 @@ def inspect(image,expected):
 def check(image,prod):
     base=['run','--pull=never','--rm','--network','none','--read-only','--tmpfs','/tmp:rw,nosuid,nodev',
           '--cap-drop=ALL','--security-opt','no-new-privileges','--platform','linux/amd64']
-    command='mkdir -p "$HOME" && cd /app/contracts/v17.5 && acton check scripts/presale-transfer.tolk && acton check scripts/presale-refund.tolk'
+    command='mkdir -p "$HOME" && cd /app/contracts/v17.5 && test "$(stat -c %u:%a build)" = "$(id -u):700" && acton check scripts/presale-transfer.tolk && acton check scripts/presale-refund.tolk'
     assert run([*base,'--entrypoint','sh',image,'-ec',command]).returncode==0
     print('PASS both Acton scripts checked offline')
     fixture='runner/containers/tests/acton-egress.mjs'
-    # Match the container's writable overlay, without any network route or live credentials.
+    # Only scratch directories are writable. Acton creates its compiler output under build/.
     host='toncenter.com' if prod else 'testnet.toncenter.com'
-    result=run([*(a for a in base if a!='--read-only'),'--add-host',host+':127.0.0.1',
-                '-v',f'{ROOT/fixture}:/app/{fixture}:ro','--entrypoint','node',image,f'/app/{fixture}',
-                *(['--mainnet-loopback'] if prod else [])])
+    args=[*base,'--tmpfs','/app/contracts/v17.5/build:rw,noexec,nosuid,nodev,uid=1000,gid=1000,mode=0700',
+          '--log-driver=none','--ulimit','core=0:0','--add-host',host+':127.0.0.1',
+          '-v',f'{ROOT/fixture}:/app/{fixture}:ro','--entrypoint','node','-i',image,f'/app/{fixture}']
+    if prod:
+        result=subprocess.run(['node',str(CONTAINERS/'tests/acton-mainnet-fixtures.mjs'),*args,'--mainnet-loopback'],
+                              capture_output=True,timeout=200)
+        for line in result.stdout.splitlines():
+            if re.fullmatch(rb'(PASS|FAIL) v[345]r[12] [a-z-]+',line): print(line.decode())
+    else:
+        result=run(args)
     assert result.returncode==0
     print('PASS non-root Acton script, TLS and request headers on loopback:',host)
     marker='invalid-'+secrets.token_hex(16)
