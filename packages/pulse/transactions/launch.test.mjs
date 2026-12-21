@@ -3,9 +3,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  readTelegramInitData, readTelegramStartParam, readLaunchReferral, parseInviteParam, buildInviteLinks,
+  readTelegramInitData, readTelegramStartParam, readLaunchReferral, parseInviteParam, buildInviteLinks, chestLink, readChestLaunch,
 } from './launch.js';
 import {privateClient, reviewAndSend} from './client.js';
+import {referralDrops,newbieOffer} from './panels.js';
 import {failureNotice} from './notices.js';
 
 const wallet = '0:' + '3'.repeat(64);
@@ -300,4 +301,41 @@ test('D-09/D-13 failureNotice maps channel/quote/auth errors to actionable Chine
   const en = failureNotice({code:'TELEGRAM_CHANNEL_REQUIRES_INIT_DATA'}, (zh, english) => english);
   assert.match(en, /Telegram/);
   assert.match(en, /web channel/);
+});
+
+test('chest links keep only a validated target and referral across both launch transports',()=>{
+  const chestId='ch_123456789abc',skuId='chest_legendary',code='AA1212';
+  for (const surface of ['web','mini']) {
+    for (const target of [{chestId},{skuId}]) {
+      const url=new URL(chestLink({surface,code:'aa1212',...target}));
+      const env=surface==='mini' ? {webApp:{initData:RAW_INIT+'&start_param='+url.searchParams.get('startapp')}} : url;
+      assert.deepEqual(readChestLaunch(env),{...target,ref:code});
+      assert.equal(readLaunchReferral(env).ref,code);
+      assert.equal(readLaunchReferral(env).startapp,null);
+    }
+    for (const invalid of [{chestId,skuId},{chestId:'../abc'},{skuId:'chest_unknown'},{chestId,code:'AA1212&ref=BB0000'}])
+      assert.equal(chestLink({surface,code,...invalid}),null);
+  }
+  assert.equal(readChestLaunch({hash:'#/rewards?chestId='+chestId+'&chestId='+chestId}),null);
+  assert.equal(readChestLaunch({hash:'#/rewards?chestId='+chestId+'&ref=A22222&ref=B33333'}),null);
+  assert.equal(readLaunchReferral({hash:'#/rewards?chestId='+chestId+'&ref=A22222&ref=B33333'}),null);
+  assert.equal(readLaunchReferral({hash:'#/market?sku=malformed&ref=A22222'}),null);
+  assert.equal(readChestLaunch({hash:'#tgWebAppStartParam=shop_ch_123456789abc_AA1212'}),null);
+  assert.equal(readChestLaunch({search:'?startapp=assist_ch_123456789abc_AA1212%26x'}),null);
+});
+
+test('eligibility and referral display fail closed on missing, malformed or depleted data',()=>{
+  const quota={claimable:true,perUserCount:7,remainingCount:7};
+  const mine={newbieQuota:quota,newbieClaimed:false};
+  assert.equal(newbieOffer(mine),7);
+  assert.equal(newbieOffer({...mine,newbieClaimed:true}),0);
+  assert.equal(newbieOffer({newbieQuota:quota}),0);
+  for (const change of [{claimable:false},{remainingCount:6},{tier:'T2'},{perUserCount:'7'},{exhausted:true},{remainingClaims:0}]) {
+    assert.equal(newbieOffer({...mine,newbieQuota:{...quota,...change}}),0);
+  }
+  const read=items=>referralDrops({questCards:{enabled:true,chestReferralDrops:{chest_bronze:items}}},'chest_bronze');
+  assert.equal(read([{tier:'T4',count:9}]),'T4 × 9');
+  for (const item of [null,{tier:'<img>',count:2},{tier:'T1',count:0},{tier:'T2',count:'2'}])
+    assert.equal(read([item]),'');
+  assert.equal(referralDrops({},'chest_bronze'),'');
 });

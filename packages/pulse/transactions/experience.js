@@ -4,13 +4,13 @@ import {renderCards} from './cards.js';
 import {renderRound} from './round.js';
 import {failureNotice} from './notices.js';
 import {manualSafariReturn} from './return-policy.js';
-import {readTelegramInitData, readLaunchReferral, buildInviteLinks} from './launch.js';
+import {readTelegramInitData, readLaunchReferral, buildInviteLinks, readChestLaunch, chestLink} from './launch.js';
 import {raw} from '../js/money.js';
 import {icon} from '../js/primitives.js';
 import {dashboard, priceStatus} from './dashboard.js';
 import {practice} from './practice.js';
 import {about, reference} from './verification.js';
-import {privateView, marketTools, mountCatalog, catalogSummary, walletArt, inventoryTiles, rewardDial, rewardProgress} from './panels.js';
+import {privateView, marketTools, mountCatalog, catalogSummary, walletArt, inventoryTiles, rewardDial, rewardProgress, face, newbieOffer, referralDrops} from './panels.js';
 
 const surface = __A9_SURFACE__;
 const mini = surface === 'mini';
@@ -21,7 +21,20 @@ let initData = mini ? readTelegramInitData() : '';
 // D-14: invite attribution captured once from the launch URL. Kept in memory
 // only, submitted after the wallet signs in (or as referrerId on an order).
 let pendingReferral = readLaunchReferral(undefined, mini ? initData : '');
+let target = readChestLaunch(undefined, mini ? initData : '');
+let pendingChest = target?.chestId;
+let pendingSku = target?.skuId;
 let referralAttemptedWallet = null, referralStatus = '', attributionBusy = false;
+// A link opened in an existing tab may change only the fragment. Never replace
+// an earlier referral or write an attribution merely on hash navigation.
+window.addEventListener('hashchange',()=>{
+  const next = readChestLaunch({hash:location.hash});
+  if (!next) return;
+  target = next;
+  pendingChest = next.chestId;
+  pendingSku = next.skuId;
+  if (!me && !pendingReferral) pendingReferral = readLaunchReferral({hash:location.hash});
+});
 let settings = null;
 const t = (zh,en) => document.documentElement.lang === 'en' ? en : zh;
 const safari = manualSafariReturn(surface,navigator.userAgent);
@@ -183,8 +196,13 @@ document.addEventListener('click',async event=>{
     button.setAttribute('aria-label',button.title);
   },1500);
 });
-async function shareInvite(link) {
-  const message = t('我在 A9 发现了宝箱与冲关挑战，一起看看：','Join me on A9:');
+async function shareInvite(link, message = t('我在 A9 发现了宝箱与冲关挑战，一起看看：','Join me on A9:')) {
+  if (mini && typeof window.Telegram?.WebApp?.openTelegramLink === 'function') {
+    try {
+      window.Telegram.WebApp.openTelegramLink('https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(message));
+      return t('已打开 Telegram 分享窗口。','Telegram share window opened.');
+    } catch {}
+  }
   if (typeof navigator.share === 'function') {
     try {
       await navigator.share({title:'A9', text:message, url:link});
@@ -195,10 +213,10 @@ async function shareInvite(link) {
       const copied = await copyText(link);
       return copied
         ? t('系统分享不可用，已复制邀请链接。','System sharing unavailable. Invite link copied.')
-        : t('分享与复制均不可用，请长按邀请链接手动复制。','Sharing and copying unavailable. Long-press the link to copy it.');
+        : t('长按复制链接 ','Long-press to copy ')+link;
     }
   }
-  if (typeof window.open === 'function') {
+  if (mini && typeof window.open === 'function') {
     const shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent(message);
     try {
       const opened = window.open(shareUrl, '_blank', 'noopener,noreferrer');
@@ -208,8 +226,93 @@ async function shareInvite(link) {
   const copied = await copyText(link);
   return copied
     ? t('已复制邀请链接，可粘贴给好友。','Invite link copied. Paste it to a friend.')
-    : t('复制不可用，请长按邀请链接手动复制。','Copying unavailable. Long-press the link to copy it.');
+    : t('长按复制链接 ','Long-press to copy ')+link;
 }
+function shareButton(target, label, message) {
+  const link = chestLink({surface,code:me?.referralCode,...target});
+  const title = !me ? t('登录分享','Sign in to share') : link ? label : t('邀请码待核实','No invite code');
+  const button = btn(title,async ()=>{
+    if (!me) {
+      button.closest('dialog')?.close();
+      return signIn();
+    }
+    if (!link || suspended || !button.isConnected || link !== chestLink({surface,code:me.referralCode,...target})) return;
+    const result = await shareInvite(link,message);
+    const feedback = button.closest('dialog')?.querySelector('.share-feedback');
+    if (feedback) { feedback.textContent = result; return; }
+    return result;
+  },'share-action');
+  button.insertAdjacentHTML('afterbegin',icon('share',16));
+  button.title = title;
+  button.disabled = !!me && !link;
+  return button;
+}
+
+function skuShare(sku) {
+  const name = t(sku.zh,sku.en);
+  const button = shareButton({skuId:sku.skuId},t('分享','Share'),t('一起看看 A9 的','Explore A9 · ')+name);
+  button.setAttribute('aria-label',button.textContent+' · '+name);
+  return button;
+}
+
+function referralStrip(sku,config,detail=false) {
+  const reward = referralDrops(config,sku.skuId);
+  if (!reward) return null;
+  const line = el('div','referral-strip');
+  const text = el('div','');
+  text.append(el('span','',detail ? t('邀请好友购此箱，你可得冲关卡','Invite a friend to buy this chest and earn cards')
+    : t('邀购奖励','Invite reward')),el('strong','',reward));
+  line.append(text,skuShare(sku));
+  if (detail) {
+    line.append(el('small','',rewardTerms()),el('span','share-feedback'));
+    line.lastChild.setAttribute('role','status');
+  }
+  return line;
+}
+function rewardTerms() {
+  return t('仅限已绑定的直邀好友。订单完成后按可用额度发卡。','For direct referrals only. Cards are issued on completion, subject to quota.');
+}
+function teamRewards(app,data) {
+  const panel = app.querySelector('.tx-squad .invite-drops');
+  if (!panel) return;
+  panel.replaceChildren();
+  const grid = el('div','drop-grid');
+  for (const sku of data?.skus || []) {
+    const reward = referralDrops(data.config,sku.skuId);
+    if (!reward) continue;
+    const item = el('div','drop-row');
+    const art = el('span','m-chest-art');
+    art.dataset.metal = sku.tier;
+    art.setAttribute('aria-hidden','true');
+    const text = el('div','');
+    text.append(el('span','',t(sku.zh,sku.en)),el('strong','',reward));
+    item.append(art,text,skuShare(sku));
+    grid.append(item);
+  }
+  if (grid.childElementCount) panel.append(el('h2','',t('邀好友购箱，得冲关卡','Earn cards from chest referrals')),grid,el('p','muted',rewardTerms()));
+}
+
+function catalogInvites(app,data) {
+  const grid = app.querySelector('.m-live .m-grid');
+  if (!grid) return;
+  for (const card of [...grid.children]) {
+    const sku = data.skus.find(s=>s.skuId===card.dataset.chest);
+    const strip = sku && referralStrip(sku,data.config);
+    if (!strip) continue;
+    // Keep share and checkout as separate, keyboard-accessible buttons.
+    const item = el('div','chest-offer');
+    item.dataset.sku = sku.skuId;
+    item.dataset.metal = sku.tier;
+    card.replaceWith(item);
+    item.append(card,strip);
+  }
+  if (pendingSku) {
+    const picked = [...grid.querySelectorAll('[data-chest]')].find(el=>el.dataset.chest===pendingSku);
+    pendingSku = null;
+    if (picked) queueMicrotask(()=>{ if (picked.isConnected) picked.click(); });
+  }
+}
+
 function invitePanel(host, query, write) {
   const section = box(t('邀请好友','Invite friends'),host);
   const code = String(me?.referralCode || '').toUpperCase();
@@ -478,11 +581,109 @@ async function fill(host,fn) {
   try { await fn(); status.remove(); }
   catch { status.textContent=t('数据待核实。请刷新重试。','Unavailable. Refresh to retry.'); }
 }
-function personal(host,wallet,query,team) {
+// Every action here is a deliberate click. No write runs just because a link was opened.
+async function verifiedPost(wallet,path,body) {
+  verifyConnected(wallet);
+  await client.check(wallet);
+  verifyConnected(wallet);
+  requireThat(!suspended && !document.hidden,'SESSION_CHANGED');
+  const result = await client.post(path,body,crypto.randomUUID());
+  verifyConnected(wallet);
+  return result;
+}
+
+function giftBanner(title,subtitle,label,fn,kind) {
+  const bar = el('section','gift-banner '+kind);
+  const art = el('span','gift-art');
+  art.setAttribute('aria-hidden','true');
+  if (kind === 'starter') {
+    art.classList.add('m-chest-art');
+    art.dataset.metal = 'bronze';
+  } else art.innerHTML = kind==='assist' ? icon('team',26) : face('T1');
+  const text = el('div','gift-text');
+  text.append(el('strong','',title),el('small','',subtitle));
+  bar.append(art,text,btn(label,fn,'primary'));
+  return bar;
+}
+
+function welcome(slot,wallet,config) {
+  let mine, freeChests;
+  const current = ()=>slot?.isConnected && me?.walletKey === wallet && !suspended;
+  async function claim(path,body) {
+    try {
+      await verifiedPost(wallet,path,body);
+      if (current()) render();
+      return t('已受理，请在金库核对领取结果。','Request accepted. Check your vault.');
+    } catch (error) {
+      if (current()) render();
+      if (error.code==='PROMO_CARD_QUOTA_EXHAUSTED' && path.startsWith('/api/chests/'))
+        return t('新手箱发卡额度已用完。','Starter chest quota exhausted.');
+      throw error;
+    }
+  }
+  function paint() {
+    if (!current()) return;
+    slot.replaceChildren();
+    const count = newbieOffer(mine,config);
+    if (count) {
+      slot.append(giftBanner(t('新人礼：免费领 '+count+' 张 T1 冲关卡','Welcome gift · '+count+' free T1 cards'),
+        t('每个账户限领一次','One claim per account'),t('免费领取','Claim free'),
+        ()=>claim('/api/cards/claim-newbie',{}),'newbie'));
+    } else if (mine && Array.isArray(freeChests) && config?.chestMall?.enabled && !freeChests.length) {
+      slot.append(giftBanner(t('免费新手箱','Free starter chest'),
+        t('领取时核验剩余额度','Subject to remaining quota'),t('领取新手箱','Claim chest'),
+        ()=>claim('/api/chests/starter',{}),'starter'));
+    }
+  }
+  return {
+    mine(value){mine=value;paint();},
+    chests(value){freeChests=value;paint();},
+  };
+}
+
+function freeChestStatus(status) {
+  switch (status) {
+    case 'ACTIVE': return t('进行中','In progress');
+    case 'LOCKED': return t('待解锁','Locked');
+    case 'READY': return t('可开启','Ready to open');
+    case 'OPENED': return t('已开启','Opened');
+    case 'EXPIRED': return t('已过期','Expired');
+    default: return t('状态待核实','Status unavailable');
+  }
+}
+
+function assistMessage(code) {
+  switch (code) {
+    case 'SELF_ASSIST_FORBIDDEN': return t('不能给自己的宝箱助力。','You cannot assist your own chest.');
+    case 'ALREADY_ASSISTED': case 'OWNER_PAIR_LIMIT': return t('已为这位好友助力过，无需重复操作。','You have already helped this friend.');
+    case 'WALLET_NOT_ACTIVE': return t('请先激活 TON 主网钱包，再回来助力。','Activate your TON mainnet wallet before helping.');
+    case 'DAILY_ASSIST_LIMIT': return t('今日助力已达上限。','Daily assist limit reached.');
+    case 'ASSIST_FULL': case 'CHEST_CLOSED': return t('好友的宝箱已结束助力。','This chest no longer needs help.');
+    case 'CHEST_LOCKED': case 'CHEST_NOT_FOUND': case 'ASSIST_NOT_ALLOWED':
+      return t('该宝箱暂不可助力，请核对链接。','This chest is unavailable. Check the link.');
+    default: return t('未能确认助力结果，请稍后核对。','Assist not confirmed. Check again later.');
+  }
+}
+async function assist(wallet,id) {
+  if (!/^ch_[a-f0-9]{12}$/.test(id)) return t('请核对助力码。','Check the assist ID.');
+  try {
+    const result = await verifiedPost(wallet,'/api/chests/'+id+'/assist',{walletAddress:wallet});
+    requireThat(result?.chest?.chestId===id);
+    if (id===pendingChest) pendingChest = null;
+    render();
+    return t('助力成功，好友的宝箱进度已更新。','You helped! Your friend’s chest progress has been updated.');
+  } catch(error) {
+    if (me?.walletKey===wallet && id===pendingChest && ['SELF_ASSIST_FORBIDDEN','ALREADY_ASSISTED','OWNER_PAIR_LIMIT','ASSIST_FULL','CHEST_CLOSED','CHEST_NOT_FOUND','ASSIST_NOT_ALLOWED'].includes(error.code)) {
+      pendingChest = null;
+      render();
+    }
+    return assistMessage(error.code);
+  }
+}
+
+function personal(host,wallet,query,team,config) {
   const write = async (path,body,after) => {
-    verifyConnected(wallet);
-    await client.check(wallet);
-    await client.post(path,body,crypto.randomUUID());
+    await verifiedPost(wallet,path,body);
     after?.();
     render();
     return t('服务已受理，请核对最新记录。','Accepted. Check the latest records.');
@@ -536,6 +737,14 @@ function personal(host,wallet,query,team) {
   fusion.insertAdjacentHTML('afterbegin',icon('layers',18));
   assets.querySelector('h2').append(fusion);
   header.before(balance,locked,assets);
+  const slot = el('div','welcome-slot');
+  const gifts = welcome(slot,wallet,config);
+  host.prepend(slot);
+  const id = pendingChest;
+  const help = id && target?.ref !== me.referralCode?.toUpperCase() ?
+    giftBanner(t('点一下帮好友助力','Help a friend'),
+      t('仅限已激活钱包，无需转账','Active wallet required · No transfer'),t('立即助力','Help now'),()=>assist(wallet,id),'assist') : null;
+  if (help) host.prepend(help);
   let holdingsVersion = 0;
   const loadBalance = version => fill(balance, async ()=>{
     const u = await readBalance(wallet);
@@ -571,6 +780,7 @@ function personal(host,wallet,query,team) {
     const mine = await client.get('/api/cards/mine');
     if (version !== holdingsVersion || !assets.isConnected) return;
     requireThat(Array.isArray(mine.cards));
+    gifts.mine(mine);
     assets.replaceChildren(assets.querySelector('h2'));
     const inventory = el('div','member-tiers');
     inventory.innerHTML = inventoryTiles(t,mine.summaryByTier);
@@ -579,23 +789,10 @@ function personal(host,wallet,query,team) {
       if (tile) tile.setAttribute('aria-expanded',String(tile.getAttribute('aria-expanded')!=='true'));
     };
     assets.append(inventory);
-    // D-12 (d12-newbie contract): reflect starter-card quota when the server
-    // sends it; older payloads keep the existing claim button unchanged.
-    const quota = mine.newbieQuota;
     if (mine.newbieClaimed === true) {
-      assets.append(el('p','muted',t('已领取新人 20 张 T1。','Starter 20 T1 cards claimed.')));
-    } else if (quota && quota.claimable === false) {
-      assets.append(el('p','muted',t('新人 20 张 T1 已领完（限量 50,000 份 / 1,000,000 张）。','Starter T1 cards are all claimed (limited to 50,000 claims / 1,000,000 cards).')));
-    } else {
-      assets.append(btn(t('领取新人 20 张 T1','Claim 20 starter T1 cards'),async ()=>{
-        try { return await write('/api/cards/claim-newbie',{}); }
-        catch (error) {
-          // Quota exhausted: refresh cards/quota so the button reflects the
-          // server state, then let the shared failure copy explain it.
-          render();
-          throw error;
-        }
-      }));
+      assets.append(el('p','muted',t('已领取新人冲关卡。','Starter cards claimed.')));
+    } else if (mine.newbieQuota?.claimable === false) {
+      assets.append(el('p','muted',t('新人冲关卡已领完。','Starter cards are all claimed.')));
     }
   });
   const refreshHoldings = () => {
@@ -613,30 +810,43 @@ function personal(host,wallet,query,team) {
   }
   watchOrders(wallet,orders,refreshHoldings);
   const free = box(t('免费宝箱与助力','Free chests and assists'),host);
-  free.append(btn(t('领取新手箱','Get starter chests'),()=>write('/api/chests/starter',{})));
   fill(free,async ()=>{
     const {freeChests} = await client.get('/api/chests/me');
+    if (!free.isConnected || me?.walletKey!==wallet) return;
+    requireThat(Array.isArray(freeChests));
+    gifts.chests(freeChests);
+    if (help && freeChests.some(c=>c.chestId===id)) help.remove();
+    if (!freeChests.length) {
+      const starter = btn(t('领取新手箱','Get starter chests'),()=>write('/api/chests/starter',{}));
+      starter.classList.add('starter-inline');
+      free.append(starter);
+    }
     for (const c of freeChests) {
       const line = el('div','tx-item');
-      row(line,t(c.labelZh,c.labelEn),c.status+' · '+c.currentAssists+'/'+c.requiredAssists);
+      row(line,t(c.labelZh,c.labelEn),freeChestStatus(c.status)+' · '+c.currentAssists+'/'+c.requiredAssists);
       if (c.status === 'READY') line.append(btn(t('开箱','Open'),()=>write('/api/chests/'+encodeURIComponent(c.chestId)+'/open',{walletAddress:wallet})));
-      if (c.status === 'ACTIVE') row(line,t('助力码','Assist ID'),c.chestId);
+      if (c.status === 'ACTIVE') {
+        row(line,t('助力码','Assist ID'),c.chestId);
+        line.append(shareButton({chestId:c.chestId},t('一键分享助力','Share for help'),
+          t('请帮我的 A9 免费宝箱助力，无需转账。','Help unlock my free A9 chest. No transfer required.')));
+      }
       free.append(line);
     }
   });
-  form(free,t('帮好友助力','Assist a friend'),[['id',t('助力码','Assist ID'),query.chestId]],({id})=>write('/api/chests/'+encodeURIComponent(id)+'/assist',{walletAddress:wallet}));
+  form(free,t('帮好友助力','Assist a friend'),[['id',t('助力码','Assist ID'),'']],({id})=>assist(wallet,id.trim()));
   const prefs = box(t('结算通知','Settlement alerts'),host);
+  const needsTelegram = mini && (!initData || me?.telegramBound === false);
   if (initData) prefs.append(btn(t('绑定 Telegram','Link Telegram'),()=>write('/api/me/telegram',{initData})));
-  else if (mini) prefs.append(el('p','',t('未读取到 Telegram 启动身份：通知绑定与管理员会话暂不可用；ton_proof 钱包登录仍可用。Mini 内新支付需在 Telegram 内重新打开并登录，或改用网页渠道。','No Telegram launch identity was found: alert linking and admin sessions are unavailable; ton_proof wallet sign-in still works. New Mini payments require reopening and signing in inside Telegram, or the web channel.')));
+  if (needsTelegram) prefs.append(el('p','',t('请在 Telegram 内重新打开 A9 以开启通知与支付，或改用网页版 a9.lat。',
+    'Reopen A9 in Telegram to enable alerts and payments, or use a9.lat in your browser.')));
   fill(prefs,async ()=>{
     const p = await client.get('/api/me/notifications');
     if (p.tgUserId) prefs.append(btn(p.settlementPush ? t('关闭提醒','Mute alerts') : t('开启提醒','Enable alerts'),
       ()=>write('/api/me/notifications',{settlementPush:!p.settlementPush})));
-    else prefs.append(el('p','',mini
+    else if (!needsTelegram) prefs.append(el('p','',mini
       ? t('尚未绑定通知接收人。','No alert recipient is linked yet.')
       : t('在 Telegram 小程序内绑定通知接收人。','Link your recipient inside the Telegram Mini App.')));
   });
-  if (mini && me?.telegramBound === false) prefs.append(el('p','',t('本次登录未携带经服务端验证的 Telegram 身份；Mini 内新支付前请关闭后从 Telegram 重新打开并登录，或改用网页渠道。','This sign-in has no server-verified Telegram identity. Before new Mini payments, reopen from Telegram and sign in again, or use the web channel.')));
 }
 function mount({app,match,data,render:paint}) {
   render = paint;
@@ -646,18 +856,28 @@ function mount({app,match,data,render:paint}) {
   const {route:r,query} = match;
   const outlet = app.querySelector('.tx-list');
   if (outlet) {
-    if (wallet) personal(outlet,wallet,query,r.tab==='team');
+    if (wallet) personal(outlet,wallet,query,r.tab==='team',data?.config);
     else if (me && !document.hidden) {
       const retry = box(t('核对钱包会话','Verify wallet session'),outlet);
       if (checkingSession) retry.append(el('p','',t('正在核对…','Checking…')));
       else retry.append(btn(t('重新核对','Retry verification'),resume));
+    }
+    if (r.tab==='team') {
+      const drops = el('section','panel tx-block invite-drops');
+      const account = outlet.querySelector('.member-id');
+      if (account) account.before(drops);
+      else outlet.append(drops);
+      teamRewards(app,data);
     }
     return;
   }
   if (!data || !['/market','/market/history','/round'].includes(r.path)) return;
   const host = el('div','tx-list');
   const market = r.tab === 'market';
-  if (market) mountCatalog(app,t,data.skus);
+  if (market) {
+    mountCatalog(app,t,data.skus);
+    catalogInvites(app,data);
+  }
   if (!market && !wallet) return;
   const tab = r.path === '/market/history' ? 'trade' : query.tab === 'fuse' ? 'fusion' : query.tab;
   if (market && !['fusion','trade'].includes(tab)) return;
@@ -670,11 +890,21 @@ function mount({app,match,data,render:paint}) {
   const presentFor = config => options => present({...options,config});
   const ctx = {host,t,client,config:data.config,rounds:data.rawRounds,tab,wallet,present:presentFor(data.config),
     view:r.path === '/market/history' ? 'orders' : query.view || 'buy',canPay:canPay(data.config)};
+  if (!market) {
+    const slot = app.querySelector('[data-welcome]');
+    const gifts = welcome(slot,wallet,data.config);
+    ctx.onMine = gifts.mine;
+    if (slot && data.config.chestMall?.enabled) {
+      client.get('/api/chests/me').then(result=>gifts.chests(result?.freeChests)).catch(()=>{});
+    }
+  }
   fill(host,()=>market ? renderCards(ctx) : renderRound(ctx));
 }
 function chest({sku,modal,data}) {
   const target = modal.querySelector('.m-final');
   const config = data.config;
+  const reward = referralStrip(sku,config,true);
+  if (reward) target.before(reward);
   if (data?.config) settings = data.config;
   if (!canPay(config) || !config.presaleHotWallet?.open || !config.presaleHotWallet.allowedSkus?.includes(sku.skuId) ||
       sku.chestRewardVersion !== 'fixed-2x-v1') return;
@@ -700,6 +930,9 @@ document.querySelector('#header').addEventListener('click',event=>{
   if (event.target.closest('[data-wallet]')) run(me ? logout : signIn);
 });
 export const experience = {
+  // Keep Telegram's original launch fragment in memory for wallet login.
+  launchHash: mini && target ? (target.chestId ? '#/rewards' : '#/market') : null,
+  teamRewards,
   account:()=>'<button data-wallet class="account">'+(me ? me.walletKey.slice(0,5)+'…'+me.walletKey.slice(-4) : t('连接钱包','Connect wallet'))+
     '<span class="account-icon">'+icon('wallet',18)+'</span></button>',
   vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest,

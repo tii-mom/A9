@@ -129,7 +129,8 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   const login = t('请先登录钱包查看自己的卡片和订单。','Sign in to view your cards and orders.');
   const allowance = t('卡面额度仅用于冲关，不能当作余额提取。','Card limits apply to rounds only and cannot be withdrawn.');
   const networkFee = t('随交易附带，网络费另计','Attached, plus network fees');
-  const tierName = item => t(item.labelZh || item.zh, item.labelEn || item.en) || item.tier;
+  // Config and listings still carry legacy colour names. Tier is the stable identifier.
+  const tierName = item => tiers.includes(item.tier) ? item.tier + t(' 冲关卡',' Pass Card') : t('冲关卡','Pass Card');
   function failure(error) {
     const shared = failureNotice(error, t);
     if (shared) return shared;

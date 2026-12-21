@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {buildV15ConfigPayload,mapV15RoundDetail} from '../../backend/src/v15-indexer.mjs';
 import {CHEST_MALL_CATALOG} from '../../backend/src/chest-engine.mjs';
-import {FUSION_RECIPES,QUEST_CARD_TIERS} from '../../backend/src/quest-card-engine.mjs';
+import {CHEST_REFERRAL_CARD_REWARDS,FUSION_RECIPES,QUEST_CARD_TIERS} from '../../backend/src/quest-card-engine.mjs';
 import {pinnedTicketAddress,pinnedWalletAddress} from '../../backend/src/v175/address.mjs';
 import {transactions} from './transactions.mjs';
 import {verifyOrder} from './transactions/checkout.js';
@@ -112,7 +112,7 @@ function publicMine(state) {
   const summaryByTier=Object.fromEntries(Object.keys(QUEST_CARD_TIERS).map(tier=>[
     tier,{owned:state.cards.filter(item=>item.tier===tier&&item.status==='OWNED').length},
   ]));
-  return {cards:structuredClone(state.cards),summaryByTier,pendingStakeIntents:structuredClone(state.pendingStakeIntents)};
+  return {...state.newbie,cards:structuredClone(state.cards),summaryByTier,pendingStakeIntents:structuredClone(state.pendingStakeIntents)};
 }
 
 function apiResponse(route,data,status=200) {
@@ -308,7 +308,21 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       })).filter(item=>item.role);
       return apiResponse(route,{items:structuredClone(items),nextCursor:null});
     }
-    if (method==='GET'&&path==='/api/chests/me') return apiResponse(route,{freeChests:[]});
+    if (method==='GET'&&path==='/api/chests/me') return apiResponse(route,{freeChests:state.freeChests || []});
+    if (method==='GET'&&path.startsWith('/api/team/')) return apiResponse(route,null);
+    if (method==='POST'&&path==='/api/referral/attribution') return apiResponse(route,{bound:true,referrerId:body.ref});
+    if (method==='POST'&&path==='/api/cards/claim-newbie') {
+      state.newbie.newbieClaimed=true;
+      return apiResponse(route,{claimed:true});
+    }
+    if (method==='POST'&&path==='/api/chests/starter') {
+      state.freeChests=[activeChest()];
+      return apiResponse(route,{created:true,chests:state.freeChests});
+    }
+    if (method==='POST'&&path==='/api/chests/ch_123456789abc/assist') {
+      if (state.assistError) return apiResponse(route,{code:state.assistError},400);
+      return apiResponse(route,{chest:{chestId:'ch_123456789abc',status:'ACTIVE'}});
+    }
     if (method==='GET'&&path==='/api/me/notifications') return apiResponse(route,{tgUserId:null,settlementPush:false});
     if (method==='POST'&&path==='/api/wallet/signing-review') {
       state.signingActions.push(body.action);
@@ -388,6 +402,10 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       &&document.body.scrollWidth<=innerWidth),true,label);
   };
   return {page,view,state,errors,button,login,expectNoOverflow,origin};
+}
+
+function activeChest() {
+  return {chestId:'ch_abcdef123456',status:'ACTIVE',labelZh:'免费青铜箱',labelEn:'Free Bronze',currentAssists:1,requiredAssists:3};
 }
 
 async function waitUntil(check,label,timeout=5000) {
@@ -728,5 +746,135 @@ test('signed vault · true amounts, private display, tier detail and fusion rout
   await page.locator('.member-assets a[href="#/market?tab=fusion"]').click();
   await page.locator('.m-tabs a[aria-current][href$="tab=fusion"]').waitFor();
   assert.equal(state.submissions.length,0);
+  assert.deepEqual(errors,[]);
+});
+
+for (const surface of ['web','mini']) test(surface+' · referral, assist, welcome claim and six chest shares stay separate from checkout',async t=>{
+  const mini=surface==='mini';
+  const {page,origin,state,errors,expectNoOverflow}=await openCandidate(t,surface,{
+    viewport:mini?{width:390,height:844}:{width:1380,height:900},
+  });
+  const calls=path=>state.requests.filter(r=>r.path===path);
+  state.freeChests=[activeChest(),{...activeChest(),status:'READY',chestId:'ch_ffffffffffff'}];
+  state.newbie={newbieClaimed:false,newbieQuota:{claimable:true,perUserCount:20}};
+  const drops=structuredClone(CHEST_REFERRAL_CARD_REWARDS);
+  drops.chest_bronze=[{tier:'T3',count:6}];
+  state.config.questCards.chestReferralDrops=drops;
+  await page.addInitScript(mini=>{
+    window.shared=[];
+    if (mini) window.Telegram={WebApp:{openTelegramLink:url=>shared.push(new URL(url).searchParams.get('url'))}};
+    else Object.defineProperty(navigator,'share',{value:async ({url})=>shared.push(url)});
+  },mini);
+  await page.goto(origin+'/?lang=zh'+(mini?'#tgWebAppStartParam=assist_ch_123456789abc_ABC123':'#/rewards?chestId=ch_123456789abc&ref=ABC123'));
+  await page.locator('.tx-vault').waitFor();
+  assert.equal(state.requests.some(r=>r.method!=='GET'||!['/api/config','/api/rounds'].includes(r.path)),false);
+  await page.locator('[data-wallet]').click();
+  await page.locator('.gift-banner.newbie').waitFor();
+  const assist='/api/chests/ch_123456789abc/assist';
+  await page.locator('.gift-banner.assist').waitFor();
+  assert.deepEqual(calls('/api/referral/attribution').map(r=>r.body),[{ref:'ABC123'}]);
+  assert.equal(calls(assist).length,0);
+  await expectNoOverflow('assist card');
+  await page.locator('.gift-banner.assist button').click();
+  await page.locator('.gift-banner.assist').waitFor({state:'detached'});
+  assert.deepEqual(calls(assist).map(r=>r.body),[{walletAddress:wallet}]);
+  const share=page.locator('.tx-item .share-action');
+  await share.waitFor();
+  assert.equal(await share.count(),1);
+  await share.click();
+  assert.equal(await page.evaluate(()=>shared[0]),mini?'https://t.me/A9_TonBot?startapp=assist_ch_abcdef123456_CAND01':
+    'https://a9.lat/#/rewards?chestId=ch_abcdef123456&ref=CAND01');
+  await page.evaluate(()=>location.hash='/round');
+  await page.locator('[data-welcome] .newbie button').click();
+  await waitUntil(()=>state.newbie.newbieClaimed,'gift claimed');
+  await page.locator('.newbie').waitFor({state:'detached'});
+  assert.equal(calls('/api/cards/claim-newbie').length,1);
+  state.freeChests=[];
+  await page.evaluate(()=>location.hash='/rewards');
+  await page.locator('.gift-banner.starter button').click();
+  await page.locator('.tx-item .share-action').waitFor();
+  assert.equal(await page.locator('.gift-banner').count(),0);
+  await page.evaluate(()=>location.hash='/team');
+  await page.locator('.drop-row').first().waitFor();
+  assert.equal(await page.locator('.drop-row').count(),6);
+  assert.equal(await page.locator('.drop-row strong').first().innerText(),'T3 × 6');
+  await page.locator('.drop-row .share-action').first().click();
+  await expectNoOverflow('team rewards');
+  await page.evaluate(()=>location.hash='/market');
+  await page.locator('.chest-offer').first().waitFor();
+  assert.equal(await page.locator('.chest-offer').count(),6);
+  const bronze=page.locator('[data-sku="chest_bronze"]');
+  assert.equal(await bronze.locator('.referral-strip strong').innerText(),'T3 × 6');
+  await bronze.locator('.share-action').click();
+  assert.equal(await page.locator('dialog[open]').count(),0);
+  await bronze.locator('[data-chest]').click();
+  await page.locator('dialog .share-action').click();
+  assert.equal(await page.locator('dialog .referral-strip strong').innerText(),'T3 × 6');
+  assert.deepEqual(await page.evaluate(()=>shared.slice(1)),Array(3).fill(mini?
+    'https://t.me/A9_TonBot?startapp=shop_chest_bronze_CAND01':'https://a9.lat/#/market?sku=chest_bronze&ref=CAND01'));
+  await expectNoOverflow('market shares');
+  await page.goto(origin+'/?lang=en'+(mini?'#tgWebAppStartParam=shop_chest_bronze_CAND01':'#/market?sku=chest_bronze&ref=CAND01'));
+  await page.locator('dialog[open] .referral-strip').waitFor();
+  assert.equal(calls('/api/referral/attribution').length,1);
+  assert.equal(calls('/api/presale/intent').length+state.signingActions.length+state.submissions.length,0);
+  assert.deepEqual(errors,[]);
+});
+
+test('guest and signed-in links · safe copy fallback, inactive wallet, first referral and self guards',async t=>{
+  const {page,state,origin,errors}=await openCandidate(t,'web',{viewport:{width:390,height:844}});
+  state.config.questCards.chestReferralDrops=CHEST_REFERRAL_CARD_REWARDS;
+  state.assistError='WALLET_NOT_ACTIVE';
+  state.freeChests=[activeChest()];
+  state.newbie={newbieClaimed:false,newbieQuota:{claimable:false,perUserCount:20,remainingCount:1}};
+  await page.goto(origin+'/?lang=zh#/team?ref=FIRST1');
+  await page.locator('.drop-row').first().waitFor();
+  assert.deepEqual([...new Set(state.requests.map(r=>r.path))].sort(),['/api/config','/api/rounds']);
+  await page.evaluate(()=>{
+    Object.defineProperty(navigator,'share',{value:undefined});
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{window.copied=value;}}});
+    location.hash='/rewards?chestId=ch_123456789abc&ref=SECOND';
+  });
+  await page.locator('.tx-vault [data-connect]').click();
+  await page.locator('.gift-banner.assist button').click();
+  await page.locator('.tx-status').filter({hasText:'激活 TON 主网钱包'}).waitFor();
+  await page.locator('.tx-item .share-action').click();
+  assert.equal(await page.evaluate(()=>window.copied),'https://a9.lat/#/rewards?chestId=ch_abcdef123456&ref=CAND01');
+  await page.evaluate(()=>location.hash='/rewards?chestId=ch_abcdef123456&ref=CAND01');
+  await page.locator('.gift-banner.assist').waitFor({state:'detached'});
+  await page.locator('.member-tier').first().waitFor();
+  assert.equal(await page.locator('.gift-banner.newbie').count(),0);
+  assert.deepEqual(state.requests.filter(r=>r.path==='/api/referral/attribution').map(r=>r.body),[{ref:'FIRST1'}]);
+  assert.equal(state.requests.filter(r=>r.path.endsWith('/assist')).length,1);
+  assert.equal(state.submissions.length,0);
+  // Chromium reports the intentional HTTP 400 for an inactive TON wallet.
+  assert.deepEqual(errors.filter(line=>!/^Failed to load resource: .*status of 400\b/.test(line)),[]);
+});
+
+test('Mini vault · localized free chest progress and a single missing Telegram identity hint',async t=>{
+  const {page,state,login,errors,expectNoOverflow}=await openCandidate(t,'mini');
+  state.freeChests=['ACTIVE','LOCKED','READY','OPENED','EXPIRED','UNRECOGNIZED'].map((status,index)=>({
+    ...activeChest(),status,chestId:'ch_'+String(index).padStart(12,'0'),
+  }));
+  await login();
+  await page.evaluate(()=>location.hash='/rewards');
+  for (const zh of [false,true]) {
+    if (zh) await page.locator('[data-action=language]').click();
+    const free=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'免费宝箱与助力':'Free chests and assists'})});
+    const alerts=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'结算通知':'Settlement alerts'})});
+    await free.locator('.tx-item').last().waitFor();
+    await alerts.locator('p').filter({hasText:'a9.lat'}).waitFor();
+    await alerts.locator('p').filter({hasText:/Loading|正在读取/}).waitFor({state:'detached'});
+    const labels=zh?['进行中','待解锁','可开启','已开启','已过期','状态待核实']:
+      ['In progress','Locked','Ready to open','Opened','Expired','Status unavailable'];
+    assert.deepEqual(await free.locator('.tx-item .bill-row:first-child strong').allTextContents(),
+      labels.map(label=>label+' · 1/3'));
+    assert.equal(await free.locator('.tx-item .share-action').count(),1);
+    assert.equal(await free.getByRole('button',{name:zh?'开箱':'Open',exact:true}).count(),1);
+    assert.deepEqual(await alerts.locator('p').allTextContents(),[zh?
+      '请在 Telegram 内重新打开 A9 以开启通知与支付，或改用网页版 a9.lat。':
+      'Reopen A9 in Telegram to enable alerts and payments, or use a9.lat in your browser.']);
+    await expectNoOverflow('free chest labels');
+  }
+  assert.equal(state.requests.some(r=>r.method==='POST'&&!r.path.startsWith('/api/auth/')),false);
   assert.deepEqual(errors,[]);
 });

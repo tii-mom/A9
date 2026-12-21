@@ -58,7 +58,7 @@ function claimQuote(ticket) {
 
 // The wallet callback is only a cue to refresh. The server resolves the deposit
 // from the original intent ID. No client-provided amount or wallet BOC is proof.
-export async function renderRound({ host, t, client, config, rounds, wallet, canPay, present }) {
+export async function renderRound({ host, t, client, config, rounds, wallet, canPay, present, onMine }) {
   const root = element('div','tx-list');
   host.replaceChildren(root);
   const active = () => root.isConnected && host.contains(root);
@@ -144,6 +144,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     ]);
     if (!active() || seq !== revision) return;
     const data = mine.value, portfolio = user.value;
+    onMine?.(data);
     root.replaceChildren(notice);
     const heading = element('div','between');
     heading.append(element('h3','',t('我的锁仓','My stakes')), button(t('刷新状态','Refresh'), () => refresh(to)));

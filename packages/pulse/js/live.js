@@ -16,7 +16,8 @@ root.dataset.surface = __A9_SURFACE__;
 const preferences = new URLSearchParams(location.search);
 if (preferences.get('lang') === 'en') root.lang = 'en';
 if (preferences.get('theme') === 'light') root.dataset.theme = 'light';
-const route = () => globalThis.__A9_ROUTE_METADATA__.matchRouteMeta(location.hash);
+const route = () => globalThis.__A9_ROUTE_METADATA__.matchRouteMeta(
+  !location.hash.startsWith('#/') && experience?.launchHash ? experience.launchHash : location.hash);
 const t = (zh,en) => root.lang === 'en' ? en : zh;
 const roundName = id => t(`第 ${id} 轮`,`Round ${id}`);
 const label = state => ({
@@ -31,7 +32,9 @@ const navItems = () => [
   ['round','flag',t('冲关','Quest')],['rewards','vault',t('金库','Vault')],['market','bag',t('市场','Market')]
 ];
 let data, error, pending, nextRead, refreshAt, expiry, received;
-let onTeam = route().route.tab === 'team';
+// Only the read-only Squad is static. The transaction surface needs live referral drops.
+const staticTeam = () => !experience && route().route.tab === 'team';
+let onTeam = staticTeam();
 let chartMode = 'qualified';
 let retries = 0, retryUntil = 0, expiresAt = 0, retrying = false;
 const isAborted = r => r.state === 'TECHNICAL_ABORTED';
@@ -477,6 +480,7 @@ function clear(code) {
   retrying = false;
   clearTimeout(expiry);
   data = null;
+  experience?.teamRewards(app,null);
   error = code;
   if (code && onTeam && modal.open && modal.querySelector('[data-read]')) {
     modal.querySelector('[data-read]').textContent = t('待核验','Pending');
@@ -489,12 +493,15 @@ function clear(code) {
   }
   if (modal.open) modal.close();
   modal.replaceChildren();
-  if (!onTeam && !activeVault()) render();
+  if (!onTeam && !activeVault() && !app.querySelector('.tx-squad')) render();
 }
 function stop() {
   clearTimeout(nextRead);
   pending?.abort();
   clear();
+}
+function transactionView({config}) {
+  return JSON.stringify([config.checkoutChannels,config.questCards?.enabled,config.questCards?.chestReferralDrops]);
 }
 async function refresh(reset = false, manual = false) {
   if (document.hidden || (onTeam && !manual)) return;
@@ -520,7 +527,8 @@ async function refresh(reset = false, manual = false) {
       ...update.rounds.map(item=>item.chainReadAt + (isActive(item) ? 15000 : 60000)));
     const duration = deadline - Date.now();
     if (duration <= 0) throw Object.assign(new Error('Expired'), {code:'STALE_ROUND'});
-    const changed = !data || (experience && JSON.stringify(data.config?.checkoutChannels) !== JSON.stringify(update.config?.checkoutChannels)) || data.roundId !== update.roundId || data.state !== update.state ||
+    const changed = !data || (experience && transactionView(data) !== transactionView(update)) ||
+      data.roundId !== update.roundId || data.state !== update.state ||
       data.poolRemainingRaw !== update.poolRemainingRaw ||
       JSON.stringify([data.rounds,data.skus],signature) !== JSON.stringify([update.rounds,update.skus],signature);
     retries = 0;
@@ -531,7 +539,11 @@ async function refresh(reset = false, manual = false) {
     data = update;
     received = performance.now() - update.roundAgeMs;
     error = null;
-    if (changed && !onTeam) {
+    if (experience && app.querySelector('.tx-squad')) {
+      if (changed) experience.teamRewards(app,data);
+      const read = modal.querySelector('[data-read]');
+      if (read) read.textContent = date(data.chainReadAt)+' UTC+8';
+    } else if (changed && !onTeam) {
       if (!modal.open || !modal.querySelector('.public-copy,.practice')) {
         modal.close();
         modal.replaceChildren();
@@ -575,7 +587,7 @@ window.addEventListener('hashchange',()=>{
   const glide = captureNavigation();
   modal.close();
   const wasTeam = onTeam;
-  onTeam = route().route.tab === 'team';
+  onTeam = staticTeam();
   if (onTeam) {
     clearTimeout(nextRead);
     pending?.abort();

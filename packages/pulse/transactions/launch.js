@@ -158,6 +158,17 @@ export function parseInviteParam(raw) {
 export function readLaunchReferral(env, initDataOverride) {
   const source = env || browserEnv();
   const start = readTelegramStartParam(source, initDataOverride);
+  const target = chestTarget(start);
+  if (target) return {code:target.ref,ref:target.ref,startapp:null,raw:start,source:'startparam'};
+  // A malformed or ambiguous chest link must not bind an unrelated first inviter.
+  if (/^(assist|shop)_/.test(start)) return null;
+  if (!start && /^#\/(rewards|market)\?/.test(text(source.hash))) {
+    const query = new URLSearchParams(source.hash.slice(source.hash.indexOf('?')+1));
+    if (query.has('chestId') || query.has('sku')) {
+      const ref = readChestLaunch(source,initDataOverride)?.ref;
+      return ref ? {code:ref,ref,startapp:null,raw:ref,source:'ref'} : null;
+    }
+  }
   const parsedStart = parseInviteParam(start);
   if (parsedStart) return {...parsedStart, raw: start, source: 'startparam'};
   for (const key of ['ref', 'referrerId']) {
@@ -188,4 +199,46 @@ export function buildInviteLinks({code, botHandle} = {}) {
     ? `https://t.me/${handle}?startapp=invite_${value}` : null;
   const web = `https://a9.lat/#/team?ref=${encodeURIComponent(value)}`;
   return {code: value, telegram, web, link: telegram || web};
+}
+
+// Use a single Telegram-safe start parameter. Only the six-character referral
+// is sent to attribution. Chest targets never enter the sign-in or payment payload.
+const chestPattern = /^ch_[0-9a-f]{12}$/;
+const skuPattern = /^chest_(bronze|silver|gold|platinum|diamond|legendary)$/;
+const codePattern = /^[A-Za-z0-9]{6}$/;
+export function chestLink({surface,code,chestId,skuId} = {}) {
+  if (!['web','mini'].includes(surface) || !codePattern.test(text(code)) ||
+      (chestId != null) === (skuId != null)) return null;
+  const ref = code.toUpperCase();
+  const assist = chestId != null;
+  if (assist ? !chestPattern.test(text(chestId)) : !skuPattern.test(text(skuId))) return null;
+  const param = assist ? 'assist_'+chestId : 'shop_'+skuId;
+  const path = assist ? 'rewards?chestId='+chestId : 'market?sku='+skuId;
+  return surface === 'mini' ? 'https://t.me/A9_TonBot?startapp='+param+'_'+ref
+    : 'https://a9.lat/#/'+path+'&ref='+ref;
+}
+
+function chestTarget(start) {
+  const match = /^(assist|shop)_([a-z0-9_]+)_([A-Za-z0-9]{6})$/.exec(start);
+  if (!match) return null;
+  const [,kind,id,code] = match;
+  if (kind === 'assist' && chestPattern.test(id)) return {chestId:id,ref:code.toUpperCase()};
+  if (kind === 'shop' && skuPattern.test(id)) return {skuId:id,ref:code.toUpperCase()};
+  return null;
+}
+
+export function readChestLaunch(env, initDataOverride) {
+  const source = env || browserEnv();
+  const start = readTelegramStartParam(source,initDataOverride);
+  if (start) return chestTarget(start);
+  const match = /^#\/(rewards|market)\?([^#]+)$/.exec(text(source.hash));
+  if (!match) return null;
+  const params = new URLSearchParams(match[2]);
+  const key = match[1] === 'rewards' ? 'chestId' : 'sku';
+  const ids = params.getAll(key), codes = params.getAll('ref');
+  if (ids.length !== 1 || codes.length > 1 || (codes.length && !codePattern.test(codes[0]))) return null;
+  const ref = codes[0]?.toUpperCase() || null;
+  if (key === 'chestId' && chestPattern.test(ids[0])) return {chestId:ids[0],ref};
+  if (key === 'sku' && skuPattern.test(ids[0])) return {skuId:ids[0],ref};
+  return null;
 }

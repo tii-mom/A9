@@ -90,7 +90,7 @@ export function dashboard({t, data:r, fan, roundName, label, clock, chart, histo
     ${previous.length ? historyRows(previous.slice(0,3)) : `<div class="empty-reports">${icon('flag',22)}
       <div>${t('暂无已核验的往期战报','No verified reports yet')}<small>${t('轮次结算后可查看达标次数和锁仓量','Qualifying intervals and stakes appear after settlement')}</small></div></div>`}</section>`;
   if (details) return `<div class="quest-grid mini-round round-info">${questHeading(t,name,tryIt,true)}${stats}${past}</div>`;
-  return `<div class="quest-grid tx-quest mini-round">
+  return `${signedIn?'<div class="welcome-slot" data-welcome></div>':''}<div class="quest-grid tx-quest mini-round">
     ${art}${r.roundId?chart(r):pricePanel(t,r)}${entry(t,r,signedIn)}
     ${heading}${stats}${past}</div>`;
 }

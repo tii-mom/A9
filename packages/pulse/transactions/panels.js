@@ -146,11 +146,31 @@ export function mountCatalog(app, t, skus) {
     button.onclick=()=>{
       for (const choice of filters.children) choice.setAttribute('aria-pressed',String(choice===button));
       for (const card of grid.children) {
-        const sku=skus.find(s=>s.skuId===card.dataset.chest);
+        const sku=skus.find(s=>s.skuId===(card.dataset.sku || card.dataset.chest));
         card.hidden=!!tier && !sku?.guaranteedCardsZh?.includes(tier);
       }
     };
     filters.append(button);
   }
   layout.before(filters);
+}
+
+// Referral rewards and guaranteed buyer cards come from different ledgers.
+export function referralDrops(config, skuId) {
+  const cards = config?.questCards;
+  const items = cards?.chestReferralDrops?.[skuId];
+  if (!cards?.enabled || !Array.isArray(items) || !items.length ||
+      !items.every(item => typeof item?.tier === 'string' && /^T[1-5]$/.test(item.tier) &&
+        Number.isSafeInteger(item.count) && item.count > 0)) return '';
+  return items.map(({tier,count})=>tier+' × '+count).join(' + ');
+}
+
+export function newbieOffer(mine, config) {
+  const q = mine?.newbieQuota;
+  const n = q?.perUserCount ?? config?.questCards?.newbieFreeCount;
+  return mine?.newbieClaimed === false && q?.claimable === true && q.exhausted !== true &&
+    config?.questCards?.enabled !== false && (q.tier == null || q.tier === 'T1') &&
+    (q.channel == null || q.channel === 'NEWBIE_FREE') && Number.isSafeInteger(n) && n > 0 &&
+    (q.remainingCount == null || Number.isSafeInteger(q.remainingCount) && q.remainingCount >= n) &&
+    (q.remainingClaims == null || Number.isSafeInteger(q.remainingClaims) && q.remainingClaims > 0) ? n : 0;
 }
