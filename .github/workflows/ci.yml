@@ -1,7 +1,7 @@
 name: A9 CI
 on:
   push:
-    branches: [main, codex/a9-v175-release-readiness]
+    branches: [main, 'codex/**']
   pull_request:
   workflow_dispatch:
 

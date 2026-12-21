@@ -6,6 +6,8 @@ import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
 import { D1V17RewardEngine } from '../src/v17-rewards.mjs';
 import { D1ChestEngine } from '../src/d1-chest-store.mjs';
 import { D1PresaleStore } from '../src/d1-growth-store.mjs';
+import { cellFromBits, serializeBoc } from '../src/ton-cell.mjs';
+import { normalizeTonAddress, parseTonAddress, formatTonAddress } from '../src/ton-address.mjs';
 import { TonCenterClient } from '../src/toncenter.mjs';
 import { readTransparency, registerAnchor } from '../src/card-supply-transparency.mjs';
 import { exportAnchor } from './helpers/ops/card-supply-anchor.mjs';
@@ -98,12 +100,15 @@ test('anchor registration verifies payload digest and enforces sequence and tran
     chainTxHash: 'a'.repeat(64), anchorAddress: genesis.destination, anchoredAt: 100,
   };
   const audit = { path: '/api/admin/cards/supply-anchors', actorHint: 'ops-one', operatorId: 'ops-one', jti: 'test-jti', clientIp: null };
+  await assert.rejects(registerAnchor(engine, base, audit, 101), { code: 'ONCHAIN_VERIFIER_UNAVAILABLE' });
+  engine.supplyAnchorVerifier = async ({ chainTxHash }) => ({ verified: true, txHash: chainTxHash, anchoredUtime: 100 });
   const record = await registerAnchor(engine, base, audit, 101);
   assert.equal(record.chainTxHash, base.chainTxHash);
   await assert.rejects(registerAnchor(engine, base, audit, 101), error => error.code === 'ANCHOR_CONFLICT');
   await assert.rejects(registerAnchor(engine, { ...base, payloadSha256: 'b'.repeat(64), chainTxHash: 'c'.repeat(64) }, audit, 101), error => error.code === 'INVALID_SUPPLY_ANCHOR');
 
   const dbEngine = new D1QuestCardEngine({ db: createSqliteD1(MIGRATIONS) });
+  dbEngine.supplyAnchorVerifier = engine.supplyAnchorVerifier;
   await registerAnchor(dbEngine, base, audit, 101);
   assert.deepEqual(await dbEngine.db.prepare("SELECT operator_id, jti FROM admin_audit_logs WHERE action='admin.cards.supply_anchor'").first(),
     { operator_id: 'ops-one', jti: 'test-jti' });
@@ -125,9 +130,10 @@ test('public route returns aggregate-only data and admin route audits auth, dige
   const engine = new D1QuestCardEngine({ db });
   const auditLog = new AuditLog({ db });
   const route = createApiRouter({
-    env: { A9_ADMIN_TOKEN: 'supply-test-token' },
+    env: { A9_NETWORK: 'mainnet', A9_ADMIN_TOKEN: 'supply-test-token' },
     stateStore: { getProtocolState: () => ({ currentRoundId: 1 }) },
     questCardEngine: engine,
+    supplyAnchorVerifier: async ({ chainTxHash }) => ({ verified: true, txHash: chainTxHash, anchoredUtime: 100 }),
     auditLog,
   });
   const publicResult = await route({ method: 'GET', pathname: '/api/cards/supply-transparency' });
@@ -347,6 +353,7 @@ test('P1-4: registerAnchor enforces live ledger consistency, on-chain multisig t
       json: async () => ({ transactions: mockTxRow ? [mockTxRow] : [] }),
     }),
   });
+  tc._verifiedPaymentHead = async () => 45;
   const verifier = (args) => tc.verifySupplyAnchorTx(args);
   const snapBody = {
     anchorKind: 'SUPPLY_SNAPSHOT',
@@ -368,11 +375,11 @@ test('P1-4: registerAnchor enforces live ledger consistency, on-chain multisig t
 
   // Unfinalized (mc_block_seqno = 0) -> 409 ANCHOR_TX_PENDING
   mockTxRow = {
-    hash: txHashSnap1,
+    hash: txHashSnap1, now: 105,
     account: snap1.destination,
     mc_block_seqno: 0,
-    description: { aborted: false, action: { success: true } },
-    out_msgs: [{ source: snap1.destination, message_content: { decoded: { comment: snap1.comment } } }],
+    description: { aborted: false, compute_ph: { success: true }, action: { success: true } },
+    out_msgs: [{ bounced: false, source: snap1.destination, destination: snap1.destination, value: '10000000', message_content: { decoded: { comment: snap1.comment } } }],
   };
   await assert.rejects(
     registerAnchor(engine, snapBody, audit, 110, { anchorVerifier: verifier, requireOnchainVerification: true }),
@@ -380,14 +387,14 @@ test('P1-4: registerAnchor enforces live ledger consistency, on-chain multisig t
   );
 
   // Wrong comment -> 400 INVALID_SUPPLY_ANCHOR
-  mockTxRow = { ...mockTxRow, mc_block_seqno: 42, out_msgs: [{ source: snap1.destination, message_content: { decoded: { comment: 'A9_CARD_V1:wrong' } } }] };
+  mockTxRow = { ...mockTxRow, mc_block_seqno: 42, out_msgs: [{ bounced: false, source: snap1.destination, destination: snap1.destination, value: '10000000', message_content: { decoded: { comment: 'A9_CARD_V1:wrong' } } }] };
   await assert.rejects(
     registerAnchor(engine, snapBody, audit, 110, { anchorVerifier: verifier, requireOnchainVerification: true }),
     (err) => err.code === 'INVALID_SUPPLY_ANCHOR' && err.status === 400,
   );
 
   // Valid finalized multisig tx -> succeeds at snapshotSeq = 1 and atomically inserts admin_audit_logs
-  mockTxRow = { ...mockTxRow, mc_block_seqno: 42, out_msgs: [{ source: snap1.destination, message_content: { decoded: { comment: snap1.comment } } }] };
+  mockTxRow = { ...mockTxRow, mc_block_seqno: 42, out_msgs: [{ bounced: false, source: snap1.destination, destination: snap1.destination, value: '10000000', message_content: { decoded: { comment: snap1.comment } } }] };
   const savedSnap1 = await registerAnchor(engine, snapBody, audit, 110, { anchorVerifier: verifier, requireOnchainVerification: true });
   assert.equal(savedSnap1.snapshotSeq, 1);
 
@@ -395,13 +402,13 @@ test('P1-4: registerAnchor enforces live ledger consistency, on-chain multisig t
   const genesis = await exportAnchor('genesis-commitment');
   const txHashGen = '3'.repeat(64);
   mockTxRow = {
-    hash: txHashGen,
+    hash: txHashGen, now: 95,
     account: genesis.destination,
     mc_block_seqno: 40,
-    description: { aborted: false, action: { success: true } },
-    out_msgs: [{ source: genesis.destination, message_content: { decoded: { comment: genesis.comment } } }],
+    description: { aborted: false, compute_ph: { success: true }, action: { success: true } },
+    out_msgs: [{ bounced: false, source: genesis.destination, destination: genesis.destination, value: 10000000, message_content: { decoded: { comment: genesis.comment } } }],
   };
-  const savedGen = await registerAnchor(engine, {
+  const genesisBody = {
     anchorKind: 'GENESIS_CAP_COMMITMENT',
     batchId: 'batch_1',
     snapshotSeq: 0,
@@ -411,12 +418,61 @@ test('P1-4: registerAnchor enforces live ledger consistency, on-chain multisig t
     chainTxHash: txHashGen,
     anchorAddress: genesis.destination,
     anchoredAt: 95,
-  }, audit, 112, { anchorVerifier: verifier, requireOnchainVerification: true });
+  };
+  const execution = mockTxRow;
+  const [message] = execution.out_msgs;
+  const raw = normalizeTonAddress(genesis.destination);
+  const testOnly = formatTonAddress(0, parseTonAddress(raw).hash, {testOnly:true});
+  const textBody = text => serializeBoc(cellFromBits('0'.repeat(32) +
+    [...new TextEncoder().encode(text)].map(n=>n.toString(2).padStart(8,'0')).join('')));
+  const invalid = [
+    { hash: '8'.repeat(64) }, { account: wallet }, { now: 94 }, { now: 96 }, { now: null },
+    { out_msgs: [], in_msg: { ...message, bounced: false } }, // receipt or proposal
+    { out_msgs: [], in_msg: { ...message, source: wallet } },
+    { out_msgs: [message, message] },
+    { description: { ...execution.description, compute_ph: { success: false } } },
+    ...[{ skipped_actions: 1 }, { result_code: 1 }, { valid: false }, { no_funds: true }].map(action =>
+      ({ description: { ...execution.description, action: { success: true, ...action } } })),
+    { description: { aborted: true, action: { success: true } } },
+    { description: { aborted: false, action: { success: false } } },
+    ...[{ source: wallet }, { source: undefined }, { destination: wallet }, { destination: null },
+      { value: '9999999' }, { value: 10000001 }, { value: null }, { value: '1e7' }, { bounced: true }, { bounced: null },
+      { destination:testOnly }, { source:testOnly }, { destination:' '+raw }, { source:raw.slice(0,-1) },
+      { body:await textBody(genesis.comment+' ') }, { body:await textBody('x'+genesis.comment) },
+      { msg_type: 'ext_out_msg' }, { destination: genesis.destination.toLowerCase() },
+      { comment: 'conflict' }, { body: 'invalid' }, { opcode: 1 },
+      ...[' ' + genesis.comment, genesis.comment + '\n', 'A9_CARD_V1:wrong'].map(comment => ({
+        message_content: { decoded: { comment } },
+      }))].map(patch => ({ out_msgs: [{ ...message, ...patch }] })),
+  ];
+  for (const patch of invalid) {
+    mockTxRow = { ...execution, ...patch };
+    await assert.rejects(registerAnchor(engine, genesisBody, audit, 112, { anchorVerifier: verifier }),
+      { code: 'INVALID_SUPPLY_ANCHOR' });
+  }
+  for (const patch of [{ mc_block_seqno: 0 }, { mc_block_seqno: 46 }, { finality: 'pending' }, { emulated: true }]) {
+    mockTxRow = { ...execution, ...patch };
+    await assert.rejects(registerAnchor(engine, genesisBody, audit, 112, { anchorVerifier: verifier }),
+      { code: 'ANCHOR_TX_PENDING' });
+  }
+  assert.equal((await readTransparency(engine, null)).anchors.length, 1);
+  mockTxRow = execution;
+  for (const patch of [{ batchId:'batch_2' }, { roundId:1 }, { anchorAddress:wallet }, { snapshotSeq:1 }]) {
+    await assert.rejects(registerAnchor(engine, { ...genesisBody, ...patch }, audit, 112, { anchorVerifier: verifier }),
+      { code: 'INVALID_SUPPLY_ANCHOR' });
+  }
+  tc.testnet = true;
+  await assert.rejects(registerAnchor(engine, genesisBody, audit, 112, { anchorVerifier: verifier }),
+    { code: 'INVALID_SUPPLY_ANCHOR' });
+  tc.testnet = false;
+  mockTxRow = { ...execution, account:raw, out_msgs:[{...message, source:raw.toUpperCase(),
+    destination:raw, message_content:{body:await textBody(genesis.comment)} }] };
+  const savedGen = await registerAnchor(engine, genesisBody, audit, 112, { anchorVerifier: verifier });
   assert.equal(savedGen.snapshotSeq, 0);
 
   // Second genesis commitment (snapshotSeq = 0) still conflicts 409
   const txHashGen2 = '4'.repeat(64);
-  mockTxRow = { ...mockTxRow, hash: txHashGen2 };
+  mockTxRow = { ...mockTxRow, hash: txHashGen2, now: 96 };
   await assert.rejects(
     registerAnchor(engine, {
       anchorKind: 'GENESIS_CAP_COMMITMENT',
@@ -436,7 +492,7 @@ test('P1-4: registerAnchor enforces live ledger consistency, on-chain multisig t
   assert.equal(auditRows.results.length, 2);
 
   // 4) Missing admin_audit_logs table rolls back the anchor insert atomically (503 AUDIT_UNAVAILABLE)
-  mockTxRow = { ...mockTxRow, hash: txHashGen };
+  mockTxRow = { ...mockTxRow, hash: txHashGen, now: 95 };
   const dbNoAudit = createSqliteD1(MIGRATIONS);
   dbNoAudit.exec('DROP TABLE admin_audit_logs');
   const noAuditEngine = new D1QuestCardEngine({ db: dbNoAudit });
@@ -455,4 +511,25 @@ test('P1-4: registerAnchor enforces live ledger consistency, on-chain multisig t
     (err) => err.code === 'AUDIT_UNAVAILABLE' && err.status === 503,
   );
   assert.equal(Number((await dbNoAudit.prepare('SELECT COUNT(*) AS n FROM quest_card_supply_anchors').first()).n), 0);
+});
+
+test('concurrent genesis registration commits exactly one row and one successful audit on the production baseline', async () => {
+  const db = createSqliteD1(['../../db/baseline.sql']);
+  const engine = new D1QuestCardEngine({ db });
+  const g = await exportAnchor('genesis-commitment');
+  const body = { ...JSON.parse(g.payloadJson), payloadJson:g.payloadJson, payloadSha256:g.payloadSha256,
+    chainTxHash:'c'.repeat(64), anchorAddress:g.destination, anchoredAt:100 };
+  const audit = { operatorId:'test', jti:'test', actorHint:'test' };
+  const gate = Promise.withResolvers();
+  let count = 0;
+  const anchorVerifier = async ({ chainTxHash }) => {
+    if (++count === 2) gate.resolve();
+    await gate.promise;
+    return { verified:true, txHash:chainTxHash, anchoredUtime:100 };
+  };
+  const results = await Promise.allSettled([1,2].map(() => registerAnchor(engine, body, audit, 101, { anchorVerifier })));
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(results.find(r=>r.status==='rejected').reason.code,'ANCHOR_CONFLICT');
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM quest_card_supply_anchors').first()).n,1);
+  assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM admin_audit_logs WHERE action='admin.cards.supply_anchor' AND status_code=200").first()).n,1);
 });

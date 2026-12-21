@@ -89,6 +89,9 @@ test('scope、过期、撤销与锁定均拒绝；伪造 body.operator 无效', 
   const { db, request } = fixture();
   const readOnly = await issue(request, { tgUserId: 111000002 });
   assert.equal(readOnly.scope, 'admin:read');
+  assert.equal((await request('POST', '/api/admin/cards/supply-anchors', {
+    headers: adminHeaders(readOnly.token), body: { scope: 'admin:write' },
+  })).status, 401);
   assert.equal((await request('POST', '/api/admin/prediction/settle', {
     body: { roundId: 1, passed: true, actualQualified: 10 }, headers: adminHeaders(readOnly.token),
   })).status, 401, '只读 scope 不得管理写');

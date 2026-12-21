@@ -1618,9 +1618,13 @@ export function createApiRouter({
         } catch (_) {
           owner = false;
         }
-        const promo = owner && promoEngine ? await promoEngine.getBalance(wallet) : null;
-        const presaleQuota = owner && presaleEngine ? await presaleEngine.getQuota(wallet, nowSec) : null;
-        const rawTeam = owner && socialStore ? await socialStore.getTeamByWallet(wallet) : null;
+        // Only start private reads after verifying ownership. The captain
+        // check below depends on the actual team and authenticated viewer.
+        const [promo, presaleQuota, rawTeam] = owner ? await Promise.all([
+          promoEngine ? promoEngine.getBalance(wallet) : null,
+          presaleEngine ? presaleEngine.getQuota(wallet, nowSec) : null,
+          socialStore ? socialStore.getTeamByWallet(wallet) : null,
+        ]) : [null, null, null];
         let captainBonusStatus = null;
         if (
           rawTeam &&

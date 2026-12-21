@@ -155,10 +155,10 @@ export async function readTransparency(engine, roundId, { persistCache = true, p
         engine.db.prepare(`SELECT owner_wallet_key AS walletKey, tier, tradable,
           source_kind AS sourceKind, status, COUNT(*) AS n
           FROM quest_cards GROUP BY owner_wallet_key, tier, tradable, source_kind, status`),
-        engine.db.prepare(`SELECT anchor_kind AS anchorKind,snapshot_seq AS snapshotSeq,round_id AS roundId,
+        engine.db.prepare(`SELECT batch_id AS batchId,anchor_kind AS anchorKind,snapshot_seq AS snapshotSeq,round_id AS roundId,
           payload_sha256 AS payloadSha256,merkle_root AS merkleRoot,chain_tx_hash AS chainTxHash,
           anchor_address AS anchorAddress,anchored_at AS anchoredAt FROM quest_card_supply_anchors
-          WHERE batch_id='batch_1' AND chain_tx_hash IS NOT NULL ORDER BY created_at DESC,snapshot_seq DESC LIMIT 20`),
+          WHERE batch_id='batch_1' AND chain_tx_hash IS NOT NULL ORDER BY (snapshot_seq=0) DESC,created_at DESC,snapshot_seq DESC LIMIT 20`),
       ];
       if (cacheTableAvailable) {
         stmts.push(engine.db.prepare("SELECT ledger_seq FROM quest_card_transparency_state WHERE batch_id='batch_1' LIMIT 1"));
@@ -329,8 +329,9 @@ export async function registerAnchor(engine, body, audit, nowSec, opts = {}) {
     payload = body?.anchorKind === 'GENESIS_CAP_COMMITMENT' ? genesisPayload() : snapshotPayload(supplied, revision ? revisedBatchCaps() : caps);
     if (canonicalJson(supplied) !== canonicalJson(payload) ||
         ['anchorKind', 'batchId', 'snapshotSeq', 'merkleRoot'].some((key) => body[key] !== payload[key]) ||
+        (body.roundId !== undefined && body.roundId !== payload.roundId) ||
         body.payloadSha256 !== await sha256(canonicalJson(payload)) ||
-        !/^[0-9a-f]{64}$/.test(body.chainTxHash) ||
+        typeof body.chainTxHash !== 'string' || !/^[0-9a-f]{64}$/.test(body.chainTxHash) ||
         body.anchorAddress !== multisigAddress ||
         !Number.isSafeInteger(body.anchoredAt) || body.anchoredAt <= 0 || body.anchoredAt > nowSec) {
       throw new Error('invalid');
@@ -364,26 +365,23 @@ export async function registerAnchor(engine, body, audit, nowSec, opts = {}) {
 
   const expectedComment = ['A9_CARD_V1', batchId, anchorKind, snapshotSeq, payloadSha256].join(':');
   const verifier = opts.anchorVerifier || engine.supplyAnchorVerifier || null;
-  const requireChain = Boolean(verifier || opts.requireOnchainVerification || engine.requireOnchainVerification);
-  if (requireChain) {
-    if (typeof verifier !== 'function') {
-      throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上存证核验器未配置，拒绝登记', 503);
-    }
-    let vRes;
-    try {
-      vRes = await verifier({ chainTxHash, expectedSender: multisigAddress, expectedComment });
-    } catch (e) {
-      throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', `链上存证核验 RPC 故障: ${e?.message || e}`, 503);
-    }
-    if (vRes?.rpcError) {
-      throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上存证核验 RPC 故障，请稍后重试', 503);
-    }
-    if (vRes?.pending) {
-      throw new QuestCardError('ANCHOR_TX_PENDING', '链上存证交易尚未确认终局，请稍后重试', 409);
-    }
-    if (!vRes?.verified) {
-      throw new QuestCardError('INVALID_SUPPLY_ANCHOR', '链上交易不存在、非 2/3 主网多签发出或备注摘要不匹配', 400);
-    }
+  if (typeof verifier !== 'function') {
+    throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上存证核验器未配置，拒绝登记', 503);
+  }
+  let vRes;
+  try {
+    vRes = await verifier({ chainTxHash, expectedSender: multisigAddress, expectedComment });
+  } catch {
+    throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上存证核验 RPC 故障', 503);
+  }
+  if (vRes?.rpcError) {
+    throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上存证核验 RPC 故障，请稍后重试', 503);
+  }
+  if (vRes?.pending) {
+    throw new QuestCardError('ANCHOR_TX_PENDING', '链上存证交易尚未确认终局，请稍后重试', 409);
+  }
+  if (vRes?.verified !== true || vRes.txHash !== chainTxHash || vRes.anchoredUtime !== anchoredAt) {
+    throw new QuestCardError('INVALID_SUPPLY_ANCHOR', '多签执行交易、转账内容或链上时间不匹配', 400);
   }
 
   const record = { anchorKind, batchId, snapshotSeq, roundId, merkleRoot, payloadSha256, chainTxHash, anchorAddress, anchoredAt };

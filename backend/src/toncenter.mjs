@@ -4,7 +4,8 @@ import { pinnedTicketAddress, pinnedWalletAddress } from './v175/address.mjs';
 import { roundFromV175Stack, decodeGetWalletDataStack } from './v175/read-model.mjs';
 import { decodeMessage } from './v175/codec.mjs';
 import { V175_CODE } from './v175/constants.mjs';
-import { addressKey } from './ton-address.mjs';
+import { addressKey, normalizeTonAddress, parseTonAddress as parseAccount } from './ton-address.mjs';
+import { multisigAddress } from './card-supply-anchor.mjs';
 import { parseBoc } from './ton-cell.mjs';
 import { derivePayoutQueryId, derivePayoutCandidateQueryIds, MAX_PAYOUT_ATTEMPTS, fullChainHash } from './presale-hotwallet.mjs';
 import {
@@ -121,6 +122,34 @@ function nativeTopupEvidence(tx, msg, memo) {
     memo = comment;
   }
   return { nativeTopup: true, memo };
+}
+
+// Compare every available representation. A raw text body must be one
+// complete zero-opcode snake, without ignored branches, suffixes or BOMs.
+function exactAnchorText(msg, expected) {
+  const content = msg.message_content;
+  const values = [content?.decoded?.comment, msg.decoded_body?.text, msg.comment].filter(v => v != null);
+  const type = content?.decoded?.type ?? content?.decoded?.['@type'];
+  if ((type != null && type !== 'text_comment') ||
+      (msg.opcode != null && !/^(?:0x)?0+$/i.test(String(msg.opcode)))) return false;
+  for (const body of [content?.body, msg.body]) {
+    if (body == null) continue;
+    try {
+      const roots = parseBoc(body);
+      if (roots.length !== 1 || roots[0].readBits(0, 32) !== 0n) return false;
+      const bytes = new TextEncoder().encode(expected);
+      let index = 0, depth = 0;
+      for (let cell = roots[0]; cell; cell = cell.refs[0]) {
+        if (cell.exotic || cell.bits % 8 || cell.refs.length > 1 || ++depth > 5) return false;
+        for (const byte of cell.data.subarray(depth === 1 ? 4 : 0, cell.bits / 8)) {
+          if (bytes[index++] !== byte) return false;
+        }
+      }
+      if (index !== bytes.length) return false;
+      values.push(expected);
+    } catch { return false; }
+  }
+  return values.length > 0 && values.every(v => v === expected);
 }
 
 function exactNano(value, amount) {
@@ -1633,10 +1662,17 @@ export class TonCenterClient {
    */
   async verifySupplyAnchorTx({ chainTxHash, expectedSender, expectedComment }) {
     const hash = TonCenterClient.normalizeTxHashHex(chainTxHash);
-    const senderKey = addressKey(expectedSender || '');
-    const wantComment = String(expectedComment || '').trim();
+    const senderKey = normalizeTonAddress(expectedSender);
+    const wantComment = typeof expectedComment === 'string' ? expectedComment : '';
     if (!/^[a-f0-9]{64}$/.test(hash || '') || !senderKey || !wantComment) {
       return { verified: false, reason: 'INVALID_ANCHOR_PARAMS' };
+    }
+    const revision = wantComment.startsWith('A9_CAP_V2:');
+    const isMultisig = value => typeof value === 'string' && value === value.trim() &&
+      /^(?:0:[a-fA-F0-9]{64}|[EU]Q[\w+/-]{46})$/.test(value) &&
+      !parseAccount(value)?.testOnly && normalizeTonAddress(value) === senderKey;
+    if (!revision && (this.testnet || senderKey !== normalizeTonAddress(multisigAddress) || !isMultisig(expectedSender))) {
+      return { verified: false, mismatch: true, reason: 'ANCHOR_NETWORK_OR_SENDER_MISMATCH' };
     }
     const decodeTextFromMsg = (msg) => {
       if (!msg || typeof msg !== 'object') return '';
@@ -1665,13 +1701,16 @@ export class TonCenterClient {
     try {
       const params = new URLSearchParams({ account: expectedSender, hash, limit: '2' });
       body = await this._requestV3(`/transactions?${params.toString()}`, { method: 'GET' });
-    } catch (e) {
-      return { verified: false, rpcError: true, reason: `V3_UNAVAILABLE: ${e?.message || e}` };
+    } catch {
+      return { verified: false, rpcError: true, reason: 'V3_UNAVAILABLE' };
     }
     if (!body || typeof body !== 'object' || body.error || !Array.isArray(body.transactions)) {
       return { verified: false, rpcError: true, reason: 'V3_INVALID_TX_RESPONSE' };
     }
-    const tx = body.transactions.find((row) => TonCenterClient.normalizeTxHashHex(row?.hash) === hash) || null;
+    const tx = oneIndexedTransaction(body);
+    if (tx && TonCenterClient.normalizeTxHashHex(tx.hash) !== hash) {
+      return { verified: false, mismatch: true, reason: 'ANCHOR_HASH_MISMATCH' };
+    }
     if (!tx) {
       return { verified: false, notFound: true, reason: 'ANCHOR_TX_NOT_FOUND' };
     }
@@ -1681,10 +1720,34 @@ export class TonCenterClient {
     if (tx.description?.aborted !== false || tx.description?.action?.success === false) {
       return { verified: false, mismatch: true, reason: 'ANCHOR_TX_ABORTED' };
     }
-    if (!Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0) {
+    if (!consistentIndexedStatus(tx) || !Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0) {
       return { verified: false, pending: true, reason: 'ANCHOR_TX_NOT_FINALIZED' };
     }
     const outMsgs = Array.isArray(tx.out_msgs) ? tx.out_msgs : [];
+    // A9_CARD_V1 proves the sending execution, never a proposal, approval
+    // or receiving transaction. The separate V2 revision has no V1 face value.
+    if (!revision) {
+      const d = tx.description;
+      const action = d.action;
+      const m = outMsgs[0];
+      if (!isMultisig(tx.account) || d.destroyed || action?.valid === false || action?.no_funds ||
+          (action?.skipped_actions != null && action.skipped_actions !== 0) ||
+          (action?.msgs_created != null && action.msgs_created !== 1) ||
+          outMsgs.length !== 1 || !isMultisig(m?.source) || !isMultisig(m.destination) ||
+          (m.msg_type != null && m.msg_type !== 'int_msg') || m.bounced !== false ||
+          !exactNano(m.value, 10000000n) || !exactAnchorText(m, wantComment)) {
+        return { verified: false, mismatch: true, reason: 'ANCHOR_EXECUTION_MISMATCH' };
+      }
+      let head;
+      try { head = await this._verifiedPaymentHead(); }
+      catch { return { verified: false, rpcError: true, reason: 'ANCHOR_HEAD_UNAVAILABLE' }; }
+      if (!head) return { verified: false, rpcError: true, reason: 'ANCHOR_CHAIN_UNVERIFIED' };
+      if (tx.mc_block_seqno > head) return { verified: false, pending: true, reason: 'ANCHOR_TX_NOT_FINALIZED' };
+      if (!isFinalizedWalletTransaction(tx, senderKey, 1, head)) {
+        return { verified: false, mismatch: true, reason: 'ANCHOR_EXECUTION_FAILED' };
+      }
+      return { verified: true, txHash: hash, anchoredUtime: tx.now };
+    }
     const matchedOut = outMsgs.find((m) => (
       addressKey(m?.source || tx.account || '') === senderKey && decodeTextFromMsg(m) === wantComment
     ));
@@ -2319,46 +2382,37 @@ export class TonCenterClient {
     let jettonWallet = null;
     let a9BalanceRaw = null;
     let balanceAvailable = false;
-    if (jettonMasterAddress) {
-      try {
-        const jw = await this.fetchUserJettonWallet(jettonMasterAddress, ownerAddress);
-        jettonWallet = jw.jettonWallet;
-        a9BalanceRaw = jw.a9BalanceRaw;
-        balanceAvailable = Boolean(jw.balanceAvailable);
-      } catch {
-        jettonWallet = null;
-        a9BalanceRaw = null;
-        balanceAvailable = false;
-      }
-    }
-    const tickets = [];
+    const ids = roundControllerAddress && Array.isArray(roundIds) ? roundIds : [];
     let ticketsAvailable = Boolean(roundControllerAddress);
-    if (roundControllerAddress && Array.isArray(roundIds) && roundIds.length) {
-      const results = new Array(roundIds.length).fill(null);
-      const concurrency = Math.min(4, roundIds.length);
-      let cursor = 0;
-      await Promise.all(
-        Array.from({ length: concurrency }, async () => {
-          while (cursor < roundIds.length) {
-            const idx = cursor;
-            cursor += 1;
-            const rId = roundIds[idx];
-            try {
-              const t = await this.fetchUserTicket(roundControllerAddress, ownerAddress, rId, {
-                strictV17,
-                ...(e1 ? { protocolVersion: 'v17.5' } : isV174 ? { protocolVersion, verifyCodeHash: verifyTicketCode } : {}),
-              });
-              if (t && BigInt(t.amountRaw) > 0n) results[idx] = t;
-            } catch {
-              ticketsAvailable = false;
-            }
-          }
-        }),
-      );
-      for (const item of results) {
-        if (item) tickets.push(item);
+    const results = new Array(ids.length);
+    // Balance occupies one of the four slots. Preserve round order even if
+    // RPCs finish out of order, and keep failures distinct from zero balances.
+    let cursor = jettonMasterAddress ? -1 : 0;
+    const worker = async () => {
+      while (cursor < ids.length) {
+        const index = cursor++;
+        if (index === -1) {
+          try {
+            const jw = await this.fetchUserJettonWallet(jettonMasterAddress, ownerAddress);
+            jettonWallet = jw.jettonWallet;
+            a9BalanceRaw = jw.a9BalanceRaw;
+            balanceAvailable = Boolean(jw.balanceAvailable);
+          } catch { /* keep unavailable */ }
+          continue;
+        }
+        try {
+          const ticket = await this.fetchUserTicket(roundControllerAddress, ownerAddress, ids[index], {
+            strictV17,
+            ...(e1 ? { protocolVersion: 'v17.5' } : isV174 ? { protocolVersion, verifyCodeHash: verifyTicketCode } : {}),
+          });
+          if (ticket && BigInt(ticket.amountRaw) > 0n) results[index] = ticket;
+        } catch {
+          ticketsAvailable = false;
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, ids.length - cursor) }, worker));
+    const tickets = results.filter(Boolean);
     const onchainAvailable = Boolean(
       (jettonMasterAddress || roundControllerAddress) &&
       (!jettonMasterAddress || balanceAvailable) &&

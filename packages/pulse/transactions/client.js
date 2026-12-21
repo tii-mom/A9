@@ -23,13 +23,20 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
       return typeof value === 'string' ? value : '';
     } catch { return ''; }
   };
+  let mineRead;
   function clear() {
+    mineRead = null;
     clearTimeout(timer);
     bearer = until = key = null;
     generation++;
   }
   function expire() { clear(); expired(); }
-  async function run(method, path, body, idempotencyKey, publicRequest = false) {
+  function run(method,...args) {
+    if (method === 'GET') return requestData(method,...args);
+    mineRead = null;
+    return requestData(method,...args).finally(()=>{ mineRead = null; });
+  }
+  async function requestData(method, path, body, idempotencyKey, publicRequest = false) {
     requireThat(site === origin && /^\/api\/[a-z]/.test(path), 'ORIGIN_FORBIDDEN');
     if (!publicRequest && (!key || (mini && (!bearer || now() >= until)))) {
       expire();
@@ -63,7 +70,14 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     }
     return result.data;
   }
-  const get = path => run('GET',path);
+  // Share only overlapping inventory reads within this login. Never reuse a
+  // resolved result, cross a write, or coalesce a signing/session check.
+  function get(path) {
+    if (path !== '/api/cards/mine' || !key) return run('GET',path);
+    if (mineRead) return mineRead;
+    const pending = run('GET',path).finally(()=>{ if (mineRead === pending) mineRead = null; });
+    return mineRead = pending;
+  }
   const post = (path,body = {},id) => run('POST',path,body,id);
   async function check(wallet) {
     const session = await get('/api/auth/session');

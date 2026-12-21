@@ -141,8 +141,13 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const validId = Number.isInteger(to) && to > 0 && to <= 0xffffffff;
     const from = validId ? Math.max(1, to - 7) : 0;
     root.replaceChildren(notice, element('p','muted loading-sheen',t('正在核对卡片和票据…','Checking cards and tickets…')));
+    // No historical range can be displayed before Round 1. Keep inventory
+    // and pending-order recovery, including their explicit refresh controls.
+    const unopened = id === 0 && to === 0 && config.poolState.dataAvailable === true &&
+      config.network === 'mainnet' && config.protocolVersion === 'v17.5' &&
+      !config.stale && !config.degraded && Array.isArray(rounds) && rounds.length === 0;
     const [mine, user] = await Promise.allSettled([
-      client.get('/api/cards/mine'), client.get(validId ? ticketQuery(from, to) : userPath),
+      client.get('/api/cards/mine'), unopened ? null : client.get(validId ? ticketQuery(from, to) : userPath),
     ]);
     if (!active() || seq !== revision) return;
     const data = mine.value, portfolio = user.value;

@@ -48,6 +48,19 @@ test('restore rejects wrong digest, drift, missing migrations, bad seeds and fil
 
 test('production public template pins mainnet timing, end-to-end gates and gas-only limits without actual release approval',()=>{
   const {vars,toml,cfg}=preparePublic();
+  assert.equal(Object.keys(vars).length,56);
+  const sections = [...toml.matchAll(/^\[env\.production\.observability(\.logs|\.traces)?\]\n([^[]*)/gm)];
+  assert.equal(sections.length,3);
+  const diagnostics = Object.fromEntries(sections.map(([,name,block])=>[name || 'root',
+    Object.fromEntries(block.trim().split('\n').map(line=>{
+      const [key,value]=line.split(' = ');
+      return [key,JSON.parse(value)];
+    }))]));
+  assert.deepEqual(diagnostics,{
+    root:{enabled:true,head_sampling_rate:1,redact_query_string:true},
+    '.logs':{enabled:true,head_sampling_rate:1,persist:true,invocation_logs:false},
+    '.traces':{enabled:false},
+  });
   assert.equal(vars.A9_LAUNCH_STAGE,'public');
   assert.equal(vars.A9_LIVE_FUNDS_ENABLED,'1');
   assert.equal(vars.A9_BRONZE_LAUNCH_ONLY,'0');
