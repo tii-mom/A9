@@ -1,7 +1,7 @@
 name: A9 CI
 on:
   push:
-    branches: [main]
+    branches: [main, codex/a9-v175-release-readiness]
   pull_request:
   workflow_dispatch:
 
@@ -29,6 +29,24 @@ jobs:
           "$ACTON_BIN" --version
       - name: Verify v17.5 artifacts, ABI and full contract tests
         run: bash contracts/v17.5/verify.sh
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: .github/ci-tools/package.json
+      - name: Build and audit staging and production images locally (Linux AMD64)
+        env:
+          ACTON_ARCHIVE: ${{ runner.temp }}/acton/acton.tgz
+        run: |
+          test "$(uname -m)" = x86_64
+          pnpm --dir .github/ci-tools install --frozen-lockfile --ignore-scripts
+          # Reuse only the generated Acton library from the clean, verified build.
+          test ! -e contracts/v17.5/.acton
+          cp -R contracts/output/v175-check.*/candidate/.acton contracts/v17.5/.acton
+          node runner/containers/build.mjs
+          python3 -B runner/containers/tests/image-safety.py
+          node runner/containers/build.mjs --production --prepare
+          python3 -B runner/containers/tests/image-safety.py --production --context-only
+          docker buildx build --platform linux/amd64 --load -t a9-v175-prod-runner:local runner/containers/.context-production
+          python3 -B runner/containers/tests/image-safety.py --production
 
   pulse:
     runs-on: ubuntu-latest
@@ -53,7 +71,7 @@ jobs:
           node packages/pulse/demo.mjs web output/pulse-demo-web
           node packages/pulse/release.mjs --network mainnet --surface mini --out output/pulse-mainnet-mini
           node packages/pulse/release.mjs --network mainnet --surface web --out output/pulse-mainnet-web
-          node --test --test-concurrency=1 packages/pulse/*.test.mjs
+          node --test --test-concurrency=1 packages/pulse/*.test.mjs packages/pulse/transactions/*.test.mjs
 
   backend:
     runs-on: ubuntu-latest
@@ -74,6 +92,11 @@ jobs:
           node --check backend/src/server.mjs
           node --check backend/src/cf-worker.mjs
           node --test --test-concurrency=1 backend/tests/*.test.mjs
+      - name: Container isolation tests with pinned Miniflare
+        env:
+          NODE_PATH: ${{ github.workspace }}/.github/ci-tools/node_modules
+          MINIFLARE_MODULE: ${{ github.workspace }}/.github/ci-tools/node_modules/miniflare
+        run: node --test --test-concurrency=1 runner/containers/tests/*.test.mjs
 
   operations:
     runs-on: ubuntu-latest
