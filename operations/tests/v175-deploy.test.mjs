@@ -45,7 +45,22 @@ test('the mainnet executor defaults to the frozen pure TON plan and rejects the 
   assert.equal(DEFAULT_PLAN, join(REPO, 'release-evidence/v175-20261221/v175-mainnet-deployment-plan.json'));
   const current = await loadVerifiedMainnetPlan();
   assert.equal(current.planHash, 'ace0e0fe0b8a1409980cd9d6c5dc3c6d3330f9f45267fb86202288bb9de08eb4');
-  assert.deepEqual(current, await createV175DeploymentPlan());
+  assert.deepEqual(roles.contractInstances, {
+    jettonMaster: current.addresses.jettonMaster.friendly,
+    roundController: current.addresses.roundController.friendly,
+    stakeTicket: null,
+  });
+  assert.deepEqual(roles.jettonWallets, {
+    treasuryJettonWallet: current.addresses.treasuryJettonWallet.friendly,
+    controllerJettonWallet: current.addresses.controllerJettonWallet.friendly,
+  });
+  // The frozen input predates the four verified deployment addresses.
+  const { jettonWallets, ...beforeDeployment } = roles;
+  beforeDeployment.contractInstances = { jettonMaster: null, roundController: null, stakeTicket: null };
+  const rolesSha256 = sha256(JSON.stringify(beforeDeployment, null, 2) + '\n');
+  assert.equal(rolesSha256, current.inputs.rolesSha256);
+  const { artifacts } = await loadV175DeploymentInputs();
+  assert.deepEqual(current, await buildV175DeploymentPlan({ rolesConfig: beforeDeployment, rolesSha256, artifacts }));
   await assert.rejects(loadVerifiedMainnetPlan(join(REPO, 'release-evidence/v175-20261219/v175-mainnet-deployment-plan.json')),
     { code: 'PLAN_RETIRED' });
 });
