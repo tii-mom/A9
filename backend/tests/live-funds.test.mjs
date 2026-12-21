@@ -13,7 +13,7 @@ const closedGates = Object.fromEntries(ALL_FUNDS_GATES.map((key) => [key, '0']))
 const thresholds = { A9_HARD_STOP_A9_RAW: '1000000000000000', A9_PRESALE_MIN_A9_RAW: '2500000000000' };
 const base = { ...thresholds, A9_NETWORK: 'mainnet', A9_PROTOCOL_VERSION: 'v17.5', A9_REQUIRE_RUNNER_HEARTBEAT: '1', A9_PUBLIC_READ_ONLY: '0', ...allOpen };
 const publicEnv = { ...base, A9_LAUNCH_STAGE: 'public', A9_LIVE_FUNDS_ENABLED: '1', A9_PILOT_MODE: 'public', A9_BRONZE_LAUNCH_ONLY: '0', A9_PILOT_ALLOWLIST_WALLETS: '' };
-const pilotEnv = { ...base, A9_LAUNCH_STAGE: 'pilot', A9_LIVE_FUNDS_ENABLED: '1', A9_PILOT_MODE: 'allowlist', A9_BRONZE_LAUNCH_ONLY: '0', A9_PILOT_ALLOWLIST_WALLETS: 'UQBqTR8EYSz-uNKIBODC-3z0vOFlqoBGzLJb38wJOvCuiwbX', A9_WEB_CHECKOUT_APPROVED: '1', A9_PRESALE_OPEN: '1', ...Object.fromEntries(ALL_FUNDS_GATES.filter((k) => !['A9_WEB_CHECKOUT_APPROVED', 'A9_PRESALE_OPEN'].includes(k)).map((k) => [k, '0'])) };
+const pilotEnv = { ...base, A9_LAUNCH_STAGE: 'pilot', A9_LIVE_FUNDS_ENABLED: '1', A9_PILOT_MODE: 'allowlist', A9_BRONZE_LAUNCH_ONLY: '0', A9_PILOT_ALLOWLIST_WALLETS: 'UQB7NS9PCL-t1rU8Z9s8U6JIdQNzZpoieMjFcUo5UjAOkqoE', A9_WEB_CHECKOUT_APPROVED: '1', A9_PRESALE_OPEN: '1', ...Object.fromEntries(ALL_FUNDS_GATES.filter((k) => !['A9_WEB_CHECKOUT_APPROVED', 'A9_PRESALE_OPEN'].includes(k)).map((k) => [k, '0'])) };
 const closedEnv = { A9_LAUNCH_STAGE: 'closed', A9_LIVE_FUNDS_ENABLED: '0', A9_PUBLIC_READ_ONLY: '1', A9_PILOT_MODE: 'allowlist', A9_BRONZE_LAUNCH_ONLY: '0', A9_REQUIRE_RUNNER_HEARTBEAT: '1', ...closedGates };
 
 test('liveFundsEnabled: explicit switch wins; missing switch is fail-closed when a stage is declared; only fully legacy env falls back', () => {

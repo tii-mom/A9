@@ -1,6 +1,8 @@
 # 上线顺序与最低 GRAM 预算（v17.5 · canonical 主网口径）
 
-> 第三轮补充：退款准备金/发货 gas 预算/六档建议与 D-10 卡类责任见 `docs/93-D03-D10-退款准备金与卡类责任.md`；最新总入口 `docs/97`。充值前仍须按实时只读余额与业主授权复核，本页 580 GRAM 等历史假设不自动生效。
+> **2026-12-21 已切换为纯 TON 24 词正式新地址，旧 MULTICHAIN 地址已废弃。** 见[角色地址与三条铁律](02-主网角色地址确认-v17.5.md)。
+
+> 充值须另行授权。下表使用当日新地址的余额。历史严格退款预算仅供压力测试。
 
 > 本页、`operations/lib/v175-economics.mjs`、`operations/launch-budget.mjs`、`operations/lib/v175-deployment.mjs` 的计划/预算与 `operations/verify-v175-deployment.mjs` 使用**同一套参数**。
 > 参数来自 2026-12-18 真实 TON 测试网五阶段部署的逐笔交易核对（`output/v175-testnet-economics-20261218.json`，交易原文存 `output/v175-testnet-txs-20261218/`），不是估算。
@@ -59,45 +61,45 @@
 
 | 地址（角色合并） | 预算 | 说明 |
 |---|---:|---|
-| 共享 2/3 多签 `EQDtbJ...`（multisig / keeper / roundOpener **同一地址**） | **1.0 GRAM**（告警 0.2） | 只计一次（旧配置三个角色 1.0+0.5+0.5=2.0 是重复计账）。单次发送门槛：OpenRound 测试用 0.10；SettleRound/AbortRound 合约最低 0.35（测试用 0.40）；RetrySettlePayouts 0.35；RetryUserPayout 0.18；RetryTicketConfirm 0.12；RetryDepositAck 0.05。1.0 GRAM 可覆盖一轮 OpenRound + SettleRound/AbortRound（约 0.45–0.50）后仍有重试余量；发送附款多数留在控制器余额，不是烧掉，也不是固定净消耗。 |
-| presaleHotWallet `UQA0l...` | **0.2 GRAM**（告警 0.1） | 发货/退款 gas 浮存；每次 TEP-74 转账约 0.05 GRAM（`JETTON_TRANSFER_GAS_NANO`）。0.2 ≈ 4 笔在途。靠销售回款补充。 |
-| teamWallet `UQCJG...` | **0** | 只收 A9 销售款，不主动发交易时无需常驻 GRAM。 |
+| 共享 2/3 多签 `EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv`（multisig / keeper / roundOpener **同一地址**） | **1.0 GRAM**（告警 0.2） | 只计一次（旧配置三个角色 1.0+0.5+0.5=2.0 是重复计账）。单次发送门槛：OpenRound 测试用 0.10；SettleRound/AbortRound 合约最低 0.35（测试用 0.40）；RetrySettlePayouts 0.35；RetryUserPayout 0.18；RetryTicketConfirm 0.12；RetryDepositAck 0.05。1.0 GRAM 可覆盖一轮 OpenRound + SettleRound/AbortRound（约 0.45–0.50）后仍有重试余量；发送附款多数留在控制器余额，不是烧掉，也不是固定净消耗。 |
+| presaleHotWallet | **1 GRAM** | 主网 public 采用 gas-only，热钱包按 1 GRAM 启动，低于 0.30 GRAM 告警。真实退款余额不足时保留待处理退款、暂停新单及新的 A9 发货并立即告警，继续核对链上回执。 |
+| teamWallet | **0** 常驻 | 销售收款与默认唯一补款源。主动转出须预留实际手续费。 |
 
-运营浮存合计 **1.2 GRAM**。
+多签余额已足够本次筹备。新增运营资金仅计热钱包启动金一次。
 
 ### 4.2 库存（A9，不是 GRAM）
 
 - 商城与池子初始合计 **最多 10,000,000 A9 = `10000000000000000` raw**；来源是 treasury 在 82 亿注资后剩余的 **18 亿 A9**，由业主单独授权划转（`inventory.initialChestA9Raw` 目前填入的就是这个上限，`initialPoolA9Raw` 为 0；实际商城/池子拆分仍需业主决定）。
 - 库存转移本身是 A9 Jetton 划转，不从 GRAM 预算里扣（只需发送钱包有每笔约 0.05 GRAM transfer gas，从 treasury 或 hot wallet 浮存出）。
-- 首次准备合计：**4.5 GRAM = 部署 3.3 + 运营浮存 1.2**（不含库存 A9、不含长期存储租金；旧文档 5–6 GRAM 口径作废）。
+- 本次建议净补 **4.3 GRAM**，含部署钱包 3.3 GRAM 与热钱包 1 GRAM。多签已激活，无需补款。转账手续费、后续治理及建池费用另计。
 
-## 5. 链上实时余额与净补额（2026-12-18 22:37 CST 快照）
+## 5. 新地址余额和净补额（2026-12-21）
 
-快照：`output/mainnet-wallet-state-20261218.json`（`node operations/mainnet-wallet-state.mjs`，先验证 RPC 的 config param 19 = mainnet `-239`、masterchain seqno 112641914 后读取 `getAddressInformation`/`getWalletInformation`）。预算+余额：`output/v175-mainnet-budget-20261218.json`。
+2026-12-21 北京时间 08:49，主网 TonCenter 与 TonAPI 公开只读快照。多签为 active，其余五个钱包均未初始化。转账前须重新核对余额、网络、钱包版本与控制权。
 
-| 钱包地址 | 合并角色 | 链上状态 | 钱包版本 | 当前余额 GRAM | 建议起始 | 净补额 GRAM |
-|---|---|---|---:|---:|---:|---:|
-| `UQBqTR8EYSz-uNKIBODC-3z0vOFlqoBGzLJb38wJOvCuiwbX` | deployer | **uninitialized** | 未激活，链上读不到 | 0 | 2.2 | **2.2** |
-| `UQCOoxmYvHU7OmvLOWGGSAS7RKalF-2lI_M1S6I1Dx0stW7e` | treasury（+多签签名人 #2） | **uninitialized** | 未激活，链上读不到 | 0.5 | 1.1 | **0.6** |
-| `EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5` | multisig / keeper / roundOpener | active | 非标准 2/3 多签合约（code hash `d3d14da9a627f0ec…`） | 0.999952066 | 1.0 | **0.000047934**（可忽略或补 0.001/0.01） |
-| `UQA0lNLvLrVVnmpwj6gkxOmKQX-TzGS5QrJZOYjOi4DWrCHG` | presaleHotWallet | **uninitialized** | 未激活，链上读不到 | 0 | 0.2 | **0.2** |
-| `UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf` | teamWallet（+多签签名人 #3） | **uninitialized** | 未激活，链上读不到 | 0 | 0 | **0** |
-| `UQA1vS1TvBUBEr0jTEBDbexKsDIL_74tOfleC08UmU32dLOI` | 多签签名人 #1（非独立预算角色） | **uninitialized** | 未激活 | 0.999999998 | — | 无需补充 |
+| 角色 | 主网公开地址 | 用途 | 余额 GRAM | 计划净补 GRAM | 说明 |
+|---|---|---|---:|---:|---|
+| `deployer` | `UQB7NS9PCL-t1rU8Z9s8U6JIdQNzZpoieMjFcUo5UjAOkqoE` | 部署合约 | 0 | 2.2 | 第 1、4 步 |
+| `treasury` | `UQAlcBumjBqhRKwNc4X4V_baU_XitxQQ01Dlb-hSJyVYgBlf` | 国库 / 签名人 #2 | 0 | 1.1 | 第 2、3、5 步 |
+| `multisig` | `EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv` | 治理 / keeper / roundOpener | 0.999952066 | 0 | 已激活，无需补款 |
+| `presaleHotWallet` | `UQD6weC5BXfoUm_lqS4PlDFEUsjuzqUa1dVAJnnCHJGq0eEP` | 发货与退款 | 0 | 1 | V4R2，单钱包接入 |
+| `teamWallet` | `UQAPyr01QQ4sECK5jcJPw7h_IFyLaQaVn22D20B_ndaDbyD-` | 销售 / 签名人 #3 | 0 | 0 | 若代转热钱包启动金，另留手续费 |
+| `signer1` | `UQDh2Sjfz4CArD1jF90R2h_-HO7LLoLJ_WIIPhhNeMcwWEgp` | 治理签名人 #1 | 0 | 0 | 本次无治理交易 |
 
-- **净补合计：3.000047934 GRAM**（deployer 2.2 + treasury 0.6 + 多签 0.000047934 + presaleHotWallet 0.2）。若只按最低过闸、不留取整后缓冲：deployer 2.121579413 + treasury 0.550979810 + 多签 0.000047934 + presaleHotWallet 0.2 = **2.872607157 GRAM**（不建议贴着门槛，成本波动会直接卡在下一步）。
-- **充值前核对**。遵守[方案 A 与主网钱包三条铁律](02-主网角色地址确认-v17.5.md)。本节为历史快照，未激活地址的版本无法仅靠链上状态确定。由业主在外部钱包核对发送账户、网络、地址与签名版本。热钱包另按单钱包规则核验。任何一项无法确认时暂停充值。
-- 多签地址是 active，但代码不是标准单签钱包，链上读不到普通 wrecker 的 `seqno` 语义；它只作为后续 keeper/roundOpener 治理与结算发送方，不参与五步主网部署签名。
+- **建议净到账共 4.3 GRAM**，其中两只部署钱包共 3.3 GRAM，热钱包 1 GRAM。链上手续费另计。未包含库存划转、建池或后续治理提案费用。
+- 主网首次建立双游标前，销售与热钱包均须有可核验的已确认交易。可先向销售钱包转入 1 GRAM 加手续费缓冲，再由它向热钱包净转 1 GRAM，附 `A9:TOPUP:YYYYMMDD:NNN`。这笔资金只算一次。核对两端到账及最新交易的 LT、哈希后再建立游标，期间禁止开卖。
+- 多签不参与五步部署。五步部署仅由业主用外部钱包逐笔扫码确认。扫码签名与回执衔接核验通过前，停在未签名计划，禁止使用旧签名文件或导入部署钱包。
 
 ## 6. 主网上线顺序（每步单独授权，禁止拼成一条自动执行）
 
 | 步骤 | 内容 | 关键校验 | 授权 |
 |---|---|---|---|
 | 0 | 本地候选冻结 | 计划离线验证 + 参数/预算一致；`preflight --production` 与私有配置文件存在即可；`output/candidate-manifest.json` 与 HEAD 一致 | 无需外部授权 |
-| 1 | （已完成，本轮不推送）GitHub 推送 | 只推核定 commit，不强推、不覆盖历史；推后全新克隆复验 | 已授权 |
+| 1 | 推送候选提交 | 核对精确提交，推送后独立复验 | 另行授权 |
 | 2 | 旧 A9 Cloudflare 备份 | 按 `docs/78` 逐库导出、SHA-256、隔离还原、对账；清单精确到资源 ID | **备份授权**（未授权，不能导出） |
 | 3 | 旧 A9 资源清理 | 只删白名单精确 ID；保留 `a9.lat` 域/账号/@A9_TonBot/非 A9 资源/新 D1 `a9-v175-prod-ledger`；`test.a9.lat` 列入退役 | **删除授权**（与备份授权分开） |
-| 4 | 新生产环境（开关全关） | 保护已建 D1（UUID/迁移/78 表/绑定不自作主张重建）；私有 Wrangler 两个 `REPLACE_AFTER_V175_*` 仍未替换 → 暂不能部署 Worker/Pages；Worker/Pages/密钥注入/Cron/Webhook 各自授权 | **云端部署+密钥注入授权** |
-| 5 | 主网五步：部署 JettonMaster → MintOnce → 永久弃权 → 部署 RoundController → 注资 82 亿 | 使用 `docs/81` 的逐笔 prepare/sign/authorize/submit/receipt；每步核对交易、留存、退回、余额；异常即停 | **真实签名+广播授权（逐笔）** |
+| 4 | 准备生产环境 | 核对正式库 ID 和版本，备份和隔离恢复后按序核验增量迁移。保持 `approvalRef` 为空，等待授权 | **分别授权** |
+| 5 | 部署 JettonMaster → MintOnce → 永久弃权 → 部署 RoundController → 注资 82 亿 | `docs/81` 逐笔核对计划、业主扫码签名与完整回执，异常即停 | **每笔单独授权** |
 | 6 | 核对守恒 | 奖励池 70 亿、团队池 12 亿、controller wallet 82 亿、treasury 18 亿；费用与留存和预算对照 | 无需新增授权 |
 | 7 | 库存划转 / 加池 | 库存 ≤ 1,000 万 A9 单独授权；STON.fi 由业主销售后人工决定（不自动分账） | **资金划转授权** |
 | 8 | 双端只读验收/逐域切换 | 预览域先验 health/config/HTTPS/CORS/ton_proof/限流/Cron/心跳；顺序 api → 根域 → www → app；旧路由保留回滚 | **域名切换授权** |

@@ -40,7 +40,7 @@ export const MARKET_FRONTEND_COUNTDOWN_SEC = 120; // 2-min frontend countdown (6
 export const STAKE_INTENT_TTL_SEC = 900; // 15-min stake intent TTL before auto-release
 export const MIN_LISTING_PRICE_RAW = 1n * A9_RAW; // >= 1 A9
 
-export const DEFAULT_TEAM_WALLET = 'UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf';
+export const DEFAULT_TEAM_WALLET = 'UQAPyr01QQ4sECK5jcJPw7h_IFyLaQaVn22D20B_ndaDbyD-';
 
 export const QUEST_CARD_TIERS = Object.freeze({
   T1: Object.freeze({

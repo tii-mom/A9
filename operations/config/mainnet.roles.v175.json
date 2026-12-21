@@ -2,25 +2,25 @@
   "schema": "a9-mainnet-roles/1",
   "network": "mainnet",
   "protocolVersion": "v17.5",
-  "source": "owner-confirmed-2026-12-18",
+  "source": "owner-confirmed-2026-12-21",
   "metadataUri": "https://app.a9.lat/a9.json",
   "roles": {
-    "deployer": "UQBqTR8EYSz-uNKIBODC-3z0vOFlqoBGzLJb38wJOvCuiwbX",
-    "treasury": "UQCOoxmYvHU7OmvLOWGGSAS7RKalF-2lI_M1S6I1Dx0stW7e",
-    "presaleHotWallet": "UQA0lNLvLrVVnmpwj6gkxOmKQX-TzGS5QrJZOYjOi4DWrCHG",
-    "teamWallet": "UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf",
-    "keeper": "EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5",
-    "roundOpener": "EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5",
-    "multisig": "EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5"
+    "deployer": "UQB7NS9PCL-t1rU8Z9s8U6JIdQNzZpoieMjFcUo5UjAOkqoE",
+    "treasury": "UQAlcBumjBqhRKwNc4X4V_baU_XitxQQ01Dlb-hSJyVYgBlf",
+    "presaleHotWallet": "UQD6weC5BXfoUm_lqS4PlDFEUsjuzqUa1dVAJnnCHJGq0eEP",
+    "teamWallet": "UQAPyr01QQ4sECK5jcJPw7h_IFyLaQaVn22D20B_ndaDbyD-",
+    "keeper": "EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv",
+    "roundOpener": "EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv",
+    "multisig": "EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv"
   },
   "multisig": {
-    "address": "EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5",
+    "address": "EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv",
     "scheme": "2-of-3",
     "threshold": 2,
     "signers": [
-      "UQA1vS1TvBUBEr0jTEBDbexKsDIL_74tOfleC08UmU32dLOI",
-      "UQCOoxmYvHU7OmvLOWGGSAS7RKalF-2lI_M1S6I1Dx0stW7e",
-      "UQCJGnTxROjaSiuY-gXDzeoIhZy8W1_x_74H3SxbggZM0Qyf"
+      "UQDh2Sjfz4CArD1jF90R2h_-HO7LLoLJ_WIIPhhNeMcwWEgp",
+      "UQAlcBumjBqhRKwNc4X4V_baU_XitxQQ01Dlb-hSJyVYgBlf",
+      "UQAPyr01QQ4sECK5jcJPw7h_IFyLaQaVn22D20B_ndaDbyD-"
     ]
   },
   "contractInstances": {

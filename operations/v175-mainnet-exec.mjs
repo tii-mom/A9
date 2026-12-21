@@ -79,7 +79,7 @@ import {
 } from './lib/v175-exec-safe.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-export const DEFAULT_PLAN = join(REPO, 'output/v175-mainnet-deployment-plan.json');
+export const DEFAULT_PLAN = join(REPO, 'release-evidence/v175-20261221/v175-mainnet-deployment-plan.json');
 export const DEFAULT_STATE_DIR = join(REPO, 'output/v175-mainnet-exec');
 export const DEFAULT_API_BASE = 'https://toncenter.com/api/v2';
 export const REQUEST_SCHEMA = 'a9-v175-step-signing-request/1';
@@ -124,6 +124,11 @@ export async function atomicWriteJson(path, value, mode = 0o600) {
 
 export async function loadVerifiedMainnetPlan(planPath = DEFAULT_PLAN) {
   const plan = await readJson(planPath, 'PLAN_UNREADABLE');
+  // The superseded 2026-12-19 bundle is internally valid. Keep it audit-only,
+  // including when an operator supplies a copy via --plan.
+  if (plan.planHash === 'a62241c69e5178179ce3d2e0e42681880e5afb7127aada2fd49950138b4edab3') {
+    fail('PLAN_RETIRED', 'The 2026-12-19 mainnet plan is retired. Use the frozen 2026-12-21 plan.');
+  }
   const report = await verifyV175Deployment({ bundle: plan });
   if (!report.ok) {
     fail('PLAN_VERIFICATION_FAILED', `plan failed offline verification: ${report.errors.map((e) => `${e.code}: ${e.message}`).join('; ')}`);

@@ -2,7 +2,7 @@ import { GENESIS_BATCH_1_CAPS as caps } from './quest-card-engine.mjs';
 import { canonicalJson, sha256 } from './card-supply-proof.mjs';
 import { PROPOSED_BATCH_1_TRADABLE_CAPS } from './warmup-reward-pool.mjs';
 
-export const multisigAddress = 'EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5';
+export const multisigAddress = 'EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv';
 export const emptyRoot = '0'.repeat(64);
 export const countFields = Object.freeze(['mintedCount', 'remainingCount', 'fusionMintedCount', 'burnedByFusionCount', 'consumedInRoundCount', 'activeCirculatingCount']);
 
