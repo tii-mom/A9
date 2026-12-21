@@ -10,6 +10,7 @@ import { evaluateV174TicketView } from './v174-chain-reader.mjs';
 import { knownStakeRaw, knownRoundScore } from './round-stake-count.mjs';
 import { PromoError } from './promo-hotwallet.mjs';
 import { checkoutPolicy, checkoutStateFresh, hasUnresolvedReceipts, newCheckout } from './v175/checkout.mjs';
+import { resolveInventoryHardStop, resolvePresaleMinA9Raw } from './live-funds.mjs';
 import { PresaleError, BRONZE_LAUNCH_ALLOWED_SKUS, validateInventorySnapshot } from './presale-hotwallet.mjs';
 import { BudgetError } from './promo-budget.mjs';
 import {
@@ -27,7 +28,7 @@ import {
 import { GrowthError, renderOgCardPng, renderOgCardSvg, renderOgLandingHtml } from './growth-engine.mjs';
 import { SocialError, parseStartAppParam } from './social-store.mjs';
 import { AuthError, MemoryIdentityStore, allowedProofDomains, createRequestAuth, expectedChainId, extractInitData, verifyTonProof, verifyTelegramInitData } from './auth.mjs';
-import { V17RewardError } from './v17-rewards.mjs';
+import { maskWalletAddress, V17RewardError } from './v17-rewards.mjs';
 import {
   QuestCardError,
   FREE_CHEST_CARD_REWARDS,
@@ -46,7 +47,7 @@ import {
 } from './quest-card-engine.mjs';
 import { PredictionConfigError } from './prediction-config.mjs';
 import { TelegramBroadcaster } from './tg-broadcaster.mjs';
-import { addressKey, normalizeTonAddress } from './ton-address.mjs';
+import { addressKey, formatTonAddress, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { pilotDecision } from './pilot-allowlist.mjs';
 import { AuditLog, clientIpFromHeaders } from './audit-log.mjs';
 import { handleAdminRoutes } from './routes/admin-routes.mjs';
@@ -96,7 +97,10 @@ function publicRoundRead(item, stateStore, nowSec, env) {
   if (isC) {
     if (Number(item.round.status) < 2) detail.qualifiedCandles = null;
     detail.protocolVersion = item.protocolVersion;
-    if (item.protocolVersion === 'v17.5') detail.pendingDeposits = item.round.pendingDeposits;
+    if (item.protocolVersion === 'v17.5') {
+      detail.pendingDeposits = item.round.pendingDeposits;
+      detail.settlementTxHash = null; // The generic cache is not receipt evidence.
+    }
     detail.controller = env.A9_ROUND_CONTROLLER_ADDRESS;
     detail.network = env.A9_NETWORK;
   }
@@ -341,7 +345,7 @@ function resolveTicketRoundRange(query = {}, stateStore = null) {
   return { fromRound, toRound, currentRoundId, roundIds };
 }
 
-async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n } = {}) {
+async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n, hardStopA9Raw = null } = {}) {
   if (env?.A9_REQUIRE_RUNNER_HEARTBEAT !== '1') return { ok: true };
   if (typeof runnerHeartbeatReader !== 'function') {
     return { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'runner heartbeat reader unavailable' };
@@ -382,6 +386,10 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
       if (inv?.ok !== true || !digits(inv.gramAvailableNano) || !digits(inv.a9AvailableRaw)
           || !Number.isFinite(Number(inv.fetchedAt)) || Number(inv.fetchedAt) <= 0) {
         stop = unavailable;
+      } else if (hardStopA9Raw != null && BigInt(inv.a9AvailableRaw) < BigInt(hardStopA9Raw)) {
+        // D-05: business hard stop. Checked before the per-SKU required amount so a
+        // balance below the reviewed floor always reports the explicit hard-stop code.
+        stop = { ok: false, code: 'HOT_WALLET_BELOW_HARD_STOP', reason: '热钱包可用 A9 库存低于业务硬停线，暂停新增交易' };
       } else if (BigInt(inv.gramAvailableNano) < minGramNano || BigInt(inv.a9AvailableRaw) < requiredA9Raw) {
         stop = { ok: false, code: 'HOT_WALLET_LOW_INVENTORY', reason: '热钱包库存或手续费暂不足，请稍后再试' };
       }
@@ -406,6 +414,16 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
     };
   }
   return { ok: true, lastSeenAt: newestOkAt, inventory: newestMeta?.inventory || null };
+}
+
+function inventoryGateMessage(code) {
+  switch (code) {
+    case 'HOT_WALLET_BELOW_HARD_STOP': return '热钱包可用库存低于业务硬停线，暂停新增交易';
+    case 'HOT_WALLET_LOW_INVENTORY': return '热钱包库存或手续费暂不足，请稍后再试';
+    case 'INVENTORY_SNAPSHOT_UNAVAILABLE': return '库存数据暂不可用，请稍后重试';
+    case 'PAYOUT_RUNNER_OFFLINE': return 'Runner 心跳或发货服务不可用，暂停新增交易';
+    default: return '热钱包库存待核实，暂停新增交易';
+  }
 }
 
 function resolveRequestedChestSku(skuId, amount) {
@@ -527,11 +545,30 @@ export function createApiRouter({
   telegramGroupVerifier = null,
   broadcaster = null,
   healthChecker = null,
+  settlementReader = null,
   runnerHeartbeatReader = null,
   candleWriter = null,
+  telegramBindingReader = null,
 }) {
   const dbHandle = identityStore?.db || questCardEngine?.db || chestEngine?.db || presaleEngine?.repo?.db || null;
   const memWebhookUpdates = new Set();
+
+  // D-13：读取钱包是否已有经 initData 验签的 Telegram 绑定。高频只读会话探针（/api/auth/session）
+  // 由 Worker 轻量路径提供 telegramBindingReader（直接查 D1）；其余路径回退到 identityStore。
+  const readTelegramBinding = async (walletAddress) => {
+    if (!walletAddress) return null;
+    try {
+      if (typeof telegramBindingReader === 'function') {
+        const id = await telegramBindingReader(walletAddress);
+        return id ? String(id) : null;
+      }
+      if (typeof identityStore?.getTelegramUserIdByWallet === 'function') {
+        const id = await identityStore.getTelegramUserIdByWallet(walletAddress);
+        return id ? String(id) : null;
+      }
+    } catch { return null; }
+    return null;
+  };
 
   async function claimWebhookUpdateOnce(updateId, nowSec) {
     const id = Number(updateId);
@@ -582,18 +619,67 @@ export function createApiRouter({
       const miniChannel = browserOrigin === 'https://app.a9.lat' && /^Bearer [a-f0-9]{64}$/i.test(authorization)
         && auth.transport === 'bearer' && policy.mini;
       if (!(webChannel || miniChannel)) return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放支付', 403);
-      await auth.wallet();
+      const channelWallet = await auth.wallet();
+      if (miniChannel) {
+        // D-13：仅凭 app.a9.lat Origin + 任意钱包 Bearer 不再足以使用 Telegram 批准的 mini 渠道。
+        // 必须是“经 A9_BOT_TOKEN 验签的 initData 建立过 Telegram 绑定”的钱包；普通浏览器
+        // 且无任何 Telegram 身份的钱包 Bearer 会话一律拒绝 mini 新支付（web 批准不受影响）。
+        // 绑定只能由 /api/auth/ton-proof/verify（带 telegramInitData）或 /api/me/telegram
+        // （initData 验签）建立，两者都要求有效 Telegram WebApp initData。
+        const boundTg = channelWallet.telegramUserId || null;
+        if (!boundTg) {
+          return err(
+            'TELEGRAM_CHANNEL_REQUIRES_INIT_DATA',
+            'Telegram 渠道需要已验证的 Telegram 身份：请在 Telegram 内重新打开并登录，或改用网页渠道支付',
+            403,
+          );
+        }
+      }
       if (!checkoutStateFresh(stateStore, nowSec)) return err('CHECKOUT_STATE_STALE', '配置快照已过期，暂停新增交易', 503);
       if (await hasUnresolvedReceipts(dbHandle, String(env.A9_NETWORK || '').trim().toLowerCase())) {
         return err('RECONCILIATION_REQUIRED', '账目待核对，暂停新增交易', 503);
       }
-      if (pathname === '/api/wallet/signing-review' && body.action === 'presale') {
-        const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec,
-          { flow:'presale', minGramNano:BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000') });
-        if (!health.ok || !health.inventory) return err(health.code || 'PAYOUT_RUNNER_OFFLINE', '发货服务待核实', 503);
-        validateInventorySnapshot(health.inventory, { nowSec, maxStaleSec:resolveRunnerHeartbeatMaxAgeSec(env),
-          expectedNetwork:'mainnet', expectedJettonMaster:env.A9_JETTON_MASTER_ADDRESS,
-          expectedPresaleWallet:env.A9_PRESALE_HOT_WALLET_ADDRESS });
+      // D-05/D-06: EVERY new-risk checkout path shares one Runner heartbeat + fresh
+      // inventory gate, not just presale. Card/fuse/market/stake do not pay out through
+      // the Runner, but we still refuse new risk while the Runner is stale, the
+      // inventory snapshot is unusable, or available A9 is below the business hard stop
+      // (conservative policy). Existing orders, claims, exits, refunds and order lookup
+      // are not newCheckout paths and stay available.
+      const hardStop = resolveInventoryHardStop(env);
+      if (!hardStop.ok) return err(hardStop.code, '库存硬停线配置无效，暂停新增交易', 503);
+      const presaleMinRaw = resolvePresaleMinA9Raw(env);
+      let requiredA9Raw = 0n;
+      if (pathname === '/api/presale/intent') {
+        // Exact per-SKU A9 requirement (base + max boost); the hard-stop floor is an
+        // additional AND condition, never a replacement for this check.
+        const sku = resolveRequestedChestSku(body?.skuId, body?.tonAmount ?? body?.gramAmount);
+        requiredA9Raw = sku ? BigInt(sku.baseA9Raw) + BigInt(sku.maxBoostA9Raw || '0') : presaleMinRaw;
+      } else if (pathname === '/api/wallet/signing-review' && body?.action === 'presale') {
+        // The signing-review route verifies the exact order/SKU; keep the Runner's
+        // executable floor as the minimum bound here (inventory.presale.ok uses it too).
+        requiredA9Raw = presaleMinRaw;
+      }
+      const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec, {
+        flow: 'presale',
+        requiredA9Raw,
+        minGramNano: BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'),
+        hardStopA9Raw: hardStop.value,
+      });
+      if (!health.ok) {
+        return err(health.code || 'PAYOUT_RUNNER_OFFLINE', inventoryGateMessage(health.code), 503);
+      }
+      if (!health.inventory) return err('INVENTORY_SNAPSHOT_UNAVAILABLE', '库存数据暂不可用，请稍后重试', 503);
+      try {
+        validateInventorySnapshot(health.inventory, {
+          nowSec, maxStaleSec: resolveRunnerHeartbeatMaxAgeSec(env),
+          expectedNetwork: 'mainnet', expectedJettonMaster: env.A9_JETTON_MASTER_ADDRESS,
+          expectedPresaleWallet: env.A9_PRESALE_HOT_WALLET_ADDRESS,
+        });
+      } catch (error) {
+        if (error instanceof PresaleError) {
+          return err(error.code || 'INVENTORY_SNAPSHOT_UNAVAILABLE', '热钱包库存快照待核实，暂停新增交易', 503);
+        }
+        throw error;
       }
     }
     const resolveUpcomingWarmupRoundId = () => {
@@ -659,6 +745,19 @@ export function createApiRouter({
             reasons: checks?.reasons || [],
             db: checks?.db ? { bound: Boolean(checks.db.bound), ok: Boolean(checks.db.ok) } : undefined,
             cacheAgeSec: checks?.cacheAgeSec ?? null,
+            // D-07：只暴露非敏感布尔/枚举；告警未配置或 Webhook 缺失在公开健康页也可见（不改变 ready）。
+            alertsConfigured: checks?.alertsConfigured === true,
+            alertDeliveryDegraded: checks?.alertDeliveryDegraded === true,
+            webhookConfigured: checks?.webhookConfigured === true,
+            refundReserveStatus: checks?.refundReserve?.status || 'UNKNOWN',
+            payouts: checks?.payouts ? {
+              degraded: checks.payouts.degraded === true,
+              pending: Number.isSafeInteger(checks.payouts.pending) ? checks.payouts.pending : null,
+              failed: Number.isSafeInteger(checks.payouts.failed) ? checks.payouts.failed : null,
+              ambiguous: Number.isSafeInteger(checks.payouts.ambiguous) ? checks.payouts.ambiguous : null,
+              reason: ['BROADCAST_UNKNOWN', 'PAYOUT_NEEDS_REVIEW', 'PAYOUT_RETRY', 'PAYOUT_DATA_UNAVAILABLE']
+                .includes(checks.payouts.reason) ? checks.payouts.reason : null,
+            } : undefined,
             runnerHeartbeats: Array.isArray(checks?.runnerHeartbeats)
               ? checks.runnerHeartbeats.map((r) => ({
                   runnerId: r.runnerId,
@@ -780,16 +879,63 @@ export function createApiRouter({
               open: false,
               launchOnly: bronzeLaunchOnly,
               allowedSkus,
+              deliveryFeeNano: /^\d+$/.test(String(env.A9_PRESALE_DELIVERY_FEE_NANO ?? ''))
+                ? String(env.A9_PRESALE_DELIVERY_FEE_NANO) : CHEST_DELIVERY_GAS_NANO,
+              refundFeeNano: /^\d+$/.test(String(env.A9_PRESALE_REFUND_FEE_NANO ?? ''))
+                ? String(env.A9_PRESALE_REFUND_FEE_NANO) : CHEST_REFUND_GAS_NANO,
             };
+        // D-03：新购箱 GRAM 的权威收款地址来自报价快照 payTo，当前配置的销售钱包
+        // 是 teamWallet（presaleHotWallet 地址仅用于旧订单快照核验与退款/发货 gas）。
+        // 前端以订单 quote.payTo 为准，不得把 hot wallet 硬编码为收款人。
+        base.presaleSaleWallet = presaleEngine
+          ? {
+              address: presaleEngine.saleWalletAddress,
+              legacyHotWalletAddress: presaleEngine.hotWalletAddress,
+              sameAsHotWallet: presaleEngine.saleWalletIsLegacyHotWallet === true,
+              note: 'New chest sales pay to this address (teamWallet). presaleHotWallet is kept for legacy order verification, fulfilment and refunds.',
+            }
+          : { address: null, legacyHotWalletAddress: null, sameAsHotWallet: false };
+        // D-08（d07-ops 只读口径统一，不改费率/额度/合约）：/api/config 暴露的箱类费用必须与
+        // 引擎有效值一致（A9_PRESALE_DELIVERY_FEE_NANO / A9_PRESALE_REFUND_FEE_NANO 可覆盖）。
+        // 默认值下与历史目录完全相同；覆盖时 skus[].deliveryFeeNano / totalPayNano 随有效值更新，
+        // 前端可据此 fail-closed；服务端报价/签名校验本来就用同一引擎有效值。
+        const configDeliveryFeeNano = /^\d+$/.test(String(presaleEngine?.deliveryFeeNano ?? ''))
+          ? String(presaleEngine.deliveryFeeNano)
+          : (/^\d+$/.test(String(env.A9_PRESALE_DELIVERY_FEE_NANO ?? ''))
+            ? String(env.A9_PRESALE_DELIVERY_FEE_NANO) : CHEST_DELIVERY_GAS_NANO);
+        const configRefundFeeNano = /^\d+$/.test(String(presaleEngine?.refundFeeNano ?? ''))
+          ? String(presaleEngine.refundFeeNano)
+          : (/^\d+$/.test(String(env.A9_PRESALE_REFUND_FEE_NANO ?? ''))
+            ? String(env.A9_PRESALE_REFUND_FEE_NANO) : CHEST_REFUND_GAS_NANO);
+        const nanoToGramText = (raw) => {
+          try {
+            const n = BigInt(String(raw));
+            if (n < 0n) return null;
+            const whole = n / 1_000_000_000n;
+            const frac = String(n % 1_000_000_000n).padStart(9, '0').replace(/0+$/, '');
+            return frac ? `${whole}.${frac}` : `${whole}`;
+          } catch { return null; }
+        };
+        const configSkus = CHEST_MALL_CATALOG_LIST.map((sku) => {
+          if (String(sku.deliveryFeeNano) === configDeliveryFeeNano) return sku;
+          const totalPayNano = (BigInt(sku.priceNano) + BigInt(configDeliveryFeeNano)).toString();
+          return Object.freeze({
+            ...sku,
+            deliveryFeeNano: configDeliveryFeeNano,
+            deliveryFeeGram: nanoToGramText(configDeliveryFeeNano) ?? sku.deliveryFeeGram,
+            totalPayNano,
+            totalPayGram: nanoToGramText(totalPayNano) ?? sku.totalPayGram,
+          });
+        });
         base.chestMall = {
           enabled: Boolean(chestEngine),
           openEnabled: !bronzeLaunchOnly && env.A9_CHEST_OPEN_ENABLED === '1',
           bronzeOnly: bronzeLaunchOnly,
-          skus: CHEST_MALL_CATALOG_LIST,
-          deliveryFeeGram: CHEST_DELIVERY_GAS_GRAM,
-          deliveryFeeNano: CHEST_DELIVERY_GAS_NANO,
-          refundFeeGram: CHEST_REFUND_GAS_GRAM,
-          refundFeeNano: CHEST_REFUND_GAS_NANO,
+          skus: configSkus,
+          deliveryFeeGram: nanoToGramText(configDeliveryFeeNano) ?? CHEST_DELIVERY_GAS_GRAM,
+          deliveryFeeNano: configDeliveryFeeNano,
+          refundFeeGram: nanoToGramText(configRefundFeeNano) ?? CHEST_REFUND_GAS_GRAM,
+          refundFeeNano: configRefundFeeNano,
           freeTiers: questCardEngine ? FREE_CHEST_CHAIN_WITH_CARDS : FREE_CHEST_CHAIN,
           captainFoundingBonusRaw: CAPTAIN_FOUNDING_BONUS_RAW.toString(),
           captainMinTgMembers: CAPTAIN_MIN_TG_MEMBERS,
@@ -844,7 +990,11 @@ export function createApiRouter({
         if (!matchesRoundSource(item, env)) {
           return err('CHAIN_UNAVAILABLE', '链上轮次主控合约归属不匹配，请稍后重试', 503);
         }
-        return ok(publicRoundRead(item, stateStore, nowSec, env));
+        const detail = publicRoundRead(item, stateStore, nowSec, env);
+        if (item.protocolVersion === 'v17.5' && settlementReader && !detail.chainReadStale) {
+          try { detail.settlementTxHash = await settlementReader(item); } catch { /* optional read */ }
+        }
+        return ok(detail);
       }
 
       // ---------------------------------------------------------------------
@@ -852,7 +1002,28 @@ export function createApiRouter({
       // ---------------------------------------------------------------------
       if (method === 'GET' && pathname === '/api/me') {
         const wallet = await auth.wallet();
-        return ok({ ...wallet, referralCode: await getReferralCode(wallet) });
+        // F-09 / D-13：严格区分「当前会话已通过 Telegram 认证」与「钱包存在历史 Telegram 绑定」。
+        // telegramBound 与支付入口保持 100% 一致，仅由当前令牌的 telegramUserId 决定；
+        // telegramWalletLinked 仅反映历史钱包绑定状态，普通浏览器会话不得借此显示已认证。
+        const sessionTg = wallet.telegramUserId ? String(wallet.telegramUserId) : null;
+        const walletLinkedTg = await readTelegramBinding(wallet.walletAddress);
+        // Match checkout's wallet attribution. A legacy ref may be a Telegram ID:
+        // only expose an existing short code and a masked, parsed wallet address.
+        const ref = await socialStore?.getReferrer?.(wallet.walletKey);
+        const referrerKey = ref ? await resolveReferrer(ref, wallet.network) : null;
+        const parent = parseTonAddress(referrerKey);
+        return ok({
+          ...wallet,
+          referralCode: await walletSessions.readReferralCode(wallet, wallet.network),
+          hasReferrer: Boolean(ref),
+          referrerCode: parent ? await walletSessions.readReferralCode({ walletKey: referrerKey }, wallet.network) : null,
+          referrerWalletMasked: parent ? maskWalletAddress(formatTonAddress(parent.workchain, parent.hash,
+            { bounceable: false, testOnly: wallet.network === '-3' })) : null,
+          telegramBound: Boolean(sessionTg),
+          telegramSessionAuthenticated: Boolean(sessionTg),
+          telegramWalletLinked: Boolean(walletLinkedTg),
+          ...(sessionTg ? { telegramUserId: sessionTg } : {}),
+        });
       }
 
       if (method === 'GET' && pathname === '/api/auth/session') {
@@ -865,8 +1036,22 @@ export function createApiRouter({
         const probe = probeToken && probeNetwork
           ? await walletSessions.get(probeToken, probeNetwork, nowSec, { purpose: probeTransport })
           : null;
+        // F-09 / D-13：会话级 Telegram 认证状态与 /api/me、支付门禁严格一致；
+        // telegramWalletLinked 仅作历史绑定提示，不代表当前会话持有 Telegram 支付权限。
+        const probeSessionTg = Boolean(probe?.telegramUserId);
+        const probeWalletLinked = probe ? Boolean(await readTelegramBinding(probe.walletAddress)) : false;
         return ok(probe
-          ? { authenticated: true, walletKey: probe.walletKey, walletAddress: probe.walletAddress, network: probeNetwork, transport: probeTransport }
+          ? {
+              authenticated: true,
+              walletKey: probe.walletKey,
+              walletAddress: probe.walletAddress,
+              network: probeNetwork,
+              transport: probeTransport,
+              telegramBound: probeSessionTg,
+              telegramSessionAuthenticated: probeSessionTg,
+              telegramWalletLinked: probeWalletLinked,
+              purpose: probe.purpose,
+            }
           : { authenticated: false });
       }
 
@@ -1238,14 +1423,48 @@ export function createApiRouter({
             expectedNetwork: network, allowedDomains: [domain],
             chainPublicKeyResolver: publicKeyResolver, walletStateResolver, nowSec,
           });
+          // D-13：普通浏览器（无 Telegram 身份）只拿到钱包/Bearer 会话；mini 支付渠道额外要求
+          // 经 A9_BOT_TOKEN 验签的 Telegram 身份绑定。initData 由 Mini App 在 ton-proof 登录时透传
+          // （body.telegramInitData 主字段；body.initData / Authorization: tma / X-Telegram-Init-Data 兼容）。
+          // 未提供 initData 时登录仍成功（只读查询/网页通知绑定不受影响），但 mini 新支付会被拒绝。
+          const rawTelegramInitData = String(
+            body?.telegramInitData ?? body?.initData ?? extractInitData(headers) ?? '',
+          ).trim();
+          let telegramIdentity = null;
+          if (rawTelegramInitData) {
+            try {
+              telegramIdentity = await verifyTelegramInitData(rawTelegramInitData, env.A9_BOT_TOKEN, { nowSec });
+            } catch {
+              return err(
+                'TELEGRAM_INIT_DATA_INVALID',
+                'Telegram initData 验签失败或已过期，请从 Telegram 内重新打开后再试',
+                401,
+              );
+            }
+            try {
+              // 钱包↔Telegram 绑定不可变；同一钱包已绑定其他 Telegram 账号时直接拒绝本次登录。
+              await identityStore.linkTelegramRecipient(telegramIdentity.telegramUserId, address, nowSec);
+            } catch (error) {
+              if (error instanceof AuthError && error.code === 'TELEGRAM_LINK_CONFLICT') {
+                return err('TELEGRAM_LINK_CONFLICT', '该钱包已绑定其他 Telegram 账号，无法通过当前 Telegram 身份验证', 409);
+              }
+              throw error;
+            }
+          }
+          const telegramBound = Boolean(telegramIdentity);
           const wallet = { accountId: address, walletKey: address, walletAddress: address, network };
           const referralCode = await walletSessions.referralCode(wallet, network, nowSec);
           const login = await walletSessions.login(challenge, body.address, nowSec, iframe ? null : oldSession,
-            iframe ? { purpose: 'bearer', ttlSec: BEARER_TTL } : { purpose: 'cookie' });
+            iframe
+              ? { purpose: 'bearer', ttlSec: BEARER_TTL, tgUserId: telegramIdentity?.telegramUserId || null }
+              : { purpose: 'cookie', tgUserId: telegramIdentity?.telegramUserId || null });
           if (!login) return err('PROOF_INVALID', 'challenge has already been used', 400);
           return iframe
-            ? ok({ ...wallet, referralCode, keySource: verified.keySource, bearerToken: login.sessionToken, expiresAt: login.expiresAt, transport: 'bearer' })
-            : { ...ok({ ...wallet, referralCode, keySource: verified.keySource }), cookies: [authCookie(SESSION_COOKIE, login.sessionToken, SESSION_TTL)] };
+            ? ok({ ...wallet, referralCode, keySource: verified.keySource, bearerToken: login.sessionToken, expiresAt: login.expiresAt, transport: 'bearer',
+                telegramBound, ...(telegramBound ? { telegramUserId: telegramIdentity.telegramUserId } : {}) })
+            : { ...ok({ ...wallet, referralCode, keySource: verified.keySource,
+                telegramBound, ...(telegramBound ? { telegramUserId: telegramIdentity.telegramUserId } : {}) }),
+              cookies: [authCookie(SESSION_COOKIE, login.sessionToken, SESSION_TTL)] };
         }
       }
 

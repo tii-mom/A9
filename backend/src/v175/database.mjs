@@ -1,11 +1,23 @@
-// New standalone D1 has one real baseline migration. Never invent the legacy 0001–0046 history.
+// New standalone D1 starts from the frozen 0001 baseline and applies only the reviewed
+// incremental release migrations in order. Never invent the legacy 0001–0046 history.
 export const BASELINE_MIGRATION = '0001_a9_v175_bootstrap.sql';
+export const STANDALONE_RELEASE_MIGRATIONS = Object.freeze([
+  BASELINE_MIGRATION,
+  '0002_presale_inbound_to_address.sql',
+  '0003_auth_session_tg_user_id.sql',
+  '0004_presale_gram_and_card_a9_reserves.sql',
+]);
 export async function checkStandaloneD1(db) {
   const missing = [];
   const versions = await db.prepare('SELECT name FROM d1_migrations ORDER BY id').all();
   const applied = versions.results?.map(row => row.name);
   if (applied?.[0] !== BASELINE_MIGRATION) missing.push('MIGRATION_BASELINE_MISSING');
-  if (applied?.length !== 1) missing.push('MIGRATION_LATEST_MISMATCH');
+  // Only an ordered, duplicate-free, contiguous prefix of the reviewed release sequence is valid.
+  const validPrefix = Array.isArray(applied)
+    && applied.length >= 1
+    && applied.length <= STANDALONE_RELEASE_MIGRATIONS.length
+    && applied.every((name, i) => name === STANDALONE_RELEASE_MIGRATIONS[i]);
+  if (!validPrefix) missing.push('MIGRATION_LATEST_MISMATCH');
   // Check immutable seed identities. Additional batches and modified operating limits are allowed.
   const rows = await db.prepare(`SELECT
     (SELECT count(*) FROM promo_budget_ledger WHERE bucket_key IN

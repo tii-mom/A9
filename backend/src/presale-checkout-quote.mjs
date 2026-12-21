@@ -25,7 +25,11 @@ const identity = (order) => ({
   principalNano: String(order.tonNano),
 });
 
-export function makeCheckoutQuote(order, { network, jettonMasterAddress, hotWalletAddress, deliveryFeeNano, refundFeeNano, userFaultFeeNano }) {
+// `saleWalletAddress` is the wallet that receives new chest-sales GRAM
+// (owner decision 2026-12-18: teamWallet). `hotWalletAddress` is kept as the
+// legacy fallback/old-order payTo and as the refund/fulfilment gas wallet.
+export function makeCheckoutQuote(order, { network, jettonMasterAddress, saleWalletAddress, hotWalletAddress, deliveryFeeNano, refundFeeNano, userFaultFeeNano }) {
+  const payTo = saleWalletAddress || hotWalletAddress;
   const draft = {
     version: VERSION,
     chestRewardVersion: FIXED_CHEST_VERSION,
@@ -33,7 +37,7 @@ export function makeCheckoutQuote(order, { network, jettonMasterAddress, hotWall
     ...identity(order),
     network,
     jettonMasterAddress,
-    payTo: hotWalletAddress,
+    payTo,
     deliveryFeeNano: String(deliveryFeeNano),
     payTonNano: String(BigInt(order.tonNano) + deliveryFeeNano),
     refundFeeNano: String(refundFeeNano),
@@ -64,7 +68,14 @@ export function readCheckoutQuote(order) {
   }
 }
 
-export function checkoutSourceAvailable(quote, { network, hotWalletAddress, jettonMasterAddress }) {
-  return !!quote && quote.network === network && addressKey(quote.payTo) === addressKey(hotWalletAddress)
-    && addressKey(quote.jettonMasterAddress) === addressKey(jettonMasterAddress);
+// A quote stays source-available only while its immutable snapshot payTo is a
+// recognised recipient: the current sale wallet (new orders) or presaleHotWallet
+// (orders quoted before the sale-wallet switch, kept for verification/retry).
+// Nothing else is accepted, and a new order can never be re-pointed at hot wallet.
+export function checkoutSourceAvailable(quote, { network, hotWalletAddress, saleWalletAddress, jettonMasterAddress }) {
+  if (!quote || quote.network !== network
+      || addressKey(quote.jettonMasterAddress) !== addressKey(jettonMasterAddress)) return false;
+  const payTo = addressKey(quote.payTo);
+  return Boolean((hotWalletAddress && payTo === addressKey(hotWalletAddress))
+    || (saleWalletAddress && payTo === addressKey(saleWalletAddress)));
 }

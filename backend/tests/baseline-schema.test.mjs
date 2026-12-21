@@ -1,44 +1,47 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   schemaSnapshot, compareSnapshots, checkBaseline, runBackupRestoreDrill,
   exportDatabaseSql, restoreSql, migratedReferenceDb, dumpDataSql,
 } from '../db/check-schema.mjs';
-import { buildBaselineSql, ROOT } from '../db/build-baseline.mjs';
+import { buildBaselineSql, migrationFiles, FROZEN_THROUGH } from '../db/build-baseline.mjs';
 
 // 全新 D1 基线（db/baseline.sql）的契约测试：
-// 1) 空库执行 baseline 与空库顺序执行 migrations/0001..0046 的结构完全一致；
+// 1) 空库执行 baseline 与空库顺序执行 migrations/0001..0049 的结构完全一致；
 // 2) baseline 采用 IF NOT EXISTS 幂等策略：空库一次建好，重复执行不破坏既有结构与数据；
 // 3) 结构一致性检查脚本与 SQL 备份/还原演练（导出 → 新库还原 → 结构一致 + 抽样数据一致）。
 
 const BASELINE_PATH = fileURLToPath(new URL('../db/baseline.sql', import.meta.url));
 const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations/', import.meta.url));
+const extension = readFileSync(join(MIGRATIONS_DIR,'0050_v175_round_oracle.sql'), 'utf8');
 
 function applySql(db, sql) {
   db.exec(sql);
 }
 
-test('baseline.sql is in sync with migrations and migrations are a contiguous 0001..0046 sequence', () => {
-  const files = readdirSync(MIGRATIONS_DIR).filter((f) => /^\d{4}_.+\.sql$/.test(f)).sort();
-  assert.equal(files.length, 46);
+test('baseline.sql is in sync with migrations and migrations are a contiguous 0001..0049 sequence', () => {
+  assert.deepEqual(migrationFiles().slice(49), ['0050_v175_round_oracle.sql']);
+  const files = migrationFiles().slice(0,FROZEN_THROUGH);
+  assert.equal(files.length, 49);
   assert.equal(files[0], '0001_baseline_v15.sql');
-  assert.equal(files.at(-1), '0046_stake_review_queue.sql');
-  const generated = buildBaselineSql(ROOT);
+  assert.equal(files.at(-1), '0049_presale_gram_and_card_a9_reserves.sql');
+  const generated = buildBaselineSql();
   assert.equal(readFileSync(BASELINE_PATH, 'utf8'), generated.sql,
     'db/baseline.sql must equal node db/build-baseline.mjs output (regenerate instead of hand-editing)');
   assert.ok(!/^INSERT\s/im.test(generated.sql), 'baseline must contain schema DDL only, no seed/data INSERTs');
 });
 
-test('empty DB + baseline equals empty DB + migrations 0001..0046 (tables, columns, indexes, triggers, views)', () => {
+test('empty DB + baseline equals empty DB + migrations 0001..0049 (tables, columns, indexes, triggers, views)', () => {
   const baselineSql = readFileSync(BASELINE_PATH, 'utf8');
   const fromBaseline = new DatabaseSync(':memory:');
   applySql(fromBaseline, baselineSql);
 
-  const { db: fromMigrations, files } = migratedReferenceDb();
-  assert.equal(files.length, 46);
+  const { db: fromMigrations, files } = migratedReferenceDb(undefined,FROZEN_THROUGH);
+  assert.equal(files.length, 49);
 
   const expected = schemaSnapshot(fromMigrations);
   const actual = schemaSnapshot(fromBaseline);
@@ -47,8 +50,8 @@ test('empty DB + baseline equals empty DB + migrations 0001..0046 (tables, colum
   assert.deepEqual(actual, expected);
 
   const counts = actual.reduce((acc, o) => { acc[o.type] = (acc[o.type] || 0) + 1; return acc; }, {});
-  assert.deepEqual(counts, { table: 78, index: 115, trigger: 14 });
-  assert.equal(actual.length, 207);
+  assert.deepEqual(counts, { table: 80, index: 118, trigger: 14 });
+  assert.equal(actual.length, 212);
 
   // 列级抽查：ALTER TABLE 迁移追加的列（0020/0031/0042 等）必须存在于 baseline 定义中。
   const columnsOf = (db, table) => db.prepare(`PRAGMA table_info("${table}")`).all().map((c) => c.name);
@@ -67,6 +70,12 @@ test('empty DB + baseline equals empty DB + migrations 0001..0046 (tables, colum
   assert.ok(triggerNames.includes('presale_orders_checkout_quote_immutable'));
   assert.ok(triggerNames.includes('trg_quest_card_market_fee_wallet_immutable'));
   assert.ok(triggerNames.includes('trg_qc_transparency_cards_ins'));
+
+  const { db: latest } = migratedReferenceDb();
+  fromBaseline.exec(extension);
+  fromBaseline.exec(extension);
+  assert.deepEqual(schemaSnapshot(fromBaseline),schemaSnapshot(latest));
+  latest.close();
 
   fromBaseline.close();
   fromMigrations.close();
@@ -156,7 +165,7 @@ test('backup and restore drill: export SQL -> restore into new DB -> same schema
 
   // 新库先执行 baseline，再只灌入数据 SQL：结构仍一致、抽样数据一致。
   const baselineSql = readFileSync(BASELINE_PATH, 'utf8');
-  const rebuilt = restoreSql(`${baselineSql}\n${exported.dataSql}`);
+  const rebuilt = restoreSql(`${baselineSql}\n${extension}\n${exported.dataSql}`);
   assert.deepEqual(compareSnapshots(sourceSnapshot, schemaSnapshot(rebuilt)), { equal: true, missing: [], unexpected: [], mismatched: [] });
   assert.deepEqual(rebuilt.prepare('SELECT * FROM rate_limit_counters ORDER BY rowid').all(), sampleBefore.rate_limit_counters);
   rebuilt.close();

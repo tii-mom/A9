@@ -1,6 +1,9 @@
 // A9 Protocol v15/v16 — Acton-backed promo and presale broadcasters.
 // Runs Acton Tolk scripts asynchronously with strict safety gates and NO synthetic hash fallback.
 import { execFile } from 'node:child_process';
+import { access, constants, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { promisify } from 'node:util';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,44 +53,133 @@ function normalizeFullTxHashHex(rawHex) {
   return `0x${clean.padStart(64, '0')}`;
 }
 
-export function isDeterministicPreSendFailure(detail) {
-  return /insufficient hot wallet|insufficient.*inventory|insufficient.*balance|insufficient.*gas|not deployed yet|wallet address mismatch|ops_confirm|missing positive|missing a9_|exceeds single-cell|enoent/i.test(String(detail || ''));
+// Acton 1.1.0 lists *every* wallet as testnet. scripts.wallet uses the selected
+// network's real wallet ID (including V5R1's -239). No RPC, signing or send.
+const IDENTITY_SCRIPT = `import "@acton/env"
+import "@acton/emulation/scripts"
+import "@acton/io"
+fun main() {
+    val wallet = scripts.wallet(env<string>("A9_PRESALE_HOT_WALLET_NAME")!);
+    println("A9_SIGNER_ADDRESS={}", wallet.address);
+}
+`;
+
+const PINNED_ACTON = '1.1.0';
+const versionOf = text => /^acton (\d+\.\d+\.\d+)(?:\s|$)/.exec(text)?.[1] ?? null;
+
+function mainnetAddress(value) {
+  const parsed = parseTonAddress(value);
+  return parsed?.workchain === 0 && !parsed.testOnly && normalizeTonAddress(value);
+}
+
+function networkMatches(network, env) {
+  return ['testnet', 'mainnet'].includes(network)
+    && (env.A9_NETWORK === undefined || env.A9_NETWORK === network)
+    && !(network === 'mainnet' && env.TONCENTER_TESTNET_API_KEY);
+}
+
+async function resolveSigner({ network, projectRoot, baseEnv, hotWalletName, expectedHotWalletAddress, spawnImpl },
+  verifiedVersion) {
+  const options = { cwd: projectRoot, encoding: 'utf8', timeout: 10000, killSignal: 'SIGKILL',
+    env: Object.fromEntries(['PATH','HOME','ACTON_LOG_DIR','ACTON_WALLETS_FILE','XDG_CONFIG_HOME']
+      .filter(k => baseEnv[k] !== undefined).map(k => [k, baseEnv[k]])) };
+  async function run(args) {
+    const r = spawnImpl ? spawnImpl('acton', args, options) : await execFileAsync('acton', args, options);
+    if (r.error || r.signal || (spawnImpl && r.status !== 0)) throw Error('ACTON_PROBE_FAILED');
+    return r.stdout;
+  }
+  if ((verifiedVersion ?? versionOf(await run(['--version']))) !== PINNED_ACTON) return null;
+  const { wallets } = JSON.parse(await run(['wallet','list','--json']));
+  if (!Array.isArray(wallets) || wallets.length !== 1 || !hotWalletName) return null;
+  const { name, address, kind } = wallets[0];
+  if (name !== hotWalletName && !(network === 'mainnet' && hotWalletName === 'presaleHotWallet'
+      && name === 'presalehotwallet')) return null;
+  if (network === 'testnet') {
+    const expected = normalizeTonAddress(expectedHotWalletAddress);
+    return expected && normalizeTonAddress(address) === expected ? name : null;
+  }
+  const expected = mainnetAddress(expectedHotWalletAddress);
+  if (!expected || !['v3r2','v4r2','v5r1'].includes(kind)) return null;
+  // Only static source is written here. Wallet data stays in its original private directory.
+  const dir = await mkdtemp(resolve(process.platform === 'linux' ? '/dev/shm' : tmpdir(), 'a9-identity-'));
+  try {
+    const file = resolve(dir, 'identity.tolk');
+    await writeFile(file, IDENTITY_SCRIPT, {flag:'wx', mode:0o600});
+    options.env.A9_NETWORK = 'mainnet';
+    options.env.A9_PRESALE_HOT_WALLET_NAME = name;
+    const output = await run(['script','--net','mainnet',file]);
+    const matches = [...output.matchAll(/^A9_SIGNER_ADDRESS=([A-Za-z0-9_-]{48})\r?$/gm)];
+    return matches.length === 1 && mainnetAddress(matches[0][1]) === expected ? name : null;
+  } finally {
+    await rm(dir, { recursive:true, force:true });
+  }
+}
+
+// No --balance and no signing. Never include wallet list output or process diagnostics in a heartbeat.
+export async function checkActonSigner({ projectRoot, baseEnv, hotWalletName, expectedHotWalletAddress,
+  network = baseEnv.A9_NETWORK ?? 'testnet' }) {
+  const env = Object.fromEntries(ACTON_ENV_KEYS.filter(k => baseEnv[k] !== undefined).map(k => [k, baseEnv[k]]));
+  const options = { cwd: projectRoot, env, encoding: 'utf8', timeout: 5000, killSignal: 'SIGKILL' };
+  let actonVersion = null;
+  const fail = lastPreflightError => ({ signerReady: false, actonVersion, walletMatched: false, lastPreflightError });
+  if (!networkMatches(network, baseEnv)) return fail('ACTON_NETWORK_MISMATCH');
+  try {
+    const { stdout } = await execFileAsync('acton', ['--version'], options);
+    actonVersion = versionOf(stdout);
+    if (actonVersion !== PINNED_ACTON) return fail('ACTON_VERSION_MISMATCH');
+  } catch { return fail('ACTON_UNAVAILABLE'); }
+  try {
+    for (const file of ['presale-transfer.tolk', 'presale-refund.tolk']) {
+      await access(resolve(projectRoot, 'scripts', file), constants.R_OK);
+    }
+  } catch { return fail('ACTON_SCRIPT_UNAVAILABLE'); }
+  try {
+    if (env.ACTON_WALLETS_FILE) await access(resolve(projectRoot, env.ACTON_WALLETS_FILE), constants.R_OK);
+    if (!await resolveSigner({network, projectRoot, baseEnv, hotWalletName, expectedHotWalletAddress}, actonVersion)) {
+      return fail('ACTON_WALLET_MISMATCH');
+    }
+  } catch { return fail('ACTON_WALLET_UNAVAILABLE'); }
+  return { signerReady: true, actonVersion, walletMatched: true, lastPreflightError: null };
+}
+
+async function payoutWallet(params, ...destinations) {
+  const { network, baseEnv, hotWalletName } = params;
+  if (!networkMatches(network, baseEnv)) {
+    throw Object.assign(new Error('ACTON_NETWORK_MISMATCH'), {code:'ACTON_NETWORK_MISMATCH', notSent:true});
+  }
+  if (network === 'testnet') return hotWalletName;
+  // Resolve again immediately before handing off to either script. Never sign
+  // with a guessed alias. Both scripts independently enforce the expected owner.
+  try {
+    if (baseEnv.OPS_CONFIRM === 'YES' && baseEnv.OPS_CONFIRM_MAINNET === 'YES'
+        && destinations.every(mainnetAddress)) {
+      const name = await resolveSigner(params);
+      if (name) return name;
+    }
+  } catch { /* discard all subprocess diagnostics */ }
+  throw Object.assign(new Error('ACTON_SIGNER_REJECTED'), {code:'ACTON_SIGNER_REJECTED', notSent:true});
 }
 
 async function runActonScript({ network, scriptRelPath, cwd, env, spawnImpl }) {
-  if (typeof spawnImpl === 'function') {
-    const res = spawnImpl('acton', ['script', '--net', network, scriptRelPath], {
-      cwd,
-      env,
-      encoding: 'utf8',
-    });
-    if (res.status !== 0) {
-      const detail = `${res.stderr || res.stdout || ''}`.trim();
-      const err = new Error(`acton script failed (exit=${res.status}): ${detail}`.trim());
-      if (isDeterministicPreSendFailure(detail)) {
-        err.notSent = true;
-        err.deterministic = true;
-      }
-      throw err;
-    }
-    return String(res.stdout || '');
-  }
+  const args = ['script', '--net', network, scriptRelPath];
+  const options = { cwd, env, encoding: 'utf8', timeout: 180000 };
+  let started = false;
   try {
-    const res = await execFileAsync('acton', ['script', '--net', network, scriptRelPath], {
-      cwd,
-      env,
-      encoding: 'utf8',
-      timeout: 180000,
-    });
-    return String(res.stdout || '');
-  } catch (err) {
-    const detail = String(err?.stderr || err?.stdout || err?.message || err).trim();
-    const outErr = new Error(`acton script failed (${scriptRelPath}): ${detail}`);
-    if (isDeterministicPreSendFailure(detail) || err?.code === 'ENOENT') {
-      outErr.notSent = true;
-      outErr.deterministic = true;
+    if (typeof spawnImpl === 'function') {
+      const res = spawnImpl('acton', args, options);
+      started = res.pid > 0 || res.status != null || Boolean(res.signal);
+      if (res.error || res.status !== 0 || res.signal) throw res.error || new Error('ACTON_EXIT');
+      return String(res.stdout || '');
     }
-    throw outErr;
+    const pending = execFileAsync('acton', args, options);
+    pending.child.once('spawn', () => { started = true; });
+    return String((await pending).stdout || '');
+  } catch (err) {
+    // Only the OS can attest to a failed spawn. stderr can contain earlier successes or secrets.
+    const notSent = !started && !err?.signal && !err?.killed && /^spawn /.test(err?.syscall)
+      && ['ENOENT', 'EACCES', 'ENOEXEC', 'ENOTDIR', 'EAGAIN'].includes(err?.code);
+    const code = notSent ? 'ACTON_NOT_STARTED' : 'ACTON_BROADCAST_UNKNOWN';
+    throw Object.assign(new Error(code), { code, notSent });
   }
 }
 
@@ -112,7 +204,8 @@ export function createActonPromoBroadcaster({
       ...withActonNetworkKeyEnv(network, baseEnv),
       OPS_EXECUTE: 'true',
       A9_NETWORK: network,
-      A9_PRESALE_HOT_WALLET_NAME: hotWalletName,
+      A9_PRESALE_HOT_WALLET_NAME: await payoutWallet({network, projectRoot, baseEnv, hotWalletName,
+        expectedHotWalletAddress, spawnImpl}, jettonMasterAddress, payoutInstruction.recipient),
       ...(expectedHotWalletAddress ? { A9_EXPECTED_HOT_WALLET_ADDRESS: expectedHotWalletAddress } : {}),
       A9_JETTON_MASTER_ADDRESS: jettonMasterAddress,
       A9_PAYOUT_RECIPIENT: payoutInstruction.recipient,
@@ -157,7 +250,8 @@ export function createActonGramRefundBroadcaster({
       ...withActonNetworkKeyEnv(network, baseEnv),
       OPS_EXECUTE: 'true',
       A9_NETWORK: network,
-      A9_PRESALE_HOT_WALLET_NAME: hotWalletName,
+      A9_PRESALE_HOT_WALLET_NAME: await payoutWallet({network, projectRoot, baseEnv, hotWalletName,
+        expectedHotWalletAddress, spawnImpl}, instruction.recipient),
       ...(expectedHotWalletAddress ? { A9_EXPECTED_HOT_WALLET_ADDRESS: expectedHotWalletAddress } : {}),
       A9_REFUND_RECIPIENT: instruction.recipient,
       A9_REFUND_TON_NANO: tonNano.toString(),

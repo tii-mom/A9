@@ -1,17 +1,40 @@
 import {privateClient, reviewAndSend, requireThat, mainnetKey} from './client.js';
-import {reviewOrder, ordersPath, orderState, checkoutAvailable} from './checkout.js';
+import {reviewOrder, ordersPath, orderState, deliveryStep, checkoutAvailable} from './checkout.js';
 import {renderCards} from './cards.js';
 import {renderRound} from './round.js';
+import {failureNotice} from './notices.js';
+import {manualSafariReturn} from './return-policy.js';
+import {readTelegramInitData, readLaunchReferral, buildInviteLinks} from './launch.js';
 import {raw} from '../js/money.js';
+import {icon} from '../js/primitives.js';
+import {dashboard, priceStatus} from './dashboard.js';
+import {practice} from './practice.js';
+import {about, reference} from './verification.js';
+import {privateView, marketTools, mountCatalog, catalogSummary, walletArt, inventoryTiles, rewardDial, rewardProgress} from './panels.js';
 
 const surface = __A9_SURFACE__;
 const mini = surface === 'mini';
 const channel = mini ? 'mini' : 'web';
-const launch = new URLSearchParams(location.hash.slice(1));
-const initData = mini ? launch.get('tgWebAppData') : null;
+// D-09: initData from hash -> query -> Telegram-injected window.Telegram.WebApp
+// (no external SDK, no CSP change, never logged or persisted; re-read on sign-in).
+let initData = mini ? readTelegramInitData() : '';
+// D-14: invite attribution captured once from the launch URL. Kept in memory
+// only, submitted after the wallet signs in (or as referrerId on an order).
+let pendingReferral = readLaunchReferral(undefined, mini ? initData : '');
+let referralAttemptedWallet = null, referralStatus = '', attributionBusy = false;
+let settings = null;
 const t = (zh,en) => document.documentElement.lang === 'en' ? en : zh;
+const safari = manualSafariReturn(surface,navigator.userAgent);
+const safariHint = () => t('确认后请点左上角「返回 Safari」，或手动切回原来的 A9 标签页。',
+  'After confirming, tap Back to Safari at the top left or switch to your original A9 tab.');
+const returnNote = () => safari ? safariHint()+t('若页面刷新导致连接断开，请重新连接后到金库查单，切勿重复付款。',
+  ' If the page reloads, reconnect and check Vault orders. Never pay twice.') :
+  t('完成确认后将尝试返回 A9；若手机系统刷新页面导致连接断开，请重新连接后到金库查单，切勿重复付款。',
+  'After confirmation, your wallet will try to return to A9. If your phone reloads the page, reconnect and check Vault orders. Never pay twice.');
 let me, sdk, render, busy = false, dialog;
-const client = privateClient({surface, origin:location.origin, expired:reset});
+let suspended = document.hidden, resumeVersion = 0, checkingSession = false;
+let orderVersion = 0, orderTimer, submittedId, masked = false;
+const client = privateClient({surface, origin:location.origin, expired:reset, telegramInitData:()=>initData});
 const canPay = config => (mini || window.top === window) && checkoutAvailable(config, channel);
 const el = (tag,name,text) => {
   const item = document.createElement(tag);
@@ -39,9 +62,17 @@ const row = (host,name,text) => {
 const message = el('div','tx-status');
 message.setAttribute('role','status');
 document.body.append(message);
-function say(text='') { message.textContent = text; }
+let noticeTimer;
+function say(text='') {
+  clearTimeout(noticeTimer);
+  message.classList.toggle('safari-return',safari && text === safariHint());
+  message.textContent = text;
+  if (text.includes(returnNote()) || text === safariHint()) noticeTimer = setTimeout(()=>say(),16000);
+}
 function failure(e) {
   const code = String(e?.code||'');
+  const shared = failureNotice(e, t);
+  if (shared) return shared;
   const detail = /^[A-Z_0-9]{2,60}$/.test(code) ? ' · '+code : '';
   return t('未能核实，请到金库查单。切勿重复付款。','Unverified. Check Vault orders before trying again. Do not pay twice.')+detail;
 }
@@ -54,11 +85,175 @@ async function run(fn) {
   finally { busy = false; }
 }
 function reset() {
+  stopOrders();
+  resumeVersion++;
+  checkingSession = false;
+  suspended = document.hidden;
+  submittedId = null;
+  masked = false;
   client.clear();
   me = null;
+  referralAttemptedWallet = null;
+  referralStatus = '';
   dialog?.close();
   document.querySelector('#modal')?.close();
   render?.();
+}
+async function attributePendingReferral() {
+  if (!pendingReferral || !me || attributionBusy) return;
+  if (referralAttemptedWallet === me.walletKey) return;
+  referralAttemptedWallet = me.walletKey;
+  const attemptWallet = me.walletKey;
+  const myCode = String(me.referralCode || '').toUpperCase();
+  // Never submit our own invite code; the server also rejects self-referral.
+  if (pendingReferral.code && pendingReferral.code === myCode) {
+    pendingReferral = null;
+    referralStatus = 'self';
+    return;
+  }
+  attributionBusy = true;
+  try {
+    // Existing route: `startapp` for invite_<code> shapes, `ref` for a bare
+    // 6-char code (a bare code is not a valid startapp value server-side).
+    const body = pendingReferral.startapp
+      ? {startapp: pendingReferral.startapp}
+      : {ref: pendingReferral.ref || pendingReferral.code};
+    const result = await client.post('/api/referral/attribution', body, crypto.randomUUID());
+    if (me?.walletKey !== attemptWallet) return;
+    pendingReferral = null;
+    referralStatus = result?.referrerId ? (result.bound ? 'bound' : 'existing') : 'notbound';
+  } catch (error) {
+    if (me?.walletKey !== attemptWallet) return;
+    const code = String(error?.code || '');
+    if (['BAD_REFERRAL','BAD_STARTAPP','SOCIAL_DISABLED'].includes(code)) {
+      pendingReferral = null;
+      referralStatus = 'invalid';
+    } else {
+      // Keep the code for one order-time referrerId attempt; no automatic
+      // retry loop. Attribution failure never blocks sign-in or payment.
+      referralStatus = 'failed';
+    }
+  } finally { attributionBusy = false; }
+}
+function pendingReferrer() {
+  if (!pendingReferral || !me) return null;
+  const code = String(pendingReferral.code || '').toUpperCase();
+  if (!/^[A-Z0-9]{6}$/.test(code)) return null;
+  if (code === String(me.referralCode || '').toUpperCase()) return null;
+  return code;
+}
+function referralMessage() {
+  switch (referralStatus) {
+    case 'bound': return t('邀请人已绑定，首次归因由服务端锁定，不可更改。','Inviter linked. First attribution is fixed by the server.');
+    case 'existing': return t('该钱包已有首次归因记录，服务端保留原邀请人。','This wallet already has a first attribution; the server keeps the original inviter.');
+    case 'self': return t('不能使用自己的邀请码，未提交归因。','You cannot use your own invite code; nothing was submitted.');
+    case 'invalid': return t('邀请码无效或暂不可用，未提交归因；可核对后重新填写。','Invite code invalid or unavailable; nothing was submitted. Check it and try again.');
+    case 'notbound': return t('未能绑定邀请人（可能为自邀、环路或已有归因）。','Inviter not linked (self/cycle or an existing attribution).');
+    case 'manual': return t('邀请码已提交，首次归因以服务端记录为准。','Invite code submitted. First attribution follows the server record.');
+    case 'failed': return t('邀请归因暂未提交成功；下单时会再携带推荐人，或可手动填写邀请码重试。','Invite attribution was not submitted. The order will carry the referrer again, or enter the code manually.');
+    default: return '';
+  }
+}
+async function copyText(value) {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(value); return true; }
+  } catch {}
+  try {
+    const area = el('textarea','');
+    area.value = value;
+    area.setAttribute('readonly','');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    (document.querySelector('dialog[open]') || document.body).append(area);
+    area.select();
+    try { return document.execCommand?.('copy') === true; }
+    finally { area.remove(); }
+  } catch { return false; }
+}
+document.addEventListener('click',async event=>{
+  const button = event.target.closest('button[data-copy-ref]');
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  const ok = await copyText(button.dataset.copyRef);
+  button.innerHTML = ok ? icon('check',17) : icon('help',17);
+  button.setAttribute('aria-label',ok ? t('已复制','Copied') : t('复制失败','Copy failed'));
+  setTimeout(()=>{
+    button.disabled = false;
+    button.innerHTML = icon('copy',16);
+    button.setAttribute('aria-label',button.title);
+  },1500);
+});
+async function shareInvite(link) {
+  const message = t('我在 A9 发现了宝箱与冲关挑战，一起看看：','Join me on A9:');
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share({title:'A9', text:message, url:link});
+      return t('已打开系统分享。','Share sheet opened.');
+    } catch (error) {
+      if (error?.name === 'AbortError') return '';
+      // Web Share API failed (permission/unsupported target): fall back to copy.
+      const copied = await copyText(link);
+      return copied
+        ? t('系统分享不可用，已复制邀请链接。','System sharing unavailable. Invite link copied.')
+        : t('分享与复制均不可用，请长按邀请链接手动复制。','Sharing and copying unavailable. Long-press the link to copy it.');
+    }
+  }
+  if (typeof window.open === 'function') {
+    const shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent(message);
+    try {
+      const opened = window.open(shareUrl, '_blank', 'noopener,noreferrer');
+      if (opened) return t('已打开 Telegram 分享窗口。','Telegram share window opened.');
+    } catch {}
+  }
+  const copied = await copyText(link);
+  return copied
+    ? t('已复制邀请链接，可粘贴给好友。','Invite link copied. Paste it to a friend.')
+    : t('复制不可用，请长按邀请链接手动复制。','Copying unavailable. Long-press the link to copy it.');
+}
+function invitePanel(host, query, write) {
+  const section = box(t('邀请好友','Invite friends'),host);
+  const code = String(me?.referralCode || '').toUpperCase();
+  if (!/^[A-Z0-9]{6}$/.test(code)) {
+    section.append(el('p','',t('邀请码暂不可用，请稍后刷新记录。','Invite code unavailable. Refresh records shortly.')));
+    return section;
+  }
+  const links = buildInviteLinks({code, botHandle: settings?.botHandle});
+  row(section,t('邀请码','Invite code'),code);
+  const copyCode = async () => {
+    const ok = await copyText(code);
+    return ok ? t('已复制邀请码。','Invite code copied.') : t('复制失败，请手动选择邀请码复制。','Copy failed. Select and copy the code manually.');
+  };
+  if (links) {
+    const input = el('input','');
+    input.readOnly = true;
+    input.value = links.link;
+    input.setAttribute('aria-label',t('邀请链接','Invite link'));
+    input.addEventListener('focus',()=>input.select());
+    section.append(input);
+    const actions = el('div','tx-actions');
+    actions.append(
+      btn(t('复制邀请码','Copy code'),copyCode),
+      btn(t('复制邀请链接','Copy invite link'),async()=>{
+        const ok = await copyText(links.link);
+        return ok ? t('已复制邀请链接。','Invite link copied.') : t('复制失败，请长按邀请链接手动复制。','Copy failed. Long-press the link to copy it.');
+      }),
+      btn(t('分享邀请','Share invite'),()=>shareInvite(links.link))
+    );
+    section.append(actions);
+  } else {
+    section.append(btn(t('复制邀请码','Copy code'),copyCode));
+  }
+  section.append(el('p','muted',t('好友通过邀请链接进入并登录后自动归因；首次归因不可更改。邀请码不是登录凭据。','Friends are attributed after signing in via the invite link. First attribution is final. An invite code is not a login credential.')));
+  const status = referralMessage();
+  if (status) section.append(el('p','muted',status));
+  // Manual invite-code entry remains available (also prefilled from a web ref link).
+  form(section,t('绑定邀请人','Link inviter'),[['ref',t('邀请码','Invite code'),query.ref || pendingReferral?.code || '']],
+    body=>write('/api/referral/attribution',body,()=>{
+      pendingReferral = null;
+      referralAttemptedWallet = me?.walletKey || null;
+      referralStatus = 'manual';
+    }));
+  return section;
 }
 async function signIn() {
   if (!sdk) {
@@ -71,11 +266,23 @@ async function signIn() {
       }
     });
   }
-  const user = await client.login(sdk.connect);
+  // Keep the initData captured at page load: in-app hash navigation replaces
+  // the Telegram launch fragment, so re-reading location.hash at sign-in would
+  // lose it. Only fill an initially missing value from still-current sources
+  // (e.g. a late-injected window.Telegram.WebApp.initData).
+  if (mini && !initData) initData = readTelegramInitData();
+  const user = await client.login(payload=>{
+    say(safari ? safariHint() : returnNote());
+    return sdk.connect(payload);
+  });
   const account = sdk.current();
   requireThat(account?.chain === '-239' && account.address === user.walletKey,'SESSION_CHANGED');
   me = user;
   render();
+  // Referral attribution never delays or blocks sign-in: submit once in the
+  // background and repaint when the status is known.
+  const walletKey = user.walletKey;
+  void attributePendingReferral().then(()=>{ if (me?.walletKey === walletKey) render?.(); }).catch(()=>{});
 }
 async function logout() {
   const revoke = client.logout();
@@ -97,6 +304,7 @@ function present({title,rows,prepare,after,existing=false,config}) {
   body.append(el('h2','',title));
   row(body,t('付款钱包','Your wallet'),wallet);
   for (const [name,text] of rows) row(body,name,text);
+  body.append(el('p','return-note',returnNote()));
   const close = btn(t('返回','Back'),()=>review.close());
   const submit = btn(t('复核并打开钱包','Verify and open wallet'),async ()=>{
     submit.disabled = true;
@@ -104,11 +312,17 @@ function present({title,rows,prepare,after,existing=false,config}) {
     verifyConnected(wallet);
     await client.check(wallet);
     const intent = await prepare();
+    say(returnNote());
     await reviewAndSend({client,wallet,current:sdk.current,send:sdk.send,intent});
-    say(t('钱包已提交，正在查单…','Submitted. Checking records…'));
+    say(t('钱包已提交，正在查单…','Submitted. Checking records…')+' '+returnNote());
     verifyConnected(wallet);
+    if (intent.action === 'presale') submittedId = intent.refId;
     const state = await after?.();
-    return t('钱包已提交。','Wallet submitted. ')+(state || t('请核对链上回执。','Check chain receipts.'));
+    if (intent.action === 'presale' && !suspended && !document.hidden && me?.walletKey === wallet) {
+      if (document.querySelector('#chest-orders')) render();
+      else watchOrders(wallet);
+    }
+    return t('钱包已提交。','Wallet submitted. ')+(state || t('请核对链上回执。','Check chain receipts.'))+' '+returnNote();
   },'primary wide');
   body.append(submit,close);
   review.append(body);
@@ -117,14 +331,124 @@ function present({title,rows,prepare,after,existing=false,config}) {
   review.showModal();
   close.focus();
 }
+function stopOrders() {
+  clearTimeout(orderTimer);
+  orderVersion++;
+}
+async function readBalance(wallet) {
+  const u = await client.get('/api/user/'+encodeURIComponent(wallet));
+  requireThat(u.privateDataVisible && mainnetKey(u.walletAddress)===wallet && u.balanceAvailable === true);
+  return u;
+}
+// One read-only observer. Old responses cannot revive a timer after a route,
+// visibility or account change. Never resend an intent or a payment here.
+function watchOrders(wallet,host,refreshHoldings) {
+  stopOrders();
+  const version = orderVersion;
+  const active = () => version === orderVersion && !document.hidden && !suspended &&
+    me?.walletKey === wallet && (!host || host.isConnected);
+  const status = el('p','',t('正在读取…','Loading…'));
+  host?.append(status);
+  let watching = false;
+  async function update() {
+    if (!active()) return;
+    try {
+      verifyConnected(wallet);
+      if (watching) await client.check(wallet);
+      if (!active()) return;
+      const list = await client.get(ordersPath(wallet));
+      if (!active()) return;
+      requireThat(Array.isArray(list) && list.every(o=>mainnetKey(o.walletAddress)===wallet));
+      const submitted = submittedId && list.find(o=>o.orderId === submittedId);
+      const pending = list.some(o=>[1,2].includes(deliveryStep(o))) ||
+        (submitted && submitted.status === 'PENDING_PAYMENT' && submitted.expiresAt*1000>Date.now());
+      if (submitted && !pending) submittedId = null;
+      if (host) {
+        const contents = document.createDocumentFragment();
+        if (!list.length) contents.append(el('p','',t('暂无订单','No orders yet')));
+        for (const o of list) orderActions(contents,o,wallet);
+        host.replaceChildren(host.querySelector('h2'),contents);
+        if (watching && !pending) refreshHoldings();
+      } else if (watching && !pending) {
+        await readBalance(wallet);
+        if (active() && !busy) say(t('订单状态已更新，请到金库核对。','Order updated. Check your Vault.'));
+      }
+      if (!pending) return;
+      watching = true;
+    } catch (error) {
+      if (!active()) return;
+      status.textContent = t('查单暂不可用，请到金库刷新。切勿重复付款。','Check Vault again shortly. Never pay twice.');
+      if (host) host.append(status);
+      else if (!busy) say(status.textContent);
+      if (!watching || !['TIMEOUT','API_UNAVAILABLE'].includes(error?.code)) return;
+    }
+    if (active()) orderTimer = setTimeout(update,9000);
+  }
+  void update();
+}
+function suspend() {
+  suspended = true;
+  checkingSession = false;
+  resumeVersion++;
+  stopOrders();
+}
+async function resume() {
+  if (!suspended || checkingSession || document.hidden) return;
+  const wallet = me?.walletKey;
+  if (!wallet) { suspended = false; return; }
+  const version = ++resumeVersion;
+  checkingSession = true;
+  try {
+    verifyConnected(wallet);
+    await client.check(wallet);
+    if (version !== resumeVersion || document.hidden || me?.walletKey !== wallet) return;
+    suspended = false;
+    render();
+    if (!document.querySelector('#chest-orders')) {
+      watchOrders(wallet);
+      await readBalance(wallet);
+    }
+  } catch (error) {
+    if (version !== resumeVersion) return;
+    if (error?.code === 'SESSION_CHANGED') reset();
+    if (!busy) say(failure(error));
+  } finally {
+    if (version === resumeVersion) {
+      checkingSession = false;
+      if (suspended && !document.hidden) render();
+    }
+  }
+}
+document.addEventListener('visibilitychange',()=>document.hidden ? suspend() : resume());
+window.addEventListener('pagehide',suspend);
+window.addEventListener('pageshow',event=>{ if (event.persisted) void resume(); });
+window.addEventListener('hashchange',()=>{
+  stopOrders();
+  if (message.textContent.includes(returnNote())) say();
+});
+
 function orderActions(host,o,wallet) {
   const item = el('article','tx-item');
   item.append(el('h3','',orderState(o,t)));
-  row(item,t('订单','Order'),o.orderId);
+  const step = deliveryStep(o);
+  if (step) {
+    const bar = el('ol','delivery-steps');
+    bar.setAttribute('aria-label',t('发货进度','Delivery progress'));
+    [t('已收款','Paid'),t('发货中','Dispatch'),t('已入库发卡','Cards issued')].forEach((label,i)=>{
+      const stage = el('li',i<step?'reached':'',label);
+      if (step===i+1) stage.setAttribute('aria-current','step');
+      bar.append(stage);
+    });
+    item.append(bar);
+  }
+  const ref = (label,kind,id) => item.insertAdjacentHTML('beforeend',reference(t,label,kind,id));
+  ref(t('订单号','Order ID'),'order',o.orderId);
+  // 收款地址以订单报价快照 payTo 为准（新订单=teamWallet，旧单可能=presaleHotWallet）。
+  if (o.payTo) ref(t('收款地址','Recipient'),'address',o.payTo);
   row(item,t('应付','Amount due'),raw(o.payTonNano)+' GRAM');
   row(item,t('预期实收','Expected'),raw(o.totalA9Raw)+' A9');
-  if (o.inboundTxHash) row(item,t('付款回执','Payment receipt'),o.inboundTxHash);
-  if (o.payoutTxHash) row(item,t('发货回执','Payout receipt'),o.payoutTxHash);
+  if (o.inboundTxHash) ref(t('付款回执','Payment receipt'),'tx',o.inboundTxHash);
+  if (o.payoutTxHash) ref(t('发货回执','Payout receipt'),'tx',o.payoutTxHash);
   if (o.refundTonNano !== '0') row(item,t('退回金额','Refund amount'),raw(o.refundTonNano)+' GRAM');
   if (o.status === 'PENDING_PAYMENT' && !o.inboundTxHash) {
     item.append(btn(t('确认未付款并撤单','I have not paid · Cancel'),async ()=>{
@@ -155,58 +479,139 @@ async function fill(host,fn) {
   catch { status.textContent=t('数据待核实。请刷新重试。','Unavailable. Refresh to retry.'); }
 }
 function personal(host,wallet,query,team) {
-  const write = async (path,body) => {
+  const write = async (path,body,after) => {
     verifyConnected(wallet);
     await client.check(wallet);
     await client.post(path,body,crypto.randomUUID());
+    after?.();
     render();
     return t('服务已受理，请核对最新记录。','Accepted. Check the latest records.');
   };
-  const header = box(team ? t('我的战队','My squad') : t('我的金库','My vault'),host);
-  row(header,t('主网钱包','Mainnet wallet'),wallet);
+  const header = box(t('账户信息','Account details'),host);
+  header.classList.add('member-id');
+  header.insertAdjacentHTML('beforeend',reference(t,t('主网钱包','Mainnet wallet'),'address',wallet));
   row(header,t('邀请码','Invite code'),me.referralCode);
   const actions = el('div','tx-actions');
   actions.append(btn(t('刷新记录','Refresh records'),()=>render()),btn(t('断开连接','Disconnect'),logout));
   header.append(actions);
+  const invite = invitePanel(host, query, write);
   if (team) {
     const group = box(t('战队与邀请','Squad and invitations'),host);
-    fill(group,async ()=>{
+    const profile = box(t('战队概览','Squad overview'),host);
+    profile.classList.add('squad-funds','member-squad');
+    profile.insertAdjacentHTML('afterbegin',walletArt(true));
+    header.before(profile,invite);
+    fill(profile,async ()=>{
       const team = await client.get('/api/team/'+encodeURIComponent(wallet));
-      row(group,t('战队','Squad'),team?.name);
+      row(profile,t('战队','Squad'),team?.name);
       if (team) {
-        row(group,'ID',team.teamId);
-        row(group,t('成员','Members'),team.memberCount);
-        row(group,t('群绑定','Group link'),team.bindStatus);
+        row(profile,'ID',team.teamId);
+        row(profile,t('成员','Members'),team.memberCount);
+        row(profile,t('群绑定','Group link'),team.bindStatus);
         if (mainnetKey(team.captainWallet) === wallet)
           group.append(btn(t('核实群管理员','Verify admins'),()=>write('/api/team/verify-tg',{teamId:team.teamId})));
       }
     });
-    form(group,t('绑定邀请人','Link inviter'),[['ref',t('邀请码','Invite code'),query.ref]],body=>write('/api/referral/attribution',body));
     form(group,t('加入战队','Join squad'),[['teamId',t('战队 ID','Squad ID'),query.teamId]],body=>write('/api/team/join',body));
     form(group,t('队长申请绑定','Request captain verification'),[['name',t('战队名','Squad name')],['tgGroupHandle','@group'],['tgChatId',t('群 ID','Group ID')]],body=>write('/api/team/bind-tg',body));
     return;
   }
-  const assets = box(t('余额与卡片','Balance and cards'),host);
-  fill(assets, async ()=>{
-    const u = await client.get('/api/user/'+encodeURIComponent(wallet));
-    requireThat(u.privateDataVisible && mainnetKey(u.walletAddress)===wallet && u.balanceAvailable === true);
-    row(assets,t('钱包余额','Wallet balance'),raw(u.a9BalanceRaw)+' A9');
-    row(assets,t('锁仓','Locked'),u.ticketsAvailable ? raw(u.lockedRaw)+' A9' : '—');
-    row(assets,t('可领取','Claimable'),u.ticketsAvailable ? raw(u.claimableRaw)+' A9' : '—');
+  const balance = box(t('钱包余额','Wallet balance'),host);
+  balance.classList.add('funds','member-wallet');
+  balance.insertAdjacentHTML('afterbegin',walletArt(false));
+  const address = el('div','wallet-line between');
+  address.append(el('span','',t('主网钱包','Mainnet wallet')),el('b','address',wallet.slice(0,6)+'…'+wallet.slice(-6)));
+  balance.append(address);
+  const locked = box(t('锁仓与领取','Stakes and claims'),host);
+  locked.classList.add('member-locked','claim');
+  const overview = el('div','stake-summary');
+  const quest = el('a','inline',t('查看锁仓票据','View tickets'));
+  quest.href = '#/round';
+  quest.insertAdjacentHTML('beforeend',icon('upRight',17));
+  locked.append(overview,quest);
+  const assets = box(t('我的冲关卡','My cards'),host);
+  assets.classList.add('member-assets');
+  const fusion = el('a','btn',t('合成','Fusion'));
+  fusion.href = '#/market?tab=fusion';
+  fusion.insertAdjacentHTML('afterbegin',icon('layers',18));
+  assets.querySelector('h2').append(fusion);
+  header.before(balance,locked,assets);
+  let holdingsVersion = 0;
+  const loadBalance = version => fill(balance, async ()=>{
+    const u = await readBalance(wallet);
+    if (version !== holdingsVersion || !balance.isConnected) return;
+    balance.querySelector('.member-amount')?.remove();
+    balance.querySelector('.privacy')?.remove();
+    const amount = el('strong','member-amount');
+    const eye = el('button','privacy circle');
+    const progress = rewardProgress(u);
+    const mask = hidden => {
+      masked = hidden;
+      eye.setAttribute('aria-label',hidden ? t('显示余额','Show balance') : t('隐藏余额','Hide balance'));
+      eye.innerHTML = icon(hidden ? 'concealed' : 'eye',18);
+      const format = n => hidden ? '••••••' : raw(n);
+      const text = format(u.a9BalanceRaw);
+      amount.textContent = text;
+      amount.append(el('small','',' A9'));
+      amount.classList.toggle('long',text.length>10);
+      const values = el('div','stake-values');
+      const total = n => u.ticketsAvailable && n!=null ? format(n)+' A9' : '—';
+      row(values,t('可领取','Claimable'),total(u.claimableRaw));
+      row(values,t('锁仓','Staked'),total(u.lockedRaw));
+      overview.replaceChildren(values);
+      overview.insertAdjacentHTML('beforeend',rewardDial(t,hidden ? null : progress));
+      eye.onclick = ()=>mask(!hidden);
+    };
+    mask(masked);
+    balance.querySelector('h2').append(eye);
+    address.before(amount);
   });
-  fill(assets,async ()=>{
+  locked.append(el('p','',t('通关后本金和 20% 奖金可领，其余 80% 奖金在 14 天内逐秒解锁。','Claim principal and 20% of your reward on a pass. The other 80% unlocks every second over 14 days.')));
+  const loadCards = version => fill(assets,async ()=>{
     const mine = await client.get('/api/cards/mine');
+    if (version !== holdingsVersion || !assets.isConnected) return;
     requireThat(Array.isArray(mine.cards));
-    for (const [tier,summary] of Object.entries(mine.summaryByTier)) row(assets,tier,summary.owned);
+    assets.replaceChildren(assets.querySelector('h2'));
+    const inventory = el('div','member-tiers');
+    inventory.innerHTML = inventoryTiles(t,mine.summaryByTier);
+    inventory.onclick = e=>{
+      const tile = e.target.closest('.member-tier');
+      if (tile) tile.setAttribute('aria-expanded',String(tile.getAttribute('aria-expanded')!=='true'));
+    };
+    assets.append(inventory);
+    // D-12 (d12-newbie contract): reflect starter-card quota when the server
+    // sends it; older payloads keep the existing claim button unchanged.
+    const quota = mine.newbieQuota;
+    if (mine.newbieClaimed === true) {
+      assets.append(el('p','muted',t('已领取新人 20 张 T1。','Starter 20 T1 cards claimed.')));
+    } else if (quota && quota.claimable === false) {
+      assets.append(el('p','muted',t('新人 20 张 T1 已领完（限量 50,000 份 / 1,000,000 张）。','Starter T1 cards are all claimed (limited to 50,000 claims / 1,000,000 cards).')));
+    } else {
+      assets.append(btn(t('领取新人 20 张 T1','Claim 20 starter T1 cards'),async ()=>{
+        try { return await write('/api/cards/claim-newbie',{}); }
+        catch (error) {
+          // Quota exhausted: refresh cards/quota so the button reflects the
+          // server state, then let the shared failure copy explain it.
+          render();
+          throw error;
+        }
+      }));
+    }
   });
-  assets.append(btn(t('领取新人 20 张 T1','Claim 20 starter T1 cards'),()=>write('/api/cards/claim-newbie',{})));
+  const refreshHoldings = () => {
+    holdingsVersion++;
+    loadBalance(holdingsVersion);
+    loadCards(holdingsVersion);
+  };
+  refreshHoldings();
   const orders = box(t('宝箱订单','Chest orders'),host);
-  fill(orders,async ()=>{
-    const list = await client.get(ordersPath(wallet));
-    requireThat(Array.isArray(list) && list.every(o=>mainnetKey(o.walletAddress)===wallet));
-    if (!list.length) orders.append(el('p','',t('暂无订单','No orders yet')));
-    for (const o of list) orderActions(orders,o,wallet);
-  });
+  orders.id = 'chest-orders';
+  if (query.view === 'orders') {
+    host.prepend(orders);
+    orders.tabIndex = -1;
+    requestAnimationFrame(()=>{ if (orders.isConnected) orders.focus(); });
+  }
+  watchOrders(wallet,orders,refreshHoldings);
   const free = box(t('免费宝箱与助力','Free chests and assists'),host);
   free.append(btn(t('领取新手箱','Get starter chests'),()=>write('/api/chests/starter',{})));
   fill(free,async ()=>{
@@ -222,30 +627,42 @@ function personal(host,wallet,query,team) {
   form(free,t('帮好友助力','Assist a friend'),[['id',t('助力码','Assist ID'),query.chestId]],({id})=>write('/api/chests/'+encodeURIComponent(id)+'/assist',{walletAddress:wallet}));
   const prefs = box(t('结算通知','Settlement alerts'),host);
   if (initData) prefs.append(btn(t('绑定 Telegram','Link Telegram'),()=>write('/api/me/telegram',{initData})));
+  else if (mini) prefs.append(el('p','',t('未读取到 Telegram 启动身份：通知绑定与管理员会话暂不可用；ton_proof 钱包登录仍可用。Mini 内新支付需在 Telegram 内重新打开并登录，或改用网页渠道。','No Telegram launch identity was found: alert linking and admin sessions are unavailable; ton_proof wallet sign-in still works. New Mini payments require reopening and signing in inside Telegram, or the web channel.')));
   fill(prefs,async ()=>{
     const p = await client.get('/api/me/notifications');
     if (p.tgUserId) prefs.append(btn(p.settlementPush ? t('关闭提醒','Mute alerts') : t('开启提醒','Enable alerts'),
       ()=>write('/api/me/notifications',{settlementPush:!p.settlementPush})));
-    else prefs.append(el('p','',t('在 Telegram 小程序内绑定通知接收人。','Link your recipient inside the Telegram Mini App.')));
+    else prefs.append(el('p','',mini
+      ? t('尚未绑定通知接收人。','No alert recipient is linked yet.')
+      : t('在 Telegram 小程序内绑定通知接收人。','Link your recipient inside the Telegram Mini App.')));
   });
+  if (mini && me?.telegramBound === false) prefs.append(el('p','',t('本次登录未携带经服务端验证的 Telegram 身份；Mini 内新支付前请关闭后从 Telegram 重新打开并登录，或改用网页渠道。','This sign-in has no server-verified Telegram identity. Before new Mini payments, reopen from Telegram and sign in again, or use the web channel.')));
 }
 function mount({app,match,data,render:paint}) {
   render = paint;
-  document.querySelector('[data-wallet]').onclick = ()=>run(me ? logout : signIn);
-  const wallet = me?.walletKey;
+  if (data?.config) settings = data.config;
+  for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
+  const wallet = suspended || document.hidden ? null : me?.walletKey;
   const {route:r,query} = match;
   const outlet = app.querySelector('.tx-list');
   if (outlet) {
     if (wallet) personal(outlet,wallet,query,r.tab==='team');
-    else box(t('登录后查看个人记录','Sign in to see your records'),outlet).append(btn(t('连接钱包','Connect wallet'),signIn,'primary'));
+    else if (me && !document.hidden) {
+      const retry = box(t('核对钱包会话','Verify wallet session'),outlet);
+      if (checkingSession) retry.append(el('p','',t('正在核对…','Checking…')));
+      else retry.append(btn(t('重新核对','Retry verification'),resume));
+    }
     return;
   }
   if (!data || !['/market','/market/history','/round'].includes(r.path)) return;
   const host = el('div','tx-list');
   const market = r.tab === 'market';
+  if (market) mountCatalog(app,t,data.skus);
+  if (!market && !wallet) return;
   const tab = r.path === '/market/history' ? 'trade' : query.tab === 'fuse' ? 'fusion' : query.tab;
   if (market && !['fusion','trade'].includes(tab)) return;
-  app.querySelector('.links').before(host);
+  app.querySelector('.verify-project, .links').before(host);
+  if (!market) host.tabIndex = -1;
   if (!wallet) {
     box(t('登录后查看个人记录','Sign in to see your records'),host).append(btn(t('连接钱包','Connect wallet'),signIn,'primary'));
     return;
@@ -258,6 +675,7 @@ function mount({app,match,data,render:paint}) {
 function chest({sku,modal,data}) {
   const target = modal.querySelector('.m-final');
   const config = data.config;
+  if (data?.config) settings = data.config;
   if (!canPay(config) || !config.presaleHotWallet?.open || !config.presaleHotWallet.allowedSkus?.includes(sku.skuId) ||
       sku.chestRewardVersion !== 'fixed-2x-v1') return;
   const wallet = me?.walletKey;
@@ -267,13 +685,23 @@ function chest({sku,modal,data}) {
     verifyConnected(wallet);
     await client.check(wallet);
     requireThat(canPay(config),'QUOTE_CHANGED');
-    const order = await client.post('/api/presale/intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT'},crypto.randomUUID());
+    // D-14: carry the launch invite as the existing `referrerId` field when the
+    // post-login attribution has not consumed it yet. The server resolves it
+    // (and keeps first-touch attribution); self-referral is never sent.
+    const referrerId = pendingReferrer();
+    const order = await client.post('/api/presale/intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',
+      ...(referrerId ? {referrerId} : {})},crypto.randomUUID());
     present({...reviewOrder({order,sku,client,config,wallet,t,channel}),config});
   },'primary wide');
   target.replaceWith(button);
 }
-const privateView = ()=>'<div class="tx-list tx-private"></div>';
+// Theme changes rebuild the header without remounting the current page.
+document.querySelector('#header').addEventListener('click',event=>{
+  if (event.target.closest('[data-wallet]')) run(me ? logout : signIn);
+});
 export const experience = {
-  account:()=>'<button data-wallet class="account">'+(me ? me.walletKey.slice(0,5)+'…'+me.walletKey.slice(-4) : t('连接钱包','Connect'))+'</button>',
-  vault:privateView,team:privateView,mount,chest,
+  account:()=>'<button data-wallet class="account">'+(me ? me.walletKey.slice(0,5)+'…'+me.walletKey.slice(-4) : t('连接钱包','Connect wallet'))+
+    '<span class="account-icon">'+icon('wallet',18)+'</span></button>',
+  vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest,
+  dashboard:(options,details)=>dashboard(options,!!me,details),practice,marketTools,catalogSummary,priceStatus,about,
 };

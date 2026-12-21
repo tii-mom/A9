@@ -1,0 +1,2851 @@
+{
+  "schema": "a9-cloudflare-backup-authorization-list/1",
+  "generatedFrom": {
+    "inventory": "output/cloudflare-inventory-20261219.json",
+    "inventorySha256": "23f8e6356d76bbf601d40d299e4b65d821da2b4641fd7b34c331d8dc8dfdb4e5",
+    "inventoryGeneratedAt": "2026-12-19T01:18:11.557Z",
+    "previousInventory": "output/cloudflare-inventory-20261218-v2.json",
+    "previousInventorySha256": "13d50eae14b445facaf5adf6359f0f73824e01ce2d73cd3ee4dd7781eccf1747"
+  },
+  "readOnly": true,
+  "backupAuthorizedThisRound": false,
+  "note": "本清单仅为待审批的备份范围/顺序/记录要求；本轮未执行任何导出/还原。备份授权 ≠ 删除授权。",
+  "totals": {
+    "backupRequiredD1": 23,
+    "cleanFirstD1": 16,
+    "oldD1BeforeAnyDelete": 39,
+    "newProductionD1Included": false
+  },
+  "controlledDirectorySuggestion": "$HOME/Library/Application Support/A9/backups/20261219/<batch>/<db-name>/（仓库外、0700/0600、凭据分离）",
+  "newProductionD1": {
+    "name": "a9-v175-prod-ledger",
+    "uuid": "9fecb9bb-06ae-4662-a7c7-d8f15fd019c0",
+    "class": "keep",
+    "deletionCandidate": false,
+    "dataExportRequiredForDeletion": false,
+    "explanation": "新库为 keep，不参与任何删除，因此无需为删除做数据导出。首迁移基线可由已入库的 backend/db/release/0001_a9_v175_bootstrap.sql（SHA-256 b66a2d70f6beaccc4f5bb64a556c67c698bcb1ef384f05615fa49fdac705a586）重建。若需灾难恢复结构基线，可在单独授权窗口记录：sqlite_master 结构哈希/78 表、d1_migrations 仅 0001、4 类种子计数 6/6/18/1、Time Travel 书签、当前 environment/绑定；本轮均未导出。Wrangler d1 export 不支持纯 schema-only（会含种子数据行）；若执行须同样按仓库外受控保存。当前没有数据导出授权，也未做。",
+    "currentReadOnlyVerification": {
+      "checkedAt": "2026-12-19T01:16:43.599Z",
+      "status": "ok",
+      "uuid": "9fecb9bb-06ae-4662-a7c7-d8f15fd019c0",
+      "name": "a9-v175-prod-ledger",
+      "createdAt": "2026-12-18T11:53:02.481Z",
+      "databaseSize": 1261568,
+      "numTablesReported": 79,
+      "sqliteMasterTableCount": 80,
+      "appTableCount": 78,
+      "systemTables": [
+        "_cf_KV",
+        "d1_migrations"
+      ],
+      "migrations": [
+        {
+          "id": 1,
+          "name": "0001_a9_v175_bootstrap.sql",
+          "applied_at": "2026-12-18 12:18:07"
+        }
+      ],
+      "pendingMigrationsReadOnlyNote": "未运行 migrations apply；d1_migrations 仅 1 行登记 0001_a9_v175_bootstrap.sql。",
+      "seedCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "quest_card_transparency_state": 1,
+        "d1_migrations": 1
+      },
+      "timeTravelBookmark": "00000012-00000000-00005146-34ad89f5389eccb66c3a7f0766c91694",
+      "readOnly": {
+        "changes": 0,
+        "changedDb": false,
+        "rowsWritten": 0,
+        "queries": 5
+      },
+      "note": "只读核对 UUID、表数量（78 张业务表 + d1_migrations + _cf_KV = sqlite_master 80）、迁移登记与 4 类种子计数；未写入、未迁移、未导出。"
+    }
+  },
+  "groups": [
+    {
+      "batch": "B1",
+      "priority": 1,
+      "title": "先备份：有在途/未结提示或计数不可用（11 库）",
+      "intro": "按只读盘点 flags 自动选出；含 6 个现行 schema 有未结/异常提示库 + 5 个旧/特殊 schema 导致关键聚合不可用库。任何删除前必须先导出、隔离还原、按实际结构核对在途/退款/宝箱/质押语义；未清零前不得删。",
+      "count": 11,
+      "d1s": [
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:1d84e595-f13d-4fef-9e66-67981566cea2",
+          "name": "a9-bronze-testnet-main",
+          "uuid": "1d84e595-f13d-4fef-9e66-67981566cea2",
+          "sizeBytes": 1507328,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：在途/非终态订单：PENDING_PAYMENT=1",
+          "boundByWorkers": [
+            "a9-bronze-testnet-gateway"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-bronze-testnet-gateway"
+          ],
+          "inFlightFlags": [
+            "在途/非终态订单：PENDING_PAYMENT=1"
+          ],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [
+              "在途/非终态订单：PENDING_PAYMENT=1"
+            ],
+            "nonzeroKeyMetrics": {
+              "orders_total": 2,
+              "intents_total": 2,
+              "presale_payouts_total": 1,
+              "refund_payouts_total": 1,
+              "inbound_total": 3
+            },
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:48.938Z",
+            "bookmark": "00000011-00004677-00005146-e9c4475f18ab7cb19958526c1119996b",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-bronze-testnet-main/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-bronze-testnet-main --json  # 复核 uuid 必须为 1d84e595-f13d-4fef-9e66-67981566cea2",
+              "wrangler d1 time-travel info a9-bronze-testnet-main --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-bronze-testnet-main --remote --output \"$BACKUP_DIR/a9-bronze-testnet-main/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-bronze-testnet-main/d1.sql\" | tee \"$BACKUP_DIR/a9-bronze-testnet-main/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-bronze-testnet-main/restore.sqlite\" < \"$BACKUP_DIR/a9-bronze-testnet-main/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-bronze-testnet-main/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:bb8be000-e6db-48ba-8afc-1cf606d5ea98",
+          "name": "a9-c-lab-alerts",
+          "uuid": "bb8be000-e6db-48ba-8afc-1cf606d5ea98",
+          "sizeBytes": 1994752,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "boundByWorkers": [
+            "a9-c-lab-readback",
+            "a9-c-lab-receiver"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-c-lab-readback",
+            "worker:a9-c-lab-receiver"
+          ],
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "counts": {
+            "status": "legacy-schema-row-counts",
+            "kind": "legacy-schema-table-row-counts",
+            "flags": [
+              "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+            ],
+            "tableRowCounts": {
+              "alert_notifications": 319,
+              "alert_receipts": 4503
+            },
+            "schemaProbe": {
+              "tableCount": 3,
+              "tables": [
+                "_cf_KV",
+                "alert_notifications",
+                "alert_receipts"
+              ]
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:48.937Z",
+            "bookmark": "00000059-000001a8-00005146-ea10cb90262bcb2052381d509a5d8443",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-c-lab-alerts/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-c-lab-alerts --json  # 复核 uuid 必须为 bb8be000-e6db-48ba-8afc-1cf606d5ea98",
+              "wrangler d1 time-travel info a9-c-lab-alerts --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-c-lab-alerts --remote --output \"$BACKUP_DIR/a9-c-lab-alerts/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-c-lab-alerts/d1.sql\" | tee \"$BACKUP_DIR/a9-c-lab-alerts/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-c-lab-alerts/restore.sqlite\" < \"$BACKUP_DIR/a9-c-lab-alerts/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-c-lab-alerts/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:540a3d77-0e4a-400e-9a99-a65f962db99d",
+          "name": "a9-c-lab-ledger",
+          "uuid": "540a3d77-0e4a-400e-9a99-a65f962db99d",
+          "sizeBytes": 1380352,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：入金决策非正常终态：ANOMALY=1；未关闭质押意图：VERIFIED=3",
+          "boundByWorkers": [
+            "a9-c-lab-api",
+            "a9-c-lab-consumer",
+            "a9-c-lab-executor",
+            "a9-c-lab-observer",
+            "a9-c-lab-watch"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-c-lab-api",
+            "worker:a9-c-lab-consumer",
+            "worker:a9-c-lab-executor",
+            "worker:a9-c-lab-observer",
+            "worker:a9-c-lab-watch"
+          ],
+          "inFlightFlags": [
+            "入金决策非正常终态：ANOMALY=1",
+            "未关闭质押意图：VERIFIED=3"
+          ],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [
+              "入金决策非正常终态：ANOMALY=1",
+              "未关闭质押意图：VERIFIED=3"
+            ],
+            "nonzeroKeyMetrics": {
+              "orders_total": 3,
+              "orders_expired": 1,
+              "intents_total": 16,
+              "presale_payouts_total": 2,
+              "inbound_total": 5,
+              "stake_intents_total": 3,
+              "stake_intents_not_closed": 3
+            },
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46,
+              "quest_cards": 6,
+              "rate_limit_counters": 490
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:50.999Z",
+            "bookmark": "00000043-000003bc-00005146-c4216c20a0bd94a5b6fff58fa561f070",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-c-lab-ledger/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-c-lab-ledger --json  # 复核 uuid 必须为 540a3d77-0e4a-400e-9a99-a65f962db99d",
+              "wrangler d1 time-travel info a9-c-lab-ledger --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-c-lab-ledger --remote --output \"$BACKUP_DIR/a9-c-lab-ledger/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-c-lab-ledger/d1.sql\" | tee \"$BACKUP_DIR/a9-c-lab-ledger/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-c-lab-ledger/restore.sqlite\" < \"$BACKUP_DIR/a9-c-lab-ledger/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-c-lab-ledger/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:e32a0ef2-4a21-44ee-8882-236810f8c887",
+          "name": "a9-c-lab-sessions",
+          "uuid": "e32a0ef2-4a21-44ee-8882-236810f8c887",
+          "sizeBytes": 81920,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "boundByWorkers": [
+            "a9-c-lab-api"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-c-lab-api"
+          ],
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "counts": {
+            "status": "legacy-schema-row-counts",
+            "kind": "legacy-schema-table-row-counts",
+            "flags": [
+              "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+            ],
+            "tableRowCounts": {
+              "auth_wallet_proof_payloads": 31,
+              "auth_wallet_sessions": 23,
+              "referral_short_codes": 0
+            },
+            "schemaProbe": {
+              "tableCount": 4,
+              "tables": [
+                "_cf_KV",
+                "auth_wallet_proof_payloads",
+                "auth_wallet_sessions",
+                "referral_short_codes"
+              ]
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:48.924Z",
+            "bookmark": "0000003e-00000000-00005146-a473d17d409c83dc6078fade6c961f3f",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-c-lab-sessions/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-c-lab-sessions --json  # 复核 uuid 必须为 e32a0ef2-4a21-44ee-8882-236810f8c887",
+              "wrangler d1 time-travel info a9-c-lab-sessions --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-c-lab-sessions --remote --output \"$BACKUP_DIR/a9-c-lab-sessions/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-c-lab-sessions/d1.sql\" | tee \"$BACKUP_DIR/a9-c-lab-sessions/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-c-lab-sessions/restore.sqlite\" < \"$BACKUP_DIR/a9-c-lab-sessions/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-c-lab-sessions/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:eb390ee6-489a-472e-904a-2503041833e8",
+          "name": "a9-testnet-v13",
+          "uuid": "eb390ee6-489a-472e-904a-2503041833e8",
+          "sizeBytes": 29745152,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：presale_purchases 未 settled：decided=5，sending=1；含应退金额的 purchases：11；refund_receipts=0；refund_ledger 行数：3",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [
+            "presale_purchases 未 settled：decided=5，sending=1",
+            "含应退金额的 purchases：11；refund_receipts=0",
+            "refund_ledger 行数：3"
+          ],
+          "counts": {
+            "status": "ok",
+            "kind": "v13-legacy-aggregate-counts",
+            "flags": [
+              "presale_purchases 未 settled：decided=5，sending=1",
+              "含应退金额的 purchases：11；refund_receipts=0",
+              "refund_ledger 行数：3"
+            ],
+            "nonzeroKeyMetrics": {
+              "purchases_total": 12,
+              "purchases_by_state": "{\"decided\":5,\"sending\":1,\"settled\":6}",
+              "purchases_with_refund_nano": 11,
+              "refund_ledger_rows": 3,
+              "refund_ledger_by_kind": "{\"claim\":2,\"credit\":1}",
+              "stakes_rows": 2,
+              "users_rows": 1
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:02.004Z",
+            "bookmark": "0000008f-00000000-00005146-9f28ea16c775cc63a83a61ed38862999",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-testnet-v13/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-testnet-v13 --json  # 复核 uuid 必须为 eb390ee6-489a-472e-904a-2503041833e8",
+              "wrangler d1 time-travel info a9-testnet-v13 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-testnet-v13 --remote --output \"$BACKUP_DIR/a9-testnet-v13/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-testnet-v13/d1.sql\" | tee \"$BACKUP_DIR/a9-testnet-v13/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-v13/restore.sqlite\" < \"$BACKUP_DIR/a9-testnet-v13/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-v13/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:b2f59ca6-5fc4-4c64-9d58-47734d404c0f",
+          "name": "a9-v174-c-phone-lab-test",
+          "uuid": "b2f59ca6-5fc4-4c64-9d58-47734d404c0f",
+          "sizeBytes": 40960,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "boundByWorkers": [
+            "a9-v174-c-phone"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-v174-c-phone"
+          ],
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "counts": {
+            "status": "legacy-schema-row-counts",
+            "kind": "legacy-schema-table-row-counts",
+            "flags": [
+              "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+            ],
+            "tableRowCounts": {
+              "full_jobs": 0,
+              "full_state": 1,
+              "mobile_run": 1
+            },
+            "schemaProbe": {
+              "tableCount": 4,
+              "tables": [
+                "_cf_KV",
+                "full_jobs",
+                "full_state",
+                "mobile_run"
+              ]
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:51.315Z",
+            "bookmark": "00000015-00000000-00005146-8014dfa0ca3bfcd57ec0f930265c7218",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-v174-c-phone-lab-test/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-v174-c-phone-lab-test --json  # 复核 uuid 必须为 b2f59ca6-5fc4-4c64-9d58-47734d404c0f",
+              "wrangler d1 time-travel info a9-v174-c-phone-lab-test --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-v174-c-phone-lab-test --remote --output \"$BACKUP_DIR/a9-v174-c-phone-lab-test/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-v174-c-phone-lab-test/d1.sql\" | tee \"$BACKUP_DIR/a9-v174-c-phone-lab-test/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-phone-lab-test/restore.sqlite\" < \"$BACKUP_DIR/a9-v174-c-phone-lab-test/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-phone-lab-test/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:5689e438-62bd-4742-8a7a-6d06eb7de454",
+          "name": "a9-v174-c-recovery-late",
+          "uuid": "5689e438-62bd-4742-8a7a-6d06eb7de454",
+          "sizeBytes": 1257472,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：在途/非终态订单：PENDING_PAYMENT=1；入金决策非正常终态：ANOMALY=1",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [
+            "在途/非终态订单：PENDING_PAYMENT=1",
+            "入金决策非正常终态：ANOMALY=1"
+          ],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [
+              "在途/非终态订单：PENDING_PAYMENT=1",
+              "入金决策非正常终态：ANOMALY=1"
+            ],
+            "nonzeroKeyMetrics": {
+              "orders_total": 1,
+              "inbound_total": 1
+            },
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46,
+              "referrals": 1
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:53.200Z",
+            "bookmark": "00000006-00000000-00005146-44057f2b6e4ddc6a7cad0d452625941c",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-v174-c-recovery-late/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-v174-c-recovery-late --json  # 复核 uuid 必须为 5689e438-62bd-4742-8a7a-6d06eb7de454",
+              "wrangler d1 time-travel info a9-v174-c-recovery-late --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-v174-c-recovery-late --remote --output \"$BACKUP_DIR/a9-v174-c-recovery-late/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-v174-c-recovery-late/d1.sql\" | tee \"$BACKUP_DIR/a9-v174-c-recovery-late/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-recovery-late/restore.sqlite\" < \"$BACKUP_DIR/a9-v174-c-recovery-late/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-recovery-late/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:b2bf8136-8057-42eb-882c-c72953c310a0",
+          "name": "a9-v174-c-restore",
+          "uuid": "b2bf8136-8057-42eb-882c-c72953c310a0",
+          "sizeBytes": 1273856,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：未结束宝箱：ACTIVE=1，LOCKED=3",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [
+            "未结束宝箱：ACTIVE=1，LOCKED=3"
+          ],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [
+              "未结束宝箱：ACTIVE=1，LOCKED=3"
+            ],
+            "nonzeroKeyMetrics": {
+              "orders_total": 1,
+              "presale_payouts_total": 1,
+              "inbound_total": 1,
+              "paid_intents_total": 1,
+              "paid_intents_open": 1,
+              "user_chests_total": 5,
+              "user_chests_unsettled": 4
+            },
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46,
+              "quest_cards": 28,
+              "referrals": 1,
+              "user_chests": 5
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:53.298Z",
+            "bookmark": "00000006-00000000-00005146-3a638ec6a664a8bd868b00857c6f389c",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-v174-c-restore/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-v174-c-restore --json  # 复核 uuid 必须为 b2bf8136-8057-42eb-882c-c72953c310a0",
+              "wrangler d1 time-travel info a9-v174-c-restore --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-v174-c-restore --remote --output \"$BACKUP_DIR/a9-v174-c-restore/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-v174-c-restore/d1.sql\" | tee \"$BACKUP_DIR/a9-v174-c-restore/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-restore/restore.sqlite\" < \"$BACKUP_DIR/a9-v174-c-restore/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-restore/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:87b9892f-f038-4305-a20b-b1318d57e6a1",
+          "name": "a9-verify-21c20bf",
+          "uuid": "87b9892f-f038-4305-a20b-b1318d57e6a1",
+          "sizeBytes": 507904,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "boundByWorkers": [
+            "a9-verify-21c20bf"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-verify-21c20bf"
+          ],
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "counts": {
+            "status": "legacy-schema-row-counts",
+            "kind": "legacy-schema-table-row-counts",
+            "flags": [
+              "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+            ],
+            "tableRowCounts": {
+              "admin_events": 22,
+              "auth_nonces": 0,
+              "auto_jobs": 1,
+              "book_levels": 0,
+              "bot_outbox": 0,
+              "bot_pushes": 0,
+              "bot_updates": 0,
+              "burn_ledger": 1,
+              "candles": 3,
+              "claim_events": 3,
+              "claims": 0,
+              "config": 25,
+              "d1_migrations": 34,
+              "guesses": 0,
+              "junxiang": 1,
+              "metrics": 27,
+              "payout_items": 0,
+              "payout_lists": 0,
+              "presale_config_changes": 1,
+              "presale_purchases": 2,
+              "presale_refund_receipts": 0,
+              "rally_registrations": 0,
+              "rate_limit": 3,
+              "referral_checks": 0,
+              "referrals": 0,
+              "refund_ledger": 2,
+              "reward_attribution_boundary": 1,
+              "reward_attribution_history": 1,
+              "round_rewards": 2,
+              "rounds": 10,
+              "session_revocations": 0,
+              "share_clicks": 0,
+              "squads": 0,
+              "stakes": 3,
+              "trades": 0,
+              "unlock_pool": 1,
+              "users": 1,
+              "wallet_bindings": 0,
+              "warmup_registrations": 0,
+              "warmup_reward_ledger": 0
+            },
+            "schemaProbe": {
+              "tableCount": 41,
+              "tables": [
+                "_cf_KV",
+                "admin_events",
+                "auth_nonces",
+                "auto_jobs",
+                "book_levels",
+                "bot_outbox",
+                "bot_pushes",
+                "bot_updates",
+                "burn_ledger",
+                "candles",
+                "claim_events",
+                "claims",
+                "config",
+                "d1_migrations",
+                "guesses",
+                "junxiang",
+                "metrics",
+                "payout_items",
+                "payout_lists",
+                "presale_config_changes",
+                "presale_purchases",
+                "presale_refund_receipts",
+                "rally_registrations",
+                "rate_limit",
+                "referral_checks",
+                "referrals",
+                "refund_ledger",
+                "reward_attribution_boundary",
+                "reward_attribution_history",
+                "round_rewards",
+                "rounds",
+                "session_revocations",
+                "share_clicks",
+                "squads",
+                "stakes",
+                "trades",
+                "unlock_pool",
+                "users",
+                "wallet_bindings",
+                "warmup_registrations",
+                "warmup_reward_ledger"
+              ]
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:04.033Z",
+            "bookmark": "0000000e-00000000-00005146-f2d7928dec732d2c87a598d6828ec074",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-verify-21c20bf/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-verify-21c20bf --json  # 复核 uuid 必须为 87b9892f-f038-4305-a20b-b1318d57e6a1",
+              "wrangler d1 time-travel info a9-verify-21c20bf --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-verify-21c20bf --remote --output \"$BACKUP_DIR/a9-verify-21c20bf/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-verify-21c20bf/d1.sql\" | tee \"$BACKUP_DIR/a9-verify-21c20bf/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-verify-21c20bf/restore.sqlite\" < \"$BACKUP_DIR/a9-verify-21c20bf/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-verify-21c20bf/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b",
+          "name": "a9-verify-39f14f5",
+          "uuid": "c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b",
+          "sizeBytes": 466944,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对",
+          "boundByWorkers": [
+            "a9-verify-39f14f5"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-verify-39f14f5"
+          ],
+          "inFlightFlags": [
+            "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+          ],
+          "counts": {
+            "status": "legacy-schema-row-counts",
+            "kind": "legacy-schema-table-row-counts",
+            "flags": [
+              "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+            ],
+            "tableRowCounts": {
+              "admin_events": 10,
+              "auth_nonces": 0,
+              "auto_jobs": 0,
+              "book_levels": 0,
+              "bot_outbox": 0,
+              "bot_pushes": 0,
+              "bot_updates": 0,
+              "burn_ledger": 0,
+              "candles": 0,
+              "claim_events": 0,
+              "claims": 0,
+              "config": 25,
+              "d1_migrations": 31,
+              "guesses": 0,
+              "junxiang": 0,
+              "metrics": 29,
+              "payout_items": 0,
+              "payout_lists": 0,
+              "presale_purchases": 0,
+              "rally_registrations": 0,
+              "rate_limit": 1,
+              "referral_checks": 0,
+              "referrals": 0,
+              "refund_ledger": 0,
+              "round_rewards": 0,
+              "rounds": 10,
+              "session_revocations": 0,
+              "share_clicks": 0,
+              "squads": 0,
+              "stakes": 2,
+              "trades": 0,
+              "unlock_pool": 1,
+              "users": 0,
+              "wallet_bindings": 0,
+              "warmup_registrations": 0,
+              "warmup_reward_ledger": 0
+            },
+            "schemaProbe": {
+              "tableCount": 37,
+              "tables": [
+                "_cf_KV",
+                "admin_events",
+                "auth_nonces",
+                "auto_jobs",
+                "book_levels",
+                "bot_outbox",
+                "bot_pushes",
+                "bot_updates",
+                "burn_ledger",
+                "candles",
+                "claim_events",
+                "claims",
+                "config",
+                "d1_migrations",
+                "guesses",
+                "junxiang",
+                "metrics",
+                "payout_items",
+                "payout_lists",
+                "presale_purchases",
+                "rally_registrations",
+                "rate_limit",
+                "referral_checks",
+                "referrals",
+                "refund_ledger",
+                "round_rewards",
+                "rounds",
+                "session_revocations",
+                "share_clicks",
+                "squads",
+                "stakes",
+                "trades",
+                "unlock_pool",
+                "users",
+                "wallet_bindings",
+                "warmup_registrations",
+                "warmup_reward_ledger"
+              ]
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:04.033Z",
+            "bookmark": "0000000d-00000000-00005146-cbd650620ccb11b7b9ba3cda2c288573",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9-verify-39f14f5/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-verify-39f14f5 --json  # 复核 uuid 必须为 c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b",
+              "wrangler d1 time-travel info a9-verify-39f14f5 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-verify-39f14f5 --remote --output \"$BACKUP_DIR/a9-verify-39f14f5/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-verify-39f14f5/d1.sql\" | tee \"$BACKUP_DIR/a9-verify-39f14f5/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-verify-39f14f5/restore.sqlite\" < \"$BACKUP_DIR/a9-verify-39f14f5/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-verify-39f14f5/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B1",
+          "priority": 1,
+          "type": "d1",
+          "cleanupId": "d1:a408ed6c-01b7-4786-9019-7dd64f49c242",
+          "name": "a9mini-v17-candidate",
+          "uuid": "a408ed6c-01b7-4786-9019-7dd64f49c242",
+          "sizeBytes": 17756160,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "只读盘点存在在途/未结或计数不可用提示：入金决策非正常终态：ANOMALY=93；未结束宝箱：LOCKED=4，READY=1；未关闭质押意图：VERIFIED=1",
+          "boundByWorkers": [
+            "a9-v17-testnet-candidate"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-v17-testnet-candidate"
+          ],
+          "inFlightFlags": [
+            "入金决策非正常终态：ANOMALY=93",
+            "未结束宝箱：LOCKED=4，READY=1",
+            "未关闭质押意图：VERIFIED=1"
+          ],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [
+              "入金决策非正常终态：ANOMALY=93",
+              "未结束宝箱：LOCKED=4，READY=1",
+              "未关闭质押意图：VERIFIED=1"
+            ],
+            "nonzeroKeyMetrics": {
+              "orders_total": 17,
+              "orders_expired": 3,
+              "presale_payouts_total": 14,
+              "inbound_total": 166,
+              "user_chests_total": 5,
+              "user_chests_unsettled": 5,
+              "stake_intents_total": 1,
+              "stake_intents_not_closed": 1
+            },
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 43,
+              "admin_audit_logs": 16,
+              "quest_cards": 80,
+              "rounds_cache": 4,
+              "user_chests": 5
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:59.818Z",
+            "bookmark": "00000096-00002b1e-00005146-710b37ef1b06d8e4a6cc66e352ca8bfd",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B1/a9mini-v17-candidate/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9mini-v17-candidate --json  # 复核 uuid 必须为 a408ed6c-01b7-4786-9019-7dd64f49c242",
+              "wrangler d1 time-travel info a9mini-v17-candidate --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9mini-v17-candidate --remote --output \"$BACKUP_DIR/a9mini-v17-candidate/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9mini-v17-candidate/d1.sql\" | tee \"$BACKUP_DIR/a9mini-v17-candidate/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9mini-v17-candidate/restore.sqlite\" < \"$BACKUP_DIR/a9mini-v17-candidate/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9mini-v17-candidate/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "batch": "B2",
+      "priority": 2,
+      "title": "旧生产/业务三主库（3 库；关键计数全 0 仍须先备份）",
+      "intro": "三库关键资金/订单/宝箱/质押计数为 0 且仅种子/迁移；仍须完整导出、还原、计数与对账后，待旧服务退役/授权才可谈删除。",
+      "count": 3,
+      "d1s": [
+        {
+          "batch": "B2",
+          "priority": 2,
+          "type": "d1",
+          "cleanupId": "d1:a04d2aac-1f33-4a88-a6b1-2d0ea491acdf",
+          "name": "a9-v174-c-business",
+          "uuid": "a04d2aac-1f33-4a88-a6b1-2d0ea491acdf",
+          "sizeBytes": 1261568,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧生产/业务库：即使 31 项关键计数为 0，仍须先备份回执与隔离还原；旧绑定 Worker 退役前不删。",
+          "boundByWorkers": [
+            "a9-v174-c-business"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-v174-c-business"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:53.337Z",
+            "bookmark": "0000000b-00000000-00005146-eb4fee1f9878a7253d25d50119286442",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B2/a9-v174-c-business/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-v174-c-business --json  # 复核 uuid 必须为 a04d2aac-1f33-4a88-a6b1-2d0ea491acdf",
+              "wrangler d1 time-travel info a9-v174-c-business --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-v174-c-business --remote --output \"$BACKUP_DIR/a9-v174-c-business/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-v174-c-business/d1.sql\" | tee \"$BACKUP_DIR/a9-v174-c-business/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-business/restore.sqlite\" < \"$BACKUP_DIR/a9-v174-c-business/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-business/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B2",
+          "priority": 2,
+          "type": "d1",
+          "cleanupId": "d1:20288a31-b8b6-4ea7-a6f3-1b789d37bacf",
+          "name": "a9-v174-c-prod",
+          "uuid": "20288a31-b8b6-4ea7-a6f3-1b789d37bacf",
+          "sizeBytes": 1261568,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧生产/业务库：即使 31 项关键计数为 0，仍须先备份回执与隔离还原；旧绑定 Worker 退役前不删。",
+          "boundByWorkers": [
+            "a9-v174-c-api-prod"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-v174-c-api-prod"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:51.079Z",
+            "bookmark": "0000000d-00000000-00005146-926bc7f1818ecd105e76b3c1f0b10b1c",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B2/a9-v174-c-prod/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-v174-c-prod --json  # 复核 uuid 必须为 20288a31-b8b6-4ea7-a6f3-1b789d37bacf",
+              "wrangler d1 time-travel info a9-v174-c-prod --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-v174-c-prod --remote --output \"$BACKUP_DIR/a9-v174-c-prod/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-v174-c-prod/d1.sql\" | tee \"$BACKUP_DIR/a9-v174-c-prod/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-prod/restore.sqlite\" < \"$BACKUP_DIR/a9-v174-c-prod/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-prod/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B2",
+          "priority": 2,
+          "type": "d1",
+          "cleanupId": "d1:a4bb4edf-1f3c-44a2-94d7-ec73aac60bcd",
+          "name": "a9mini-v15-prod",
+          "uuid": "a4bb4edf-1f3c-44a2-94d7-ec73aac60bcd",
+          "sizeBytes": 1253376,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧生产/业务库：即使 31 项关键计数为 0，仍须先备份回执与隔离还原；旧绑定 Worker 退役前不删。",
+          "boundByWorkers": [
+            "a9mini-v15-worker-production"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9mini-v15-worker-production"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 43
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:01.996Z",
+            "bookmark": "0000004d-00000000-00005146-8269edc5ab51c1ce64d58197e18679cd",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B2/a9mini-v15-prod/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9mini-v15-prod --json  # 复核 uuid 必须为 a4bb4edf-1f3c-44a2-94d7-ec73aac60bcd",
+              "wrangler d1 time-travel info a9mini-v15-prod --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9mini-v15-prod --remote --output \"$BACKUP_DIR/a9mini-v15-prod/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9mini-v15-prod/d1.sql\" | tee \"$BACKUP_DIR/a9mini-v15-prod/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9mini-v15-prod/restore.sqlite\" < \"$BACKUP_DIR/a9mini-v15-prod/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9mini-v15-prod/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "batch": "B3",
+      "priority": 3,
+      "title": "其余无 flags 的 backup-required 测试/恢复/会话库（9 库）",
+      "intro": "当前关键聚合无 flags（部分 root 关键表 0，但各有会话/限流/审计/恢复数据或绑定）；重要：a9-v174-c-recovery-late 与 a9-v174-c-restore 已归入 B1，说明恢复副本不能默认视为空库。",
+      "count": 9,
+      "d1s": [
+        {
+          "batch": "B3",
+          "priority": 3,
+          "type": "d1",
+          "cleanupId": "d1:c0fd3a2a-e7e4-4c50-98d0-4bfd785d2d5e",
+          "name": "a9-account-t13-719ed5c",
+          "uuid": "c0fd3a2a-e7e4-4c50-98d0-4bfd785d2d5e",
+          "sizeBytes": 1261568,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧测试/恢复/会话库：无当前未结 flags 但可能含会话/审计/恢复态；必须先备份+还原+核对，删除另批授权。",
+          "boundByWorkers": [
+            "a9-account-t13-719ed5c"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-account-t13-719ed5c"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46,
+              "admin_audit_logs": 4,
+              "rate_limit_counters": 33
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:57.578Z",
+            "bookmark": "00000013-00000000-00005146-3d80f86aa254bfc8d52535695b2045dc",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B3/a9-account-t13-719ed5c/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-account-t13-719ed5c --json  # 复核 uuid 必须为 c0fd3a2a-e7e4-4c50-98d0-4bfd785d2d5e",
+              "wrangler d1 time-travel info a9-account-t13-719ed5c --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-account-t13-719ed5c --remote --output \"$BACKUP_DIR/a9-account-t13-719ed5c/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-account-t13-719ed5c/d1.sql\" | tee \"$BACKUP_DIR/a9-account-t13-719ed5c/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-account-t13-719ed5c/restore.sqlite\" < \"$BACKUP_DIR/a9-account-t13-719ed5c/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-account-t13-719ed5c/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B3",
+          "priority": 3,
+          "type": "d1",
+          "cleanupId": "d1:edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+          "name": "a9-bronze-testnet-sessions",
+          "uuid": "edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+          "sizeBytes": 1261568,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧测试/恢复/会话库：无当前未结 flags 但可能含会话/审计/恢复态；必须先备份+还原+核对，删除另批授权。",
+          "boundByWorkers": [
+            "a9-bronze-testnet-gateway"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-bronze-testnet-gateway"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:48.869Z",
+            "bookmark": "00000007-00000000-00005146-3edc506669fbb2754d840c04e1babbde",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B3/a9-bronze-testnet-sessions/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-bronze-testnet-sessions --json  # 复核 uuid 必须为 edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+              "wrangler d1 time-travel info a9-bronze-testnet-sessions --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-bronze-testnet-sessions --remote --output \"$BACKUP_DIR/a9-bronze-testnet-sessions/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-bronze-testnet-sessions/d1.sql\" | tee \"$BACKUP_DIR/a9-bronze-testnet-sessions/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-bronze-testnet-sessions/restore.sqlite\" < \"$BACKUP_DIR/a9-bronze-testnet-sessions/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-bronze-testnet-sessions/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B3",
+          "priority": 3,
+          "type": "d1",
+          "cleanupId": "d1:a698f65a-ae46-4567-95d9-fbf5d4ead48d",
+          "name": "a9-isolated-c3f6381",
+          "uuid": "a698f65a-ae46-4567-95d9-fbf5d4ead48d",
+          "sizeBytes": 1253376,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧测试/恢复/会话库：无当前未结 flags 但可能含会话/审计/恢复态；必须先备份+还原+核对，删除另批授权。",
+          "boundByWorkers": [
+            "a9-isolated-c3f6381"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-isolated-c3f6381"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 43
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:59.720Z",
+            "bookmark": "00000006-00000000-00005146-6448e802bce4fce134caeece4d32aba7",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B3/a9-isolated-c3f6381/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-isolated-c3f6381 --json  # 复核 uuid 必须为 a698f65a-ae46-4567-95d9-fbf5d4ead48d",
+              "wrangler d1 time-travel info a9-isolated-c3f6381 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-isolated-c3f6381 --remote --output \"$BACKUP_DIR/a9-isolated-c3f6381/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-isolated-c3f6381/d1.sql\" | tee \"$BACKUP_DIR/a9-isolated-c3f6381/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-isolated-c3f6381/restore.sqlite\" < \"$BACKUP_DIR/a9-isolated-c3f6381/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-isolated-c3f6381/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B3",
+          "priority": 3,
+          "type": "d1",
+          "cleanupId": "d1:ccc22581-ed68-43ae-aff2-d2ba36a6e1f8",
+          "name": "a9-qa-f7dcef9-empty",
+          "uuid": "ccc22581-ed68-43ae-aff2-d2ba36a6e1f8",
+          "sizeBytes": 1253376,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧测试/恢复/会话库：无当前未结 flags 但可能含会话/审计/恢复态；必须先备份+还原+核对，删除另批授权。",
+          "boundByWorkers": [
+            "a9-qa-f7dcef9"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-qa-f7dcef9"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 45
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:57.703Z",
+            "bookmark": "00000009-00000000-00005146-7600512d5b7e4c55205de62147b3f8d8",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B3/a9-qa-f7dcef9-empty/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-qa-f7dcef9-empty --json  # 复核 uuid 必须为 ccc22581-ed68-43ae-aff2-d2ba36a6e1f8",
+              "wrangler d1 time-travel info a9-qa-f7dcef9-empty --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-qa-f7dcef9-empty --remote --output \"$BACKUP_DIR/a9-qa-f7dcef9-empty/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-qa-f7dcef9-empty/d1.sql\" | tee \"$BACKUP_DIR/a9-qa-f7dcef9-empty/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-qa-f7dcef9-empty/restore.sqlite\" < \"$BACKUP_DIR/a9-qa-f7dcef9-empty/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-qa-f7dcef9-empty/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B3",
+          "priority": 3,
+          "type": "d1",
+          "cleanupId": "d1:31670814-7b82-4e04-b8e9-f1b8ee155d82",
+          "name": "a9-qa-silver-r5-20261211-8d6c4b2f",
+          "uuid": "31670814-7b82-4e04-b8e9-f1b8ee155d82",
+          "sizeBytes": 1331200,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧测试/恢复/会话库：无当前未结 flags 但可能含会话/审计/恢复态；必须先备份+还原+核对，删除另批授权。",
+          "boundByWorkers": [
+            "a9-qa-pilot-mac-8d6c4b2f"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-qa-pilot-mac-8d6c4b2f"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 45
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:57.648Z",
+            "bookmark": "00000006-00000000-00005146-4bb43ebd99c1f6a3c862e4e889321798",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B3/a9-qa-silver-r5-20261211-8d6c4b2f/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-qa-silver-r5-20261211-8d6c4b2f --json  # 复核 uuid 必须为 31670814-7b82-4e04-b8e9-f1b8ee155d82",
+              "wrangler d1 time-travel info a9-qa-silver-r5-20261211-8d6c4b2f --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-qa-silver-r5-20261211-8d6c4b2f --remote --output \"$BACKUP_DIR/a9-qa-silver-r5-20261211-8d6c4b2f/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-qa-silver-r5-20261211-8d6c4b2f/d1.sql\" | tee \"$BACKUP_DIR/a9-qa-silver-r5-20261211-8d6c4b2f/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-qa-silver-r5-20261211-8d6c4b2f/restore.sqlite\" < \"$BACKUP_DIR/a9-qa-silver-r5-20261211-8d6c4b2f/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-qa-silver-r5-20261211-8d6c4b2f/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B3",
+          "priority": 3,
+          "type": "d1",
+          "cleanupId": "d1:37822eec-1e1b-4659-825a-f88c17b3404a",
+          "name": "a9-readonly-20261212-62e4e24",
+          "uuid": "37822eec-1e1b-4659-825a-f88c17b3404a",
+          "sizeBytes": 1261568,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧测试/恢复/会话库：无当前未结 flags 但可能含会话/审计/恢复态；必须先备份+还原+核对，删除另批授权。",
+          "boundByWorkers": [
+            "a9-readonly-20261212-62e4e24"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-readonly-20261212-62e4e24"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46,
+              "rate_limit_counters": 5
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:57.548Z",
+            "bookmark": "00000061-00000000-00005146-10688ae40730fb267d134aff0c112b9f",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B3/a9-readonly-20261212-62e4e24/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-readonly-20261212-62e4e24 --json  # 复核 uuid 必须为 37822eec-1e1b-4659-825a-f88c17b3404a",
+              "wrangler d1 time-travel info a9-readonly-20261212-62e4e24 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-readonly-20261212-62e4e24 --remote --output \"$BACKUP_DIR/a9-readonly-20261212-62e4e24/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-readonly-20261212-62e4e24/d1.sql\" | tee \"$BACKUP_DIR/a9-readonly-20261212-62e4e24/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-readonly-20261212-62e4e24/restore.sqlite\" < \"$BACKUP_DIR/a9-readonly-20261212-62e4e24/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-readonly-20261212-62e4e24/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B3",
+          "priority": 3,
+          "type": "d1",
+          "cleanupId": "d1:4e428117-7cc8-45b6-9728-b27da3f89b57",
+          "name": "a9-v174-c-phone-auth-test",
+          "uuid": "4e428117-7cc8-45b6-9728-b27da3f89b57",
+          "sizeBytes": 1261568,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧测试/恢复/会话库：无当前未结 flags 但可能含会话/审计/恢复态；必须先备份+还原+核对，删除另批授权。",
+          "boundByWorkers": [
+            "a9-v174-c-phone"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-v174-c-phone"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46,
+              "admin_audit_logs": 1,
+              "rate_limit_counters": 54
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:51.277Z",
+            "bookmark": "00000025-00000000-00005146-4a9852a131d33342e68d56307b3d5036",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B3/a9-v174-c-phone-auth-test/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-v174-c-phone-auth-test --json  # 复核 uuid 必须为 4e428117-7cc8-45b6-9728-b27da3f89b57",
+              "wrangler d1 time-travel info a9-v174-c-phone-auth-test --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-v174-c-phone-auth-test --remote --output \"$BACKUP_DIR/a9-v174-c-phone-auth-test/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-v174-c-phone-auth-test/d1.sql\" | tee \"$BACKUP_DIR/a9-v174-c-phone-auth-test/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-phone-auth-test/restore.sqlite\" < \"$BACKUP_DIR/a9-v174-c-phone-auth-test/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-phone-auth-test/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B3",
+          "priority": 3,
+          "type": "d1",
+          "cleanupId": "d1:0b908874-552d-4029-9715-388d3c083be4",
+          "name": "a9-v174-c-test",
+          "uuid": "0b908874-552d-4029-9715-388d3c083be4",
+          "sizeBytes": 1286144,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧测试/恢复/会话库：无当前未结 flags 但可能含会话/审计/恢复态；必须先备份+还原+核对，删除另批授权。",
+          "boundByWorkers": [
+            "a9-v174-c-account",
+            "a9-v174-c-check"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-v174-c-account",
+            "worker:a9-v174-c-check"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 46,
+              "admin_audit_logs": 25,
+              "rate_limit_counters": 62
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:53.437Z",
+            "bookmark": "0000002e-00000000-00005146-d15379ad679652274001df7acf324e56",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B3/a9-v174-c-test/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-v174-c-test --json  # 复核 uuid 必须为 0b908874-552d-4029-9715-388d3c083be4",
+              "wrangler d1 time-travel info a9-v174-c-test --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-v174-c-test --remote --output \"$BACKUP_DIR/a9-v174-c-test/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-v174-c-test/d1.sql\" | tee \"$BACKUP_DIR/a9-v174-c-test/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-test/restore.sqlite\" < \"$BACKUP_DIR/a9-v174-c-test/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-v174-c-test/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B3",
+          "priority": 3,
+          "type": "d1",
+          "cleanupId": "d1:578dd159-ac1c-4495-a175-884be5a188be",
+          "name": "a9-verify-fbfeb35",
+          "uuid": "578dd159-ac1c-4495-a175-884be5a188be",
+          "sizeBytes": 1253376,
+          "class": "backup-required",
+          "inA9Scope": true,
+          "reason": "旧测试/恢复/会话库：无当前未结 flags 但可能含会话/审计/恢复态；必须先备份+还原+核对，删除另批授权。",
+          "boundByWorkers": [
+            "a9-verify-fbfeb35"
+          ],
+          "dependsOnWorkers": [
+            "worker:a9-verify-fbfeb35"
+          ],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "current-schema-aggregate-counts",
+            "flags": [],
+            "nonzeroKeyMetrics": {},
+            "nonzeroGenericCounts": {
+              "promo_budget_ledger": 6,
+              "quest_card_batch_caps": 6,
+              "quest_card_promo_quotas": 18,
+              "d1_migrations": 43
+            }
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:59.753Z",
+            "bookmark": "00000028-00000000-00005146-49a51fac412935116a9004a65e77982c",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B3/a9-verify-fbfeb35/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-verify-fbfeb35 --json  # 复核 uuid 必须为 578dd159-ac1c-4495-a175-884be5a188be",
+              "wrangler d1 time-travel info a9-verify-fbfeb35 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-verify-fbfeb35 --remote --output \"$BACKUP_DIR/a9-verify-fbfeb35/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-verify-fbfeb35/d1.sql\" | tee \"$BACKUP_DIR/a9-verify-fbfeb35/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-verify-fbfeb35/restore.sqlite\" < \"$BACKUP_DIR/a9-verify-fbfeb35/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-verify-fbfeb35/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "batch": "B4",
+      "priority": 4,
+      "title": "删除前置备份：clean-first 旧测试/演练/暂存/空壳库（16 库）",
+      "intro": "这些库仅作为无已知当前依赖的清理候选，但本轮未做关键计数（8 个旧 schema 可能不适用当前口径）；在授权删除前必须逐库备份回执；备份窗口同时补实际结构计数/对账并核对在途责任。任何未备份/未核对库不得删。",
+      "count": 16,
+      "d1s": [
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:fb04fa9d-0a2e-44f3-adbf-1e90903646b2",
+          "name": "a9-cards-t26-1585e19",
+          "uuid": "fb04fa9d-0a2e-44f3-adbf-1e90903646b2",
+          "sizeBytes": 1896448,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:55.380Z",
+            "bookmark": "00000004-00000000-00005146-1731be05c1780c1857b4ab4554484c1f",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-cards-t26-1585e19/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-cards-t26-1585e19 --json  # 复核 uuid 必须为 fb04fa9d-0a2e-44f3-adbf-1e90903646b2",
+              "wrangler d1 time-travel info a9-cards-t26-1585e19 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-cards-t26-1585e19 --remote --output \"$BACKUP_DIR/a9-cards-t26-1585e19/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-cards-t26-1585e19/d1.sql\" | tee \"$BACKUP_DIR/a9-cards-t26-1585e19/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-cards-t26-1585e19/restore.sqlite\" < \"$BACKUP_DIR/a9-cards-t26-1585e19/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-cards-t26-1585e19/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:035c6db5-076b-4e04-b95f-d70731839eca",
+          "name": "a9-drill",
+          "uuid": "035c6db5-076b-4e04-b95f-d70731839eca",
+          "sizeBytes": 217088,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:08.506Z",
+            "bookmark": "0000000d-00000000-00005146-003f43ab4dd54b0b2b2bbfb6d6947004",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-drill/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-drill --json  # 复核 uuid 必须为 035c6db5-076b-4e04-b95f-d70731839eca",
+              "wrangler d1 time-travel info a9-drill --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-drill --remote --output \"$BACKUP_DIR/a9-drill/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-drill/d1.sql\" | tee \"$BACKUP_DIR/a9-drill/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-drill/restore.sqlite\" < \"$BACKUP_DIR/a9-drill/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-drill/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:fdb0f0b4-33a1-4d2a-93e6-1b164ca42d03",
+          "name": "a9-fast-t31",
+          "uuid": "fdb0f0b4-33a1-4d2a-93e6-1b164ca42d03",
+          "sizeBytes": 1261568,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:55.352Z",
+            "bookmark": "00000005-00000000-00005146-742c7e19f3f4fd4fab55a8373aaf2f0e",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-fast-t31/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-fast-t31 --json  # 复核 uuid 必须为 fdb0f0b4-33a1-4d2a-93e6-1b164ca42d03",
+              "wrangler d1 time-travel info a9-fast-t31 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-fast-t31 --remote --output \"$BACKUP_DIR/a9-fast-t31/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-fast-t31/d1.sql\" | tee \"$BACKUP_DIR/a9-fast-t31/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-fast-t31/restore.sqlite\" < \"$BACKUP_DIR/a9-fast-t31/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-fast-t31/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:39fca8d8-6ade-450e-91ac-0de4bed85fea",
+          "name": "a9-mainnet",
+          "uuid": "39fca8d8-6ade-450e-91ac-0de4bed85fea",
+          "sizeBytes": 12288,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "ok",
+            "kind": "table-list-only",
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:04.106Z",
+            "bookmark": "0000002f-00000000-00005146-98ec69612fd3307599db682858bd5e1c",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-mainnet/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-mainnet --json  # 复核 uuid 必须为 39fca8d8-6ade-450e-91ac-0de4bed85fea",
+              "wrangler d1 time-travel info a9-mainnet --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-mainnet --remote --output \"$BACKUP_DIR/a9-mainnet/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-mainnet/d1.sql\" | tee \"$BACKUP_DIR/a9-mainnet/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-mainnet/restore.sqlite\" < \"$BACKUP_DIR/a9-mainnet/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-mainnet/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:605ac663-4794-4487-97a1-d9d302c2bc0c",
+          "name": "a9-order-t15-2081e5a",
+          "uuid": "605ac663-4794-4487-97a1-d9d302c2bc0c",
+          "sizeBytes": 1261568,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:55.477Z",
+            "bookmark": "00000007-00000000-00005146-02d89e97aa895b1493d48c841dcab57a",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-order-t15-2081e5a/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-order-t15-2081e5a --json  # 复核 uuid 必须为 605ac663-4794-4487-97a1-d9d302c2bc0c",
+              "wrangler d1 time-travel info a9-order-t15-2081e5a --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-order-t15-2081e5a --remote --output \"$BACKUP_DIR/a9-order-t15-2081e5a/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-order-t15-2081e5a/d1.sql\" | tee \"$BACKUP_DIR/a9-order-t15-2081e5a/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-order-t15-2081e5a/restore.sqlite\" < \"$BACKUP_DIR/a9-order-t15-2081e5a/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-order-t15-2081e5a/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:7d32e57a-d2e0-4628-82b8-0d5c5ee12fbc",
+          "name": "a9-order-t21-6d398e2",
+          "uuid": "7d32e57a-d2e0-4628-82b8-0d5c5ee12fbc",
+          "sizeBytes": 1261568,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:55.509Z",
+            "bookmark": "00000008-00000000-00005146-6ce678cea8e079ae1b34c0607901e235",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-order-t21-6d398e2/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-order-t21-6d398e2 --json  # 复核 uuid 必须为 7d32e57a-d2e0-4628-82b8-0d5c5ee12fbc",
+              "wrangler d1 time-travel info a9-order-t21-6d398e2 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-order-t21-6d398e2 --remote --output \"$BACKUP_DIR/a9-order-t21-6d398e2/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-order-t21-6d398e2/d1.sql\" | tee \"$BACKUP_DIR/a9-order-t21-6d398e2/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-order-t21-6d398e2/restore.sqlite\" < \"$BACKUP_DIR/a9-order-t21-6d398e2/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-order-t21-6d398e2/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:58e2fb7f-782d-48d7-9cae-12191d31ce98",
+          "name": "a9-staging-79da8be",
+          "uuid": "58e2fb7f-782d-48d7-9cae-12191d31ce98",
+          "sizeBytes": 929792,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:01.852Z",
+            "bookmark": "0000000c-00000000-00005146-0341e92de06f5d01cdc1a9f7bf36d055",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-staging-79da8be/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-staging-79da8be --json  # 复核 uuid 必须为 58e2fb7f-782d-48d7-9cae-12191d31ce98",
+              "wrangler d1 time-travel info a9-staging-79da8be --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-staging-79da8be --remote --output \"$BACKUP_DIR/a9-staging-79da8be/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-staging-79da8be/d1.sql\" | tee \"$BACKUP_DIR/a9-staging-79da8be/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-staging-79da8be/restore.sqlite\" < \"$BACKUP_DIR/a9-staging-79da8be/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-staging-79da8be/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:bb0ac092-fe0c-4b58-ae58-96ccd638bb44",
+          "name": "a9-staging-app-79da8be",
+          "uuid": "bb0ac092-fe0c-4b58-ae58-96ccd638bb44",
+          "sizeBytes": 1277952,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:01.853Z",
+            "bookmark": "00000038-00000000-00005146-a3840c7d0c50203043b43d4dc3aec580",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-staging-app-79da8be/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-staging-app-79da8be --json  # 复核 uuid 必须为 bb0ac092-fe0c-4b58-ae58-96ccd638bb44",
+              "wrangler d1 time-travel info a9-staging-app-79da8be --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-staging-app-79da8be --remote --output \"$BACKUP_DIR/a9-staging-app-79da8be/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-staging-app-79da8be/d1.sql\" | tee \"$BACKUP_DIR/a9-staging-app-79da8be/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-staging-app-79da8be/restore.sqlite\" < \"$BACKUP_DIR/a9-staging-app-79da8be/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-staging-app-79da8be/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:a1453e38-3ba4-4149-a417-28974358e4a5",
+          "name": "a9-testnet",
+          "uuid": "a1453e38-3ba4-4149-a417-28974358e4a5",
+          "sizeBytes": 364544,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:08.387Z",
+            "bookmark": "0000000e-00000000-00005146-71550c90c674d783d59f948d0c87beee",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-testnet/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-testnet --json  # 复核 uuid 必须为 a1453e38-3ba4-4149-a417-28974358e4a5",
+              "wrangler d1 time-travel info a9-testnet --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-testnet --remote --output \"$BACKUP_DIR/a9-testnet/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-testnet/d1.sql\" | tee \"$BACKUP_DIR/a9-testnet/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet/restore.sqlite\" < \"$BACKUP_DIR/a9-testnet/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:0d61caf7-583c-420c-8123-178ec13d4611",
+          "name": "a9-testnet-run2",
+          "uuid": "0d61caf7-583c-420c-8123-178ec13d4611",
+          "sizeBytes": 376832,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:08.271Z",
+            "bookmark": "0000000d-00000000-00005146-4315e53653ae5b4dffdf1c9daac69e58",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-testnet-run2/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-testnet-run2 --json  # 复核 uuid 必须为 0d61caf7-583c-420c-8123-178ec13d4611",
+              "wrangler d1 time-travel info a9-testnet-run2 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-testnet-run2 --remote --output \"$BACKUP_DIR/a9-testnet-run2/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-testnet-run2/d1.sql\" | tee \"$BACKUP_DIR/a9-testnet-run2/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-run2/restore.sqlite\" < \"$BACKUP_DIR/a9-testnet-run2/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-run2/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:fd5dcbcb-6673-4b91-a4a8-654f3f8f6142",
+          "name": "a9-testnet-run5",
+          "uuid": "fd5dcbcb-6673-4b91-a4a8-654f3f8f6142",
+          "sizeBytes": 376832,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:06.306Z",
+            "bookmark": "0000000b-00000000-00005146-a3831bfaa9c5c5db437c48e3c7c96ffd",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-testnet-run5/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-testnet-run5 --json  # 复核 uuid 必须为 fd5dcbcb-6673-4b91-a4a8-654f3f8f6142",
+              "wrangler d1 time-travel info a9-testnet-run5 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-testnet-run5 --remote --output \"$BACKUP_DIR/a9-testnet-run5/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-testnet-run5/d1.sql\" | tee \"$BACKUP_DIR/a9-testnet-run5/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-run5/restore.sqlite\" < \"$BACKUP_DIR/a9-testnet-run5/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-run5/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:a131f9b3-9ca4-4a15-b966-8b8abd0078d5",
+          "name": "a9-testnet-run6",
+          "uuid": "a131f9b3-9ca4-4a15-b966-8b8abd0078d5",
+          "sizeBytes": 466944,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:06.291Z",
+            "bookmark": "0000001c-00000000-00005146-1b236a252c0aa3e09247f1c28149654b",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-testnet-run6/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-testnet-run6 --json  # 复核 uuid 必须为 a131f9b3-9ca4-4a15-b966-8b8abd0078d5",
+              "wrangler d1 time-travel info a9-testnet-run6 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-testnet-run6 --remote --output \"$BACKUP_DIR/a9-testnet-run6/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-testnet-run6/d1.sql\" | tee \"$BACKUP_DIR/a9-testnet-run6/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-run6/restore.sqlite\" < \"$BACKUP_DIR/a9-testnet-run6/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-run6/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:229e7ac6-e4ea-4902-9ef4-a677acbaa1d2",
+          "name": "a9-testnet-v12",
+          "uuid": "229e7ac6-e4ea-4902-9ef4-a677acbaa1d2",
+          "sizeBytes": 405504,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:06.225Z",
+            "bookmark": "0000000b-00000000-00005146-4d036d800d8ca245e40627f1488e73fe",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-testnet-v12/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-testnet-v12 --json  # 复核 uuid 必须为 229e7ac6-e4ea-4902-9ef4-a677acbaa1d2",
+              "wrangler d1 time-travel info a9-testnet-v12 --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-testnet-v12 --remote --output \"$BACKUP_DIR/a9-testnet-v12/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-testnet-v12/d1.sql\" | tee \"$BACKUP_DIR/a9-testnet-v12/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-v12/restore.sqlite\" < \"$BACKUP_DIR/a9-testnet-v12/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-v12/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:94cde6de-f111-4473-b57b-062a01c9615b",
+          "name": "a9-testnet-v12b",
+          "uuid": "94cde6de-f111-4473-b57b-062a01c9615b",
+          "sizeBytes": 417792,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:06.192Z",
+            "bookmark": "0000000e-00000000-00005146-c81708830a11711108270a646e271fc1",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-testnet-v12b/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-testnet-v12b --json  # 复核 uuid 必须为 94cde6de-f111-4473-b57b-062a01c9615b",
+              "wrangler d1 time-travel info a9-testnet-v12b --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-testnet-v12b --remote --output \"$BACKUP_DIR/a9-testnet-v12b/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-testnet-v12b/d1.sql\" | tee \"$BACKUP_DIR/a9-testnet-v12b/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-v12b/restore.sqlite\" < \"$BACKUP_DIR/a9-testnet-v12b/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-v12b/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:9889570a-d134-44bc-8161-02b7e22f8db6",
+          "name": "a9-testnet-v12c",
+          "uuid": "9889570a-d134-44bc-8161-02b7e22f8db6",
+          "sizeBytes": 520192,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:17:04.174Z",
+            "bookmark": "0000002f-00000000-00005146-41f2b3e453cd61fb59f51dd04583f308",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-testnet-v12c/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-testnet-v12c --json  # 复核 uuid 必须为 9889570a-d134-44bc-8161-02b7e22f8db6",
+              "wrangler d1 time-travel info a9-testnet-v12c --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-testnet-v12c --remote --output \"$BACKUP_DIR/a9-testnet-v12c/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-testnet-v12c/d1.sql\" | tee \"$BACKUP_DIR/a9-testnet-v12c/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-v12c/restore.sqlite\" < \"$BACKUP_DIR/a9-testnet-v12c/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-testnet-v12c/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        },
+        {
+          "batch": "B4",
+          "priority": 4,
+          "type": "d1",
+          "cleanupId": "d1:41cff95f-9c75-494d-b7bf-0af0c8304bd0",
+          "name": "a9-v17-testnet-candidate",
+          "uuid": "41cff95f-9c75-494d-b7bf-0af0c8304bd0",
+          "sizeBytes": 516096,
+          "class": "clean-first",
+          "inA9Scope": true,
+          "reason": "clean-first 清理候选：删除前必须备份回执；当前未做关键计数（不得视为空库/无在途责任）。",
+          "boundByWorkers": [],
+          "dependsOnWorkers": [],
+          "inFlightFlags": [],
+          "counts": {
+            "status": "not-checked",
+            "kind": null,
+            "flags": []
+          },
+          "timeTravel": {
+            "checkedAt": "2026-12-19T01:16:59.858Z",
+            "bookmark": "0000001f-00000000-00005146-464e9b23da41351eb64f833b495fae69",
+            "error": null
+          },
+          "backupRequiredBeforeDelete": true,
+          "plannedBackup": {
+            "controlledDirSuggestion": "$HOME/Library/Application Support/A9/backups/20261219/B4/a9-v17-testnet-candidate/",
+            "permissions": "目录 0700 / 文件 0600；仓库外、凭据分离、不入 Git/output、不发第三方",
+            "commandsPlanOnly": [
+              "wrangler d1 info a9-v17-testnet-candidate --json  # 复核 uuid 必须为 41cff95f-9c75-494d-b7bf-0af0c8304bd0",
+              "wrangler d1 time-travel info a9-v17-testnet-candidate --json  # 备份窗口重新读取并记录当前 bookmark/时间",
+              "wrangler d1 export a9-v17-testnet-candidate --remote --output \"$BACKUP_DIR/a9-v17-testnet-candidate/d1.sql\"  # 仅在获备份授权后执行",
+              "shasum -a 256 \"$BACKUP_DIR/a9-v17-testnet-candidate/d1.sql\" | tee \"$BACKUP_DIR/a9-v17-testnet-candidate/d1.sql.sha256\"",
+              "sqlite3 \"$BACKUP_DIR/a9-v17-testnet-candidate/restore.sqlite\" < \"$BACKUP_DIR/a9-v17-testnet-candidate/d1.sql\"  # 隔离还原到全新文件",
+              "sqlite3 \"$BACKUP_DIR/a9-v17-testnet-candidate/restore.sqlite\" \"PRAGMA integrity_check;\"",
+              "# 结构哈希 + 逐表行数 + 当前 schema 库运行 reconcile / 旧 schema 按实际表结构与业务语义人工对账（不得把不适用写成通过）",
+              "# 写受控备份回执（sha256/backedUpAt/restoreVerified 等），并记录操作人/时间/工具版本/授权单号；备份回执 ≠ 删除授权"
+            ],
+            "recordsToCapture": [
+              "备份时间(UTC)",
+              "操作人/审批人",
+              "Wrangler 版本",
+              "database name + UUID",
+              "d1 info 输出（不含敏感值）",
+              "Time Travel 书签/时间戳",
+              "导出命令与文件大小",
+              "SHA-256",
+              "隔离还原结果",
+              "PRAGMA integrity_check=ok",
+              "结构哈希/表数",
+              "逐表行数/关键业务计数",
+              "对账结论与未结责任处置",
+              "备份回执文件路径与哈希"
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "nonD1BackupPrerequisitesIfDeletionLaterApproved": [
+    {
+      "type": "kv-namespace",
+      "cleanupId": "kv-namespace:057797a9a7f14989a4791f47efcd0e4c",
+      "name": "a9-c-lab-shop-signer-tunnel",
+      "status": "不列入本轮可批准删除：需先获单独授权读取/导出键值并形成可恢复备份；当前未读取 KV"
+    },
+    {
+      "type": "queue",
+      "cleanupId": "queue:502497af594d4c009f0a462dc316b359",
+      "name": "a9-c-lab-jobs",
+      "status": "不列入本轮可批准删除：Wrangler 无法读取/导出消息；需控制台确认无积压并单独制定备份/清空方案"
+    },
+    {
+      "type": "queue",
+      "cleanupId": "queue:020ea4c0318a4c1889b8b32c94894ad4",
+      "name": "a9-c-lab-dlq",
+      "class": "unknown",
+      "status": "unknown/保留：DLQ 可能含失败消息，Wrangler 不可读；待业主确认"
+    },
+    {
+      "type": "durable-object-namespace",
+      "cleanupId": "durable-object-namespace:05039a3c54324b40a1b8d2d70e6764bc",
+      "name": "LoginCheck (a9-login-7b2cb32/CHECKS)",
+      "class": "unknown",
+      "status": "unknown/保留：Wrangler 无 DO 备份/删除命令；需控制台/API 另行评估"
+    }
+  ]
+}

@@ -259,6 +259,26 @@ test('getter list and return type layouts match ABI declarations field-by-field'
     } else if (layout.shape === 'tensor') {
       assert.equal(ret.kind, 'tensor');
       assert.deepEqual(ret.items_ty_idx.map((i) => abiTypeName(abi, i)), layout.fields.map(([, type]) => type));
+    } else if (layout.shape === 'jetton-master') {
+      assert.equal(ret.kind, 'StructRef', `${name} returns JettonDataReply struct`);
+      const decl = declsByName(abi).get(ret.struct_name);
+      assert.equal(decl.name, 'JettonDataReply', `${name} struct name`);
+      assert.deepEqual(
+        decl.fields.map((f) => [f.name, abiTypeName(abi, f.ty_idx)]),
+        [
+          ['totalSupply', 'int'],
+          ['mintable', 'bool'],
+          ['adminAddress', 'addressOpt'],
+          ['jettonContent', 'cell<OnchainMetadataReply>'],
+          ['jettonWalletCode', 'cell'],
+        ],
+        `${name} ABI fields`,
+      );
+      assert.deepEqual(
+        layout.fields.map(([field]) => field),
+        ['totalSupplyRaw', 'mintable', 'adminAddress', 'jettonContent', 'jettonWalletCode'],
+        `${name} layout field order`,
+      );
     } else if (layout.shape === 'address') {
       assert.equal(ret.kind, 'address');
     } else if (layout.shape === 'coins') {

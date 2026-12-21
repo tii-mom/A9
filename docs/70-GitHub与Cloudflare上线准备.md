@@ -1,6 +1,7 @@
 # GitHub 与 Cloudflare 上线准备（待授权清单）
 
-> GitHub 推送已由业主明确授权并完成；旧 Cloudflare 资源已完成只读盘点，未导出、清理或覆盖。提交 `8f78c6c` 起仅新建并初始化了独立生产 D1 `a9-v175-prod-ledger`，Worker/Pages 尚未部署、域名未切换。公网只读盘点摘要见 `docs/75-Cloudflare只读盘点-20261218.md`，真实测试网演练见 `docs/77`。
+> GitHub 推送已由业主明确授权并完成；旧 Cloudflare 资源已完成只读盘点，未导出、清理或覆盖。
+> **2026-12-18 晚最新**：精简清理执行单（按真实资源 ID、保留/备份/可先清/切换后清/未知/禁删分类与分阶段命令）见 `docs/78-Cloudflare清理执行单-20261218.md`，只读盘点工具与默认预览清理工具见 `operations/cloudflare-*.mjs`；本轮仍未导出 D1、未删资源。提交 `8f78c6c` 起仅新建并初始化了独立生产 D1 `a9-v175-prod-ledger`，Worker/Pages 尚未部署、域名未切换。公网只读盘点摘要见 `docs/75-Cloudflare只读盘点-20261218.md`，真实测试网演练见 `docs/77`。
 
 ## 1. GitHub（`https://github.com/tii-mom/A9`）
 

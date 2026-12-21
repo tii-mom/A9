@@ -97,6 +97,32 @@ function refundMemo(msg) {
   return typeof values[0] === 'string' && values.every(v => v === values[0]) ? values[0] : null;
 }
 
+// A decoded string alone is not evidence of an ordinary GRAM transfer.
+// Validate the v2 text payload or the v3 zero-opcode comment and reject
+// conflicting representations. Keep legacy order memo parsing unchanged.
+function nativeTopupEvidence(tx, msg, memo) {
+  const d = tx.description;
+  if ((memo && !memo.startsWith('A9:TOPUP:')) || d?.aborted || d?.destroyed || msg.bounced
+      || d?.compute_ph?.success === false || d?.action?.success === false
+      || typeof msg.source !== 'string' || !msg.destination || !/^[1-9]\d*$/.test(String(msg.value))
+      || (typeof msg.value !== 'string' && !Number.isSafeInteger(msg.value))
+      || (msg.opcode != null && !/^(?:0x)?0+$/i.test(String(msg.opcode)))) return;
+  const content = msg.message_content;
+  if (msg.msg_data) {
+    if (content || msg.msg_data['@type'] !== 'msg.dataText' || msg.message !== memo
+        || !/^[\x20-\x7e]+$/.test(memo) || msg.msg_data.text !== btoa(memo)) return;
+  } else {
+    const type = content?.decoded?.type ?? content?.decoded?.['@type'];
+    if ((type != null && type !== 'text_comment')
+        || (!content?.body && (msg.opcode == null || type !== 'text_comment'))) return;
+    // v3 may return only the raw cell. Do not infer ordinary purchase memos from it.
+    const comment = refundMemo(msg);
+    if (!comment?.startsWith('A9:TOPUP:') || (memo && comment !== memo)) return;
+    memo = comment;
+  }
+  return { nativeTopup: true, memo };
+}
+
 function exactNano(value, amount) {
   return ((typeof value === 'string' && /^\d+$/.test(value)) || Number.isSafeInteger(value))
     && BigInt(value) === amount;
@@ -732,6 +758,7 @@ export class TonCenterClient {
       from: inMsg.source,
       valueNano: String(inMsg.value || '0'),
       memo,
+      ...((tx.finality === 'finalized' || Number(tx.mc_block_seqno) > 0) && nativeTopupEvidence(tx, inMsg, memo)),
       bounced: Boolean(inMsg.bounced),
       aborted: effectiveAborted,
       utime: Number(tx.utime || 0),
@@ -786,6 +813,7 @@ export class TonCenterClient {
       from: String(inMsg.source),
       valueNano: val.toString(),
       memo,
+      ...nativeTopupEvidence(tx, inMsg, memo),
       finality: hasMcFinality ? 'finalized' : 'unconfirmed',
       mcBlockSeqno: hasMcFinality ? mcSeqno : null,
     };

@@ -54,6 +54,20 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
       assert.deepEqual(tree, await snapshot(repeat));
       const extra = network === 'mainnet' && surface === 'mini' ? appMetadata : [];
       const illustrated = network === 'mainnet';
+      const icons = ['favicon.ico','mark.svg'].map(name =>
+        name+'?v='+createHash('sha256').update(tree.get(name)).digest('hex').slice(0,12));
+      const shell = await readFile(new URL('./index.html',import.meta.url),'utf8');
+      for (const [path,bytes] of [...tree, ['demo/index.html',shell]]) {
+        if (!path.endsWith('.html')) continue;
+        const head = String(bytes).split('</head>')[0];
+        const links = [...head.matchAll(/<link rel="icon"[^>]* href="\/?([^"]+)"/g)];
+        assert.deepEqual(links.map(m=>m[1]),icons,path);
+        if (illustrated) assert.doesNotMatch(String(bytes), /v17\.4|v174-chain-reader|测试网|testnet/i, path);
+      }
+      const mark = String(tree.get('mark.svg'));
+      assert.match(mark, /<rect [^>]*rx="\d+" fill="#04090C"\/>[\s\S]*<path fill="#31F92E"/);
+      assert.doesNotMatch(String(tree.get('style.css')), /mask:[^;{}]*mark\.svg|\.brand img\{filter:/);
+
       const official = network === 'mainnet' && surface === 'web';
       const siteFiles = official ? ['sitemap.xml','share/a9-mainnet-1200x630.png'] : [];
       const paperFiles = illustrated ? ['greenpaper/reader.js','greenpaper/steps.csv',
@@ -85,7 +99,8 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
       assert.doesNotMatch(index, /bundle\/|demo|preview|mode=|runtime-config/i);
       for (const [,path] of index.matchAll(/(?:src|href)="([^"]+)"/g)) {
         if (/^https?:/.test(path)) continue;
-        assert.ok(tree.has(path.replace(/^\.\//,'')),path);
+        const asset = icons.find(icon=>path==='/'+icon);
+        assert.ok(tree.has(asset ? asset.split('?')[0] : path.replace(/^\.\//,'')),path);
       }
       assert.deepEqual([...tree.keys()].sort(), [...releaseAssets,...extra,...paperFiles,...siteFiles,'_worker.js'].sort());
       assert.equal(String(tree.get('_worker.js')),releaseWorker(network, surface));
@@ -188,9 +203,19 @@ test('mainnet mini keeps the frozen token URI without opening other routes or re
   const token = JSON.parse(await readFile(new URL('../protocol/a9.json', import.meta.url)));
   const manifest = JSON.parse(await readFile(new URL('../protocol/tonconnect-manifest.json', import.meta.url)));
   assert.equal(manifest.url, 'https://app.a9.lat');
-  assert.equal(token.image, 'https://app.a9.lat/assets/token/a9-token-2048.png');
+  assert.equal(manifest.iconUrl, 'https://app.a9.lat/assets/token/a9-token-2048.png');
+  const png = await readFile(new URL('../protocol/assets/token/a9-token-2048.png', import.meta.url));
+  const version = createHash('sha256').update(png).digest('hex').slice(0,16);
+  assert.equal(token.image, manifest.iconUrl + '?v=' + version);
   const code = releaseWorker('mainnet','mini');
   const {default:worker} = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+  const icon = await worker.fetch(new Request(token.image), {ASSETS:{fetch:request => {
+    assert.equal(request.url, manifest.iconUrl);
+    return new Response(png, {headers:{'content-type':'image/png'}});
+  }}});
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get('access-control-allow-origin'), '*');
+  assert.deepEqual(Buffer.from(await icon.arrayBuffer()), png);
   const env = {ASSETS:{fetch:() => new Response('fallback', {headers:{'content-type':'text/html'}})}};
   for (const name of appMetadata) {
     const url = 'https://app.a9.lat/' + name;
@@ -271,6 +296,14 @@ test('Pages forwards exactly the two fixed public GETs to the selected origin, o
       assert.deepEqual(await failure.json(),{ok:false});
     }
     assert.equal(seen.length,6);
+    for (const value of ['27','Tue, 22 Dec 2026 10:30:00 GMT','-1','later','123abc']) {
+      answer=()=>new Response('not for public clients',{status:429,headers:{'retry-after':value,'x-canary':'hidden'}});
+      const limited=await call('/api/rounds');
+      assert.equal(limited.status,429);
+      assert.equal(limited.headers.get('retry-after'),value==='27' || value.startsWith('Tue') ? value : null);
+      assert.equal(limited.headers.has('x-canary'),false);
+      assert.deepEqual(await limited.json(),{ok:false});
+    }
     stub.mock.restore();
   }
 });
@@ -310,4 +343,45 @@ test('early public reads match the release CSP policy and stay separate from the
   const token = 'sha256-'+createHash('sha256').update(early).digest('base64');
   assert.ok(page.includes(token) && releaseWorker('testnet').includes(token));
   assert.doesNotMatch(page + String(await readFile(join(out,'live.js'))),/TON_CONNECT_UI|tonconnect-ui|\/api\/auth|\/api\/vault|data-account=/);
+});
+
+test('transaction assets · exact content hashes only, with lazy wallet and unchanged CSP boundary',async t=>{
+  const {transactions}=await import('./transactions.mjs');
+  const dir=await tmp(t);
+  for(const surface of ['web','mini']){
+    const out=join(dir,surface);
+    await transactions({out,surface});
+    const files=await snapshot(out);
+    const {default:worker}=await import('data:text/javascript;base64,'+files.get('_worker.js').toString('base64'));
+    const html=String(files.get('index.html'));
+    const version=path=>createHash('sha256').update(files.get(path)).digest('hex').slice(0,16);
+    const get=async (path,type='text/javascript',status=200)=>{
+      const url=new URL(path,'https://local.invalid/');
+      return worker.fetch(new Request(url),{ASSETS:{fetch:request=>{
+        assert.equal(new URL(request.url).search,'');
+        return new Response('local',{status,headers:{'content-type':type}});
+      }}});
+    };
+    const home=await get('/','text/html');
+    const early=html.match(/<script data-art="[^"]+">([\s\S]+?)<\/script>/)[1];
+    const hash=createHash('sha256').update(early).digest('base64');
+    const script="script-src 'self' 'sha256-"+hash+"';";
+    assert.ok(html.includes(script) && home.headers.get('content-security-policy').includes(script));
+    assert.doesNotMatch(html,/wallet\.js/);
+    assert.ok(String(files.get('live.js')).includes('import("./wallet.js?v='+version('wallet.js')+'")'));
+    const bundle=[html,...['live.js','style.css','market.css','account.css','live.css','live-market.css'].map(p=>String(files.get(p)))].join('\n');
+    for (const path of ['live.js','wallet.js','style.css','market.css','account.css','live.css','live-market.css',
+      'fonts/rubik-ui.woff2',...['foil/round','foil/levels','foil/crest','foil/mint','chests/cases'].flatMap(p=>[p+'.avif',p+'.webp'])]) {
+      const query='?v='+version(path);
+      assert.ok(bundle.includes(path+query),path);
+      assert.equal((await get(path+query)).headers.get('cache-control'),'public, max-age=31536000, immutable');
+      for(const other of ['', '?v=0000000000000000',query+'&x=1',query+'&'+query.slice(1)])
+        assert.doesNotMatch((await get(path+other)).headers.get('cache-control'),/immutable|31536000/);
+    }
+    const query='?v='+version('live.js');
+    for(const path of ['/','index.html','a9.json','tonconnect-manifest.json','/api/config','/api/rounds','privacy.html','mark.svg'])
+      assert.doesNotMatch((await get(path+query,path.endsWith('json')?'application/json':'text/html')).headers.get('cache-control'),/immutable|31536000/);
+    assert.doesNotMatch((await get('live.js'+query,'text/html')).headers.get('cache-control'),/immutable/);
+    assert.doesNotMatch((await get('live.js'+query,'text/javascript',503)).headers.get('cache-control'),/immutable/);
+  }
 });

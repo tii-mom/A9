@@ -226,11 +226,13 @@ test('a changed checkout during an outbound lookup cannot mark the order complet
 });
 
 test('one bronze reservation is deducted once before enforcing the independent inventory floor', async t => {
+  const floor = 200_000_000n; // 0.10 GRAM gas floor + 0.10 GRAM refund safety buffer
   for (const [a9,gram,expected] of [
-    [3999999999999n,100000000n,false],
-    [4000000000000n,99999999n,false],
-    [4000000000000n,100000000n,true],
-    [4000000000001n,100000001n,true],
+    [3999999999999n,floor,false],
+    [4000000000000n,100000000n,false],
+    [4000000000000n,floor - 1n,false],
+    [4000000000000n,floor,true],
+    [4000000000001n,floor + 1n,true],
   ]) {
     const f = await fixture(t);
     f.tc.fetchAccountBalanceNano = async () => gram;

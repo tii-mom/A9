@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>A9 v17.5 主网五步钱包确认部署（本地）</title>
+  <style>
+    :root {
+      --bg: #070a08;
+      --card: #101712;
+      --border: #1e2d23;
+      --green: #38ff14;
+      --green-dim: rgba(56, 255, 20, 0.14);
+      --text: #eef5f0;
+      --muted: #8ea395;
+      --warn: #f5b942;
+      --danger: #ff5c5c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 900px; margin: 0 auto; padding: 24px 16px 64px; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 14px; }
+    .brand img { width: 48px; height: 48px; border-radius: 12px; border: 1px solid var(--border); }
+    .brand h1 { margin: 0; font-size: 20px; }
+    .brand p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
+    .banner {
+      margin: 18px 0; padding: 12px 16px; border-radius: 12px;
+      background: var(--card); border: 1px solid var(--border); font-size: 13px;
+    }
+    .banner strong { color: var(--green); }
+    .wallet-bar {
+      display: flex; gap: 12px; flex-wrap: wrap; align-items: center;
+      margin: 14px 0 22px; padding: 12px 16px; border-radius: 12px;
+      background: var(--card); border: 1px solid var(--border); font-size: 13px;
+    }
+    .pill {
+      padding: 4px 10px; border-radius: 999px; font-weight: 600;
+      font-size: 12px; border: 1px solid var(--border); color: var(--muted);
+    }
+    .pill.ok { color: var(--green); border-color: var(--green); background: var(--green-dim); }
+    .pill.warn { color: var(--warn); border-color: var(--warn); }
+    .pill.bad { color: var(--danger); border-color: var(--danger); }
+    .step {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 18px; margin-bottom: 14px;
+    }
+    .step-head {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; flex-wrap: wrap; margin-bottom: 10px;
+    }
+    .step-title { font-size: 16px; font-weight: 700; }
+    .step-meta {font-size:13px; color:var(--muted)}
+    code.step-meta {color:var(--text);font-size:12px}
+    .actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 14px; }
+    button {
+      cursor: pointer; border: 0; border-radius: 10px; padding: 10px 16px;
+      font-size: 14px; font-weight: 700; background: var(--green); color: #050806;
+    }
+    button:disabled { opacity: 0.35; cursor: not-allowed; }
+    button.secondary { background: #1d2921; color: var(--text); border: 1px solid var(--border); font-weight: 600; }
+    .status { font-size: 13px; color: var(--muted); margin-top: 8px; word-break: break-all; }
+    .status.ok { color: var(--green); }
+    .status.err { color: var(--danger); }
+    .verify-box {
+      margin-top: 22px; padding: 14px 16px; border-radius: 12px;
+      background: #0b110d; border: 1px solid var(--border); font-size: 13px;
+    }
+    body {line-height:1.55} code,.banner {overflow-wrap:anywhere}
+    .step-meta {display:block; overflow-wrap:anywhere; margin:5px 0}
+    .wallet-bar {overflow-wrap:anywhere} .amount {font-size:17px;color:var(--green)}
+    #alert {position:sticky;top:0;z-index:2;background:#070a08;color:var(--warn);padding:10px 0}
+    #mode {font-size:15px;margin:4px 0} header {flex-wrap:wrap}
+  </style>
+</head>
+<body>
+<main class="wrap">
+  <header>
+    <div class="brand"><div><h1>A9 v17.5 · 主网五步部署</h1><p id="mode">正在核对冻结计划</p></div></div>
+    <div id="ton-connect"></div>
+  </header>
+  <div class="banner">2026-12-21 · TON 主网 −239<br>计划哈希 <code id="hash"></code></div>
+  <div class="wallet-bar" id="account"></div>
+  <div id="alert" role="status"></div>
+  <section id="steps"></section>
+  <div class="verify-box">每次只请求一笔。钱包确认后自动查询发送方、目标合约、下游消息及最终状态。结果未知时保留锁定，切勿切换工具重发。第 3 步放弃铸币权不可撤销。</div>
+</main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+let plan, state, ui, busy = false;
+async function api(path, data) {
+  const result = await fetch(path, data ? {
+    method:'POST', headers:{'Content-Type':'application/json','X-A9-Desk':'1'}, body:JSON.stringify(data)
+  } : { cache:'no-store' });
+  const json = await result.json();
+  if (!result.ok) throw Error(json.code || 'LOCAL_GUARD');
+  return json;
+}
+const gram = nano => String(Number(nano) / 1e9);
+function current(s) {
+  return plan.rehearsal ? { chain:'-239', address:s.from } : ui?.account;
+}
+function matches(s) {
+  const a = current(s);
+  return a?.chain === '-239' && a.address.toLowerCase() === s.from;
+}
+function message(text) { el('alert').textContent = text; }
+function render() {
+  if (!state) return;
+  el('account').textContent = plan.rehearsal ? '演练按计划模拟发送方。所有回执均为本地合成数据。' :
+    (ui?.account ? ui.account.address + ' · 网络 ' + ui.account.chain : '等待扫码连接主网钱包');
+  const rows = el('steps');
+  rows.replaceChildren();
+  for (const s of plan.steps) {
+    const row = state.rows[s.step-1];
+    const active = state.next === s.step && (plan.rehearsal || plan.authorizedStep === s.step);
+    const ready = active && row.state === 'idle' && matches(s);
+    const card = document.createElement('article');
+    card.className = 'step';
+    const add = (tag, text, cls) => {
+      const node = document.createElement(tag);
+      node.className = cls;
+      node.textContent = text;
+      card.append(node);
+      return node;
+    };
+    add('div', s.step + ' / 5　' + s.title, 'step-title');
+    add('div', gram(s.message.amount) + ' GRAM · ' + s.senderRole, 'amount');
+    add('div', '发送方  ' + s.from, 'step-meta');
+    add('div', '目标  ' + s.message.address, 'step-meta');
+    add('div', s.body + (s.message.stateInit ? ' · 含 StateInit 部署' : ' · 合约调用') +
+      ' · 余额门槛 ' + gram(s.gateNano) + ' GRAM', 'step-meta');
+    const label = {verified: plan.rehearsal ? '模拟回执通过' : '链上回执已核实',
+      'wallet-pending':'等待钱包结果，禁止重复请求', 'receipt-pending':'等待链上核验，禁止重发',
+      idle: ready ? '等待逐笔确认' : active ? '请切换至指定主网钱包' : '已锁定'};
+    add('div', label[row.state], row.state === 'verified' ? 'status ok' : 'status');
+    for (const tx of row.txs) add('code', (plan.rehearsal ? '模拟 ' : '交易 ') + tx, 'step-meta');
+    if (row.state === 'idle' || row.state === 'receipt-pending') {
+      const check = row.state === 'receipt-pending';
+      const btn = add('button', check ? '只查回执' : plan.rehearsal ? '模拟第 ' + s.step + ' 步' : '在钱包确认第 ' + s.step + ' 步', 'actions');
+      btn.disabled = busy || (check ? !active : !ready);
+      btn.id = 'step-' + s.step;
+      btn.onclick = () => proceed(s, check);
+    }
+    rows.append(card);
+  }
+}
+async function proceed(s, check) {
+  if (busy) return;
+  busy = true;
+  const step = s.step;
+  render();
+  try {
+    if (!check) {
+      if (!matches(s)) throw Error('WRONG_WALLET');
+      if (!plan.rehearsal && !confirm('主网真实交易 · ' + s.title + '\n发送 ' + gram(s.message.amount) +
+          ' GRAM 至\n' + s.message.address + '\n钱包确认即广播。继续？')) return;
+      message('正在核对角色、余额门槛和前一步状态…');
+      const a = current(s);
+      const tx = await api('/prepare',{step, account:{address:a.address,chain:a.chain}, planHash:plan.planHash});
+      if (!matches(s) || tx.network !== '-239' || tx.from !== s.from || tx.validUntil <= Date.now()/1000 ||
+          JSON.stringify(tx.messages) !== JSON.stringify([s.message])) throw Error('REQUEST_CHANGED');
+      message('已锁定本步。等待钱包结果…');
+      const result = plan.rehearsal ? {} : await ui.sendTransaction(tx);
+      await api('/receipt', {step,boc:result.boc});
+    }
+    message('正在核验交易及下游消息…');
+    for (let i=0; i<24; i++) {
+      if ((await api('/check',{step})).verified) {
+        message((plan.rehearsal ? '模拟' : '主网') + '第 ' + step + ' 步回执通过。' +
+          (step === 5 ? '五步完成。' : '下一步需单独确认。'));
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve,5000));
+    }
+    message('回执尚未确认。仅可继续查回执，禁止重发。');
+  } catch {
+    message('请求未完成或结果未知。请检查当前锁定状态并人工复核，切勿重发。');
+  } finally {
+    try { state = await api('/status'); busy = false; render(); }
+    catch { message('本地记录不可读，已停止。'); }
+  }
+}
+async function init() {
+  plan = await api('/plan.json');
+  el('hash').textContent = plan.planHash;
+  el('mode').textContent = plan.rehearsal ? '离线演练 · 不连接真实钱包，不广播' :
+    '真实主网 · 仅授权第 ' + plan.authorizedStep + ' 步 · 钱包确认即广播';
+  if (!plan.rehearsal) {
+    await new Promise((resolve,reject)=>{
+      const tag = document.createElement('script');
+      tag.onload = resolve; tag.onerror = reject; tag.src = '/tonconnect-ui.min.js'; document.head.append(tag);
+    });
+    ui = new window.TON_CONNECT_UI.TonConnectUI({manifestUrl:plan.manifest,buttonRootId:'ton-connect',restoreConnection:false});
+    ui.onStatusChange(render);
+  }
+  state = await api('/status');
+  render();
+  const next = state.rows[state.next-1];
+  if (next?.state === 'receipt-pending' && (plan.rehearsal || plan.authorizedStep === next.step))
+    await proceed(plan.steps[next.step-1],true);
+}
+init().catch(()=>message('无法加载计划或防重记录，已停止。'));
+</script>
+</body>
+</html>

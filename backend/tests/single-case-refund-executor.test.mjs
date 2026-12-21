@@ -458,6 +458,27 @@ test('concurrent prepare creates one payout row; concurrent send produces exactl
   assert.equal(p.attempts, 1);
 });
 
+test('a failed OS spawn preserves the original single-case approval and one usable attempt', async () => {
+  const db = await createMigratedSqliteD1();
+  const { orderId } = await paidOrder(db);
+  let ready = false;
+  const { executor, broadcasts } = makeExecutor(db, { broadcastImpl: async () => {
+    if (!ready) throw Object.assign(new Error('ACTON_NOT_STARTED'), { code: 'ACTON_NOT_STARTED', notSent: true });
+    return { txHash: SEND };
+  } });
+  const prepared = await executor.prepare(orderId, { reason: 'system_failure', approvalRef: 'A' });
+  assert.equal((await executor.send(orderId)).code, 'ACTON_NOT_STARTED');
+  const row = await payoutRow(db, prepared.payoutId);
+  assert.equal(row.status, 'PENDING');
+  assert.equal(row.attempts, 0);
+  ready = true;
+  assert.equal((await executor.send(orderId)).sent, true);
+  await executor.send(orderId);
+  assert.equal(broadcasts.length, 2);
+  assert.deepEqual(broadcasts[1], broadcasts[0]);
+  assert.equal((await payoutRow(db, prepared.payoutId)).attempts, 1);
+});
+
 test('broadcast exception/unknown never rebroadcasts; reconcile unknown/mismatch stays pending, exact receipt settles once', async () => {
   const db = await createMigratedSqliteD1();
   const { orderId, payNano } = await paidOrder(db);

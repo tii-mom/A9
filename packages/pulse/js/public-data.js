@@ -150,12 +150,16 @@ async function read(path, signal) {
     method: 'GET', mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     cache: 'no-store', headers: { Accept: 'application/json' }, signal,
   });
-  if (!response.ok || response.redirected) {
-    // A 503 means the mainnet service is not configured yet. Keep that apart
-    // from transport errors so the page never blames the visitor's network.
-    requireField(false, !response.redirected && response.status === 503 ? 'SERVICE_NOT_READY' : 'API_UNAVAILABLE');
-  }
+  if (!response.ok || response.redirected) return {failure:response};
   return { body: await response.json(), receivedAt: Date.now() };
+}
+
+function retryDelay(response) {
+  const value = response.headers.get('retry-after')?.trim();
+  if (value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)*1000)) return Number(value)*1000;
+  const date = new Date(value);
+  if (Number.isFinite(date.getTime()) && date.toUTCString() === value) return Math.max(0,date.getTime()-Date.now());
+  return 15000;
 }
 
 function unpack({body, receivedAt}) {
@@ -186,10 +190,28 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal } = {
   signal?.addEventListener('abort', abort, { once: true });
   const timer = early ? null : setTimeout(abort, 8000);
   try {
-    const pair = await (early?.result ?? Promise.all([read('/api/config', controller.signal), read('/api/rounds', controller.signal)]));
+    const results = await (early?.result ?? Promise.allSettled([read('/api/config', controller.signal), read('/api/rounds', controller.signal)]));
+    const limited = results.map(r=>r.value?.failure).filter(r=>r?.status === 429 && !r.redirected);
+    if (limited.length) throw Object.assign(Error('Rate limited'), {
+      code:'RATE_LIMITED', retryAfterMs:Math.max(...limited.map(retryDelay)),
+    });
     controller.signal.throwIfAborted();
     requireField(!globalThis.document?.hidden, 'PAGE_HIDDEN');
-    const [settings, list] = pair.map(unpack);
+    const [settings, list] = results.map(result=>{
+      if (result.status === 'rejected') {
+        // A failed fetch is transient. Invalid JSON and failed protocol checks stay closed.
+        if (result.reason?.name === 'TypeError') throw Object.assign(Error('Read failed'), {
+          code:'API_UNAVAILABLE', transient:true,
+        });
+        throw result.reason;
+      }
+      const {failure} = result.value;
+      if (failure) {
+        const code = !failure.redirected && failure.status === 503 ? 'SERVICE_NOT_READY' : 'API_UNAVAILABLE';
+        throw Object.assign(Error(code), {code, transient:!failure.redirected && failure.status >= 500});
+      }
+      return unpack(result.value);
+    });
     const now = Date.now();
     const roundAgeMs = Math.max(0, now - list.receivedAt);
     const config = settings.data;

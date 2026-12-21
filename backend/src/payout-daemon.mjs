@@ -14,7 +14,7 @@
 import http from 'node:http';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createD1HttpClient, createSqliteFileD1 } from './d1-http-client.mjs';
+import { createD1HttpClient, createSqliteFileD1, isRunnerD1Client } from './d1-http-client.mjs';
 import { TonCenterClient } from './toncenter.mjs';
 import { D1PromoBudgetLedger } from './promo-budget.mjs';
 import { D1IdentityStore } from './auth.mjs';
@@ -25,9 +25,12 @@ import { TelegramBroadcaster, D1BroadcastLog } from './tg-broadcaster.mjs';
 import { runTestnetOrder, testnetOrderScope } from './testnet-order.mjs';
 import { PresalePayoutRunner } from './presale-runner.mjs';
 import { resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
-import { createActonPromoBroadcaster, createActonGramRefundBroadcaster } from './acton-broadcaster.mjs';
+import { resolveInventoryHardStop, resolvePresaleMinA9Raw } from './live-funds.mjs';
+import { checkActonSigner, createActonPromoBroadcaster, createActonGramRefundBroadcaster } from './acton-broadcaster.mjs';
 import { addressKey, parseTonAddress } from './ton-address.mjs';
 import { isV174Protocol } from './v15-indexer.mjs';
+import { ledgerObligations } from './operator-overview.mjs';
+import { computeRefundReserve } from './refund-reserve.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -62,19 +65,52 @@ const confirmedTotalsSql = `
   COALESCE(CAST(SUM(amount_raw) AS TEXT), '0') AS uncovered_raw,
   COUNT(*) - COUNT(amount_raw) AS invalid_amounts`;
 
+// Canonical obligation rows (same filters as buildOperatorOverview) so the
+// daemon's reserve and the operator dashboard count the exact same obligations.
+const RESERVE_ORDER_ROWS_SQL = `SELECT order_id, status, inbound_tx_hash, payout_tx_hash, a9_amount_raw, refund_ton_nano,
+  wallet_key, wallet_address, sku_id, open_mode, memo, created_at, expires_at, ton_nano, checkout_quote_json
+  FROM presale_orders o WHERE status NOT IN ('COMPLETED','EXPIRED','CANCELLED','PENDING_PAYMENT','PENDING_TON')
+    OR (status='COMPLETED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=o.order_id
+      AND kind='A9' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`;
+const RESERVE_INBOUND_ROWS_SQL = `SELECT i.tx_hash, i.order_id, i.decision, i.anomaly_status, i.value_nano, i.fee_nano, i.sender, i.memo
+  FROM presale_inbound_txs i LEFT JOIN presale_orders o ON o.order_id=i.order_id AND o.inbound_tx_hash=i.tx_hash
+  WHERE i.decision='REFUND' OR o.status IN ('REFUND_PENDING','REFUND_SENT','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE')
+    OR (i.decision='CONFIRM' AND (o.order_id IS NULL OR o.status IN ('PENDING_PAYMENT','PENDING_TON','EXPIRED','CANCELLED')))
+    OR (i.decision NOT IN ('CONFIRM','REFUND','IGNORE_DUST','OTHER_FLOW')
+      AND NOT (i.decision='ANOMALY' AND COALESCE(i.anomaly_status,'') IN ('CLOSED_NO_REFUND','REFUND_QUEUED')))
+    OR (i.anomaly_status='REFUND_QUEUED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p
+      WHERE p.inbound_tx_hash=i.tx_hash AND kind='REFUND' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`;
+const RESERVE_PAYOUT_ROWS_SQL = `SELECT payout_id, order_id, inbound_tx_hash, kind, amount, status, ambiguous, tx_hash, recipient
+  FROM presale_payouts WHERE kind='REFUND' OR status!='CONFIRMED' OR tx_hash IS NULL`;
+const FATAL_OBLIGATION_CODES = new Set(['INVALID_OBLIGATION','INBOUND_BAD_AMOUNT','PAYOUT_BAD_AMOUNT','ORDER_BAD_AMOUNT']);
+
 /**
  * 校验守护进程启动配置（fail-closed）：
  * - 仅运行宝箱商城，防止过渡配置误用历史推广热钱包；
  * - 真实执行强制校验多道确认门禁。
  */
-export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
+export function validateDaemonConfig(env = {}, { executeFlag = false, db = null } = {}) {
   const network = String(env.A9_NETWORK || 'testnet').trim().toLowerCase();
   if (network !== 'testnet' && network !== 'mainnet') {
     throw new Error('Invalid A9_NETWORK');
   }
   const hasD1Http = Boolean(env.CLOUDFLARE_ACCOUNT_ID && env.CLOUDFLARE_D1_DATABASE_ID && env.CLOUDFLARE_API_TOKEN);
   const hasSqlite = Boolean(env.A9_SQLITE_PATH);
-  if (!hasD1Http && !hasSqlite) {
+  const bound = isRunnerD1Client(db);
+  if (bound && (!isRunnerD1Client(db, network) || env.A9_PROTOCOL_VERSION !== 'v17.5' || hasSqlite || hasD1Http
+      || Object.keys(env).some(k => /^(?:CLOUDFLARE_|CF_API_|WRANGLER_)/.test(k)))) {
+    throw new Error('Private Runner ledger requires isolated v17.5 network');
+  }
+  if (bound && network === 'mainnet' && (env.A9_ENVIRONMENT !== 'production'
+      || env.A9_RUNNER_ID !== 'a9-v175-prod-runner' || env.TONCENTER_TESTNET_API_KEY
+      || env.TONCENTER_API_BASE !== 'https://toncenter.com/api/v2'
+      || env.TONCENTER_V3_API_BASE !== 'https://toncenter.com/api/v3'
+      || !env.A9_TEAM_WALLET_ADDRESS || !env.A9_PRESALE_SALE_WALLET_ADDRESS
+      || addressKey(env.A9_TEAM_WALLET_ADDRESS) !== addressKey(env.A9_PRESALE_SALE_WALLET_ADDRESS)
+      || addressKey(env.A9_TEAM_WALLET_ADDRESS) === addressKey(env.A9_PRESALE_HOT_WALLET_ADDRESS))) {
+    throw new Error('Private mainnet Runner configuration mismatch');
+  }
+  if (!bound && !hasD1Http && !hasSqlite) {
     throw new Error('Persistent ledger required: set CLOUDFLARE_ACCOUNT_ID/CLOUDFLARE_D1_DATABASE_ID/CLOUDFLARE_API_TOKEN or A9_SQLITE_PATH');
   }
   if (!env.TONCENTER_API_BASE) {
@@ -110,6 +146,23 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
   const presaleAddr = String(env.A9_PRESALE_HOT_WALLET_ADDRESS || '').trim() || null;
   if (!presaleAddr) throw new Error('A9_PRESALE_HOT_WALLET_ADDRESS is required');
   assertDaemonAddr('A9_PRESALE_HOT_WALLET_ADDRESS', presaleAddr);
+  if (bound && network === 'mainnet') {
+    assertDaemonAddr('A9_TEAM_WALLET_ADDRESS', env.A9_TEAM_WALLET_ADDRESS);
+    assertDaemonAddr('A9_PRESALE_SALE_WALLET_ADDRESS', env.A9_PRESALE_SALE_WALLET_ADDRESS);
+  }
+  const topupEnabled = String(env.A9_INTERNAL_TOPUP_ENABLED ?? '0').trim();
+  if (!['0', '1'].includes(topupEnabled)) throw new Error('Invalid A9_INTERNAL_TOPUP_ENABLED');
+  const internalTopupSenders = new Set();
+  if (topupEnabled === '1') {
+    for (const raw of String(env.A9_INTERNAL_TOPUP_SENDERS || '').split(',')) {
+      assertDaemonAddr('A9_INTERNAL_TOPUP_SENDERS', raw);
+      const key = addressKey(raw);
+      if (key === addressKey(presaleAddr) || key === '0:' + '0'.repeat(64)) {
+        throw new Error('Invalid A9_INTERNAL_TOPUP_SENDERS');
+      }
+      internalTopupSenders.add(key);
+    }
+  }
   if (promoAddr && presaleAddr && addressKey(promoAddr) === addressKey(presaleAddr)) {
     throw new Error('Hot wallet isolation violated: A9_PRESALE_HOT_WALLET_ADDRESS must be distinct from A9_PROMO_HOT_WALLET_ADDRESS');
   }
@@ -141,7 +194,8 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
       throw new Error('Refusing MAINNET payout daemon without OPS_CONFIRM_MAINNET=YES');
     }
     if (network === 'mainnet') {
-      if (hasSqlite || !hasD1Http) throw new Error('Mainnet execution requires shared D1 and forbids A9_SQLITE_PATH');
+      if (bound && (!scanStartUtime || scanStartUtime === 1797727755 || scanStartUtime > Math.floor(Date.now()/1000))) throw Error('MAINNET_EPOCH_REQUIRED');
+      if (hasSqlite || (!hasD1Http && !bound)) throw new Error('Mainnet execution requires shared D1 and forbids A9_SQLITE_PATH');
       if (String(env.A9_PROTOCOL_VERSION || '').trim().toLowerCase() !== 'v17.5') {
         throw new Error('Mainnet execution requires A9_PROTOCOL_VERSION=v17.5');
       }
@@ -166,6 +220,7 @@ export function validateDaemonConfig(env = {}, { executeFlag = false } = {}) {
     executeLive,
     scanStartUtime,
     presaleAddr,
+    internalTopupSenders,
     presaleWalletName,
     jettonMasterAddress: String(env.A9_JETTON_MASTER_ADDRESS || '').trim() || null,
     protocolVersion: (() => {
@@ -236,11 +291,12 @@ export function createPayoutDaemon({
   tonCenter = null,
   presaleA9Broadcaster = null,
   presaleRefundBroadcaster = null,
+  signerCheck = null,
   payoutVerifier = null,
   logger = console,
 } = {}) {
   const scope = testnetOrderScope(env);
-  const cfg = validateDaemonConfig(env, { executeFlag });
+  const cfg = validateDaemonConfig(env, { executeFlag, db });
   const ledger = db || (env.A9_SQLITE_PATH
     ? createSqliteFileD1(env.A9_SQLITE_PATH)
     : createD1HttpClient({
@@ -281,6 +337,12 @@ export function createPayoutDaemon({
   const presaleEngine = new D1PresaleStore({
     db: ledger,
     hotWalletAddress: cfg.presaleAddr,
+    internalTopupSenders: cfg.internalTopupSenders,
+    gramReserveMode: env.A9_GRAM_RESERVE_MODE,
+    // D-03 owner decision: new chest-sales GRAM goes to teamWallet. The Runner's
+    // inbound scan and quote verification must know the same sale wallet as the
+    // Worker; presaleHotWallet stays the fulfilment/refund gas wallet.
+    saleWalletAddress: String(env.A9_PRESALE_SALE_WALLET_ADDRESS || env.A9_TEAM_WALLET_ADDRESS || '').trim() || undefined,
     network: cfg.network,
     jettonMasterAddress: cfg.jettonMasterAddress,
     rateA9PerTon: BigInt(env.A9_PRESALE_RATE_A9_PER_TON || '2002'),
@@ -304,6 +366,9 @@ export function createPayoutDaemon({
   const projectRoot = env.A9_PROTOCOL_ROOT
     ? resolve(env.A9_PROTOCOL_ROOT)
     : resolve(__dirname, '../../contracts/v17.5');
+  const checkSigner = presaleA9Broadcaster && presaleRefundBroadcaster ? signerCheck
+    : () => checkActonSigner({ projectRoot, baseEnv: env, hotWalletName: cfg.presaleWalletName,
+      expectedHotWalletAddress: cfg.presaleAddr });
   const resolvedPresaleA9Bc = presaleA9Broadcaster || (cfg.executeLive && cfg.presaleAddr
     ? createActonPromoBroadcaster({
         network: cfg.network,
@@ -367,7 +432,15 @@ export function createPayoutDaemon({
     if (!shouldProbe) return null;
 
     const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'); // 0.10 GRAM gas floor
-    const minPresaleA9Raw = BigInt(env.A9_PRESALE_MIN_A9_RAW || '2500000000000'); // 2,500 A9 (1 Bronze max payout)
+    // D-05: this is the Runner's executable/shippable floor (2,500 A9), NOT the
+    // business stop-new-orders line. The business hard stop (A9_HARD_STOP_A9_RAW,
+    // 1,000,000 A9) is enforced by the Worker's unified new-checkout gate from this
+    // snapshot's a9AvailableRaw; the daemon must keep fulfilling paid orders and
+    // refunds even when the hard stop is breached. We publish both values for
+    // operator visibility (belowHardStop) without changing inventory.presale.ok.
+    const minPresaleA9Raw = resolvePresaleMinA9Raw(env);
+    const hardStop = resolveInventoryHardStop(env);
+    const hardStopA9Raw = hardStop.ok ? hardStop.value : null;
 
     const readInventoryState = async (owner, previous) => {
       if (typeof tc.fetchHotWalletInventoryState !== 'function') {
@@ -551,9 +624,54 @@ export function createPayoutDaemon({
         const gramNano = await tc.fetchAccountBalanceNano(cfg.presaleAddr);
         const { a9Raw, jettonWallet, walletLt, uncovered } = await readInventoryState(cfg.presaleAddr, prevInv?.presale);
         reservedA9 += uncovered;
-        const gramAvailableNano = gramNano > reservedGram ? gramNano - reservedGram : 0n;
+        // D-03 round 3: total GRAM reserve = refund principal + refund gas +
+        // pending delivery gas + unconfirmed-broadcast spend + safety buffer.
+        // Reuse the exact obligation ledger so daemon, overview and CLI agree.
+        let obOrders, obInbound, obPayouts;
+        try {
+          [obOrders, obInbound, obPayouts] = await Promise.all([
+            ledger.prepare(RESERVE_ORDER_ROWS_SQL).all().then(reserveRows),
+            ledger.prepare(RESERVE_INBOUND_ROWS_SQL).all().then(reserveRows),
+            ledger.prepare(RESERVE_PAYOUT_ROWS_SQL).all().then(reserveRows),
+          ]);
+        } catch (dbErr) {
+          if (/no such table/i.test(String(dbErr?.message || dbErr))) {
+            throw new Error('HOT_WALLET_INVENTORY_SCHEMA_MISSING: reserve obligation tables are required');
+          }
+          throw dbErr;
+        }
+        const fatalObligations = [];
+        const obligations = ledgerObligations(obOrders, obInbound, obPayouts,
+          (code) => { if (FATAL_OBLIGATION_CODES.has(code)) fatalObligations.push(code); }, cfg.network);
+        if (fatalObligations.length) {
+          throw new Error('HOT_WALLET_INVENTORY_INVALID_LEDGER_AMOUNT');
+        }
+        const reserve = computeRefundReserve({ obligations, hotGramNano: gramNano, env });
+        if (reserve.status === 'UNKNOWN' || reserve.requiredTotalGramNano === null) {
+          throw new Error('HOT_WALLET_INVENTORY_RESERVE_UNKNOWN: ' + (reserve.reason || 'UNKNOWN'));
+        }
+        const requiredGramNano = BigInt(reserve.requiredTotalGramNano);
+        const gramAvailableNano = gramNano > requiredGramNano ? gramNano - requiredGramNano : 0n;
         const a9AvailableRaw = a9Raw > reservedA9 ? a9Raw - reservedA9 : 0n;
-        const ok = gramAvailableNano >= minGramNano && a9AvailableRaw >= minPresaleA9Raw;
+        // `gateOk` already requires hotGram >= requiredTotal + minGramFloor.
+        const ok = reserve.gateOk && a9AvailableRaw >= minPresaleA9Raw;
+        const reason = ok ? null
+          : reserve.status === 'SHORTFALL' ? 'LOW_REFUND_RESERVE'
+          : reserve.status === 'GAS_FLOOR_LOW' ? 'LOW_GRAM_GAS'
+          : a9AvailableRaw < minPresaleA9Raw ? 'LOW_A9_INVENTORY'
+          : 'REFUND_RESERVE_UNKNOWN';
+        // `reservedGramNano` now means the TOTAL required reserve; the separate
+        // `refundReserveNano` stays refund principal + refund gas for dashboards.
+        const reserveFields = {
+          requiredGramNano: requiredGramNano.toString(),
+          refundReserveOk: reserve.gateOk,
+          refundReserveStatus: reserve.status,
+          refundReserveCoverage: reserve.coverage,
+          refundReserveRequiredNano: requiredGramNano.toString(),
+          refundReserveShortfallNano: reserve.suggestedTopUpGramNano,
+          refundReserveNano: reserve.refundReserveNano,
+          reserve,
+        };
         inventory.presale = {
           ok,
           network: cfg.network,
@@ -566,8 +684,12 @@ export function createPayoutDaemon({
           a9Raw: a9Raw.toString(),
           a9AvailableRaw: a9AvailableRaw.toString(),
           reservedA9Raw: reservedA9.toString(),
-          reservedGramNano: reservedGram.toString(),
-          reason: ok ? null : (gramAvailableNano < minGramNano ? 'LOW_GRAM_GAS' : 'LOW_A9_INVENTORY'),
+          reservedGramNano: requiredGramNano.toString(),
+          minPresaleA9Raw: minPresaleA9Raw.toString(),
+          hardStopA9Raw: hardStopA9Raw != null ? hardStopA9Raw.toString() : null,
+          belowHardStop: hardStopA9Raw != null ? a9AvailableRaw < hardStopA9Raw : null,
+          ...reserveFields,
+          reason,
         };
       } catch (e) {
         inventory.presale = { ...stableState(prevInv?.presale), ok: false, fetchedAt: nowSec, reason: e?.message || 'INVENTORY_PROBE_FAILED' };
@@ -594,7 +716,12 @@ export function createPayoutDaemon({
   }
 
   async function runTick(nowSec) {
+    const startedMs = performance.now();
+    const currentSec = () => nowSec + Math.floor((performance.now() - startedMs) / 1000);
+    // A failed check is retried on the next tick, without claiming an order.
+    const signer = cfg.executeLive && checkSigner ? await checkSigner() : null;
     if (scope) {
+      if (signer && !signer.signerReady) throw new Error(signer.lastPreflightError);
       return runTestnetOrder({ engine: presaleEngine, scope, tc, verify, send: resolvedPresaleA9Bc,
         execute: cfg.executeLive, nowSec, checkInventory: async () => {
           const stock = (await probeHotWalletInventory(nowSec))?.presale;
@@ -603,17 +730,38 @@ export function createPayoutDaemon({
         } });
     }
     const out = { nowSec, executeLive: cfg.executeLive, presale: null, inventory: null, queue: null, errors: [] };
+    let broadcastEnabled = false;
+    const beforeSend = signer || (cfg.executeLive && presaleEngine.gasOnly) ? async () => {
+      out.inventory = await probeHotWalletInventory(currentSec());
+      const stock = out.inventory?.presale;
+      // The business stop-new-orders floor must never strand already paid orders.
+      const covered = stock?.ok === true || (stock?.reason === 'LOW_A9_INVENTORY'
+        && stock.refundReserveOk && BigInt(stock.a9Raw) >= BigInt(stock.reservedA9Raw));
+      if (!stock) out.errors.push('INVENTORY_PROBE_UNAVAILABLE');
+      broadcastEnabled = (signer ? signer.signerReady : !isRunnerD1Client(ledger)) && covered;
+      return broadcastEnabled;
+    } : null;
     try {
-      out.presale = await presaleRunner.tick(nowSec);
+      out.presale = await presaleRunner.tick(currentSec(), { beforeSend });
     } catch (e) {
       const msg = e?.message || String(e);
       out.errors.push(`presale: ${msg}`);
       logger.error('[payout-daemon] presale tick error:', msg);
     }
     const presaleErrors = out.presale?.errors?.length || (out.presale ? 0 : 1);
+    if (signer && out.presale?.errors?.some(e => e.code === 'ACTON_NOT_STARTED')) {
+      signer.signerReady = false;
+      signer.lastPreflightError = 'ACTON_NOT_STARTED';
+    }
+    if (signer && !signer.signerReady) out.errors.push(signer.lastPreflightError);
     const skipped = out.presale?.skipped === true;
     if (!skipped) {
-      out.inventory = await probeHotWalletInventory(nowSec);
+      // Reuse the pre-send snapshot on idle ticks. Refresh after changes to the ledger.
+      const ps = out.presale;
+      if (!out.inventory || presaleErrors || ps?.paid || ps?.retry || ps?.completed || ps?.refunded
+          || ps?.queued || ps?.singleCaseRefund?.processed) {
+        out.inventory = await probeHotWalletInventory(currentSec());
+      }
       if (out.inventory?.presale && out.inventory.presale.ok === false) {
         out.errors.push(`presale_inventory: ${out.inventory.presale.reason}`);
       }
@@ -634,14 +782,20 @@ export function createPayoutDaemon({
       ? out.errors.join(' | ')
       : (totalErrors > 0 ? `runner errors (presale=${presaleErrors})` : null);
 
+    // Timestamp actual progress after a slow send. Never keep a hung signer alive
+    // with a timer or extend the heartbeat budget using an old inventory snapshot.
+    const heartbeatAt = signer ? out.inventory?.presale?.fetchedAt ?? nowSec : nowSec;
     const heartbeat = await recordRunnerHeartbeat(ledger, {
       runnerId: cfg.runnerId,
       role: 'payout_daemon',
       network: cfg.network,
-      nowSec,
+      nowSec: heartbeatAt,
       meta: {
         status: totalErrors === 0 ? 'ok' : 'degraded',
         executeLive: cfg.executeLive,
+        ...(signer ? { signerReady: signer.signerReady, actonVersion: signer.actonVersion,
+          walletMatched: signer.walletMatched, lastPreflightError: signer.lastPreflightError,
+          broadcastEnabled: Boolean(broadcastEnabled && signer.signerReady && !presaleErrors) } : {}),
         presaleErrors,
         lastError,
         ...(out.queue ? { queue: out.queue } : {}),
@@ -658,7 +812,7 @@ export function createPayoutDaemon({
       throw new Error('RUNNER_HEARTBEAT_NOT_APPLIED');
     }
     Object.assign(state, {
-      lastTickAt: nowSec, ticks: state.ticks + 1, lastSummary: out, queue: out.queue, lastError,
+      lastTickAt: heartbeatAt, ticks: state.ticks + 1, lastSummary: out, queue: out.queue, lastError,
     });
     return out;
   }

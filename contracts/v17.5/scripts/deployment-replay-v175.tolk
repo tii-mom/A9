@@ -107,7 +107,7 @@ fun main() {
     val master = AutoDeployAddress { stateInit: masterInit }.calculateAddress();
     expect(net.send(deployer.address, createMessage({
         bounce: false,
-        value: ton("5"),
+        value: ton("0.5"),
         dest: { stateInit: masterInit },
         body: TopUpTons {},
     }))).toHaveSuccessfulDeploy({ to: master });
@@ -123,12 +123,12 @@ fun main() {
     // MintOnce creates exactly 10B A9 to treasury; the admin remains until custody is verified.
     expect(net.send(treasury.address, createMessage({
         bounce: true,
-        value: ton("1"),
+        value: ton("0.5"),
         dest: master,
         body: ReplayMintOnce {
             queryId: 1,
             recipient: treasury.address,
-            tonAmount: ton("0.3"),
+            tonAmount: ton("0.25"),
             jettonAmount: TOTAL_SUPPLY_RAW,
             totalTonAmount: ton("0.5"),
             forwardPayload: emptyPayload(),
@@ -162,12 +162,12 @@ fun main() {
     expect(renounced.mintable).toEqual(false);
     expect(net.send(treasury.address, createMessage({
         bounce: true,
-        value: ton("1"),
+        value: ton("0.5"),
         dest: master,
         body: ReplayMintOnce {
             queryId: 3,
             recipient: treasury.address,
-            tonAmount: ton("0.3"),
+            tonAmount: ton("0.25"),
             jettonAmount: TOTAL_SUPPLY_RAW,
             totalTonAmount: ton("0.5"),
             forwardPayload: emptyPayload(),
@@ -221,7 +221,7 @@ fun main() {
     val controller = AutoDeployAddress { stateInit: controllerInit }.calculateAddress();
     expect(net.send(deployer.address, createMessage({
         bounce: false,
-        value: ton("10"),
+        value: ton("1.5"),
         dest: { stateInit: controllerInit },
         body: TopUpTons {},
     }))).toHaveSuccessfulDeploy({ to: controller });
@@ -264,7 +264,7 @@ fun main() {
     // OP_TOP_UP_POOL funds 7B reward pool + 1.2B team pool in one counted Jetton transfer.
     expect(net.send(treasury.address, createMessage({
         bounce: true,
-        value: ton("0.5"),
+        value: ton("0.4"),
         dest: treasuryWallet,
         body: ReplayAskToTransfer {
             queryId: 0x1750001,

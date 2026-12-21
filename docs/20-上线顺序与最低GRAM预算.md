@@ -1,40 +1,109 @@
-# 上线顺序与最低 GRAM 预算（v17.5）
+# 上线顺序与最低 GRAM 预算（v17.5 · canonical 主网口径）
 
-> 数字来自 `operations/config/mainnet.example.json` 与 `node operations/launch-budget.mjs`。**示例地址不是真实角色地址**；上线前必须复制为 `operations/config/mainnet.json` 并填入真实部署角色（该文件已被 `.gitignore` 排除）。
+> **2026-12-21 已切换为纯 TON 24 词正式新地址，旧 MULTICHAIN 地址已废弃。** 见[角色地址与三条铁律](02-主网角色地址确认-v17.5.md)。
 
-## 1. 最低 GRAM 计划
+> 充值须另行授权。下表使用当日新地址的余额。历史严格退款预算仅供压力测试。
 
-按部署脚本/出账守护进程的最小可用值（含每步 0.1 GRAM 缓冲要求）计算：
+> 本页、`operations/lib/v175-economics.mjs`、`operations/launch-budget.mjs`、`operations/lib/v175-deployment.mjs` 的计划/预算与 `operations/verify-v175-deployment.mjs` 使用**同一套参数**。
+> 参数来自 2026-12-18 真实 TON 测试网五阶段部署的逐笔交易核对（`output/v175-testnet-economics-20261218.json`，交易原文存 `output/v175-testnet-txs-20261218/`），不是估算。
+> 旧数字（deployer 1.2/1.5、treasury 1.0/1.5、deployer+keeper+opener 重复合计 5.5–6 GRAM、本地回放 5/10 GRAM）已作废，仅留作历史对比。
 
-| 角色 | 用途 | 最低转入后余额 | 告警线（低于即人工充值） |
-|---|---|---:|---:|
-| deployer | 两次部署（主币/主控/票据代码）附款与网络费；部署后余额可回收 | 1.2 GRAM | 0.3 GRAM |
-| treasury | 铸币/弃权/分批注资附款；长期金库 | 1.0 GRAM | 0.2 GRAM |
-| multisig（2/3） | 角色治理、应急、后续注资 | 1.0 GRAM | 0.2 GRAM |
-| presaleHotWallet | 商城发货/退款 gas，靠销售流入持续补充 | 0.2 GRAM | 0.1 GRAM |
-| teamWallet | 只收 A9，不发交易时无需常驻 GRAM | 0（需要时再转） | — |
-| keeper | 结算/中止/重试发送方 | 0.5 GRAM | 0.1 GRAM |
-| roundOpener | 开轮、治理、急停发送方 | 0.5 GRAM | 0.1 GRAM |
+## 1. 五步 canonical 执行参数
 
-- **最低合计约 4.4 GRAM**（不含团队钱包；其中 deployer 1.2 + treasury 1.0 + multisig 1.0 + presale 0.2 + keeper 0.5 + opener 0.5），建议加 **0.5–1.5 GRAM 网络费波动缓冲**，即首次准备 **约 5–6 GRAM**（配置默认缓冲按 25% 计算，`launch-budget.mjs` 输出 5.5 GRAM）。
-- **长期租金另计**（不可用旧 1.9 GRAM 估算替代）：v17.5 实测 0.1 GRAM 仅覆盖票据约 12 年一次领取（领取后余约 0.0095 GRAM）；约 21 年需充值；控制器 0.11 GRAM 约 7 年冻结。运营须按 `docs/30` 每月检查以下余额并预留补款：RoundController、控制器 A9 钱包（`get_jetton_wallet_address`）、JettonMaster、长期未领取的 StakeTicket。
-- 具体最低数值可能随部署脚本与网络费变化，正式部署前用 `node operations/launch-budget.mjs --config operations/config/mainnet.json` 复核并写进执行单。
-- 所有角色和密钥由业主一人掌握；仍使用不同角色地址和 2/3 多签降低单点失误风险。建议把多签设备或恢复材料分开保管，但不存在第二名独立管理员。
+| 步 | 动作 | 发送人 → 目标 | 附款 attach | 合约内部转发 | 额外字段 | 发送前余额门槛 |
+|---:|---|---|---:|---:|---|---:|
+| 1 | 部署 JettonMaster | deployer → JettonMaster（StateInit） | 0.50 GRAM | — | `bounce=false`，body `TopUpTons` | 0.60 GRAM |
+| 2 | MintOnce 100 亿 A9 | treasury → JettonMaster | 0.50 GRAM | **0.25 GRAM** 随 InnerTransfer 到 treasury JettonWallet | `tonAmount=0.25`，`totalTonAmount=0.50`（仅是断言上限，不是第二笔付款），jetton=10,000,000,000 A9 | 0.60 GRAM |
+| 3 | DropMinterAdmin 永久弃权 | treasury → JettonMaster | 0.05 GRAM | — | 只在步骤 2 核对 treasury JettonWallet 实收 100 亿后才发送 | 0.15 GRAM |
+| 4 | 部署 RoundController | deployer → RoundController（StateInit） | 1.50 GRAM | — | `bounce=false`，body `TopUpTons`；只在步骤 3 核对管理员为空后发送 | 1.60 GRAM |
+| 5 | OP_TOP_UP_POOL 注资 82 亿 A9 | treasury → treasuryJettonWallet | 0.40 GRAM | **0.15 GRAM** `forwardTonAmount` → RoundController | AskToTransfer 82 亿 A9，forwardPayload 引用 `OP_TOP_UP_POOL{reward=70亿,team=12亿}` | 0.50 GRAM |
 
-## 2. 主网上线顺序（每步单独授权，禁止拼成自动脚本）
+- 每步“发送前余额门槛”= 附款 + **0.10 GRAM 逐笔余额检查缓冲**（`V175_MAINNET_EXECUTION.perSendBalanceReserveNano=100000000`）。这是钱包必须持有的最低余额，不是消耗。
+- 合约硬断言（与源码一致）：`in.value >= totalTonAmount`、`in.value >= tonAmount + 0.05 GRAM`、`tonAmount >= 0.10 GRAM`。canonical 参数 0.50/0.25/0.50 全部满足且与测试网实际执行值一致。
+- 测试网脚本 `contracts/v17.5/scripts/deploy-v175-testnet.tolk` 实际使用：0.5 / 0.5（转发 0.25）/ 0.05 / 1.5 / 0.4（转发 0.15）。
+- 本地 TVM 回放 `contracts/v17.5/scripts/deployment-replay-v175.tolk` 已改为同一套数值（旧版 5 / 10 / 1.0 / 0.3 仅是宽松的模拟值，已作废）。
+
+## 2. 测试网逐笔实测：钱去了哪里
+
+2026-12-18 测试网（global_id -3）五阶段两发送钱包的实测账目（nanoGRAM，TonCenter v2 `getTransactions`）：
+
+| 步 | 发送钱包扣款（含手续费） | 发送钱包手续费 | 对手方留存/转发 | 退回 treasury | 净成本（扣款−退回） |
+|---|---:|---:|---|---:|---:|
+| 1 部署 JettonMaster | 502,939,941 | 2,939,941 | master 留存 499,926,732（另付 73,268 手续费） | 0 | 502,939,941 |
+| 2 MintOnce | 500,517,140 | 517,140 | master 留存 248,794,730（付 1,205,270）→ 转 250,000,000 到 treasuryWallet；treasuryWallet 留存 249,814,866（付 185,134） | 0 | 500,517,140 |
+| 3 DropMinterAdmin | 50,462,670 | 462,670 | master 留存 49,856,665（付 143,335） | 0 | 50,462,670 |
+| 4 部署 RoundController | 1,518,639,472 | 18,639,472 | controller 留存 1,499,801,866（付 198,134） | 0 | 1,518,639,472 |
+| 5 OP_TOP_UP_POOL | 400,599,738 | 599,738 | controllerWallet 留存 974,433；controller 最终 ≈0（1,221,208 手续费与 148,778,798 退回相抵） | **395,725,625**（247,012,895 + 148,712,730） | **4,874,113** |
+
+合计与去向（nanoGRAM）：
+
+- deployer 累计支出 **2,021,579,413**（= 502,939,941 + 1,518,639,472，无退回）。
+- treasury 累计扣款 951,579,548，退回 395,725,625，**净 555,853,923**。
+- 外部钱包净流出合计 **2,577,433,336** = 新账户留存 **2,549,169,284** + 实际烧掉手续费 **28,264,052**。
+- 最终留存：JettonMaster 798,578,127；RoundController 1,499,801,860；treasuryJettonWallet 249,814,864；controllerJettonWallet 974,433。
+- **不要重复计费**：0.25 GRAM 的 InnerTransfer 转发是 0.50 GRAM 附款的一部分；0.15 GRAM forward 是 0.40 GRAM 附款的一部分；395,725,625 nanoGRAM 退回已从 treasury 净成本扣除。
+
+## 3. 部署预算（换算 GRAM）
+
+| 发送钱包 | 累计扣款 | 实际净成本 | 过闸最低起始（步骤门槛推导） | 含 0.10 GRAM 后缓冲最低 | **建议起始** | 建议起始完成后余额 |
+|---|---:|---:|---:|---:|---:|---:|
+| deployer | 2.021579413 | 2.021579413 | 2.102939941 | 2.121579413 | **2.2 GRAM** | 0.178420587 |
+| treasury | 0.951579548 | 0.555853923 | 1.050979810 | 1.050979810 | **1.1 GRAM** | 0.544146077 |
+
+- 部署阶段建议合计 **3.3 GRAM**（最低 3.172559223），实际净成本 2.577433336 GRAM（其中 2.549169284 留在新合约/钱包，0.028264052 是手续费）。
+- deployer 门槛推导：第一步前 ≥ 0.6；扣 0.502939941 后第四步前仍须 ≥ 1.6 ⇒ 起始 ≥ 2.102939941；加 0.1 后缓冲 2.121579413 → 取整 2.2。
+- treasury 门槛推导：第二步前 ≥ 0.6；第三步前 ≥ 0.15；第五步前 ≥ 0.5 ⇒ 起始 ≥ 0.500517140 + 0.050462670 + 0.5 = 1.050979810 → 取整 1.1。
+- 旧口径 deployer 1.2/1.5 覆不住两次部署（已实测要 2.02 GRAM 净支出）；treasury 旧 1.0 会被第五步的 0.5 门槛卡住；均已替换。
+
+## 4. 运营与库存预算（不要与部署预算相加成“充值到某钱包”）
+
+### 4.1 运营浮存（按地址去重）
+
+| 地址（角色合并） | 预算 | 说明 |
+|---|---:|---|
+| 共享 2/3 多签 `EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv`（multisig / keeper / roundOpener **同一地址**） | **1.0 GRAM**（告警 0.2） | 只计一次（旧配置三个角色 1.0+0.5+0.5=2.0 是重复计账）。单次发送门槛：OpenRound 测试用 0.10；SettleRound/AbortRound 合约最低 0.35（测试用 0.40）；RetrySettlePayouts 0.35；RetryUserPayout 0.18；RetryTicketConfirm 0.12；RetryDepositAck 0.05。1.0 GRAM 可覆盖一轮 OpenRound + SettleRound/AbortRound（约 0.45–0.50）后仍有重试余量；发送附款多数留在控制器余额，不是烧掉，也不是固定净消耗。 |
+| presaleHotWallet | **1 GRAM** | 主网 public 采用 gas-only，热钱包按 1 GRAM 启动，低于 0.30 GRAM 告警。真实退款余额不足时保留待处理退款、暂停新单及新的 A9 发货并立即告警，继续核对链上回执。 |
+| teamWallet | **0** 常驻 | 销售收款与默认唯一补款源。主动转出须预留实际手续费。 |
+
+多签余额已足够本次筹备。新增运营资金仅计热钱包启动金一次。
+
+### 4.2 库存（A9，不是 GRAM）
+
+- 商城与池子初始合计 **最多 10,000,000 A9 = `10000000000000000` raw**；来源是 treasury 在 82 亿注资后剩余的 **18 亿 A9**，由业主单独授权划转（`inventory.initialChestA9Raw` 目前填入的就是这个上限，`initialPoolA9Raw` 为 0；实际商城/池子拆分仍需业主决定）。
+- 库存转移本身是 A9 Jetton 划转，不从 GRAM 预算里扣（只需发送钱包有每笔约 0.05 GRAM transfer gas，从 treasury 或 hot wallet 浮存出）。
+- 本次建议净补 **4.3 GRAM**，含部署钱包 3.3 GRAM 与热钱包 1 GRAM。多签已激活，无需补款。转账手续费、后续治理及建池费用另计。
+
+## 5. 新地址余额和净补额（2026-12-21）
+
+2026-12-21 北京时间 08:49，主网 TonCenter 与 TonAPI 公开只读快照。多签为 active，其余五个钱包均未初始化。转账前须重新核对余额、网络、钱包版本与控制权。
+
+| 角色 | 主网公开地址 | 用途 | 余额 GRAM | 计划净补 GRAM | 说明 |
+|---|---|---|---:|---:|---|
+| `deployer` | `UQB7NS9PCL-t1rU8Z9s8U6JIdQNzZpoieMjFcUo5UjAOkqoE` | 部署合约 | 0 | 2.2 | 第 1、4 步 |
+| `treasury` | `UQAlcBumjBqhRKwNc4X4V_baU_XitxQQ01Dlb-hSJyVYgBlf` | 国库 / 签名人 #2 | 0 | 1.1 | 第 2、3、5 步 |
+| `multisig` | `EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv` | 治理 / keeper / roundOpener | 0.999952066 | 0 | 已激活，无需补款 |
+| `presaleHotWallet` | `UQD6weC5BXfoUm_lqS4PlDFEUsjuzqUa1dVAJnnCHJGq0eEP` | 发货与退款 | 0 | 1 | V4R2，单钱包接入 |
+| `teamWallet` | `UQAPyr01QQ4sECK5jcJPw7h_IFyLaQaVn22D20B_ndaDbyD-` | 销售 / 签名人 #3 | 0 | 0 | 若代转热钱包启动金，另留手续费 |
+| `signer1` | `UQDh2Sjfz4CArD1jF90R2h_-HO7LLoLJ_WIIPhhNeMcwWEgp` | 治理签名人 #1 | 0 | 0 | 本次无治理交易 |
+
+- **建议净到账共 4.3 GRAM**，其中两只部署钱包共 3.3 GRAM，热钱包 1 GRAM。链上手续费另计。未包含库存划转、建池或后续治理提案费用。
+- 主网首次建立双游标前，销售与热钱包均须有可核验的已确认交易。可先向销售钱包转入 1 GRAM 加手续费缓冲，再由它向热钱包净转 1 GRAM，附 `A9:TOPUP:YYYYMMDD:NNN`。这笔资金只算一次。核对两端到账及最新交易的 LT、哈希后再建立游标，期间禁止开卖。
+- 多签不参与五步部署。五步部署仅由业主用外部钱包逐笔扫码确认。扫码签名与回执衔接核验通过前，停在未签名计划，禁止使用旧签名文件或导入部署钱包。
+
+## 6. 主网上线顺序（每步单独授权，禁止拼成一条自动执行）
 
 | 步骤 | 内容 | 关键校验 | 授权 |
 |---|---|---|---|
-| 0 | 本地候选冻结 | `node operations/preflight.mjs --production --config operations/config/mainnet.json --wrangler backend/wrangler.production.toml`；`bash contracts/v17.5/verify.sh --long`；`verify` 全量测试；`output/candidate-manifest.json`（预检仅本地格式检查，不能证明线上资源归属） | 无需外部授权 |
-| 1 | GitHub 公开推送 | 只推核定 commit；不强推、不合并 main；推后全新克隆复验 | 业主公开推送授权 |
-| 2 | 旧 A9 资源备份 | 逐库 `wrangler d1 export --remote`、记录书签、SHA-256、隔离还原并 `reconcile`；列 Resource ID 清单 | 备份授权（清单见 `docs/70`） |
-| 3 | 旧 A9 资源清理 | 仅删旧 A9 专属；保留 a9.lat 域名区、@A9_TonBot、非 A9 资源；`test.a9.lat` 下线 | 删除授权 |
-| 4 | 新生产环境（开关全关） | 新建 D1；`node backend/db/init-local.mjs --prepare` 只生成首迁移 `backend/db/release/0001_a9_v175_bootstrap.sql`（baseline+seed），再按授权应用首迁移（不执行远端变更）；本地新建库用 `node backend/db/init-local.mjs --out output/new.sqlite`（文件必须不存在）；部署 Worker/Pages/队列/Cron；注入密钥；核对 HTTPS/CORS/ton_proof/限流/备份 | 建资源+密钥注入授权 |
-| 5 | 主网合约部署 | 按 `contracts/v17.5/build` 重新派生四合约与全部钱包/票据地址；硬校验 `codes.jettonWalletCode === master.get_jetton_data().jettonWalletCode`、`codes.ticketCode === build("StakeTicket")`；metadata URI 最终化；逐笔核对回执 | 真实签名+部署授权 |
-| 6 | 铸币/弃权/注资 | 铸币 100 亿 A9；永久弃权；国库按池注资：70 亿 A9 冲关奖励池 + 12 亿 A9 团队池（raw: 7,000,000,000,000,000,000 / 1,200,000,000,000,000,000）；按业主决定划转商城库存（≤10,000,000 A9）；宝箱销售款进入团队钱包。STON.fi 不在销售时自动建池，由业主在销售后根据团队钱包余额人工决定建池与加池；逐步核对总量/余额 | 分别授权（铸币/弃权/注资/资金转移）；STON.fi 加池另按当时决定授权 |
-| 7 | 双端只读验收 | 发布只读包到 `a9.lat`/`www.a9.lat`/`app.a9.lat`；核对数据来自新 API 且无签名入口 | 域名切换授权 |
-| 8 | 小额真实联验 | 按单独授权的最小额度完成下单→付款→确认→发货→对账；逐项开关单独开启 | 真实资金测试授权 |
-| 9 | 全功能开放 | 按波次：商城→宝箱→市场→合成→官方购卡→锁仓→播报；最后 `liveFundsEnabled=true` 与对外开放 | 业务开关开放授权 |
-| 10 | 值守 | 每日 reconcile/monitor/备份/心跳/租金检查；异常按 `operations/emergency.mjs` | 常态运营 |
+| 0 | 本地候选冻结 | 计划离线验证 + 参数/预算一致；`preflight --production` 与私有配置文件存在即可；`output/candidate-manifest.json` 与 HEAD 一致 | 无需外部授权 |
+| 1 | 推送候选提交 | 核对精确提交，推送后独立复验 | 另行授权 |
+| 2 | 旧 A9 Cloudflare 备份 | 按 `docs/78` 逐库导出、SHA-256、隔离还原、对账；清单精确到资源 ID | **备份授权**（未授权，不能导出） |
+| 3 | 旧 A9 资源清理 | 只删白名单精确 ID；保留 `a9.lat` 域/账号/@A9_TonBot/非 A9 资源/新 D1 `a9-v175-prod-ledger`；`test.a9.lat` 列入退役 | **删除授权**（与备份授权分开） |
+| 4 | 准备生产环境 | 核对正式库 ID 和版本，备份和隔离恢复后按序核验增量迁移。保持 `approvalRef` 为空，等待授权 | **分别授权** |
+| 5 | 部署 JettonMaster → MintOnce → 永久弃权 → 部署 RoundController → 注资 82 亿 | `docs/81` 逐笔核对计划、业主扫码签名与完整回执，异常即停 | **每笔单独授权** |
+| 6 | 核对守恒 | 奖励池 70 亿、团队池 12 亿、controller wallet 82 亿、treasury 18 亿；费用与留存和预算对照 | 无需新增授权 |
+| 7 | 库存划转 / 加池 | 库存 ≤ 1,000 万 A9 单独授权；STON.fi 由业主销售后人工决定（不自动分账） | **资金划转授权** |
+| 8 | 双端只读验收/逐域切换 | 预览域先验 health/config/HTTPS/CORS/ton_proof/限流/Cron/心跳；顺序 api → 根域 → www → app；旧路由保留回滚 | **域名切换授权** |
+| 9 | 小额真实联验 + 全功能开放 | 单独授权最小金额；双端支付、发货、卡、通知、退款、对账一致后按波次开开关；最终 `liveFundsEnabled` 与公开 | **资金测试+开关开放授权** |
+| 10 | 值守 | 每日 reconcile/monitor/backup/报告；长期租金每月检查 | 常态运营 |
 
-> 说明：步骤 2–3 的“先备份清理旧资源再建新环境”来自业主已确认的 v6 方向；具体 Resource ID 必须实时盘点，清单见 `docs/70`。
+> 顺序与原 v6 的“先备份清旧再建新”有偏差：新生产 D1 已建并完成首迁移；保留它（UUID 已核对，禁止重复初始化）。旧站资源保留到新站验证/切换稳定后再按精确 ID 清理。详见 `docs/78`。

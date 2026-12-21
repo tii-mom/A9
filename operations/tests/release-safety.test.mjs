@@ -83,11 +83,19 @@ test('production manifest binds reviewed private Wrangler and rejects all role/c
   }
 });
 
-test('operator emergency guidance only targets the private production Wrangler', async () => {
-  const source = await readFile(join(root, 'operations/emergency.mjs'), 'utf8');
-  assert.doesNotMatch(source, /backend\/wrangler\.toml/);
-  assert.doesNotMatch(source, /wrangler\.toml production/);
-  const deployLines = source.split('\n').filter(line => line.includes('npx wrangler deploy'));
-  assert.ok(deployLines.length >= 3);
-  for (const line of deployLines) assert.match(line, /--config wrangler\.production\.toml/);
+test('emergency plans require the correct stage and reviewed public Worker before deployment', async () => {
+  const { getRunbook } = await import('../emergency.mjs');
+  for (const [action, stage] of [['pause-new-orders','closed'], ['pause-all','closed'], ['resume','public']]) {
+    const book = getRunbook(action);
+    assert.equal(book.executed, false);
+    assert.match(book.steps.join(' '), /a9-v175-prod-api.*src\/production-entry\.mjs.*FundingAlert/);
+    assert.doesNotMatch(JSON.stringify(book), /wrangler\.production\.toml|backend\/wrangler\.toml/);
+    const deployments = book.commands.filter(cmd => cmd.includes('wrangler deploy'));
+    assert.equal(deployments.length, 1);
+    const [guard, preflight, deploy] = deployments[0].split(' && ');
+    assert.ok(guard.includes(`require("./operations/config/mainnet.public.json").launch?.stage !== "${stage}"`));
+    assert.match(guard, /process\.exit\(1\)/);
+    assert.equal(preflight, 'node operations/preflight.mjs --production --config operations/config/mainnet.public.json --wrangler backend/wrangler.public.toml');
+    assert.equal(deploy, 'npx wrangler deploy --config backend/wrangler.public.toml --env production');
+  }
 });

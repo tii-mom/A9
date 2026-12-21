@@ -87,20 +87,21 @@ export class WalletSessions {
     return row;
   }
 
-  async login(challenge, address, now, oldToken, { purpose = 'cookie', ttlSec = SESSION_TTL } = {}) {
+  async login(challenge, address, now, oldToken, { purpose = 'cookie', ttlSec = SESSION_TTL, tgUserId = null } = {}) {
     const sessionToken = token();
     const tokenHash = await digest(sessionToken);
     const walletKey = addressKey(address);
     const walletAddress = normalizeTonAddress(address);
     const safePurpose = purpose === 'bearer' ? 'bearer' : 'cookie';
     const safeTtl = safePurpose === 'bearer' ? Math.min(BEARER_TTL, Math.max(60, Number(ttlSec) || BEARER_TTL)) : SESSION_TTL;
-    const row = { wallet_key: walletKey, wallet_address: walletAddress, network: challenge.network, expires_at: now + safeTtl, revoked_at: null, purpose: safePurpose };
+    const safeTgUserId = tgUserId ? String(tgUserId).trim() : null;
+    const row = { wallet_key: walletKey, wallet_address: walletAddress, network: challenge.network, expires_at: now + safeTtl, revoked_at: null, purpose: safePurpose, tg_user_id: safeTgUserId };
     if (this.db) {
       const commands = [
         this.db.prepare('UPDATE auth_wallet_proof_payloads SET used_at=?, session_hash=? WHERE payload=? AND used_at IS NULL AND expires_at > ?')
           .bind(now, tokenHash, challenge.payload, now),
-        this.db.prepare('INSERT INTO auth_wallet_sessions(token_hash,wallet_address,wallet_key,network,created_at,expires_at,purpose) SELECT ?,?,?,?,?,?,? FROM auth_wallet_proof_payloads WHERE payload=? AND session_hash=?')
-          .bind(tokenHash, walletAddress, walletKey, row.network, now, row.expires_at, safePurpose, challenge.payload, tokenHash),
+        this.db.prepare('INSERT INTO auth_wallet_sessions(token_hash,wallet_address,wallet_key,network,created_at,expires_at,purpose,tg_user_id) SELECT ?,?,?,?,?,?,?,? FROM auth_wallet_proof_payloads WHERE payload=? AND session_hash=?')
+          .bind(tokenHash, walletAddress, walletKey, row.network, now, row.expires_at, safePurpose, safeTgUserId, challenge.payload, tokenHash),
       ];
       if (oldToken && safePurpose === 'cookie') commands.push(this.db.prepare('UPDATE auth_wallet_sessions SET revoked_at=? WHERE token_hash=? AND EXISTS (SELECT 1 FROM auth_wallet_sessions WHERE token_hash=?)')
         .bind(now, await digest(oldToken), tokenHash));
@@ -111,7 +112,7 @@ export class WalletSessions {
       this.sessions.set(tokenHash, row);
       if (safePurpose === 'cookie') await this.revoke(oldToken, now);
     }
-    return { sessionToken, walletKey, walletAddress, purpose: safePurpose, expiresAt: row.expires_at };
+    return { sessionToken, walletKey, walletAddress, purpose: safePurpose, expiresAt: row.expires_at, telegramUserId: safeTgUserId, telegramBound: Boolean(safeTgUserId) };
   }
 
   async get(value, network, now, { purpose = null } = {}) {
@@ -123,7 +124,8 @@ export class WalletSessions {
     if (!row || row.network !== network || row.expires_at <= now || row.revoked_at !== null) return null;
     const rowPurpose = row.purpose === 'bearer' ? 'bearer' : 'cookie';
     if (purpose && rowPurpose !== purpose) return null;
-    return { accountId: row.wallet_key, walletKey: row.wallet_key, walletAddress: row.wallet_address, network, purpose: rowPurpose };
+    const telegramUserId = row.tg_user_id ? String(row.tg_user_id) : null;
+    return { accountId: row.wallet_key, walletKey: row.wallet_key, walletAddress: row.wallet_address, network, purpose: rowPurpose, telegramUserId, telegramBound: Boolean(telegramUserId) };
   }
 
   async revoke(value, now) {

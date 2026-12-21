@@ -2,7 +2,7 @@
 /**
  * 生成 db/baseline.sql。
  *
- * 做法：在内存 SQLite 空库上按文件名顺序执行 migrations/0001..0046，
+ * 做法：在内存 SQLite 空库上按文件名顺序执行冻结版本 migrations/0001..0049，
  * 再从 sqlite_master 导出最终结构（表、列、索引、触发器；不含任何数据与迁移过程对象），
  * 并统一改写为 IF NOT EXISTS 形式，使新库一次建好、重复执行不破坏既有数据。
  *
@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(HERE, '..');
+// 0050+ ship separately. Keep the frozen SQL byte-for-byte reproducible.
+export const FROZEN_THROUGH = 49;
 
 const HEADER = `-- A9 backend — fresh-install D1/SQLite baseline (generated; DO NOT EDIT BY HAND).
 -- Source of truth: migrations/0001..0046. Regenerate with: node db/build-baseline.mjs
@@ -48,9 +50,9 @@ export function migrationFiles(rootDir = ROOT) {
   return files;
 }
 
-/** 在给定数据库上按顺序执行全部迁移。 */
-export function applyMigrations(db, rootDir = ROOT) {
-  const files = migrationFiles(rootDir);
+/** 默认执行全部迁移。生成冻结基线时指定上限。 */
+export function applyMigrations(db, rootDir = ROOT, through = Infinity) {
+  const files = migrationFiles(rootDir).slice(0, through);
   for (const name of files) db.exec(readFileSync(join(rootDir, 'migrations', name), 'utf8'));
   return files;
 }
@@ -63,11 +65,11 @@ export function schemaObjectRows(db) {
     ORDER BY rowid`).all();
 }
 
-/** 由空库执行全部迁移，生成确定性 baseline.sql 文本。 */
+/** 按冻结版本生成确定性 baseline.sql 文本。 */
 export function buildBaselineSql(rootDir = ROOT) {
   const db = new DatabaseSync(':memory:');
   try {
-    applyMigrations(db, rootDir);
+    applyMigrations(db, rootDir, FROZEN_THROUGH);
     const rows = schemaObjectRows(db);
     const body = rows.map(({ sql }) => `${idempotentDdl(sql).trim().replace(/;?$/, ';')}`).join('\n\n');
     return { sql: `${HEADER}\n${body}\n`, objects: rows.length };

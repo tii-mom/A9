@@ -1,0 +1,282 @@
+{
+  "schema": "a9-pulse-release-manifest/1",
+  "kind": "transactions-mini",
+  "network": "mainnet",
+  "surface": "mini",
+  "version": "83fb423ecb4de010",
+  "treeSha256": "83fb423ecb4de010398b6851291dd74259581bf9611bd05e99b30dfdeb7e7aba",
+  "fileCount": 54,
+  "totalBytes": 1850476,
+  "files": [
+    {
+      "path": "404.html",
+      "sha256": "578fa939b9e465bfaa5eb1dfa9d32442b0fe9ad503bfba3fea900708f756a599",
+      "bytes": 433
+    },
+    {
+      "path": "_worker.js",
+      "sha256": "a62644b307b8bcf52e960c53187193aaf3e3c3c8d5a7455aa43e4b639c036886",
+      "bytes": 8672
+    },
+    {
+      "path": "a9.json",
+      "sha256": "3202356a4e038e2da2d0fc393b3fb0e6b9a7cb356ce22afb066d757c592933eb",
+      "bytes": 465
+    },
+    {
+      "path": "a9.webmanifest",
+      "sha256": "6bdcb39ebdb2ea85447fd00e387061c60d6f12c1d90c3753c97df0969c77d39e",
+      "bytes": 403
+    },
+    {
+      "path": "account.css",
+      "sha256": "80e32c5db56a76e7eb6285e1b073557f921a23e8a9b081cf9b10698b1998b0ca",
+      "bytes": 16657
+    },
+    {
+      "path": "assets/token/a9-token-2048.png",
+      "sha256": "d736e1085a2417f2488540b166d57b35ec527adfc92e2080d3db5bc403c4840a",
+      "bytes": 191781
+    },
+    {
+      "path": "avatar.svg",
+      "sha256": "6c0e6187886078ea72352ebb4b25ed3e7ca05cd38ef25ad831ecb7e8751806b8",
+      "bytes": 742
+    },
+    {
+      "path": "chests/cases.avif",
+      "sha256": "e314d790b2946f24a41700650945647561147045cd280d5bf0947f388c867501",
+      "bytes": 44574
+    },
+    {
+      "path": "chests/cases.webp",
+      "sha256": "81f2b1138024764812c4289f6ef97b1bd3e5033c8138988c679d6cacb907474c",
+      "bytes": 50974
+    },
+    {
+      "path": "favicon.ico",
+      "sha256": "f5a563eebec939920e2b0765b53d1e0798f693099abe9a70a304ccaba1c1318e",
+      "bytes": 4884
+    },
+    {
+      "path": "foil/crest.avif",
+      "sha256": "747b3fbfe09d0fa8cdaf6846e8682db25727de34e47c43e77d3539c9834d5d34",
+      "bytes": 24307
+    },
+    {
+      "path": "foil/crest.webp",
+      "sha256": "f4a5b552b0e9779132253521a7c14be5376fbf1848e68166aaef609ea207bf16",
+      "bytes": 52126
+    },
+    {
+      "path": "foil/greenpaper.webp",
+      "sha256": "9bfa59f21a120574200370abd9ddc1d7d3d491ca0fc214b341c901a56a0a417c",
+      "bytes": 75890
+    },
+    {
+      "path": "foil/levels.avif",
+      "sha256": "dda8a18eb40d95b5c834dd0f2aaa598851132f5c02f4ec88dffe1f9daf6e00a6",
+      "bytes": 20577
+    },
+    {
+      "path": "foil/levels.webp",
+      "sha256": "a6d91d2e267e96b3cc3378b36f6d96334e0f1f312c8910fc6135ec4d3be94f8b",
+      "bytes": 34804
+    },
+    {
+      "path": "foil/mint.avif",
+      "sha256": "8e37c75f0396c8ea91dfbfb98376c2bd964b34837422868b2b9eebb22b3fac35",
+      "bytes": 18492
+    },
+    {
+      "path": "foil/mint.webp",
+      "sha256": "56960f637b2dbf2b0c82d0cc7f722bea0845363e0b9b9de85c2be50deb9a267d",
+      "bytes": 33010
+    },
+    {
+      "path": "foil/round.avif",
+      "sha256": "5e715e5c2536f0e6775e8b7c5832aa17fadc4e508a164dda1f8b0e5c7938ac25",
+      "bytes": 16993
+    },
+    {
+      "path": "foil/round.webp",
+      "sha256": "e5206eae2d62813f1f490cd3917ca34c5a56f6180e319328d70464e66dda1439",
+      "bytes": 33242
+    },
+    {
+      "path": "fonts/Rubik-OFL.txt",
+      "sha256": "3cb6a6084f5d942a8f3b5fda0f6a90dde18d7f7f1798886f4043d18f8c1a811e",
+      "bytes": 4383
+    },
+    {
+      "path": "fonts/rubik-ui.woff2",
+      "sha256": "e99437b138a91f6aeb01c40737f5a060edc0e2da19152b44d20d8a33b9bfa06f",
+      "bytes": 19732
+    },
+    {
+      "path": "greenpaper/en-light/index.html",
+      "sha256": "d3a354ccbef4895800e3447129cae3f3028e758c2b2a3a7d3f433e47e60fbde6",
+      "bytes": 34211
+    },
+    {
+      "path": "greenpaper/en/index.html",
+      "sha256": "c71ccf5c9e599106f66fd4f29f4e2c5b74e239a62bb22a892ac23f23c853f669",
+      "bytes": 34193
+    },
+    {
+      "path": "greenpaper/index.html",
+      "sha256": "0edd636ecf555e46c04310a08a9818031c5ea50a6a69d66b8637894188f281d3",
+      "bytes": 34142
+    },
+    {
+      "path": "greenpaper/light/index.html",
+      "sha256": "3fa252abd20aec1efc480ab9d671db246bc2e7e2734ac57ed6afbd8eef1d0f93",
+      "bytes": 34153
+    },
+    {
+      "path": "greenpaper/reader.js",
+      "sha256": "01e8c5f497aaabf53fb389b17ee354724c67394e14534f3166207ef724b52042",
+      "bytes": 5147
+    },
+    {
+      "path": "greenpaper/steps.csv",
+      "sha256": "3b8423c068bb06285960c049287cb039b1fb6b8fcae23099d4dcda1429f2c8c6",
+      "bytes": 3111
+    },
+    {
+      "path": "index.html",
+      "sha256": "c8c10e763f29905ff9da7e42044777454292f7e47a68021033f5ce82906c5bf7",
+      "bytes": 6036
+    },
+    {
+      "path": "live-market.css",
+      "sha256": "54e01dd7008b3233c57a98d5c3119305f8a3acae4031a36fe65f46eb2e7f58cf",
+      "bytes": 1254
+    },
+    {
+      "path": "live.css",
+      "sha256": "3be3cddeed91a75b2876c63a23fa70da6f1b68c80cfd8be2b4b29666374d3b6e",
+      "bytes": 17164
+    },
+    {
+      "path": "live.js",
+      "sha256": "3bdcb892673b53de9f1eb6e251fb2cd56178dc216d437e07ef9ff791cc35b562",
+      "bytes": 140927
+    },
+    {
+      "path": "mark.svg",
+      "sha256": "87c377dc1a848dd9e11d174b0fbf0a77dc1340d4258754893891717e5ee3dab5",
+      "bytes": 2986
+    },
+    {
+      "path": "market.css",
+      "sha256": "6deeb0fd0c290ac0fabbd57e2504714d1e07575d55086988eaa767c73a1cf619",
+      "bytes": 29542
+    },
+    {
+      "path": "privacy.html",
+      "sha256": "574837ef2e65ef3d0e1eebedc979402fae93e6d73df58bbf8a10fd38636abdcb",
+      "bytes": 21820
+    },
+    {
+      "path": "pwa/192.png",
+      "sha256": "81425929d42ce3d1da6ee751dc571600a8296f118ffd43f5806fcdc283b6ea28",
+      "bytes": 3718
+    },
+    {
+      "path": "pwa/512.png",
+      "sha256": "81332c459b2f0b103c753eab046dfdab0af86283d78146c9390a03d00da4aa5e",
+      "bytes": 8978
+    },
+    {
+      "path": "pwa/apple-touch-icon.png",
+      "sha256": "3b68e381259a160ad3c29744a802cfe801785f3213ffca30deccf47f5713de90",
+      "bytes": 3531
+    },
+    {
+      "path": "pwa/launch-1125x2436.png",
+      "sha256": "40448b1cd629f1c532582cad342f81a17dc7f051ddd5b4bbccd8338c0eb6102e",
+      "bytes": 10630
+    },
+    {
+      "path": "pwa/launch-1170x2532.png",
+      "sha256": "4d095deae65348d31c8878f25fdc9d41ef420e015035afd5d7bb0b2de5ea4f98",
+      "bytes": 10845
+    },
+    {
+      "path": "pwa/launch-1179x2556.png",
+      "sha256": "ae8fa63a304f987fa3df14d7f07b1757dc4e5576695c99c8d934db7aca66bc86",
+      "bytes": 10888
+    },
+    {
+      "path": "pwa/launch-1206x2622.png",
+      "sha256": "9a5147b4e6501cdd9c709da78c84fedcabd81e4fe89e8eed6e2477744c725cb0",
+      "bytes": 11036
+    },
+    {
+      "path": "pwa/launch-1242x2688.png",
+      "sha256": "0967e4cfc1c9ac04ac771d9d7bb869d7a47f6de6759c5efd0fc8af022e42a8de",
+      "bytes": 11213
+    },
+    {
+      "path": "pwa/launch-1284x2778.png",
+      "sha256": "396d37db914e963eda3636d9fd5cc444df6edfc69b64bd4ba85639869aebedce",
+      "bytes": 11410
+    },
+    {
+      "path": "pwa/launch-1290x2796.png",
+      "sha256": "a5a2e31eeb988cf8376ec282ff108d326d18e021a08601b8642356f726ce6de9",
+      "bytes": 11454
+    },
+    {
+      "path": "pwa/launch-1320x2868.png",
+      "sha256": "b4f3c8bb9b44af96ab209bce6e5635afe26602262808aec34d001aa8ad11a029",
+      "bytes": 11632
+    },
+    {
+      "path": "pwa/launch-640x1136.png",
+      "sha256": "97950e38d15da1a725da12cb5fafe53fe94c00f63a53d8a33c112210997440b7",
+      "bytes": 6187
+    },
+    {
+      "path": "pwa/launch-750x1334.png",
+      "sha256": "e0310a45bd0d5917c50dfb449a8988f0dc406194000d51b89b8d3e3d833d3b29",
+      "bytes": 6498
+    },
+    {
+      "path": "pwa/launch-828x1792.png",
+      "sha256": "037846b1fb613132da46c093332ba1060f9c1a175bbfc2bdacad8e6f91f33234",
+      "bytes": 6994
+    },
+    {
+      "path": "pwa/maskable.png",
+      "sha256": "f805194af6f5b34b010c981940cd935ba3f23d603305945f369869c85f01e136",
+      "bytes": 8375
+    },
+    {
+      "path": "robots.txt",
+      "sha256": "331ea9090db0c9f6f597bd9840fd5b171830f6e0b3ba1cb24dfa91f0c95aedc1",
+      "bytes": 26
+    },
+    {
+      "path": "style.css",
+      "sha256": "1fbf03066b31e59f643dcede85e26e0bbc358e00775fe408499ab443043d4b7c",
+      "bytes": 59258
+    },
+    {
+      "path": "terms.html",
+      "sha256": "20b5c1822da43648cf9a7c4c4b4019c8a3a962f4dc69d0e64d4f6317626e0dd8",
+      "bytes": 36546
+    },
+    {
+      "path": "tonconnect-manifest.json",
+      "sha256": "38de86bf34271629d9ca00223c8e7bbda45ce6c16ba63bdc21ee8b7274e7fd21",
+      "bytes": 225
+    },
+    {
+      "path": "wallet.js",
+      "sha256": "343dcc4ab12b807b9aba6e3d9c0d4ab67e2726b6ba8e2efd06405589049d0b7f",
+      "bytes": 603205
+    }
+  ]
+}

@@ -211,12 +211,16 @@ export function documentFooter(key,homeLinks){
   </footer>`;
 }
 
+// ICO fallback first, then scalable artwork. Versions are checked against the asset bytes.
+export const iconLinks = `<link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48 64x64" href="/favicon.ico?v=9a459ab22390">
+<link rel="icon" type="image/svg+xml" sizes="any" href="/mark.svg?v=4dc71ad651ac">`;
+
 export function documentHead(title,css,homeLinks){
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>${title}</title>
 <meta name="theme-color" content="#03090c">
-<link rel="icon" href="/mark.svg">
+${iconLinks}
 <link rel="preload" href="/fonts/rubik-ui.woff2" as="font" type="font/woff2" crossorigin>
 <style>${css}</style></head><body>
 <header class="reader"><div class="bar">

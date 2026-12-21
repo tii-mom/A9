@@ -27,9 +27,12 @@ export function createV175ChainReader({ tonCenter, network, roundController, jet
     const block = info?.block_id;
     const now = nowSec();
     const validHash = value => typeof value === 'string' && /^[\w+/]{43}=$/.test(value) && !/^A{43}=$/.test(value);
-    if (!body?.ok || body.error || info?.state !== 'active' || info.suspended || info.frozen_hash
-        || !Number.isSafeInteger(info.sync_utime) || now - info.sync_utime > 60 || info.sync_utime > now + 5
-        || block?.workchain !== -1 || !Number.isSafeInteger(block.seqno) || block.seqno < 1
+    if (!body?.ok || body.error || info?.state !== 'active' || info.suspended || info.frozen_hash) {
+      throw new Error('v17.5 invalid or stale controller account');
+    }
+    if (!Number.isSafeInteger(info.sync_utime)) throw new Error('v17.5 missing sync time');
+    if (now - info.sync_utime > 60 || info.sync_utime > now + 5) throw new Error('v17.5 stale sync time');
+    if (block?.workchain !== -1 || !Number.isSafeInteger(block.seqno) || block.seqno < 1
         || !validHash(block.root_hash) || !validHash(block.file_hash)) {
       throw new Error('v17.5 invalid or stale controller account');
     }

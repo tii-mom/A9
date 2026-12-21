@@ -22,8 +22,14 @@ import {
   PINNED_VERSION,
   sha256Hex,
 } from './contracts.mjs';
+import {
+  V175_MAINNET_EXECUTION,
+  V175_TESTNET_EXECUTION_EVIDENCE,
+  computeExecutionBudget,
+} from './v175-economics.mjs';
 
-export const V175_DEPLOYMENT_SCHEMA = 'a9-v175-deployment-plan/1';
+export const V175_DEPLOYMENT_SCHEMA = 'a9-v175-deployment-plan/2';
+export const V175_DEPLOYMENT_SCHEMA_V1 = 'a9-v175-deployment-plan/1';
 export const V175_MAINNET_METADATA_URI = 'https://app.a9.lat/a9.json';
 
 export const V175_FIXED_MAINNET = Object.freeze({
@@ -44,10 +50,16 @@ export const V175_FIXED_MAINNET = Object.freeze({
   mintQueryId: '4691282426299056129',
   dropQueryId: '4691282426299056130',
   topUpQueryId: '4691282426299056131',
-  mintTonAmountNano: '300000000',
+  // Canonical mainnet execution parameters (same values executed on testnet):
+  // see operations/lib/v175-economics.mjs. MintOnce is sent with 0.50 GRAM
+  // attached and forwards 0.25 GRAM to treasury's JettonWallet; totalTonAmount
+  // is only an assertion bound (0.50 GRAM).
+  deployMasterAttachedNano: '500000000',
+  deployControllerAttachedNano: '1500000000',
+  mintTonAmountNano: '250000000',
   mintTotalTonAmountNano: '500000000',
   mintAttachedNano: '500000000',
-  mintRecommendedAttachedNano: '1000000000',
+  mintRecommendedAttachedNano: '500000000',
   dropAttachedNano: '50000000',
   topUpAttachedNano: '400000000',
   topUpForwardTonNano: '150000000',
@@ -154,7 +166,7 @@ function addressView(raw) {
   };
 }
 
-export function validateV175Roles(config) {
+export function validateV175Roles(config, { network = 'mainnet' } = {}) {
   const errors = [];
   const add = (code, message) => errors.push({ code, message });
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
@@ -162,7 +174,7 @@ export function validateV175Roles(config) {
     return { ok: false, errors };
   }
   if (config.schema !== 'a9-mainnet-roles/1') add('INVALID_SCHEMA', 'schema must be a9-mainnet-roles/1');
-  if (config.network !== 'mainnet') add('WRONG_NETWORK', 'network must be mainnet');
+  if (config.network !== network) add('WRONG_NETWORK', `network must be ${network}`);
   if (config.protocolVersion !== 'v17.5') add('WRONG_PROTOCOL', 'protocolVersion must be v17.5');
   if (config.metadataUri !== V175_MAINNET_METADATA_URI) {
     add('METADATA_URI_MISMATCH', `metadataUri must be fixed to ${V175_MAINNET_METADATA_URI}`);
@@ -442,12 +454,267 @@ function assertContractInstances(config, actual) {
   }
 }
 
+const TOP_UP_TONS_OPCODE = 0xd372158c;
+
+async function topUpTonsSummary() {
+  return bodyObject('TopUpTons', TOP_UP_TONS_OPCODE, {}, cellFromBits(uintBits(TOP_UP_TONS_OPCODE, 32, 'TopUpTons.opcode')));
+}
+
+/**
+ * Build the ordered five-step mainnet execution records.  The same helper is
+ * used by the plan generator and (with independently reconstructed cells) by
+ * the verifier so every step carries exactly what gets signed: sender,
+ * destination, attach, forwarded TON, body cell, StateInit (for deploys) and
+ * the expected post-step chain state.
+ */
+export async function buildV175StepRecords({
+  roles,
+  masterRaw,
+  controllerRaw,
+  treasuryWalletRaw,
+  controllerWalletRaw,
+  masterStateInit,
+  controllerStateInit,
+  mintBody,
+  dropBody,
+  topUpBody,
+  topUpTransferBody,
+  metadataCellHash,
+  walletCodeHash,
+  ticketCodeHash,
+  params = V175_FIXED_MAINNET,
+}) {
+  const byId = Object.fromEntries(V175_MAINNET_EXECUTION.steps.map((item) => [item.id, item]));
+  const topUpTons = await topUpTonsSummary();
+  const mintSummary = await bodyObject('MintOnce', 0x15, {
+    queryId: params.mintQueryId,
+    recipient: roles.treasury,
+    tonAmountNano: params.mintTonAmountNano,
+    jettonAmountRaw: params.totalSupplyRaw,
+    totalTonAmountNano: params.mintTotalTonAmountNano,
+    forwardPayload: 'PayloadInline(empty)',
+  }, mintBody);
+  const dropSummary = await bodyObject('DropMinterAdmin', 0x7431f221, { queryId: params.dropQueryId }, dropBody);
+  const topUpSummary = await bodyObject('OP_TOP_UP_POOL', 0x52540011, {
+    rewardRaw: params.rewardPoolRaw,
+    teamRaw: params.teamPoolRaw,
+  }, topUpBody);
+  const transferSummary = await bodyObject('AskToTransfer', 0x0f8a7ea5, {
+    queryId: params.topUpQueryId,
+    jettonAmountRaw: params.totalPoolRaw,
+    transferRecipient: controllerRaw,
+    sendExcessesTo: roles.treasury,
+    customPayload: null,
+    forwardTonAmountNano: params.topUpForwardTonNano,
+    forwardPayload: 'PayloadInRef(OP_TOP_UP_POOL)',
+  }, topUpTransferBody);
+
+  const treasuryRemainderRaw = (BigInt(params.totalSupplyRaw) - BigInt(params.totalPoolRaw)).toString();
+
+  return [
+    {
+      step: 1,
+      id: 'deploy-jetton-master',
+      title: '部署 JettonMaster（主币合约）',
+      action: 'deploy-contract',
+      contract: 'JettonMaster',
+      senderRole: byId['deploy-jetton-master'].senderRole,
+      from: roles.deployer,
+      to: addressView(masterRaw),
+      bounce: false,
+      attachNano: byId['deploy-jetton-master'].attachNano,
+      forwardNano: null,
+      totalTonNano: null,
+      gateNano: byId['deploy-jetton-master'].gateNano,
+      dependsOn: [...byId['deploy-jetton-master'].dependsOn],
+      stateInit: await cellSummary(masterStateInit),
+      body: topUpTons,
+      expected: {
+        jettonMaster: {
+          state: 'active',
+          codeHash: PINNED_CODE_HASH.JettonMaster.toLowerCase(),
+          totalSupplyRaw: '0',
+          adminAddress: roles.treasury,
+          mintable: true,
+          adminRenounced: false,
+          metadataCellHash,
+          jettonWalletCodeHash: walletCodeHash,
+        },
+        roundController: { state: 'uninitialized' },
+      },
+    },
+    {
+      step: 2,
+      id: 'mint-once',
+      title: 'MintOnce 铸造 100 亿 A9 到 treasury JettonWallet',
+      action: 'MintOnce',
+      senderRole: byId['mint-once'].senderRole,
+      from: roles.treasury,
+      to: addressView(masterRaw),
+      bounce: true,
+      attachNano: byId['mint-once'].attachNano,
+      forwardNano: byId['mint-once'].forwardNano,
+      totalTonNano: byId['mint-once'].totalTonNano,
+      gateNano: byId['mint-once'].gateNano,
+      dependsOn: [...byId['mint-once'].dependsOn],
+      stateInit: null,
+      body: mintSummary,
+      expected: {
+        jettonMaster: {
+          totalSupplyRaw: params.totalSupplyRaw,
+          adminAddress: roles.treasury,
+          // Contract getter: mintable = (totalSupply == 0 && adminAddress != null).
+          // After the single mint totalSupply is 10B, so mintable is false while
+          // adminAddress is still treasury (not yet permanently renounced).
+          mintable: false,
+          adminRenounced: false,
+        },
+        treasuryJettonWallet: {
+          state: 'active',
+          address: treasuryWalletRaw,
+          owner: roles.treasury,
+          minter: masterRaw,
+          codeHash: walletCodeHash,
+          balanceRaw: params.totalSupplyRaw,
+        },
+        roundController: { state: 'uninitialized' },
+      },
+    },
+    {
+      step: 3,
+      id: 'drop-minter-admin',
+      title: '确认 treasury JettonWallet 实收 100 亿 A9 后永久弃权',
+      action: 'DropMinterAdmin',
+      senderRole: byId['drop-minter-admin'].senderRole,
+      from: roles.treasury,
+      to: addressView(masterRaw),
+      bounce: true,
+      attachNano: byId['drop-minter-admin'].attachNano,
+      forwardNano: null,
+      totalTonNano: null,
+      gateNano: byId['drop-minter-admin'].gateNano,
+      dependsOn: [...byId['drop-minter-admin'].dependsOn],
+      stateInit: null,
+      body: dropSummary,
+      expected: {
+        jettonMaster: {
+          totalSupplyRaw: params.totalSupplyRaw,
+          adminAddress: null,
+          mintable: false,
+          adminRenounced: true,
+        },
+      },
+    },
+    {
+      step: 4,
+      id: 'deploy-round-controller',
+      title: '确认永久弃权后部署 RoundController',
+      action: 'deploy-contract',
+      contract: 'RoundController',
+      senderRole: byId['deploy-round-controller'].senderRole,
+      from: roles.deployer,
+      to: addressView(controllerRaw),
+      bounce: false,
+      attachNano: byId['deploy-round-controller'].attachNano,
+      forwardNano: null,
+      totalTonNano: null,
+      gateNano: byId['deploy-round-controller'].gateNano,
+      dependsOn: [...byId['deploy-round-controller'].dependsOn],
+      stateInit: await cellSummary(controllerStateInit),
+      body: topUpTons,
+      expected: {
+        roundController: {
+          state: 'active',
+          codeHash: PINNED_CODE_HASH.RoundController.toLowerCase(),
+          keeper: roles.keeper,
+          roundOpener: roles.roundOpener,
+          teamWallet: roles.teamWallet,
+          treasury: roles.treasury,
+          jettonMaster: masterRaw,
+          jettonWalletCodeHash: walletCodeHash,
+          ticketCodeHash,
+          poolRemainingRaw: '0',
+          teamPoolRemainingRaw: '0',
+          currentRoundId: '0',
+          successCount: '0',
+          roleTimelockSeconds: '172800',
+          vestingSeconds: '1209600',
+        },
+        jettonMaster: {
+          totalSupplyRaw: params.totalSupplyRaw,
+          adminAddress: null,
+          mintable: false,
+          adminRenounced: true,
+        },
+      },
+    },
+    {
+      step: 5,
+      id: 'top-up-pool',
+      title: '注资 82 亿 A9（70 亿奖励池 + 12 亿团队池）',
+      action: 'OP_TOP_UP_POOL',
+      senderRole: byId['top-up-pool'].senderRole,
+      from: roles.treasury,
+      to: addressView(treasuryWalletRaw),
+      deliveryTarget: addressView(controllerRaw),
+      sendFromJettonWallet: addressView(treasuryWalletRaw),
+      bounce: true,
+      attachNano: byId['top-up-pool'].attachNano,
+      forwardNano: byId['top-up-pool'].forwardNano,
+      totalTonNano: null,
+      gateNano: byId['top-up-pool'].gateNano,
+      dependsOn: [...byId['top-up-pool'].dependsOn],
+      stateInit: null,
+      body: transferSummary,
+      jettonAmountRaw: params.totalPoolRaw,
+      fields: {
+        rewardRaw: params.rewardPoolRaw,
+        teamRaw: params.teamPoolRaw,
+        jettonAmountRaw: params.totalPoolRaw,
+        forwardTonAmountNano: params.topUpForwardTonNano,
+      },
+      expected: {
+        roundController: {
+          poolRemainingRaw: params.rewardPoolRaw,
+          teamPoolRemainingRaw: params.teamPoolRaw,
+          carryRaw: '0',
+          teamCarryRaw: '0',
+        },
+        controllerJettonWallet: {
+          state: 'active',
+          address: controllerWalletRaw,
+          owner: controllerRaw,
+          minter: masterRaw,
+          codeHash: walletCodeHash,
+          balanceRaw: params.totalPoolRaw,
+        },
+        treasuryJettonWallet: {
+          state: 'active',
+          address: treasuryWalletRaw,
+          owner: roles.treasury,
+          minter: masterRaw,
+          codeHash: walletCodeHash,
+          balanceRaw: treasuryRemainderRaw,
+        },
+        jettonMaster: {
+          totalSupplyRaw: params.totalSupplyRaw,
+          adminAddress: null,
+          mintable: false,
+          adminRenounced: true,
+        },
+      },
+    },
+  ];
+}
+
 export async function buildV175DeploymentPlan({
   rolesConfig,
   rolesSha256,
   artifacts,
+  network = 'mainnet',
 }) {
-  const validation = validateV175Roles(rolesConfig);
+  if (!['mainnet', 'testnet'].includes(network)) fail('INVALID_NETWORK', 'plan network must be mainnet or testnet');
+  const validation = validateV175Roles(rolesConfig, { network });
   if (!validation.ok) {
     fail('INVALID_ROLES', validation.errors.map((e) => `${e.code}: ${e.message}`).join('; '));
   }
@@ -525,10 +792,71 @@ export async function buildV175DeploymentPlan({
     topUpBody,
   });
 
+  const masterDataSummary = await cellSummary(masterData);
+  const masterStateInitSummary = await cellSummary(masterStateInit);
+  const controllerDataSummary = await cellSummary(controllerData);
+  const controllerStateInitSummary = await cellSummary(controllerStateInit);
+  const topUpTons = await topUpTonsSummary();
+  const metadataCellHash = await buildOnchainMetadataCell(rolesConfig.metadataUri).hashHex();
+  const walletCodeHash = PINNED_CODE_HASH.JettonWallet.toLowerCase();
+  const ticketCodeHash = PINNED_CODE_HASH.StakeTicket.toLowerCase();
+
+  const mintSummary = await bodyObject('MintOnce', 0x15, {
+    queryId: params.mintQueryId,
+    recipient: roles.treasury,
+    tonAmountNano: params.mintTonAmountNano,
+    jettonAmountRaw: params.totalSupplyRaw,
+    totalTonAmountNano: params.mintTotalTonAmountNano,
+    forwardPayload: 'PayloadInline(empty)',
+  }, mintBody);
+  const dropSummary = await bodyObject('DropMinterAdmin', 0x7431f221, { queryId: params.dropQueryId }, dropBody);
+  const topUpSummary = await bodyObject('OP_TOP_UP_POOL', 0x52540011, {
+    rewardRaw: params.rewardPoolRaw,
+    teamRaw: params.teamPoolRaw,
+  }, topUpBody);
+  const transferSummary = await bodyObject('AskToTransfer', 0x0f8a7ea5, {
+    queryId: params.topUpQueryId,
+    jettonAmountRaw: params.totalPoolRaw,
+    transferRecipient: controllerRaw,
+    sendExcessesTo: roles.treasury,
+    customPayload: null,
+    forwardTonAmountNano: params.topUpForwardTonNano,
+    forwardPayload: 'PayloadInRef(OP_TOP_UP_POOL)',
+  }, topUpTransferBody);
+
+  const steps = await buildV175StepRecords({
+    roles,
+    masterRaw,
+    controllerRaw,
+    treasuryWalletRaw,
+    controllerWalletRaw,
+    masterStateInit,
+    controllerStateInit,
+    mintBody,
+    dropBody,
+    topUpBody,
+    topUpTransferBody,
+    metadataCellHash,
+    walletCodeHash,
+    ticketCodeHash,
+    params,
+  });
+
+  const effectiveExecution = network === 'mainnet'
+    ? V175_MAINNET_EXECUTION
+    : { ...V175_MAINNET_EXECUTION, network, globalId: -3 };
+  const executionParams = {
+    schema: V175_MAINNET_EXECUTION.schema,
+    network: effectiveExecution.network,
+    globalId: effectiveExecution.globalId,
+    perSendBalanceReserveNano: V175_MAINNET_EXECUTION.perSendBalanceReserveNano,
+    steps: V175_MAINNET_EXECUTION.steps.map((item) => ({ ...item, dependsOn: [...item.dependsOn] })),
+  };
+
   const bundle = {
     schema: V175_DEPLOYMENT_SCHEMA,
     mode: 'UNSIGNED_PLAN_ONLY',
-    network: 'mainnet',
+    network,
     protocolVersion: 'v17.5',
     executionPolicy: {
       dryRun: true,
@@ -559,8 +887,8 @@ export async function buildV175DeploymentPlan({
         version: PINNED_VERSION.JettonMaster,
         codeHash: PINNED_CODE_HASH.JettonMaster.toLowerCase(),
         codeBoc64: codeInfo.JettonMaster.codeBoc64,
-        data: await cellSummary(masterData),
-        stateInit: await cellSummary(masterStateInit),
+        data: masterDataSummary,
+        stateInit: masterStateInitSummary,
         address: addressView(masterRaw),
       },
       roundController: {
@@ -568,8 +896,8 @@ export async function buildV175DeploymentPlan({
         version: PINNED_VERSION.RoundController,
         codeHash: PINNED_CODE_HASH.RoundController.toLowerCase(),
         codeBoc64: codeInfo.RoundController.codeBoc64,
-        data: await cellSummary(controllerData),
-        stateInit: await cellSummary(controllerStateInit),
+        data: controllerDataSummary,
+        stateInit: controllerStateInitSummary,
         address: addressView(controllerRaw),
       },
     },
@@ -601,7 +929,14 @@ export async function buildV175DeploymentPlan({
         vestingSeconds: params.vestingSeconds,
         roleTimelockSeconds: params.roleTimelockSeconds,
       },
+      execution: executionParams,
     },
+    // Authoritative ordered execution plan: exactly these five records, in
+    // this order. `deploymentOrder` and `operations` below are kept as the
+    // legacy v1 view (testnet tooling/old evidence) and must not be executed
+    // out of order.
+    steps,
+    budget: computeExecutionBudget(effectiveExecution),
     deploymentOrder: [
       {
         order: 1,
@@ -609,8 +944,8 @@ export async function buildV175DeploymentPlan({
         from: roles.deployer,
         contract: 'JettonMaster',
         to: addressView(masterRaw),
-        stateInit: await cellSummary(masterStateInit),
-        initBody: await bodyObject('TopUpTons', 0xd372158c, {}, cellFromBits(uintBits(0xd372158c, 32, 'TopUpTons.opcode'))),
+        stateInit: masterStateInitSummary,
+        initBody: topUpTons,
       },
       {
         order: 2,
@@ -618,8 +953,8 @@ export async function buildV175DeploymentPlan({
         from: roles.deployer,
         contract: 'RoundController',
         to: addressView(controllerRaw),
-        stateInit: await cellSummary(controllerStateInit),
-        initBody: await bodyObject('TopUpTons', 0xd372158c, {}, cellFromBits(uintBits(0xd372158c, 32, 'TopUpTons.opcode'))),
+        stateInit: controllerStateInitSummary,
+        initBody: topUpTons,
       },
     ],
     operations: {
@@ -635,14 +970,7 @@ export async function buildV175DeploymentPlan({
           totalTonAmountNano: params.mintTotalTonAmountNano,
           forwardPayload: 'empty inline payload',
         },
-        body: await bodyObject('MintOnce', 0x15, {
-          queryId: params.mintQueryId,
-          recipient: roles.treasury,
-          tonAmountNano: params.mintTonAmountNano,
-          jettonAmountRaw: params.totalSupplyRaw,
-          totalTonAmountNano: params.mintTotalTonAmountNano,
-          forwardPayload: 'PayloadInline(empty)',
-        }, mintBody),
+        body: mintSummary,
         budget: {
           minimumAttachedNano: params.mintAttachedNano,
           recommendedAttachedNano: params.mintRecommendedAttachedNano,
@@ -651,7 +979,7 @@ export async function buildV175DeploymentPlan({
             'in.value >= msg.tonAmount + 0.05 GRAM',
             'msg.tonAmount >= 0.1 GRAM',
           ],
-          source: 'contract assertions plus 0.2 GRAM execution/reserve margin',
+          source: 'canonical mainnet parameters equal the executed testnet run: 0.50 GRAM attached, 0.25 GRAM forwarded, totalTonAmount 0.50',
         },
       },
       dropMinterAdmin: {
@@ -659,12 +987,12 @@ export async function buildV175DeploymentPlan({
         from: roles.treasury,
         to: addressView(masterRaw),
         queryId: params.dropQueryId,
-        body: await bodyObject('DropMinterAdmin', 0x7431f221, { queryId: params.dropQueryId }, dropBody),
+        body: dropSummary,
         budget: {
           minimumAttachedNano: params.dropAttachedNano,
           recommendedAttachedNano: params.dropAttachedNano,
           hardChecks: [],
-          source: 'contract test verified attachment (no explicit contract minimum)',
+          source: 'canonical mainnet parameters equal the executed testnet run: 0.05 GRAM attached',
         },
       },
       topUpPool: {
@@ -679,25 +1007,14 @@ export async function buildV175DeploymentPlan({
           jettonAmountRaw: params.totalPoolRaw,
           forwardTonAmountNano: params.topUpForwardTonNano,
         },
-        body: await bodyObject('OP_TOP_UP_POOL', 0x52540011, {
-          rewardRaw: params.rewardPoolRaw,
-          teamRaw: params.teamPoolRaw,
-        }, topUpBody),
+        body: topUpSummary,
         delivery: {
           message: 'AskToTransfer (TEP-74) to treasuryJettonWallet',
-          body: await bodyObject('AskToTransfer', 0x0f8a7ea5, {
-            queryId: params.topUpQueryId,
-            jettonAmountRaw: params.totalPoolRaw,
-            transferRecipient: controllerRaw,
-            sendExcessesTo: roles.treasury,
-            customPayload: null,
-            forwardTonAmountNano: params.topUpForwardTonNano,
-            forwardPayload: 'PayloadInRef(OP_TOP_UP_POOL)',
-          }, topUpTransferBody),
+          body: transferSummary,
           budget: {
             minimumAttachedNano: params.topUpAttachedNano,
             forwardTonAmountNano: params.topUpForwardTonNano,
-            source: 'contract tests: 0.4 GRAM attached, 0.15 GRAM forwarded',
+            source: 'canonical mainnet parameters equal the executed testnet run: 0.40 GRAM attached, 0.15 GRAM forwarded',
           },
         },
       },

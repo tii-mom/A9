@@ -6,6 +6,7 @@ import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_PLAN, loadVerifiedMainnetPlan } from '../v175-mainnet-exec.mjs';
 import { parseBoc } from '../../backend/src/ton-cell.mjs';
 import { formatTonAddress, normalizeTonAddress, parseTonAddress } from '../../backend/src/ton-address.mjs';
 import { deriveJettonWalletAddress } from '../../backend/src/v175/address.mjs';
@@ -40,11 +41,35 @@ function equalsIgnoringHash(value) {
   return copy;
 }
 
+test('the mainnet executor defaults to the frozen pure TON plan and rejects the retired bundle', async () => {
+  assert.equal(DEFAULT_PLAN, join(REPO, 'release-evidence/v175-20261221/v175-mainnet-deployment-plan.json'));
+  const current = await loadVerifiedMainnetPlan();
+  assert.equal(current.planHash, 'ace0e0fe0b8a1409980cd9d6c5dc3c6d3330f9f45267fb86202288bb9de08eb4');
+  assert.deepEqual(roles.contractInstances, {
+    jettonMaster: current.addresses.jettonMaster.friendly,
+    roundController: current.addresses.roundController.friendly,
+    stakeTicket: null,
+  });
+  assert.deepEqual(roles.jettonWallets, {
+    treasuryJettonWallet: current.addresses.treasuryJettonWallet.friendly,
+    controllerJettonWallet: current.addresses.controllerJettonWallet.friendly,
+  });
+  // The frozen input predates the four verified deployment addresses.
+  const { jettonWallets, ...beforeDeployment } = roles;
+  beforeDeployment.contractInstances = { jettonMaster: null, roundController: null, stakeTicket: null };
+  const rolesSha256 = sha256(JSON.stringify(beforeDeployment, null, 2) + '\n');
+  assert.equal(rolesSha256, current.inputs.rolesSha256);
+  const { artifacts } = await loadV175DeploymentInputs();
+  assert.deepEqual(current, await buildV175DeploymentPlan({ rolesConfig: beforeDeployment, rolesSha256, artifacts }));
+  await assert.rejects(loadVerifiedMainnetPlan(join(REPO, 'release-evidence/v175-20261219/v175-mainnet-deployment-plan.json')),
+    { code: 'PLAN_RETIRED' });
+});
+
 test('deployment bundle is deterministic and contains the complete unsigned plan', async () => {
   const first = await createV175DeploymentPlan();
   const second = await createV175DeploymentPlan();
   assert.deepEqual(first, second);
-  assert.equal(first.schema, 'a9-v175-deployment-plan/1');
+  assert.equal(first.schema, 'a9-v175-deployment-plan/2');
   assert.equal(first.mode, 'UNSIGNED_PLAN_ONLY');
   assert.equal(first.network, 'mainnet');
   assert.equal(first.protocolVersion, 'v17.5');
@@ -57,10 +82,32 @@ test('deployment bundle is deterministic and contains the complete unsigned plan
   assert.equal(first.multisig.threshold, 2);
   assert.equal(first.multisig.scheme, '2-of-3');
   assert.equal(first.planHash, sha256(JSON.stringify(equalsIgnoringHash(first))));
+  assert.equal(first.steps.length, 5);
+  assert.deepEqual(first.steps.map((s) => s.id), [
+    'deploy-jetton-master', 'mint-once', 'drop-minter-admin', 'deploy-round-controller', 'top-up-pool',
+  ]);
+  assert.deepEqual(first.steps.map((s) => s.attachNano), [
+    '500000000', '500000000', '50000000', '1500000000', '400000000',
+  ]);
+  assert.deepEqual(first.steps.map((s) => s.fromRole ?? s.senderRole), [
+    'deployer', 'treasury', 'treasury', 'deployer', 'treasury',
+  ]);
+  assert.equal(first.steps[1].forwardNano, '250000000');
+  assert.equal(first.steps[1].totalTonNano, '500000000');
+  assert.equal(first.steps[1].body.fields.tonAmountNano, '250000000');
+  assert.equal(first.steps[4].forwardNano, '150000000');
+  assert.equal(first.steps[0].stateInit.bits, 5);
+  assert.equal(first.steps[3].stateInit.refs, 2);
+  assert.equal(first.steps[1].stateInit, null);
+  assert.deepEqual(first.steps[4].dependsOn, ['deploy-round-controller']);
+  assert.equal(first.steps[1].from, first.roles.treasury);
+  assert.equal(first.steps[0].to.raw, first.addresses.jettonMaster.raw);
+  assert.equal(first.steps[4].to.raw, first.addresses.treasuryJettonWallet.raw);
+  assert.equal(first.steps[4].expected.controllerJettonWallet.balanceRaw, '8200000000000000000');
   assert.equal(first.contracts.jettonMaster.address.raw,
-    '0:221bd2e60d8946e7456ec50d0e75d28e7c9c253cc832ec5b47b30d97609a1912');
+    '0:f9111a278b78af87534434838507b2eabe4099c42ba41c49ccc43250bc669b80');
   assert.equal(first.contracts.roundController.address.raw,
-    '0:ab7d0068b7fe14155da90291bccea8ba0cf600ae821ba883f8aee9a01f428022');
+    '0:d2d892fb513ccb1fb0c1716a0eba08d8f372004cfa106b77dc1adfb76be7dd88');
 
   for (const key of ['jettonMaster', 'roundController']) {
     const contract = first.contracts[key];
@@ -89,7 +136,7 @@ test('initial data cells match the frozen v17.5 contract layouts', async () => {
   assert.equal(masterData.readBits(271, 2), 0n);
   const metadata = masterData.refs[0];
   assert.equal(plan.contracts.jettonMaster.data.cellHash,
-    '078be7a28914c46d0e47008e4cc90a6260dd0625549746a765364d4b8af117d9');
+    '82692c82c13d686cc6d13a693e8c94279275b09e01bcfbf26516b518c343fc8f');
   assert.equal(await metadata.hashHex(),
     '6f8d03a147be7c909c1e8c92210bc507aee7c3e58ffa9d307fc74d357cbc07df');
   assert.equal(await buildOnchainMetadataCell('https://app.a9.lat/a9.json').hashHex(),
@@ -108,7 +155,7 @@ test('initial data cells match the frozen v17.5 contract layouts', async () => {
 
   const controllerData = parseBoc(plan.contracts.roundController.data.boc64)[0];
   assert.equal(plan.contracts.roundController.data.cellHash,
-    '633ce5b994206dee8ec7849e8bd835969fe17e322feee4f091e21997d5ee066f');
+    'e6a5d11d8aa09b82f7c8258e0224ea6a2b22ecb3f9594a63ab0e07c71a2fdf66');
   assert.equal(controllerData.bits, 978);
   assert.equal(controllerData.refs.length, 2);
   const config = controllerData.refs[0];
@@ -145,7 +192,7 @@ test('operation bodies have exact opcodes, bit layouts and attach budgets', asyn
   assert.equal(mint.refs.length, 0);
   assert.equal(mint.readBits(0, 32), 0x15n);
   assert.equal(await mint.hashHex(),
-    '2d661fc129684f576f4ac95f71ff691368f581daa9c943ce3efdc4032f62e143');
+    'c3b63f134f2ea18744f0d5eb33f8e8ee5070075af33dc0a92c0b2c801aea079b');
 
   const drop = buildDropMinterAdminBody();
   assert.equal(drop.bits, 96);
@@ -162,7 +209,7 @@ test('operation bodies have exact opcodes, bit layouts and attach budgets', asyn
     '647da917f5d86c265e92c85cd70bc7449a3eed7cae89e3d566deb5ca8c9fe961');
 
   const transfer = buildTopUpPoolTransferBody({
-    transferRecipient: '0:ab7d0068b7fe14155da90291bccea8ba0cf600ae821ba883f8aee9a01f428022',
+    transferRecipient: '0:d2d892fb513ccb1fb0c1716a0eba08d8f372004cfa106b77dc1adfb76be7dd88',
     sendExcessesTo: roles.roles.treasury,
     topUpBody: topUp,
   });
@@ -170,11 +217,11 @@ test('operation bodies have exact opcodes, bit layouts and attach budgets', asyn
   assert.equal(transfer.refs.length, 1);
   assert.equal(transfer.readBits(0, 32), 0x0f8a7ea5n);
   assert.equal(await transfer.hashHex(),
-    '644d66bb5b4333de1d9237efb40ffb8a38bbb6550fb55c10842b66ea8999a8e8');
+    '7dcaf03787a661b3f09c383d312edd96f1e71d4b1009a7c2bf31d7f4a98769a8');
 
   const plan = await createV175DeploymentPlan();
   assert.equal(plan.operations.mintOnce.budget.minimumAttachedNano, '500000000');
-  assert.equal(plan.operations.mintOnce.budget.recommendedAttachedNano, '1000000000');
+  assert.equal(plan.operations.mintOnce.budget.recommendedAttachedNano, '500000000');
   assert.equal(plan.operations.dropMinterAdmin.budget.minimumAttachedNano, '50000000');
   assert.equal(plan.operations.topUpPool.delivery.budget.minimumAttachedNano, '400000000');
   assert.equal(plan.operations.topUpPool.delivery.budget.forwardTonAmountNano, '150000000');
@@ -209,7 +256,7 @@ test('role validation rejects wrong networks, duplicates, test-only addresses an
 
   const inputs = await loadV175DeploymentInputs();
   const stale = structuredClone(inputs.rolesConfig);
-  stale.contractInstances.jettonMaster = 'EQDtbJ7mPyIeIJ1KxNiaMxRbm5ytYtGg6THOi_zgVcKX3vK5';
+  stale.contractInstances.jettonMaster = 'EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv';
   await assert.rejects(
     buildV175DeploymentPlan({
       rolesConfig: stale,

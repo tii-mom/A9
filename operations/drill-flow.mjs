@@ -94,12 +94,12 @@ export async function runSimulatedFlow({ workDir = null, keep = false, skuId = '
     if (retry.orderId !== order.orderId || retry.payTonNano !== pack.totalPayNano) fail('intent_replay', skuId);
     const quoteRow = await DB.prepare('SELECT checkout_quote_json FROM presale_orders WHERE order_id=?').bind(order.orderId).first();
     const quote = JSON.parse(quoteRow.checkout_quote_json);
-    if (quote.network !== env.A9_NETWORK || quote.skuId !== skuId || quote.payTo !== HOT || quote.jettonMasterAddress !== MASTER ||
+    if (quote.network !== env.A9_NETWORK || quote.skuId !== skuId || quote.payTo !== TEAM || quote.jettonMasterAddress !== MASTER ||
         quote.principalNano !== pack.priceNano || quote.deliveryFeeNano !== pack.deliveryFeeNano ||
         quote.payTonNano !== pack.totalPayNano || quote.baseA9Raw !== pack.baseA9Raw || quote.refundFeeNano !== '30000000' ||
         quote.memo !== order.memo || quote.walletKey !== BUYER) fail('quote', skuId);
     const inboundTx = {
-      txHash: 'bc'.repeat(32), from: BUYER, to: HOT, valueNano: order.payTonNano,
+      txHash: 'bc'.repeat(32), from: BUYER, to: TEAM, valueNano: order.payTonNano,
       utime: now + 1, finality: 'finalized', mcBlockSeqno: 2, memo: order.memo,
     };
     state.transfers = [inboundTx];

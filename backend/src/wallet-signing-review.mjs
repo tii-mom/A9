@@ -1,4 +1,5 @@
 import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
+import { liveFundsAllows } from './live-funds.mjs';
 import { CHEST_MALL_CATALOG, CHEST_REFUND_GAS_NANO } from './chest-engine.mjs';
 import { readCheckoutQuote } from './presale-checkout-quote.mjs';
 import { pinnedWalletAddress, pinnedTicketAddress } from './v175/address.mjs';
@@ -44,7 +45,17 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
   const owner = basechain(wallet.walletAddress, network);
   const hot = basechain(env.A9_PRESALE_HOT_WALLET_ADDRESS, network);
   const master = basechain(env.A9_JETTON_MASTER_ADDRESS, network);
+  // New orders are quoted to teamWallet (sale wallet); presaleHotWallet is only
+  // the legacy snapshot payTo and the refund/fulfilment gas wallet. An explicit
+  // sale-wallet override that drifts from teamWallet is a config error.
+  const rawSale = String(env.A9_PRESALE_SALE_WALLET_ADDRESS || '').trim();
+  const rawTeam = String(env.A9_TEAM_WALLET_ADDRESS || '').trim();
+  const sale = basechain(rawSale || rawTeam, network);
+  if (rawSale && rawTeam && basechain(rawSale, network) !== basechain(rawTeam, network)) {
+    throw new Error('SIGNING_STATE_UNAVAILABLE');
+  }
   if (!owner || !hot || !master || new Set([owner, hot, master]).size !== 3 ||
+      (sale && (sale === owner || sale === master)) ||
       wallet.network !== '-239' || wallet.walletKey !== owner || wallet.accountId !== owner ||
       !['cookie','bearer'].includes(wallet.purpose)) throw new Error('SIGNING_STATE_UNAVAILABLE');
 
@@ -64,9 +75,15 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
     checkoutQuoteJson: row.checkout_quote_json,
   });
   const sku = CHEST_MALL_CATALOG[row.sku_id];
+  const quotePayTo = quote ? basechain(quote.payTo, network) : null;
+  // Accept only the immutable snapshot recipient: current sale wallet (teamWallet)
+  // for new orders, or presaleHotWallet for old orders quoted before the switch.
+  // This path never creates or re-quotes an order; it only prepares payment for an
+  // existing PENDING_PAYMENT order.
   if (!quote || quote.version !== 2 || quote.chestRewardVersion !== sku.chestRewardVersion ||
       quote.expiresAt !== row.expires_at || quote.network !== network ||
-      basechain(quote.payTo, network) !== hot || basechain(quote.jettonMasterAddress, network) !== master ||
+      !quotePayTo || (quotePayTo !== hot && (!sale || quotePayTo !== sale)) ||
+      basechain(quote.jettonMasterAddress, network) !== master ||
       quote.principalNano !== sku.priceNano || quote.baseA9Raw !== sku.baseA9Raw || quote.payTonNano !== sku.totalPayNano ||
       quote.deliveryFeeNano !== sku.deliveryFeeNano || quote.refundFeeNano !== CHEST_REFUND_GAS_NANO ||
       quote.deliveryFeeNano !== (env.A9_PRESALE_DELIVERY_FEE_NANO || sku.deliveryFeeNano) ||
@@ -91,7 +108,7 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
       AND NOT EXISTS (SELECT 1 FROM presale_payouts WHERE order_id=o.order_id)
       AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)
     ON CONFLICT(intent_id) DO NOTHING`)
-    .bind(intentId, owner, wallet.network, hot, quote.payTonNano, hash, input.validUntil, nowSec,
+    .bind(intentId, owner, wallet.network, quotePayTo, quote.payTonNano, hash, input.validUntil, nowSec,
       ref, owner, row.wallet_address, row.sku_id, row.ton_nano, row.a9_amount_raw, row.memo, row.created_at,
       row.expires_at, row.checkout_quote_json, input.validUntil).run();
   if (Number(saved?.meta?.changes ?? saved?.changes ?? 0) !== 1) throw new Error('SIGNING_ORDER_RECHECK_REQUIRED');
@@ -157,6 +174,13 @@ export async function reviewWalletTransaction({ db, env, stateStore, userReader,
   // Do not coerce arrays or other client data into an action after those gates.
   if (typeof body?.action !== 'string') throw new Error('INVALID_SIGNING_REQUEST');
   const action = body.action;
+  // D-02 defence-in-depth: every NEW-risk signing action (new payment, card purchase/
+  // market/fuse/stake) also requires the authoritative live-funds switch, even if a
+  // caller reached this function without the central /api new-checkout guard.
+  // Existing obligations (claim / early_exit) stay available with the switch off.
+  if (['presale', 'card_fuse', 'official_cap', 'card_market', 'stake'].includes(action) && !liveFundsAllows(env)) {
+    throw new Error('LIVE_FUNDS_DISABLED');
+  }
   const input = body?.transaction;
   const queryText = String(body?.queryId ?? '');
   if (!db || (action !== 'presale' && !userReader)) throw new Error('SIGNING_STATE_UNAVAILABLE');

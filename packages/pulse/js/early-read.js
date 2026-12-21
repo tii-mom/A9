@@ -4,9 +4,11 @@
   if (document.hidden || key in document) return;
   // Squad is static. The full router still decides which view to open.
   if (/^#\/(?:team|squad|leaderboard)(?:[/?#]|$)/.test(window.location?.hash)) return;
-  if (document.head) {
+  // Prioritize the fan atlas only on Quest. Other tabs use different art.
+  if (document.head && /^(?:#\/?(?:round(?:[/?].*)?)?)?$/.test(window.location?.hash || '')) {
     const art = document.createElement('link');
-    Object.assign(art, {rel:'preload', as:'image', type:'image/avif', fetchPriority:'low', href:'./foil/round.avif'});
+    Object.assign(art, {rel:'preload', as:'image', type:'image/avif', fetchPriority:'high',
+      href:document.currentScript?.dataset.art || './foil/round.avif'});
     document.head.append(art);
   }
   const controller = new AbortController();
@@ -27,14 +29,10 @@
       method: 'GET', mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
       cache: 'no-store', headers: { Accept: 'application/json' }, signal,
     });
-    if (!response.ok || response.redirected) {
-      throw Object.assign(Error('read'), {
-        code: !response.redirected && response.status === 503 ? 'SERVICE_NOT_READY' : 'API_UNAVAILABLE',
-      });
-    }
+    if (!response.ok || response.redirected) return {failure:response};
     return { body: await response.json(), receivedAt: Date.now() };
   }
-  const result = Promise.all([read('/api/config'), read('/api/rounds')]);
-  result.catch(() => {}); // The consumer may start after a rejected read.
+  // Keep both outcomes so a fast 503 cannot hide a concurrent Retry-After.
+  const result = Promise.allSettled([read('/api/config'), read('/api/rounds')]);
   document[key] = { controller, started, result };
 })();

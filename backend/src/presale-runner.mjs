@@ -4,7 +4,8 @@
 // (3) move PAYMENT_CONFIRMED orders to PAYOUT_PENDING, (4) drive persisted payouts
 // (broadcast / verify / retry), (5) run buyer chest card & referral promo card jobs
 // (independent of A9_PRESALE_OPEN).
-import { retryPaidChestCardJobs } from './presale-hotwallet.mjs';
+import { retryPaidChestCardJobs, fullChainHash } from './presale-hotwallet.mjs';
+import { addressKey } from './ton-address.mjs';
 import {
   runSingleCaseRefundTick,
   createSingleCaseGuardedRefundBroadcaster,
@@ -46,9 +47,10 @@ export class PresalePayoutRunner {
     this.singleCaseRefundConfig = singleCaseRefund === false ? null
       : (singleCaseRefund && typeof singleCaseRefund === 'object' ? { ...singleCaseRefund } : {});
     this.running = false;
+    this.nextErrorSweep = 0;
   }
 
-  async tick(nowSec) {
+  async tick(nowSec, { beforeSend = null } = {}) {
     const tickStartedSec = Math.floor(this.clockMs() / 1000);
     const baseSec = nowSec ?? tickStartedSec;
     const currentSec = () => baseSec + Math.max(0, Math.floor(this.clockMs() / 1000) - tickStartedSec);
@@ -64,43 +66,83 @@ export class PresalePayoutRunner {
         throw new Error('a9Broadcaster callback is required when execute=true');
       }
       let txs = [];
-      let nextCursor = null;
       let cursorComplete = true;
       let scanComplete = true;
+      let verifiedScan = true;
       const canUseCursor = typeof this.tonCenter.fetchInboundTransfersSince === 'function'
         && typeof this.engine.repo?.getScanCursor === 'function';
       let reconcileOnly = false;
-      try {
-        if (canUseCursor) {
-          const cur = await this.engine.repo.getScanCursor(this.engine.hotWalletAddress);
-          const pageRes = await this.tonCenter.fetchInboundTransfersSince(this.engine.hotWalletAddress, {
-            cursorLt: cur?.lt || null,
-            cursorHash: cur?.hash || null,
-            startUtime: this.startUtime,
-          });
-          const flags = ['canAdvanceCursor', 'scanComplete', 'reachedCursor', 'truncated', 'hasUnfinalized'];
-          if (flags.some(k => pageRes?.[k] !== undefined && typeof pageRes[k] !== 'boolean')) {
-            throw new Error('Invalid inbound scan flags');
+      // D-03: new orders pay the sale wallet (teamWallet); legacy pending orders
+      // pay presaleHotWallet. Scan each tracked wallet with its OWN cursor and
+      // merge/de-duplicate. A failure on either wallet aborts the whole inbound
+      // batch: no cursor advances, no confirmations, no sends, no reservation
+      // release — a partial scan can never mark an order paid.
+      const scanTargets = [];
+      for (const address of [this.engine.hotWalletAddress, this.engine.saleWalletAddress]) {
+        if (!address) continue;
+        if (scanTargets.some(seen => addressKey(seen) === addressKey(address))) continue;
+        scanTargets.push(address);
+      }
+      const scanResults = [];
+      for (const address of scanTargets) {
+        try {
+          let addressTxs;
+          let nextCursor = null;
+          let walletCursorsComplete = true;
+          let walletScanComplete = true;
+          if (canUseCursor) {
+            const cur = await this.engine.repo.getScanCursor(address);
+            const pageRes = await this.tonCenter.fetchInboundTransfersSince(address, {
+              cursorLt: cur?.lt || null,
+              cursorHash: cur?.hash || null,
+              startUtime: this.startUtime,
+            });
+            const flags = ['canAdvanceCursor', 'scanComplete', 'reachedCursor', 'truncated', 'hasUnfinalized'];
+            if (flags.some(k => pageRes?.[k] !== undefined && typeof pageRes[k] !== 'boolean')) {
+              throw new Error('Invalid inbound scan flags');
+            }
+            addressTxs = pageRes?.transfers;
+            nextCursor = pageRes?.nextCursor || null;
+            walletCursorsComplete = pageRes?.canAdvanceCursor !== undefined
+              ? Boolean(pageRes.canAdvanceCursor)
+              : (pageRes?.reachedCursor !== false && !pageRes?.truncated);
+            walletScanComplete = pageRes?.scanComplete !== false && pageRes?.reachedCursor !== false
+              && !pageRes?.truncated && !pageRes?.hasUnfinalized;
+            verifiedScan &&= pageRes?.scanComplete === true;
+          } else {
+            addressTxs = await this.tonCenter.fetchInboundTransfers(address);
           }
-          txs = pageRes?.transfers;
-          nextCursor = pageRes?.nextCursor || null;
-          cursorComplete = pageRes?.canAdvanceCursor !== undefined
-            ? Boolean(pageRes.canAdvanceCursor)
-            : (pageRes?.reachedCursor !== false && !pageRes?.truncated);
-          scanComplete = pageRes?.scanComplete ?? (!pageRes?.truncated && !pageRes?.hasUnfinalized);
-        } else {
-          txs = await this.tonCenter.fetchInboundTransfers(this.engine.hotWalletAddress);
+          if (!Array.isArray(addressTxs) || addressTxs.some(tx => typeof tx?.txHash !== 'string' || !tx.txHash.trim())) {
+            throw new Error('Invalid inbound transfer list');
+          }
+          scanResults.push({ address, ok: true, txs: addressTxs, nextCursor,
+            cursorComplete: walletCursorsComplete, scanComplete: walletScanComplete });
+        } catch (e) {
+          scanResults.push({ address, ok: false, error: e });
         }
-        if (!Array.isArray(txs) || txs.some(tx => typeof tx?.txHash !== 'string' || !tx.txHash.trim())) {
-          throw new Error('Invalid inbound transfer list');
-        }
-      } catch (e) {
+      }
+      if (scanResults.some(result => !result.ok)) {
         // A failed scan cannot authorize sends or free reservations. Outbound
         // receipts and buyer jobs for already completed orders are independent.
-        summary.errors.push({ code: e?.code || 'INBOUND_SCAN_FAILED', message: e?.message || String(e) });
+        for (const failed of scanResults.filter(result => !result.ok)) {
+          summary.errors.push({ code: failed.error?.code || 'INBOUND_SCAN_FAILED',
+            message: failed.error?.message || String(failed.error), wallet: failed.address });
+        }
         reconcileOnly = true;
         txs = [];
+      } else {
+        const seenHashes = new Set();
+        for (const result of scanResults) {
+          for (const tx of result.txs) {
+            const key = fullChainHash(tx.txHash) || String(tx.txHash).toLowerCase();
+            if (seenHashes.has(key)) continue;
+            seenHashes.add(key);
+            txs.push(tx);
+          }
+        }
       }
+      cursorComplete = scanResults.length > 0 && scanResults.every(result => result.ok && result.cursorComplete);
+      scanComplete = scanResults.length > 0 && scanResults.every(result => result.ok && result.scanComplete);
       // The index can return transactions finalized during a slow scan. Move the observation/capacity
       // clock up to when results arrived; only each transaction's indexed time classifies its lateness.
       nowSec = currentSec();
@@ -143,15 +185,29 @@ export class PresalePayoutRunner {
       if (!this.execute) return summary;
       // 全部返回入账持久化后保存连续安全前缀；追平历史且无未终局交易后才释放过期预留。
       if (!reconcileOnly && !hasUnfinalized && cursorComplete) {
-        if (nextCursor && typeof this.engine.repo?.saveScanCursor === 'function') {
-          await this.engine.repo.saveScanCursor(this.engine.hotWalletAddress, nextCursor, nowSec);
+        if (typeof this.engine.repo?.saveScanCursor === 'function') {
+          for (const result of scanResults) {
+            if (result.ok && result.nextCursor) {
+              await this.engine.repo.saveScanCursor(result.address, result.nextCursor, nowSec);
+            }
+          }
         }
         if (scanComplete && typeof this.engine.releaseExpiredOrRefundedReservations === 'function') {
           summary.reservationsReleased = await this.engine.releaseExpiredOrRefundedReservations(nowSec, {
             budgetLedger: this.engine.budgetLedger || null,
           });
+          if (canUseCursor && verifiedScan) {
+            const repo = this.engine.repo;
+            summary.gramReleased = await repo.releaseExpiredGramReservations?.(baseSec) ?? 0;
+            if (baseSec >= this.nextErrorSweep && repo.clearCompletedPayoutErrors) {
+              summary.errorsCleared = await repo.clearCompletedPayoutErrors();
+              this.nextErrorSweep = baseSec + 3600;
+            }
+          }
         }
       }
+      // Keep scanning, recording receipts and resolving previous sends during signer outages.
+      if (beforeSend && !await beforeSend()) reconcileOnly = true;
       const db = this.engine.repo?.db || null;
       const singleCaseConfig = this.singleCaseRefundConfig;
       // 单案退款（已持久化审批）：在旧路径排队/广播前推进 prepare→send→reconcile，
@@ -166,6 +222,7 @@ export class PresalePayoutRunner {
             approvals: singleCaseConfig.approvals || null,
             nowSec: currentSec(),
             reconcileOnly,
+            beforeRefund: this.engine.gasOnly ? beforeSend : null,
             verifier: singleCaseConfig.verifier || this.payoutVerifier || null,
             broadcaster: singleCaseConfig.broadcaster || this.tonRefundBroadcaster || null,
             hotWalletAddress: singleCaseConfig.hotWalletAddress || this.engine.hotWalletAddress || null,
@@ -182,6 +239,7 @@ export class PresalePayoutRunner {
             summary.errors.push({ code: sc.code || 'SINGLE_CASE_REFUND_TICK_FAILED', message: sc.message || sc.code });
           }
           if (Array.isArray(sc.errors)) summary.errors.push(...sc.errors);
+          if (sc.errors?.some(e => e.code === 'ACTON_NOT_STARTED' || e.code === 'REFUND_CLAIM_CHANGED')) reconcileOnly = true;
         } catch (e) {
           summary.errors.push({ code: e?.code || 'SINGLE_CASE_REFUND_TICK_ERROR', message: e?.message || String(e) });
         }
@@ -199,6 +257,7 @@ export class PresalePayoutRunner {
       }
       const ps = await payoutEngine.processPayouts(currentSec(), {
         reconcileOnly,
+        beforeRefund: this.engine.gasOnly ? beforeSend : null,
         a9Broadcaster: reconcileOnly ? null : this.a9Broadcaster,
         refundBroadcaster: legacyRefundBroadcaster,
         verifier: this.payoutVerifier,

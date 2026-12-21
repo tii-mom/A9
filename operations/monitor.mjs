@@ -9,6 +9,7 @@ import { loadConfig } from './lib/config.mjs';
 import { openReadOnly } from './lib/db.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from '../backend/src/readiness.mjs';
 import { assessInventory, refundCoverage } from '../backend/src/operator-overview.mjs';
+import { computeRefundReserve, formatGramNano } from '../backend/src/refund-reserve.mjs';
 import { reconcile } from './reconcile.mjs';
 
 function unsigned(value) {
@@ -33,6 +34,8 @@ function inspectMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) {
   const nowSec = Math.floor(nowMs / 1000);
   let obligations = null;
   let obligationsComplete = false;
+  let cardLiability = null;
+  let reportReserve = null;
 
   // 1. Runner heartbeat (any runner row older than max stale blocks new risk upstream).
   if (db) {
@@ -54,10 +57,25 @@ function inspectMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) {
       }
       const pending = report.summary?.obligations;
       obligations = pending;
-      obligationsComplete = report.ok && ['pendingOrderA9Raw','inFlightOrderA9Raw','pendingRefundNano','inFlightRefundNano']
+      cardLiability = report.summary?.cardLiability || null;
+      reportReserve = report.summary?.reserve || null;
+      obligationsComplete = report.ok && ['pendingOrderA9Raw','inFlightOrderA9Raw','pendingRefundNano','inFlightRefundNano',
+        'pendingRefundCount','inFlightRefundCount','pendingOrderCount','inFlightOrderCount']
         .every(k => unsigned(pending?.[k]) !== null);
       if (pending && (BigInt(pending.pendingOrderA9Raw) > 0n || BigInt(pending.pendingRefundNano) > 0n || BigInt(pending.inFlightOrderA9Raw) > 0n || BigInt(pending.inFlightRefundNano) > 0n)) {
         push('obligations:info', 'info', '待履约与在途', `待出账订单 A9 ${pending.pendingOrderA9Raw} raw；待退 GRAM ${pending.pendingRefundNano} nano；在途 GRAM ${pending.inFlightRefundNano} nano`);
+      }
+      if (cardLiability?.status === 'ACTION_REQUIRED') {
+        const c = cardLiability.counts || {};
+        push('card:liability', 'warn', '卡类 A9 责任待处置',
+          `市场待处置 ${c.marketOpen ?? '?'}（部分付款 ${c.marketPartialPayment ?? '?'}，退款核对 ${c.marketRefundReview ?? '?'}，REFUND_QUEUE ${c.marketRefundQueueUnresolved ?? '?'}）；付费卡单复核 ${c.paidIntentReview ?? '?'}、过期未核验 ${c.paidIntentOverdue ?? '?'}；锁仓 REVIEW ${c.stakeReview ?? '?'}；A9 在险 ${cardLiability.a9AtRiskRaw} raw；未纳入统一 GRAM 准备金；仅人工处置，默认卡类开关关闭`);
+      } else if (cardLiability?.status === 'UNKNOWN') {
+        // A completely absent card schema is a legacy/minimal ledger (nothing
+        // to account); a partial schema or malformed amounts is not healthy.
+        const missing = cardLiability.missingTables || [];
+        if (missing.length === 0 || missing.length < 4) {
+          push('card:liability', 'critical', '卡类 A9 责任无法核算', `卡表/字段异常（${missing.join(',') || '金额字段非法'}），按未知处理；保持卡类开关关闭`);
+        }
       }
     } catch (error) { push('reconcile:error', 'critical', '对账执行失败', String(error.message || error)); }
   }
@@ -94,10 +112,17 @@ function inspectMonitor({ cfg, db, chainState, lastBackupAtMs, nowMs }) {
       }
     }
     if (obligations?.pendingRefundNano != null && !inventory.issue) {
-      const owed = BigInt(obligations.pendingRefundNano) + BigInt(obligations.inFlightRefundNano);
-      const coverage = refundCoverage(chainState.roleBalancesGram, owed.toString());
-      if (coverage === 'UNKNOWN' || coverage === 'SHORTFALL') {
-        push('refund:reserve', 'critical', '退款资金待核验', `应留 ${owed} nanoGRAM，${coverage}，暂停新单`);
+      // D-03 total reserve: refund principal + refund gas + pending delivery
+      // gas + unconfirmed-broadcast spend + safety buffer. Live chain snapshot
+      // balance wins; if absent, fall back to the fresh heartbeat reserve.
+      let hotGram = null;
+      try { hotGram = parseDecimalUnits(chainState.roleBalancesGram?.presaleHotWallet).toString(); } catch { hotGram = null; }
+      let reserve = null;
+      if (hotGram !== null) reserve = computeRefundReserve({ obligations, hotGramNano: hotGram, env: process.env });
+      else if (reportReserve?.hotWalletGramNano != null) reserve = reportReserve;
+      if (reserve && (reserve.status === 'SHORTFALL' || reserve.status === 'GAS_FLOOR_LOW' || reserve.status === 'UNKNOWN')) {
+        push('refund:reserve', 'critical', '退款准备金不足/待核验',
+          `所需总储备 ${formatGramNano(reserve.requiredTotalGramNano)}（待退本金 ${formatGramNano(reserve.refundPrincipalNano)} + 退款gas ${formatGramNano(reserve.refundGasReserveNano)} + 待履约发货gas ${formatGramNano(reserve.fulfillmentGasReserveNano)} + 已广播未确认支出 ${formatGramNano(reserve.unconfirmedSpendNano)} + buffer ${formatGramNano(reserve.safetyBufferNano)}）；hot ${formatGramNano(reserve.hotWalletGramNano)}；缺口 ${formatGramNano(reserve.gapGramNano)}；建议补足 ${formatGramNano(reserve.suggestedTopUpGramNano)}；${reserve.status}，暂停新单`);
       }
     }
     if (!inventory.issue && Number(chainState.pendingDeposits || 0) > 0) {

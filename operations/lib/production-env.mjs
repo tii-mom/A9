@@ -7,6 +7,14 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { normalizeTonAddress, parseTonAddress } from '../../backend/src/ton-address.mjs';
+import { A9_PRESALE_MIN_DEFAULT_RAW, inventoryThresholdErrors } from '../../backend/src/live-funds.mjs';
+import {
+  LAUNCH_STAGES,
+  PAYMENT_APPROVAL_GATES,
+  REQUIRED_GATE_OFF,
+  validateLaunchGates,
+  wranglerStageVars,
+} from './config.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const TEMPLATE_PATH = resolve(REPO_ROOT, 'backend/wrangler.toml');
@@ -27,26 +35,63 @@ export const BOOTSTRAP_MIGRATION = Object.freeze({
   bytes: 58022,
 });
 
-export const REQUIRED_CLOSED_GATES = Object.freeze([
-  'A9_WEB_CHECKOUT_APPROVED',
-  'A9_TELEGRAM_GRAM_CHECKOUT_APPROVED',
-  'A9_PRESALE_OPEN',
-  'A9_CHEST_OPEN_ENABLED',
-  'A9_BROADCAST_ENABLED',
-  'A9_CARD_MARKET_ENABLED',
-  'A9_CARD_FUSE_ENABLED',
-  'A9_CARD_OFFICIAL_CAP_ENABLED',
-  'A9_CARD_STAKE_ENABLED',
+// 生产 D1 正式增量迁移序列（严禁重写已应用的 0001，后续变更全部追加到 db/release/）。
+export const RELEASE_MIGRATIONS = Object.freeze([
+  BOOTSTRAP_MIGRATION,
+  Object.freeze({
+    path: 'backend/db/release/0002_presale_inbound_to_address.sql',
+    source: ['backend/migrations/0047_presale_inbound_to_address.sql'],
+    name: '0002_presale_inbound_to_address.sql',
+    sha256: '025dd2e5971bfa62f73492686fdcd2924618365ffd9ca55b2491d75a09401a07',
+    bytes: 134,
+  }),
+  Object.freeze({
+    path: 'backend/db/release/0003_auth_session_tg_user_id.sql',
+    source: ['backend/migrations/0048_auth_session_tg_user_id.sql'],
+    name: '0003_auth_session_tg_user_id.sql',
+    sha256: '4588f14776211fb1841a920f51e9f2d1f69371dd94cc5bd162aaa2971f2b4dcc',
+    bytes: 135,
+  }),
+  Object.freeze({
+    path: 'backend/db/release/0004_presale_gram_and_card_a9_reserves.sql',
+    source: ['backend/migrations/0049_presale_gram_and_card_a9_reserves.sql'],
+    name: '0004_presale_gram_and_card_a9_reserves.sql',
+    sha256: '96fe644f625c4e8347ee8a26e107862d24914c2f28a50a8c5a4f610c050f2257',
+    bytes: 1687,
+  }),
 ]);
+
+export const REQUIRED_CLOSED_GATES = REQUIRED_GATE_OFF;
 
 export const EXPECTED_PRODUCTION_VARS = Object.freeze({
   A9_ENVIRONMENT: 'production',
   A9_PROTOCOL_VERSION: 'v17.5',
   A9_NETWORK: 'mainnet',
+  A9_LAUNCH_STAGE: 'closed',
+  A9_LIVE_FUNDS_ENABLED: '0',
   A9_PUBLIC_READ_ONLY: '1',
   A9_PILOT_MODE: 'allowlist',
   A9_PILOT_ALLOWLIST_WALLETS: '',
+  A9_BRONZE_LAUNCH_ONLY: '0',
   A9_REQUIRE_RUNNER_HEARTBEAT: '1',
+  // D-05: business hard stop (1,000,000 A9) and Runner executable floor (2,500 A9).
+  // The hard stop is an AND condition with per-SKU requiredA9Raw, not a replacement.
+  A9_HARD_STOP_A9_RAW: '1000000000000000',
+  A9_PRESALE_MIN_A9_RAW: A9_PRESALE_MIN_DEFAULT_RAW.toString(),
+  // D-03/D-07: reserve/gas-floor safety defaults and optional alert/webhook display
+  // settings; all are non-secret defaults (no required Secrets added).
+  A9_HOT_WALLET_MIN_GRAM_NANO: '100000000',
+  A9_REFUND_RESERVE_BUFFER_NANO: '100000000',
+  A9_ALERT_REFUND_RESERVE_REQUIRED: '1',
+  A9_HOT_WALLET_ALERT_GRAM_NANO: '300000000',
+  A9_PRESALE_ALERT_A9_RAW: '3000000000000000',
+  A9_GRAM_RESERVE_MODE: 'gas-only',
+  A9_STAKE_SECONDS: '86400', A9_EARLY_WINDOW_SECONDS: '21600',
+  A9_OBS_SECONDS: '43200', A9_ABORT_TIMEOUT_SECONDS: '604800', A9_VESTING_SECONDS: '1209600',
+  A9_ROUND_ORACLE_ENABLED: '0',
+  TONCENTER_API_BASE: 'https://toncenter.com/api/v2',
+  TONCENTER_V3_API_BASE: 'https://toncenter.com/api/v3',
+  A9_TELEGRAM_WEBHOOK_URL: 'https://api.a9.lat/api/telegram/webhook',
   A9_PUBLIC_ORIGIN: 'https://app.a9.lat',
   A9_API_ORIGIN: 'https://api.a9.lat',
   A9_TON_PROOF_DOMAINS: 'app.a9.lat,a9.lat,www.a9.lat',
@@ -224,6 +269,16 @@ function lineValue(block, key) {
   return matches;
 }
 
+function prodVarLineIndexes(lines, key) {
+  const section = prodVarsSection(lines);
+  if (!section) return [];
+  const hits = [];
+  for (let i = section.start + 1; i < section.end; i += 1) {
+    if (new RegExp('^\\s*' + key + '\\s*=').test(lines[i])) hits.push(i);
+  }
+  return hits;
+}
+
 function replaceUnique(lines, from, to, label) {
   const hits = [];
   for (let i = 0; i < lines.length; i += 1) if (lines[i] === from) hits.push(i);
@@ -254,14 +309,18 @@ function validateTemplateBlock(lines, errors) {
     if (values.length !== 1 || values[0] !== '0') errors.push(`Wrangler template production gate ${key} must exist once with value "0"`);
   }
   for (const [key, expected] of Object.entries(EXPECTED_PRODUCTION_VARS)) {
-    if (key === 'A9_PUBLIC_READ_ONLY') continue;
     const values = lineValue(block, key);
     if (values.length !== 1 || values[0] !== expected) {
       errors.push(`Wrangler template production ${key} must be ${JSON.stringify(expected)}`);
     }
   }
-  const readOnly = lineValue(block, 'A9_PUBLIC_READ_ONLY');
-  if (readOnly.length > 1) errors.push('Wrangler template production A9_PUBLIC_READ_ONLY must not be duplicated');
+  // D-05: the template must carry both reviewed A9 thresholds and the business hard
+  // stop must be a positive integer >= 2,500 A9 and <= the alert line when configured.
+  const thresholdErrors = inventoryThresholdErrors({
+    hardStopA9Raw: lineValue(block, 'A9_HARD_STOP_A9_RAW')[0] ?? '',
+    presaleMinA9Raw: lineValue(block, 'A9_PRESALE_MIN_A9_RAW')[0] ?? '',
+  });
+  for (const error of thresholdErrors) errors.push(`Wrangler template production: ${error}`);
 }
 
 /**
@@ -278,6 +337,10 @@ export function buildProductionDraft({
   jettonMaster = null,
   roundController = null,
   allowPendingContracts = false,
+  stage = 'closed',
+  launch = null,
+  hardStopA9Raw = null,
+  presaleMinA9Raw = null,
 } = {}) {
   const errors = [];
   const warnings = [];
@@ -288,6 +351,65 @@ export function buildProductionDraft({
 
   const templateLines = typeof templateText === 'string' ? templateText.replaceAll('\r\n', '\n').split('\n') : [];
   if (templateLines.length) validateTemplateBlock(templateLines, errors);
+
+  // D-01 launch stage: closed by default; pilot/public require explicit stage-consistent gates.
+  let stageGates = null;
+  if (!LAUNCH_STAGES.includes(stage)) {
+    errors.push(`stage must be one of ${LAUNCH_STAGES.join(', ')}`);
+  } else if (stage === 'closed') {
+    if (launch != null) errors.push('launch overrides are only accepted with stage "pilot"');
+    stageGates = {
+      liveFundsEnabled: false, A9_PILOT_MODE: 'allowlist', A9_REQUIRE_RUNNER_HEARTBEAT: '1',
+      A9_PILOT_ALLOWLIST_WALLETS: '', A9_BRONZE_LAUNCH_ONLY: '0',
+      ...Object.fromEntries(REQUIRED_GATE_OFF.map(key => [key, '0'])),
+    };
+  } else if (stage === 'public') {
+    if (launch != null) errors.push('launch overrides are only accepted with stage "pilot"');
+    stageGates = {
+      liveFundsEnabled: true, A9_PILOT_MODE: 'public', A9_REQUIRE_RUNNER_HEARTBEAT: '1',
+      A9_PILOT_ALLOWLIST_WALLETS: '', A9_BRONZE_LAUNCH_ONLY: '0',
+      ...Object.fromEntries(REQUIRED_GATE_OFF.map(key => [key, '1'])),
+    };
+  } else {
+    // pilot: explicit allowlist and explicit gates; live funds on; every unlisted gate stays "0".
+    if (!launch || typeof launch !== 'object' || Array.isArray(launch)) {
+      errors.push('pilot stage requires launch options: { gates, allowlistWallets, bronzeLaunchOnly? }');
+    }
+    const supplied = launch && typeof launch === 'object' && !Array.isArray(launch) ? launch : {};
+    for (const key of Object.keys(supplied)) {
+      if (!['gates', 'allowlistWallets', 'bronzeLaunchOnly'].includes(key)) errors.push(`pilot launch.${key} is not a supported option`);
+    }
+    if (!supplied.gates || typeof supplied.gates !== 'object' || Array.isArray(supplied.gates)) {
+      errors.push('pilot stage requires launch.gates listing the payment/business gates switched to "1"');
+    }
+    const suppliedGates = supplied.gates && typeof supplied.gates === 'object' && !Array.isArray(supplied.gates) ? supplied.gates : {};
+    for (const key of Object.keys(suppliedGates)) {
+      if (!REQUIRED_GATE_OFF.includes(key)) errors.push(`pilot launch.gates.${key} is not a supported payment/business gate`);
+    }
+    stageGates = {
+      liveFundsEnabled: true, A9_PILOT_MODE: 'allowlist', A9_REQUIRE_RUNNER_HEARTBEAT: '1',
+      A9_PILOT_ALLOWLIST_WALLETS: typeof supplied.allowlistWallets === 'string' ? supplied.allowlistWallets : '',
+      A9_BRONZE_LAUNCH_ONLY: supplied.bronzeLaunchOnly ?? '0',
+    };
+    for (const key of REQUIRED_GATE_OFF) {
+      const value = suppliedGates[key];
+      stageGates[key] = value === undefined ? '0' : String(value);
+    }
+  }
+  if (stageGates) errors.push(...validateLaunchGates(stage, stageGates));
+  const stageVars = wranglerStageVars(stage, stageGates || {});
+  // D-05: operator-tunable reviewed thresholds. Defaults are the reviewed template values
+  // (1,000,000 A9 business hard stop / 2,500 A9 Runner executable floor); any override
+  // must still satisfy the preflight contract and is emitted into the draft.
+  const thresholds = {
+    A9_HARD_STOP_A9_RAW: hardStopA9Raw == null ? EXPECTED_PRODUCTION_VARS.A9_HARD_STOP_A9_RAW : String(hardStopA9Raw).trim(),
+    A9_PRESALE_MIN_A9_RAW: presaleMinA9Raw == null ? EXPECTED_PRODUCTION_VARS.A9_PRESALE_MIN_A9_RAW : String(presaleMinA9Raw).trim(),
+  };
+  const thresholdErrors = inventoryThresholdErrors({
+    hardStopA9Raw: thresholds.A9_HARD_STOP_A9_RAW,
+    presaleMinA9Raw: thresholds.A9_PRESALE_MIN_A9_RAW,
+  });
+  errors.push(...thresholdErrors);
 
   const roleKeys = new Set();
   for (const role of Object.values(rolesConfig?.roles || {})) {
@@ -316,7 +438,7 @@ export function buildProductionDraft({
   }
 
   const lines = [...templateLines];
-  let templateHasReadOnly = false;
+  const templateHasReadOnly = prodVarLineIndexes(templateLines, 'A9_PUBLIC_READ_ONLY').length === 1;
   let toml = null;
   try {
     replaceUnique(lines, 'name = "a9-unconfigured"', `name = "${workerName}"`, 'production Worker name');
@@ -335,37 +457,31 @@ export function buildProductionDraft({
       `A9_ROUND_CONTROLLER_ADDRESS = "${resolvedController}"`,
       'A9_ROUND_CONTROLLER_ADDRESS');
 
-    let section = prodVarsSection(lines);
-    if (!section) throw new Error('template missing [env.production.vars]');
-    const readOnlyHits = [];
-    for (let i = section.start + 1; i < section.end; i += 1) {
-      if (/^\s*A9_PUBLIC_READ_ONLY\s*=/.test(lines[i])) readOnlyHits.push(i);
-    }
-    if (readOnlyHits.length > 1) throw new Error('production A9_PUBLIC_READ_ONLY is duplicated');
-    if (readOnlyHits.length === 1) {
-      templateHasReadOnly = true;
-      lines[readOnlyHits[0]] = 'A9_PUBLIC_READ_ONLY = "1"';
-    } else {
-      section = prodVarsSection(lines);
-      lines.splice(section.start + 1, 0, 'A9_PUBLIC_READ_ONLY = "1"');
-      warnings.push('reviewed template lacks A9_PUBLIC_READ_ONLY; draft injects "1", and current exact-match preflight must reject until the template/preflight are separately updated');
+    if (!prodVarsSection(lines)) throw new Error('template missing [env.production.vars]');
+    for (const [key, expectedValue] of Object.entries({ ...stageVars, ...thresholds })) {
+      const hits = prodVarLineIndexes(lines, key);
+      if (hits.length !== 1) throw new Error(`production ${key} must exist exactly once`);
+      lines[hits[0]] = `${key} = "${expectedValue}"`;
     }
 
     const rendered = lines.join('\n');
     const renderedLines = rendered.split('\n');
     const finalSection = prodVarsSection(renderedLines);
+    if (!finalSection) throw new Error('generated draft missing [env.production.vars]');
     const finalBlock = renderedLines.slice(finalSection.start + 1, finalSection.end);
-    for (const key of [...REQUIRED_CLOSED_GATES, ...Object.keys(EXPECTED_PRODUCTION_VARS)]) {
-      const expected = EXPECTED_PRODUCTION_VARS[key] ?? '0';
-      const values = lineValue(finalBlock, key);
-      if (values.length !== 1 || values[0] !== expected) errors.push(`generated production ${key} must be exactly ${JSON.stringify(expected)}`);
+    if (stageGates) {
+      const expectedVars = { ...EXPECTED_PRODUCTION_VARS, ...stageVars, ...thresholds };
+      for (const [key, expected] of Object.entries(expectedVars)) {
+        const values = lineValue(finalBlock, key);
+        if (values.length !== 1 || values[0] !== expected) errors.push(`generated production ${key} must be exactly ${JSON.stringify(expected)}`);
+      }
     }
     if (errors.length === 0) toml = rendered;
   } catch (error) {
     errors.push(`cannot render reviewed template: ${error.message}`);
   }
 
-  const gates = Object.fromEntries(REQUIRED_CLOSED_GATES.map(key => [key, 0]));
+  const gates = Object.fromEntries(REQUIRED_CLOSED_GATES.map(key => [key, stageGates?.[key] === '1' ? 1 : 0]));
   const pendingContracts = pendingJetton || pendingController;
   return {
     ok: errors.length === 0,
@@ -374,13 +490,15 @@ export function buildProductionDraft({
     toml,
     tomlSha256: toml ? sha256(toml) : null,
     names: { workerName, d1Name, pagesName },
-    initialReadOnly: true,
+    stage: LAUNCH_STAGES.includes(stage) ? stage : null,
+    initialReadOnly: stage === 'closed',
     gates,
     templateHasReadOnly,
     draftOnly: pendingContracts,
     readyForReviewedDeploy: errors.length === 0 && !pendingContracts && templateHasReadOnly,
     contracts: { jettonMaster: resolvedJetton, roundController: resolvedController },
     migration: { ...BOOTSTRAP_MIGRATION },
+    releaseMigrations: RELEASE_MIGRATIONS.map((m) => ({ ...m })),
   };
 }
 
@@ -414,6 +532,12 @@ async function runCli() {
       'jetton-master': { type: 'string', multiple: true },
       'round-controller': { type: 'string', multiple: true },
       'allow-pending-contracts': { type: 'boolean', default: false },
+      stage: { type: 'string', multiple: true },
+      'pilot-allowlist': { type: 'string', multiple: true },
+      'pilot-gates': { type: 'string', multiple: true },
+      'bronze-launch-only': { type: 'string', multiple: true },
+      'hard-stop-a9-raw': { type: 'string', multiple: true },
+      'presale-min-a9-raw': { type: 'string', multiple: true },
       json: { type: 'boolean', default: false },
       help: { type: 'boolean', default: false },
     },
@@ -430,6 +554,12 @@ async function runCli() {
       'Usage: node operations/lib/production-env.mjs --d1-id <NEW_D1_UUID> [options]',
       '  --jetton-master <EQ...> --round-controller <EQ...>',
       '  --allow-pending-contracts  emit a non-deployable draft with explicit sentinels',
+      '  --stage closed|pilot|public  launch stage (default closed: read-only, all gates 0)',
+      '  --pilot-allowlist <EQ...,UQ...>  pilot-only non-empty wallet allowlist (matches config gates.A9_PILOT_ALLOWLIST_WALLETS)',
+      '  --pilot-gates <GATE,GATE>  pilot-only payment/business gates switched to "1" (all other gates stay "0")',
+      '  --bronze-launch-only 0|1  pilot-only A9_BRONZE_LAUNCH_ONLY (default 0)',
+      '  --hard-stop-a9-raw <N>  reviewed D-05 business hard stop (default A9_HARD_STOP_A9_RAW=1000000000000000 = 1,000,000 A9)',
+      '  --presale-min-a9-raw <N>  reviewed D-05 Runner executable floor (default A9_PRESALE_MIN_A9_RAW=2500000000000 = 2,500 A9)',
       '  --worker-name / --d1-name / --pages-name  override approved defaults',
       '  --json  include metadata and the TOML draft as JSON',
       'Offline only: prints to stdout, writes no files, reads no secrets and makes no network calls.',
@@ -444,6 +574,29 @@ async function runCli() {
     readFile(MIGRATION_PATH, 'utf8'),
   ]);
   const rolesConfig = JSON.parse(rolesText);
+  const stage = once('stage') ?? 'closed';
+  const pilotAllowlist = once('pilot-allowlist');
+  const pilotGatesText = once('pilot-gates');
+  const bronzeLaunchOnlyRaw = once('bronze-launch-only');
+  if (stage !== 'pilot' && (pilotAllowlist !== undefined || pilotGatesText !== undefined || bronzeLaunchOnlyRaw !== undefined)) {
+    throw new Error('--pilot-allowlist, --pilot-gates and --bronze-launch-only are only valid with --stage pilot');
+  }
+  let bronzeLaunchOnly;
+  if (bronzeLaunchOnlyRaw !== undefined) {
+    if (bronzeLaunchOnlyRaw !== '0' && bronzeLaunchOnlyRaw !== '1') {
+      throw new Error('--bronze-launch-only must be "0" or "1"');
+    }
+    bronzeLaunchOnly = bronzeLaunchOnlyRaw;
+  }
+  let launch = null;
+  if (stage === 'pilot') {
+    const gateNames = String(pilotGatesText ?? '').split(',').map(value => value.trim()).filter(Boolean);
+    launch = {
+      allowlistWallets: pilotAllowlist ?? '',
+      gates: Object.fromEntries(gateNames.map(name => [name, '1'])),
+      bronzeLaunchOnly: bronzeLaunchOnly ?? '0',
+    };
+  }
   const draft = buildProductionDraft({
     templateText,
     rolesConfig,
@@ -454,6 +607,10 @@ async function runCli() {
     jettonMaster: once('jetton-master') ?? null,
     roundController: once('round-controller') ?? null,
     allowPendingContracts: values['allow-pending-contracts'],
+    stage,
+    launch,
+    hardStopA9Raw: once('hard-stop-a9-raw') ?? null,
+    presaleMinA9Raw: once('presale-min-a9-raw') ?? null,
   });
   draft.errors.push(...migrationErrors(migrationSql));
   draft.ok = draft.errors.length === 0;
@@ -465,6 +622,11 @@ async function runCli() {
     readyForReviewedDeploy: draft.readyForReviewedDeploy,
     warnings: draft.warnings,
     names: draft.names,
+    stage: draft.stage,
+    inventoryThresholds: {
+      A9_HARD_STOP_A9_RAW: draft.toml ? lineValue(draft.toml.split('\n'), 'A9_HARD_STOP_A9_RAW')[0] : null,
+      A9_PRESALE_MIN_A9_RAW: draft.toml ? lineValue(draft.toml.split('\n'), 'A9_PRESALE_MIN_A9_RAW')[0] : null,
+    },
     initialReadOnly: draft.initialReadOnly,
     gates: draft.gates,
     contracts: draft.contracts,

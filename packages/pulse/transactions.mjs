@@ -5,15 +5,45 @@ import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
-import {collectAssets,compactStyle,writeTree} from './release.mjs';
+import {collectAssets,compactStyle,releaseWorker,versionAssets,writeTree} from './release.mjs';
+import { writeReleaseManifest } from './release-manifest.mjs';
 const root = fileURLToPath(new URL('.',import.meta.url));
 const deps = resolve(root,'../../.github/ci-tools/node_modules');
 const {build} = createRequire(import.meta.url)(deps+'/esbuild');
+
+// @tonconnect/ui 6.2.1 can expand 'back' to the entire launch URL. Its SDK
+// 5.1.2 also caches the raw Telegram fragment outside the connector's storage.
+// Only adapt these two sites in the wallet bundle. Fail closed on SDK drift.
+function privateWalletLinks(b) {
+  let ui = false, sdk = false;
+  b.onLoad({filter:/\/@tonconnect\/ui\/lib\/index\.mjs$/},async ({path})=>{
+    const source = await readFile(path,'utf8');
+    const fallback = 'options.returnStrategy = location.href;';
+    const contents = source.replaceAll(fallback,"options.returnStrategy = 'none';");
+    if (source.split(fallback).length-1 !== 9 || contents.includes('location.href')) throw Error('Review TonConnect return URLs');
+    ui = true;
+    return {contents,loader:'js'};
+  });
+  b.onLoad({filter:/\/@tonconnect\/sdk\/lib\/esm\/index\.mjs$/},async ({path})=>{
+    const source = await readFile(path,'utf8');
+    // Keep live Telegram detection and its in-memory cache. Do not read or
+    // persist the SDK's legacy session copy, or touch Telegram-owned keys.
+    const read = 'sessionStorageGet(LAUNCH_PARAMS_STORAGE_KEY)';
+    const write = '.setItem(LAUNCH_PARAMS_STORAGE_KEY, JSON.stringify(initParams))';
+    if (source.split(read).length !== 2 || source.split(write).length !== 2 ||
+        source.split('LAUNCH_PARAMS_STORAGE_KEY').length !== 4) throw Error('Review TonConnect launch storage');
+    const contents = source.replace(read,'null').replace(write,'.removeItem(LAUNCH_PARAMS_STORAGE_KEY)');
+    sdk = true;
+    return {contents,loader:'js'};
+  });
+  b.onEnd(()=>{ if (!ui || !sdk) throw Error('Missing TonConnect privacy checks'); });
+}
 async function compile(surface,entry) {
   const result = await build({absWorkingDir:root,entryPoints:[entry],nodePaths:[deps],write:false,bundle:true,
     format:'esm',platform:'browser',minify:true,metafile:true,charset:'utf8',target:'es2022',
     define:{__A9_NETWORK__:'"mainnet"',__A9_SURFACE__:JSON.stringify(surface)},
     plugins:[{name:'candidate-only',setup(b){
+      if (entry === 'transactions/wallet.js') privateWalletLinks(b);
       b.onResolve({filter:/^\.\/experience\.js$/},()=>({path:resolve(root,'transactions/experience.js')}));
       b.onResolve({filter:/^\.\/wallet\.js$/},args=>args.importer===resolve(root,'transactions/experience.js') ? {path:'./wallet.js',external:true} : undefined);
     }}]});
@@ -30,8 +60,16 @@ export async function transactions({surface,out}) {
   if (!compiled.includes('/api/wallet/signing-review') || !compiled.includes('/api/auth/ton-proof/verify')) throw Error('Missing client');
   files.set('live.js',compiled);
   files.set('wallet.js',await compile(surface,'transactions/wallet.js'));
-  files.set('live.css',files.get('live.css')+await compactStyle(await readFile(resolve(root,'transactions/style.css'),'utf8')));
+  // Only local visual layers. No extra public paths, imports or CSP sources.
   const web = surface==='web';
+  const styles = ['quest-mini.css','mini-pages.css',
+    'js/practice.css','transactions/style.css','transactions/dashboard.css'];
+  const css = await Promise.all(styles.map(async path=>{
+    const text = await readFile(resolve(root,path),'utf8');
+    // Web shares the phone controls, not Mini's short desktop header and grid rules.
+    return web && path==='mini-pages.css' ? `@media(max-width:760px){${text}}` : text;
+  }));
+  files.set('live.css',files.get('live.css')+await compactStyle(css.join('\n')));
   if (web) {
     const manifest=JSON.parse(await readFile(resolve(root,'../protocol/tonconnect-manifest.json'),'utf8'));
     const url='https://a9.lat';
@@ -40,12 +78,16 @@ export async function transactions({surface,out}) {
   const connect="connect-src 'self' https://api.a9.lat https://config.ton.org https://raw.githubusercontent.com https://bridge.tonapi.io https://bridge.ton.space https://bridge.tonkeeper.com";
   const policy = s=>s.replace("connect-src 'self'",connect).replace("img-src 'self' data:", "img-src 'self' data: https:");
   files.set('index.html',policy(files.get('index.html')));
-  const worker=policy(files.get('_worker.js'))
+  const versions = versionAssets(files);
+  const worker=policy(releaseWorker(network,surface,versions))
     .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/wallet.js",'+(web?'"/tonconnect-manifest.json",':''))
     .replace("object-src 'none'", "object-src 'none'; frame-ancestors "+(web?"'none'":"https://web.telegram.org https://*.telegram.org"));
   if(!worker.includes('"/wallet.js"') || !worker.includes('frame-ancestors') || !worker.includes(connect)) throw Error('Review Pages policy');
   files.set('_worker.js',worker);
-  return writeTree(files,out,network,surface);
+  const result = await writeTree(files,out,network,surface);
+  // D-02: deterministic per-package version/hash manifest next to (not inside) the tree.
+  const { manifest, manifestPath } = await writeReleaseManifest({ dir: resolve(out), kind: `transactions-${surface}`, network, surface });
+  return { ...result, version: manifest.version, treeSha256: manifest.treeSha256, manifest: manifestPath };
 }
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const {values}=parseArgs({options:{surface:{type:'string'},out:{type:'string'}}});

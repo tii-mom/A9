@@ -1,13 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { initLocal } from '../db/init-local.mjs';
 import { createSqliteFileD1 } from '../src/d1-http-client.mjs';
-import { checkStandaloneD1 } from '../src/v175/database.mjs';
+import { BASELINE_MIGRATION, STANDALONE_RELEASE_MIGRATIONS, checkStandaloneD1 } from '../src/v175/database.mjs';
 import { validateDaemonConfig } from '../src/payout-daemon.mjs';
+
+const RELEASE_MIGRATIONS = [
+  '0001_a9_v175_bootstrap.sql',
+  '0002_presale_inbound_to_address.sql',
+  '0003_auth_session_tg_user_id.sql',
+  '0004_presale_gram_and_card_a9_reserves.sql',
+];
 
 test('standalone DB checks schema and actual seed identities, preserving operational limits', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'a9-db-release-'));
@@ -36,6 +45,87 @@ test('standalone DB checks schema and actual seed identities, preserving operati
   assert.match(cli().stdout, /MIGRATION_LATEST_MISMATCH/);
   db.exec('DROP TABLE d1_migrations');
   assert.match(cli().stdout, /MIGRATION_TRACKING_MISSING/);
+});
+
+test('standalone D1 migration tracking allows only reviewed contiguous release prefixes', async t => {
+  assert.equal(BASELINE_MIGRATION, RELEASE_MIGRATIONS[0]);
+  assert.deepEqual([...STANDALONE_RELEASE_MIGRATIONS], RELEASE_MIGRATIONS);
+
+  const dir = await mkdtemp(join(tmpdir(), 'a9-db-release-prefix-'));
+  const file = join(dir, 'isolated.sqlite');
+  initLocal(file);
+  const db = createSqliteFileD1(file);
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+
+  // Local baseline keeps only 0001 in d1_migrations.
+  assert.deepEqual(await checkStandaloneD1(db), []);
+
+  // Exact production release 0001 -> 0004 is valid.
+  for (const name of RELEASE_MIGRATIONS.slice(1)) {
+    db.exec(`INSERT INTO d1_migrations(name) VALUES ('${name}')`);
+  }
+  assert.deepEqual(await checkStandaloneD1(db), []);
+
+  // Extra unknown row is rejected.
+  db.exec("INSERT INTO d1_migrations(name) VALUES ('0099_unknown.sql')");
+  assert.deepEqual(await checkStandaloneD1(db), ['MIGRATION_LATEST_MISMATCH']);
+  db.exec("DELETE FROM d1_migrations WHERE name = '0099_unknown.sql'");
+  assert.deepEqual(await checkStandaloneD1(db), []);
+
+  // Missing middle migration is rejected.
+  db.exec("DELETE FROM d1_migrations WHERE name = '0002_presale_inbound_to_address.sql'");
+  assert.deepEqual(await checkStandaloneD1(db), ['MIGRATION_LATEST_MISMATCH']);
+
+  // Out-of-order id sequence is rejected even when all four names are present.
+  db.exec("INSERT INTO d1_migrations(name) VALUES ('0002_presale_inbound_to_address.sql')");
+  assert.deepEqual(await checkStandaloneD1(db), ['MIGRATION_LATEST_MISMATCH']);
+
+  // Duplicate name is rejected (simulate by re-inserting 0001 after deleting the UNIQUE constraint).
+  db.exec(`CREATE TABLE d1_migrations_copy AS SELECT * FROM d1_migrations;
+    DROP TABLE d1_migrations;
+    CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    INSERT INTO d1_migrations SELECT * FROM d1_migrations_copy;
+    DROP TABLE d1_migrations_copy;`);
+  db.exec("INSERT INTO d1_migrations(name) VALUES ('0004_presale_gram_and_card_a9_reserves.sql')");
+  assert.deepEqual(await checkStandaloneD1(db), ['MIGRATION_LATEST_MISMATCH']);
+
+  // Empty tracking and a non-0001 first row report baseline missing (plus mismatch).
+  db.exec('DELETE FROM d1_migrations');
+  assert.deepEqual(await checkStandaloneD1(db), ['MIGRATION_BASELINE_MISSING', 'MIGRATION_LATEST_MISMATCH']);
+  db.exec("INSERT INTO d1_migrations(name) VALUES ('0002_presale_inbound_to_address.sql')");
+  assert.deepEqual(await checkStandaloneD1(db), ['MIGRATION_BASELINE_MISSING', 'MIGRATION_LATEST_MISMATCH']);
+});
+
+test('production release 0001..0004 upgrade passes standalone D1 and check-schema --db', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'a9-release-upgrade-'));
+  const file = join(dir, 'prod-upgrade.sqlite');
+  t.after(async () => { await rm(dir, { recursive: true, force: true }); });
+  const backendRoot = resolve(import.meta.dirname, '..');
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    for (const name of RELEASE_MIGRATIONS) {
+      db.exec(readFileSync(join(backendRoot, 'db/release', name), 'utf8'));
+    }
+    db.exec('CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)');
+    for (const name of RELEASE_MIGRATIONS) {
+      db.prepare('INSERT INTO d1_migrations (name) VALUES (?)').run(name);
+    }
+  } finally {
+    db.close();
+  }
+  const d1 = createSqliteFileD1(file);
+  try {
+    assert.deepEqual(await checkStandaloneD1(d1), []);
+  } finally {
+    d1.close();
+  }
+  const cli = spawnSync(process.execPath, [resolve(import.meta.dirname, '../db/check-schema.mjs'), '--db', file], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+  const out = JSON.parse(cli.stdout);
+  assert.equal(out.ok, true);
+  assert.equal(out.file.equal, true);
+  assert.deepEqual(out.file.missing, []);
 });
 
 test('daemon mainnet execution requires shared D1, matching network, reviewed version and dedicated wallet', () => {

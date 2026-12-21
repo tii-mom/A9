@@ -42,7 +42,7 @@ for(const file of outputFiles){
 await mkdir(join(out,'pwa'));
 for (const name of installImages) await cp(join(root,name),join(out,name));
 await writeFile(join(out,'a9.webmanifest'),manifest('demo'));
-for(const name of ['mark.svg','avatar.svg','avatars','foil','fonts','chests']) {
+for(const name of ['mark.svg','favicon.ico','avatar.svg','avatars','foil','fonts','chests']) {
   await cp(join(root,name),join(out,name),{recursive:true});
 }
 let shell = await readFile(join(root,'index.html'),'utf8');

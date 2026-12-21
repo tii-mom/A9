@@ -23,7 +23,7 @@
 // d1-growth-store.mjs. Both are exercised by worker/tests.
 import { FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
 import { makeCheckoutQuote, readCheckoutQuote, checkoutSourceAvailable, chestRewardVersion } from './presale-checkout-quote.mjs';
-import { addressKey, normalizeTonAddress } from './ton-address.mjs';
+import { addressKey, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { parseDecimalUnits, MoneyError } from './money.mjs';
 import { randomHex } from './auth.mjs';
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU, rollPaidChestBonusRaw } from './chest-engine.mjs';
@@ -128,6 +128,10 @@ export const PAYOUT_RETRY_BASE_SEC = 30;
 export const STALE_BROADCAST_SEC = 240;
 export const UNCONFIRMED_REVIEW_SEC = 3600;
 export const JETTON_TRANSFER_GAS_NANO = '50000000';
+export const DEFAULT_REFUND_RESERVE_BUFFER_NANO = 100_000_000n;
+export const DEFAULT_MIN_GRAM_FLOOR_NANO = 100_000_000n;
+// 未付款订单过期后仍保留迟到付款保护窗口（默认 1 小时），防止超时即误释放仍有迟到入账风险的准备金。
+export const LATE_PAYMENT_RESERVE_GRACE_SEC = 3600;
 
 /** Structural guard for a receipt produced by the trusted TON reader, not by any request body. */
 export function validA9Receipt(receipt, recipientHash, payout) {
@@ -183,6 +187,7 @@ export function validateInventorySnapshot(
     expectedPresaleWallet = null,
     expectedPromoWallet = null,
     needPromo = false,
+    requireGramBalance = false,
   } = {},
 ) {
   if (!snapshot || typeof snapshot !== 'object') {
@@ -241,6 +246,30 @@ export function validateInventorySnapshot(
       && /^[1-9]\d{0,19}$/.test(typeof item.walletLt === 'string' ? item.walletLt : '')
       ? item.walletLt
       : null;
+    // 严格区分链上总余额（gramNano）与已扣除现有责任后的净余额（gramAvailableNano），防止双重扣减。
+    const rawGramTotal = item.gramNano;
+    let gramNano = null;
+    if (rawGramTotal !== undefined && rawGramTotal !== null && String(rawGramTotal).trim() !== '') {
+      const totalStr = String(rawGramTotal).trim();
+      if (!/^\d+$/.test(totalStr)) {
+        throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', `${label} hot-wallet snapshot invalid gramNano balance`);
+      }
+      gramNano = BigInt(totalStr);
+    }
+    const rawGramAvail = item.gramAvailableNano;
+    let gramAvailableNano = null;
+    if (rawGramAvail !== undefined && rawGramAvail !== null && String(rawGramAvail).trim() !== '') {
+      const gramStr = String(rawGramAvail).trim();
+      if (!/^\d+$/.test(gramStr)) {
+        throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', `${label} hot-wallet snapshot invalid gramAvailableNano balance`);
+      }
+      gramAvailableNano = BigInt(gramStr);
+    }
+    if (requireGramBalance && gramNano === null && gramAvailableNano === null) {
+      throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', `${label} hot-wallet snapshot missing GRAM balance`);
+    }
+    const gramCapNano = gramNano !== null ? gramNano : gramAvailableNano;
+    const gramBalanceBasis = gramNano !== null ? 'total' : (gramAvailableNano !== null ? 'net_fallback' : null);
     return {
       network: item.network ? String(item.network).trim().toLowerCase() : null,
       jettonMaster: item.jettonMaster ? String(item.jettonMaster).trim() : null,
@@ -249,6 +278,10 @@ export function validateInventorySnapshot(
       jettonWallet,
       walletLt,
       a9Raw: BigInt(rawStr),
+      gramNano,
+      gramAvailableNano,
+      gramCapNano,
+      gramBalanceBasis,
     };
   };
 
@@ -421,11 +454,18 @@ export class PresaleEngine {
   constructor({
     repo,
     hotWalletAddress,
+    // Owner decision (2026-12-18): new chest-sales GRAM must be paid to
+    // teamWallet. The hot wallet keeps fulfilment/refund gas duties. Explicit
+    // production wiring passes teamWallet here; omitting it keeps the legacy
+    // hot-wallet sales behaviour for isolated callers/tests.
+    saleWalletAddress = null,
+    internalTopupSenders = null,
     promoHotWalletAddress = null,
     network = null,
     jettonMasterAddress = null,
     inventoryMaxStaleSec = DEFAULT_INVENTORY_MAX_STALE_SEC,
     requireInventorySnapshot = false,
+    gramReserveMode = 'strict',
     rateA9PerTon = 2002n,
     minOrderTon = 5n,
     maxOrderTon = 500n,
@@ -453,11 +493,15 @@ export class PresaleEngine {
     if (!hotWalletAddress) throw new PresaleError('CONFIG_MISSING', 'presale hotWalletAddress required');
     this.repo = repo;
     this.hotWalletAddress = hotWalletAddress;
+    this._configuredSaleWalletAddress = saleWalletAddress || null;
+    this.internalTopupSenders = new Set(internalTopupSenders);
     this.promoHotWalletAddress = promoHotWalletAddress || promoEngine?.hotWalletAddress || null;
     this.network = network ? String(network).trim().toLowerCase() : null;
     this.jettonMasterAddress = jettonMasterAddress ? String(jettonMasterAddress).trim() : null;
     this.inventoryMaxStaleSec = Math.max(30, Number(inventoryMaxStaleSec || DEFAULT_INVENTORY_MAX_STALE_SEC));
-    this.requireInventorySnapshot = Boolean(requireInventorySnapshot);
+    if (!['strict', 'gas-only'].includes(gramReserveMode)) throw new PresaleError('BAD_RESERVE_MODE', 'Invalid GRAM reserve mode');
+    this.gasOnly = gramReserveMode === 'gas-only';
+    this.requireInventorySnapshot = this.gasOnly || Boolean(requireInventorySnapshot);
     this.rateA9PerTon = BigInt(rateA9PerTon);
     this.minOrderNano = toUnits(minOrderTon, 'minOrderTon');
     this.maxOrderNano = toUnits(maxOrderTon, 'maxOrderTon');
@@ -485,6 +529,15 @@ export class PresaleEngine {
     this.refundFeeNano = BigInt(refundFeeNano ?? REFUND_GAS_FEE_NANO);
     this.userFaultFeeNano = userFaultFeeNano === null || userFaultFeeNano === undefined || userFaultFeeNano === '' ? null : BigInt(userFaultFeeNano);
     this.userQuotaNano = new Map(); // walletKey -> bigint (ops override, memory only)
+  }
+
+  /** New-order sales recipient. Falls back to the hot wallet only for legacy callers. */
+  get saleWalletAddress() {
+    return this._configuredSaleWalletAddress || this.hotWalletAddress;
+  }
+
+  get saleWalletIsLegacyHotWallet() {
+    return addressKey(this.saleWalletAddress) === addressKey(this.hotWalletAddress);
   }
 
   /** Exact total from the stored checkout quote; no evidence means no amount to request. */
@@ -533,7 +586,7 @@ export class PresaleEngine {
       availQuotaTon: unlimitedQuota ? null : Number(avail / TON_NANO),
       minOrderTon: Number(this.minOrderNano / TON_NANO),
       maxOrderTon: Number(this.maxOrderNano / TON_NANO),
-      payTo: this.hotWalletAddress,
+      payTo: this.saleWalletAddress,
     };
   }
 
@@ -632,6 +685,7 @@ export class PresaleEngine {
         expectedJettonMaster: this.jettonMasterAddress,
         expectedPresaleWallet: this.hotWalletAddress,
         needPromo: false,
+        requireGramBalance: this.requireInventorySnapshot,
       });
     } else if (this.requireInventorySnapshot) {
       throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', 'fresh hot-wallet inventory snapshot is required to accept new orders');
@@ -697,6 +751,7 @@ export class PresaleEngine {
         nowSec,
         budgetLedger: this.budgetLedger,
         inventorySnapshot: validatedSnap,
+        gasOnly: this.gasOnly,
         questCardEngine: this.questCardEngine,
       });
       if (!outcome?.ok) {
@@ -945,7 +1000,13 @@ export class PresaleEngine {
     if (requireIndexedTime && !fullChainHash(tx.txHash)) return { action: 'REJECT', reason: 'bad_tx_hash_encoding' };
     if (tx.finality !== 'finalized') return { action: 'REJECT', reason: 'not_finalized' };
     if (tx.aborted === true || tx.bounced === true) return { action: 'REJECT', reason: 'tx_not_successful' };
-    if (addressKey(tx.to) !== addressKey(this.hotWalletAddress)) return { action: 'REJECT', reason: 'wrong_destination' };
+    // Scan results may target either the sales wallet (new orders) or the hot
+    // wallet (legacy orders). Anything else is not ours. Per-order recipient
+    // matching below still requires tx.to == that order's immutable quote payTo.
+    const toKey = addressKey(tx.to);
+    if (![this.hotWalletAddress, this.saleWalletAddress].some(a => toKey === addressKey(a))) {
+      return { action: 'REJECT', reason: 'wrong_destination' };
+    }
     if (await this.repo.getInbound(tx.txHash)) return { action: 'REPLAY', reason: 'already_processed' };
     const { exact, hex } = inboundHashKeys(tx.txHash);
     // A mixed alphabet or non-zero padding bits must never create an extra key.
@@ -961,6 +1022,17 @@ export class PresaleEngine {
     }
 
     const memo = String(tx.memo || '').trim();
+    // Only the Runner supplies this allowlist. The scanner must independently
+    // prove a native text transfer before a dedicated memo can exempt it.
+    if (this.internalTopupSenders.size && tx.nativeTopup === true && receivedNano > 0n
+        && /^A9:TOPUP:\d{8}:\d{3}$/.test(memo) && memo === tx.memo
+        && fullChainHash(tx.txHash) && Number.isSafeInteger(tx.utime) && tx.utime > 0 && tx.utime <= nowSec
+        && toKey === addressKey(this.hotWalletAddress) && this.internalTopupSenders.has(normalizeTonAddress(tx.from))
+        && (this.network === 'testnet' || (this.network === 'mainnet'
+          && !parseTonAddress(tx.from)?.testOnly && !parseTonAddress(tx.to)?.testOnly))) {
+      return { action: 'OTHER_FLOW', reason: 'authorized_internal_topup', txHash: tx.txHash,
+        sender: tx.from, receivedNano, memo, orderId: null };
+    }
     if (await this._isPromoFlowTransfer(tx, memo, receivedNano, nowSec)) {
       return { action: 'OTHER_FLOW', reason: 'promo_claim', txHash: tx.txHash, sender: tx.from || null, receivedNano, memo, orderId: null };
     }
@@ -991,6 +1063,11 @@ export class PresaleEngine {
     }
     if (!quote) return anomaly('quote_review_required', !expiredUnpaid);
     if (!checkoutSourceAvailable(quote, this)) return anomaly('quote_source_unavailable', !expiredUnpaid);
+    // 支付验证的硬条件：入账必须到达该订单报价快照里的 payTo。
+    // 新订单快照 payTo=销售钱包（teamWallet）→ 付到旧 hotWallet 不确认、不发货；
+    // 旧订单快照 payTo=presaleHotWallet → 仍只认旧地址，付到新销售钱包同样不确认。
+    // 记 ANOMALY 而不动订单状态，资金可人工核对/原路退回，订单仍可按快照正确支付。
+    if (toKey !== addressKey(quote.payTo)) return anomaly('recipient_mismatch', false);
     if (receivedNano !== this.expectedPayNano(order)) return anomaly('amount_mismatch', !expiredUnpaid);
 
     const expiresAt = Number(order.expiresAt || 0);
@@ -1027,6 +1104,7 @@ export class PresaleEngine {
       txHash: tx.txHash,
       orderId: d.orderId || null,
       sender: tx.from || null,
+      toAddress: tx.to || null,
       valueNano: String(d.receivedNano ?? tx.valueNano ?? '0'),
       memo: String(tx.memo || ''),
       decision: d.action,
@@ -1533,7 +1611,7 @@ export class PresaleEngine {
    * have reached the chain without first asking the verifier.
    * verifier(payout) -> { state: 'CONFIRMED'|'PENDING'|'NOT_FOUND'|'FAILED', txHash? }
    */
-  async processPayouts(nowSec = Math.floor(Date.now() / 1000), { a9Broadcaster = null, refundBroadcaster = null, verifier = null, logger = null, leaseOwnerId = null, leaseTtlSec = 120, batchLimit = 50, singleOrder = null, reconcileOnly = false } = {}) {
+  async processPayouts(nowSec = Math.floor(Date.now() / 1000), { a9Broadcaster = null, refundBroadcaster = null, verifier = null, logger = null, leaseOwnerId = null, leaseTtlSec = 120, batchLimit = 50, singleOrder = null, reconcileOnly = false, beforeRefund = null } = {}) {
     const tickStartMs = Date.now();
     const liveNowSec = () => nowSec + Math.floor(Math.max(0, Date.now() - tickStartMs) / 1000);
     const s = { broadcast: 0, confirmed: 0, retry: 0, review: 0, waiting: 0, skipped: false, errors: [] };
@@ -1739,6 +1817,10 @@ export class PresaleEngine {
               s.waiting += 1; // manual refund / payout path; state stays visible
               continue;
             }
+            if (p.kind === 'REFUND' && beforeRefund && !await beforeRefund()) {
+              s.waiting += 1; // Before claim: do not increment attempts or change query_id.
+              continue;
+            }
             const baseAttempts = Math.max(Number(p.attempts || 0), observedFailedAttempt);
             if (baseAttempts >= MAX_PAYOUT_ATTEMPTS) {
               await this._needsReview(p, 'max payout attempts reached', liveNowSec(), lease);
@@ -1770,6 +1852,7 @@ export class PresaleEngine {
               await singleOrder.beforeClaim(p);
             }
             const claimSec = liveNowSec();
+            const previousAttempt = { attempts: Number(p.attempts || 0), queryId: p.queryId, txHash: p.txHash ?? null };
             const claimPatch = {
               status: PAYOUT_STATUS.BROADCASTING,
               attempts: nextAttempt,
@@ -1876,16 +1959,30 @@ export class PresaleEngine {
               // ledger acknowledgement must never turn SENT back into RETRY.
               if (sent?.txHash) throw new PresaleError('PAYOUT_CONFLICT', '发送后记账结果未知，请核对回执', 409);
               if (singleOrder || e?.code === 'PAYOUT_CONFLICT') throw e;
-              const msg = String(e?.message || e).slice(0, 300);
-              const timedOut = /timeout|timed?\s*out|ETIMEDOUT|deadline|aborted/i.test(msg);
-              const deterministic = !timedOut && e?.deterministic === true
-                || /insufficient hot wallet|insufficient.*inventory|insufficient.*balance|insufficient.*gas|not deployed yet|wallet address mismatch|ops_confirm|missing positive|missing a9_|exceeds single-cell|enoent/i.test(msg);
+              const uncertain = e?.notSent === false || e?.signal || e?.killed || e?.txHash
+                || /timeout|timed?\s*out|ETIMEDOUT|deadline|aborted/i.test(`${e?.code} ${e?.message || e}`);
               const failSec = liveNowSec();
-              const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: e?.notSent !== true && !deterministic, lastError: msg }, failSec, lockOpts());
+              if (!uncertain && e?.code === 'ACTON_NOT_STARTED' && e.notSent === true) {
+                // Undo only our own unspawned claim. Retain the previous attempt's identity
+                // for the next chain preflight, including a previous failed transfer's hash.
+                const restored = await this.repo.claimPayout(p.payoutId, ['BROADCASTING'], {
+                  ...previousAttempt, status: 'RETRY', ambiguous: false, lastError: e.code, updatedAt: failSec,
+                }, { expectCheckout: { order: checkout, payout: p, received }, expectUpdatedAt: claimSec,
+                  expectAttempts: nextAttempt, expectAmbiguous: false, lease, nowSec: failSec });
+                if (!restored) throw new PresaleError('PAYOUT_CONFLICT', '未启动的出账任务已变化', 409);
+                s.errors.push({ payoutId: p.payoutId, code: e.code, message: e.code });
+                s.retry += 1;
+                reconcileOnly = true;
+                continue;
+              }
+              const deterministic = !uncertain && e?.notSent === true;
+              const msg = deterministic ? 'DETERMINISTIC_BROADCAST_FAILURE' : 'BROADCAST_UNKNOWN';
+              const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: !deterministic, lastError: msg }, failSec, lockOpts());
               if (!retryOk) throw new PresaleError('PAYOUT_CONFLICT', `出账 ${p.payoutId} 乐观锁冲突`, 409);
               s.retry += 1;
-              if (deterministic) {
-                s.errors.push({ payoutId: p.payoutId, code: e?.code || 'DETERMINISTIC_BROADCAST_FAILURE', message: msg });
+              if (deterministic || e?.code === 'ACTON_BROADCAST_UNKNOWN') {
+                s.errors.push({ payoutId: p.payoutId, code: msg, message: msg });
+                if (!deterministic) reconcileOnly = true;
               }
               logger?.log?.(`[presale] payout ${p.payoutId} broadcast failed: ${msg}`);
               continue;
@@ -2055,6 +2152,7 @@ export class MemoryPresaleRepo {
   constructor() {
     this.orders = new Map();
     this.reservations = new Map();
+    this.gramReservations = new Set();
     this.memoIndex = new Map();
     this.inbound = new Map();
     this.payouts = new Map();
@@ -2171,6 +2269,38 @@ export class MemoryPresaleRepo {
     return sum;
   }
 
+  _presaleOutstandingGramNanoSync(nowSec, gasOnly = false) {
+    let sum = 0n;
+    const payoutOrderIds = new Set();
+    for (const p of this.payouts.values()) {
+      if (!['PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW'].includes(p.status)) continue;
+      if (p.kind === 'REFUND') {
+        sum += BigInt(p.amount || 0n) + REFUND_GAS_FEE_NANO;
+        if (p.orderId) payoutOrderIds.add(p.orderId);
+      } else if (p.kind === 'A9') {
+        sum += BigInt(JETTON_TRANSFER_GAS_NANO);
+        if (p.orderId) payoutOrderIds.add(p.orderId);
+      }
+    }
+    for (const o of this.orders.values()) {
+      if (payoutOrderIds.has(o.orderId)) continue;
+      const isPending = ['PENDING_PAYMENT', 'PENDING_TON', 'EXPIRED', 'CANCELLED'].includes(o.status)
+        && (!o.expiresAt || Number(o.expiresAt) + LATE_PAYMENT_RESERVE_GRACE_SEC >= nowSec
+          || Boolean(o.inboundTxHash) || this.gramReservations.has(o.orderId));
+      const isActive = [
+        'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
+        'NEEDS_REVIEW', 'PAYMENT_EXCEPTION', 'REFUND_PENDING', 'REFUND_SENT', 'PAID_A9',
+      ].includes(o.status);
+      if (isPending || isActive) {
+        const quote = readCheckoutQuote(o);
+        const payTon = BigInt(quote?.payTonNano ?? (BigInt(o.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
+        const principal = gasOnly && !['NEEDS_REVIEW','PAYMENT_EXCEPTION','REFUND_PENDING','REFUND_SENT'].includes(o.status) ? 0n : payTon;
+        sum += principal + BigInt(JETTON_TRANSFER_GAS_NANO);
+      }
+    }
+    return sum;
+  }
+
   _promoOutstandingA9Sync(promoEngine) {
     let sum = 0n;
     if (promoEngine?.balances instanceof Map) {
@@ -2212,7 +2342,7 @@ export class MemoryPresaleRepo {
     return pending;
   }
 
-  async _createOrderAtomic(order, reservation, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, questCardEngine = null }) {
+  async _createOrderAtomic(order, reservation, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, questCardEngine = null, gasOnly = false }) {
     if (this.orders.has(order.orderId)) return { ok: false, code: 'ORDER_EXISTS' };
     const { reservedA9Raw, userReservedNano } = this._sumReservedSync(nowSec, order.walletKey);
     if (userQuotaNano !== null && userQuotaNano !== undefined && userReservedNano + BigInt(order.tonNano) > userQuotaNano) {
@@ -2229,6 +2359,23 @@ export class MemoryPresaleRepo {
       const used = this._presaleOutstandingA9Sync(nowSec);
       if (used + newPresaleNeed > inventorySnapshot.presale.a9Raw) {
         return { ok: false, code: 'HOT_WALLET_LOW_INVENTORY' };
+      }
+      // 优先使用链上总余额（gramNano），避免与心跳已扣除责任的净余额（gramAvailableNano）重复扣减。
+      const gramCap = inventorySnapshot.presale.gramCapNano
+        ?? inventorySnapshot.presale.gramNano
+        ?? inventorySnapshot.presale.gramAvailableNano;
+      if (gramCap !== null && gramCap !== undefined) {
+        const usedGram = this._presaleOutstandingGramNanoSync(nowSec, gasOnly);
+        const orderQuote = readCheckoutQuote(order);
+        const newPayTon = BigInt(orderQuote?.payTonNano ?? (BigInt(order.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
+        const newGramNeed = (gasOnly ? 0n : newPayTon) + BigInt(JETTON_TRANSFER_GAS_NANO) + DEFAULT_REFUND_RESERVE_BUFFER_NANO + DEFAULT_MIN_GRAM_FLOOR_NANO;
+        if (usedGram + newGramNeed > BigInt(gramCap)) {
+          return {
+            ok: false,
+            code: 'HOT_WALLET_LOW_INVENTORY',
+            message: 'presale hot-wallet GRAM refund/gas reserve insufficient for concurrent orders',
+          };
+        }
       }
     }
 
@@ -2251,6 +2398,7 @@ export class MemoryPresaleRepo {
     // Mutate synchronously BEFORE any await so concurrent callers cannot double-use inventory/capacity.
     this.orders.set(order.orderId, { ...order });
     this.reservations.set(order.orderId, { ...reservation });
+    this.gramReservations.add(order.orderId);
     this.memoIndex.set(order.memo, order.orderId);
     if (budgetNeed > 0n && budgetLedger && typeof budgetLedger.reserve === 'function') {
       try {
@@ -2258,6 +2406,7 @@ export class MemoryPresaleRepo {
       } catch (e) {
         this.orders.delete(order.orderId);
         this.reservations.delete(order.orderId);
+        this.gramReservations.delete(order.orderId);
         this.memoIndex.delete(order.memo);
         if (reservedCards) {
           await questCardEngine.releasePromoQuota({ channel: 'CHEST_REFERRAL', cards: [{ tier: promoCardTier, count: promoCardCount, tradable: true }] }, nowSec).catch(() => {});
@@ -2321,6 +2470,20 @@ export class MemoryPresaleRepo {
       updatedAt: nowSec,
     });
     return true;
+  }
+
+  async releaseExpiredGramReservations(scanThroughSec) {
+    let count = 0;
+    for (const id of this.gramReservations) {
+      const o = this.orders.get(id);
+      if (!o || !['EXPIRED','CANCELLED'].includes(o.status) || !o.memo || o.lastError || o.inboundTxHash || o.payoutTxHash
+          || !(o.expiresAt > 0 && Number(o.expiresAt) + LATE_PAYMENT_RESERVE_GRACE_SEC < scanThroughSec)
+          || [...this.inbound.values()].some(i => i.orderId === id || i.memo === o.memo)
+          || [...this.payouts.values()].some(p => p.orderId === id) || this.credits.has(id)) continue;
+      this.gramReservations.delete(id);
+      if (++count === 50) break;
+    }
+    return count;
   }
 
   async releaseExpiredOrRefundedReservations(nowSec, { budgetLedger = null, questCardEngine = null, limit = 50 } = {}) {
@@ -2631,10 +2794,11 @@ export class MemoryPresaleRepo {
     if (!p || p.kind !== 'A9' || p.orderId !== orderId || !validA9Receipt(opts.a9Receipt, txHash, p)
         || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, { ...opts, nowSec })) return false;
     const completed = this._patchOwnedOrderSync('A9', orderId, p.inboundTxHash, ['PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT'], {
-      status: 'COMPLETED', payoutTxHash: txHash, updatedAt: nowSec,
+      status: 'COMPLETED', payoutTxHash: txHash, lastError: null, updatedAt: nowSec,
     });
     if (!completed) return false;
-    Object.assign(p, { status: 'CONFIRMED', txHash: opts.a9Receipt.senderTxHash, updatedAt: nowSec });
+    this.gramReservations.delete(orderId);
+    Object.assign(p, { status: 'CONFIRMED', txHash: opts.a9Receipt.senderTxHash, ambiguous: false, lastError: null, updatedAt: nowSec });
     if (credit && !this.credits.has(credit.orderId)) this.credits.set(credit.orderId, { ...credit });
     return true;
   }

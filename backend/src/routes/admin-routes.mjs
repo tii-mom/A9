@@ -13,19 +13,39 @@ import { validateAdminPredictionPoolOverride } from '../prediction-config.mjs';
 import { expectedChainId } from '../auth.mjs';
 import { clientIpFromHeaders, createVerifiedAuditStatement } from '../audit-log.mjs';
 import { addressKey, normalizeTonAddress } from '../ton-address.mjs';
+import { buildOperationsReadiness, summarizeAdminAlertState } from '../readiness.mjs';
 
 export async function handleAdminRoutes(ctx) {
   const {
     method, pathname, query, body, headers, nowSec,
     env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine,
     questCardEngine, budgetLedger, v17RewardEngine, rewardChainReader, identityStore, walletSessions,
-    auditLog, healthChecker, candleWriter,
+    auditLog, healthChecker, candleWriter, broadcaster,
     ok, err, safeDecodeParam, authorizeAdmin,
     extractAdminToken, timingSafeEqualStr, resolveUpcomingWarmupRoundId,
   } = ctx;
   if (!pathname.startsWith('/api/admin/')) return null;
   const verifiedAudit = (admin) => ({ actorHint: admin.actorHint, operatorId: admin.operatorId,
     scope: admin.scope, jti: admin.jti, path: pathname, clientIp: clientIpFromHeaders(headers) });
+  // D-07：告警/Webhook 运行时状态（只读；不返回任何密钥值，只列缺失名称）。
+  const opsDb = () => questCardEngine?.db || walletSessions?.db || env?.DB || null;
+  async function readAlertState(now) {
+    const db = opsDb();
+    if (!db) return null;
+    try {
+      const rows = await db.prepare('SELECT status, last_sent_at, detail_json FROM admin_alert_state').all();
+      return summarizeAdminAlertState(rows?.results || [], now);
+    } catch { return null; }
+  }
+  function buildOpsHealth(ops, state) {
+    return {
+      alertsConfigured: ops.alertsConfigured,
+      alertDeliveryDegraded: ops.alertDeliveryDegraded || Boolean(state && state.stuckClaims > 0),
+      alerts: { ...ops.alerts, degraded: ops.alertDeliveryDegraded || Boolean(state && state.stuckClaims > 0), state },
+      webhook: ops.webhook,
+      admin: ops.admin,
+    };
+  }
 
   if (method === 'POST' && pathname === '/api/admin/warmup/initialize') {
     const admin = await authorizeAdmin(headers, env);
@@ -162,20 +182,91 @@ export async function handleAdminRoutes(ctx) {
     if (!adm.authorized) {
       return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
     }
+    const ops = buildOperationsReadiness(env);
+    const alertState = await readAlertState(nowSec);
+    const opsHealth = buildOpsHealth(ops, alertState);
     if (typeof healthChecker === 'function') {
       const checks = await healthChecker({ nowSec });
       const healthy = checks?.ok !== false;
+      const merged = {
+        alertsConfigured: checks?.alertsConfigured ?? opsHealth.alertsConfigured,
+        alertDeliveryDegraded: checks?.alertDeliveryDegraded ?? opsHealth.alertDeliveryDegraded,
+        alerts: { ...opsHealth.alerts, ...(checks?.alerts || {}), state: alertState ?? checks?.alerts?.state ?? null },
+        webhook: checks?.webhook ?? opsHealth.webhook,
+        admin: opsHealth.admin,
+        refundReserve: checks?.refundReserve ?? null,
+        alertState: alertState ?? checks?.alerts?.state ?? null,
+      };
+      // 告警缺失/投递降级不改变 ready 判定（避免恢复场景被锁死），但显式出现在管理健康页。
+      merged.alerts.degraded = merged.alertDeliveryDegraded;
       return ok(
         {
           service: 'a9mini-v15-worker',
           status: healthy ? 'ok' : 'degraded',
           version: '17.3.0',
           checks,
+          ...merged,
         },
         healthy ? 200 : 503,
       );
     }
-    return ok({ service: 'a9mini-v15-worker', status: 'ok', version: '17.3.0', checks: null });
+    return ok({
+      service: 'a9mini-v15-worker',
+      status: 'ok',
+      version: '17.3.0',
+      checks: null,
+      ...opsHealth,
+      refundReserve: null,
+      alertState,
+    });
+  }
+
+  // D-07：保留给运维脚本/CLI 的告警状态只读端点（与 /api/admin/health 同源）。
+  if (method === 'GET' && pathname === '/api/admin/alerts/status') {
+    const adm = await authorizeAdmin(headers, env, { allowReadOnly: true });
+    if (!adm.authorized) return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
+    const ops = buildOperationsReadiness(env);
+    const state = await readAlertState(nowSec);
+    return ok({
+      ...buildOpsHealth(ops, state),
+      delivery: {
+        channel: 'telegram',
+        configured: ops.alertsConfigured,
+        degraded: ops.alertDeliveryDegraded || Boolean(state && state.stuckClaims > 0),
+        note: '运行时可送达性以 Telegram 真实送达为准；名称存在不等于已注入或可达。',
+      },
+    });
+  }
+
+  // D-07：手动测试告警。显式管理员写权限 + 显式确认字符串才会发送；发送失败不消费任何告警状态。
+  if (method === 'POST' && pathname === '/api/admin/alerts/test') {
+    const admin = await authorizeAdmin(headers, env);
+    if (!admin.authorized) {
+      return err('UNAUTHORIZED', 'invalid or missing admin write token', admin.code === 'ADMIN_LOCKED' ? 429 : 401);
+    }
+    if (body?.confirm !== 'SEND_TEST_ALERT') {
+      return err('CONFIRMATION_REQUIRED', 'body.confirm must be "SEND_TEST_ALERT" to send a real test alert', 400);
+    }
+    const chatId = String(env.A9_ADMIN_ALERT_TG_ID || '').trim();
+    if (!chatId || !String(env.A9_BOT_TOKEN || '').trim()) {
+      return err('ALERTS_NOT_CONFIGURED', 'A9_ADMIN_ALERT_TG_ID / A9_BOT_TOKEN are not configured for alert delivery', 503);
+    }
+    if (!broadcaster || typeof broadcaster.sendAdminAlert !== 'function') {
+      return err('ALERT_DELIVERY_UNAVAILABLE', 'alert delivery is not available in this deployment', 503);
+    }
+    const sentAt = new Date(nowSec * 1000).toISOString();
+    const envTag = String(env.A9_ENVIRONMENT || env.A9_NETWORK || 'default').toUpperCase();
+    let result;
+    try {
+      result = await broadcaster.sendAdminAlert({
+        chatId,
+        text: `[A9 测试告警][${envTag}] 手动测试告警（测试发送，不是故障）：由管理员 ${admin.operatorId || 'unknown'} 于 ${sentAt} 触发。若收到本消息，说明告警通道可达。`,
+      });
+    } catch { result = { sent: false, reason: 'SEND_FAILED' }; }
+    if (result?.sent !== true) {
+      return err('ALERT_DELIVERY_FAILED', `test alert was not delivered (${result?.reason || 'SEND_FAILED'})`, 502);
+    }
+    return ok({ sent: true, sentAt, chatConfigured: true, channel: 'telegram', operatorId: admin.operatorId || null });
   }
 
   if (method === 'POST' && pathname === '/api/admin/sessions/revoke') {

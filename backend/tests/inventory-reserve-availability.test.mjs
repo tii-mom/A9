@@ -58,7 +58,15 @@ test('open payout and active-order reserves must be exact nonnegative integer st
   const recovered = (await d.runOnce(NOW+1)).inventory.presale;
   assert.equal(recovered.ok, true);
   assert.equal(recovered.reservedA9Raw, '9007199254740993');
-  assert.equal(recovered.reservedGramNano, '100');
+  // D-03 round 3: reservedGramNano is now the TOTAL required GRAM reserve:
+  // pending refund principal 100 + refund gas 30,000,000 + safety buffer
+  // 100,000,000 (no pending delivery in this fixture).
+  assert.equal(recovered.reservedGramNano, '130000100');
+  assert.equal(recovered.reserve.refundPrincipalNano, '100');
+  assert.equal(recovered.reserve.refundGasReserveNano, '30000000');
+  assert.equal(recovered.reserve.safetyBufferNano, '100000000');
+  assert.equal(recovered.reserve.fulfillmentGasReserveNano, '0');
+  assert.equal(recovered.refundReserveOk, true);
   assert.equal((await db.prepare('SELECT status FROM presale_payouts').first()).status,'NEEDS_REVIEW');
   assert.equal((await db.prepare('SELECT status FROM presale_orders').first()).status,'PENDING_PAYMENT');
 });
@@ -97,6 +105,11 @@ test('new order admission stops on unknown inventory; existing intent replays an
   assert.equal(replay.body.data.orderId, first.body.data.orderId);
   assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM presale_orders').first()).n, 1);
   rows = [bad, healthy(NOW + 1)];
+  // Fresh evidence alone cannot cover two 1.10 GRAM holds and the 0.20 buffer/floor.
+  const low = await order('new-intent-key');
+  assert.equal(low.status, 503);
+  assert.equal(low.body.error.code, 'HOT_WALLET_LOW_INVENTORY');
+  rows = [bad, healthy(NOW + 2, { gramAvailableNano: '2400000000' })];
   const later = await order('new-intent-key');
   assert.equal(later.status, 200);
   assert.notEqual(later.body.data.orderId, first.body.data.orderId);

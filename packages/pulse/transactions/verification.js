@@ -1,0 +1,69 @@
+import {html} from '../js/live-market.js';
+import {icon} from '../js/primitives.js';
+import {mainnetKey} from './client.js';
+
+// Verified deployment identities. Config may confirm them but never supplies a URL.
+const master = 'EQD5ERoni3ivh1NENIOFB7LqvkCZxCukHEnMxDJQvGabgDmT';
+const controller = 'EQDS2JL7UTzLH7DBcWoOugjY83IATPoQa3fcGt-3a-fdiK4J';
+const external = 'target="_blank" rel="noopener noreferrer"';
+
+export function explorer(kind,value) {
+  if (typeof value !== 'string' || value.trim() !== value) return '';
+  if (kind === 'tx' && /^[0-9a-f]{64}$/i.test(value)) return 'https://tonviewer.com/transaction/'+value;
+  if (kind !== 'address' || !/^(?:0:[a-fA-F0-9]{64}|[EU]Q[\w-]{46})$/.test(value)) return '';
+  try {
+    if (!/^0:0{64}$/.test(mainnetKey(value))) return 'https://tonviewer.com/'+value;
+  } catch { /* Invalid checksum, workchain or network. */ }
+  return '';
+}
+
+export function reference(t,label,kind,value,contract=false) {
+  const id = String(value ?? '');
+  const url = explorer(kind,id);
+  const short = id.length > 16 ? id.slice(0,6)+'…'+id.slice(-6) : id;
+  const copy = html(t('复制','Copy ')+label);
+  return `<div class="verify-row"><span>${html(label)}</span>
+    <div class="verify-tools"><b dir="ltr" title="${html(id)}">${html(short)||'—'}</b>
+      ${id ? `<button type="button" data-copy-ref="${html(id)}" aria-label="${copy}" title="${copy}">${icon('copy',16)}</button>` : ''}
+      ${url ? `<a href="${url}" ${external} aria-label="Tonviewer · ${html(label)}">${contract?'Tonviewer':''}${icon('upRight',16)}</a>` : ''}
+    </div></div>`;
+}
+
+function duration(t,seconds,fallback) {
+  const n = Number.isSafeInteger(seconds) && seconds>0 ? seconds : fallback;
+  if (n%86400===0 && n>86400) return (n/86400)+t(' 天','d');
+  if (n%3600===0) return (n/3600)+t(' 小时','h');
+  if (n%60===0) return (n/60)+t(' 分钟','m');
+  return n+t(' 秒','s');
+}
+function agrees(value,frozen) {
+  if (value == null) return true;
+  return !!explorer('address',value) && mainnetKey(value) === mainnetKey(frozen);
+}
+export function about(t,config={},sheet=false) {
+  const {contracts,stakeDurationSeconds,observationSeconds,vestingSeconds} = config ?? {};
+  const conflict = contracts?.adminRenounced === false || !agrees(contracts?.jettonMaster,master) ||
+    !agrees(contracts?.roundController,controller);
+  const periods = [[t('锁仓','Stake'),stakeDurationSeconds,86400],
+    [t('冲价','Observation'),observationSeconds,43200],[t('解锁','Unlock'),vestingSeconds,1209600]];
+  const facts = [[t('总量','Supply'),t('100 亿','10B')],[t('初始奖励池','Initial rewards'),t('70 亿','7B')],
+    [t('团队释放池','Team allocation'),t('12 亿','1.2B')]];
+  return `<section class="verify-project${sheet?'':' panel'}">
+    <div class="verify-caption">
+      ${sheet?'':`<h2>${t('关于 A9 · 公开核验','About A9 · Verify')}</h2>`}
+      <span>${t('主网合约规则 · 非实时余额','Mainnet rules · Not live balances')}</span></div>
+    <div class="verify-body"><div>
+      <div class="verify-stats">${facts.map(([label,n])=>`<div>${label}<strong>${n} <small>A9</small></strong></div>`).join('')}</div>
+      <div class="verify-periods">${periods.map(([label,n,f])=>`<span>${label} ${duration(t,conflict?null:n,f)}</span>`).join('')}</div>
+    </div><div>
+      ${reference(t,'JettonMaster','address',master,true)}
+      ${reference(t,'RoundController','address',controller,true)}
+    </div></div>
+    <div class="verify-bottom">
+      ${conflict ? `<span class="verify-warning">${t('当前配置与主网记录不一致，请先核验合约。','Mainnet configuration mismatch. Verify contracts first.')}</span>` :
+        `<span>${icon('check',15)}${t('已永久放弃铸币权','Minting permanently disabled')}</span>`}
+      <a ${external} href="https://t.me/a9lat">Telegram ${icon('upRight',14)}</a>
+      <a ${external} href="https://x.com/A9_Ton">X ${icon('upRight',14)}</a>
+    </div>
+  </section>`;
+}

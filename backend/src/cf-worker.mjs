@@ -1,6 +1,10 @@
 import { checkStandaloneD1 } from './v175/database.mjs';
 import { createV175ChainReader } from './v175/chain-reader.mjs';
+import { publicReadTrace, warnPublicRead } from './chain-read-diagnostics.mjs';
+import { oracleApplies, runRoundOracle } from './v175/round-oracle.mjs';
+import { verifiedSettlementTxHash } from './v175/settlement-receipt.mjs';
 import { newCheckout } from './v175/checkout.mjs';
+import { validateLaunchStageEnv } from './live-funds.mjs';
 import { resolveProtocolVersion, isV174Protocol, isV175Protocol, usesPoolSchedule } from './v15-indexer.mjs';
 import { createV174ChainReader } from './v174-chain-reader.mjs';
 import { isIsolatedFast, fastBindingErrors } from './isolated-fast.mjs';
@@ -10,7 +14,10 @@ import { createTonCenterV17ChainReader } from './v17-finality-verifier.mjs';
 import { allowedBrowserOrigin, WalletSessions } from './wallet-sessions.mjs';
 // A9 Protocol v15 — Cloudflare Worker production/testnet entrypoint.
 // Automatically switches to D1 persistence when env.DB is bound; falls back to memory locally.
-import { buildReadiness, evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
+import {
+  buildReadiness, buildOperationsReadiness, evaluateRefundReserveState, evaluateRunnerHeartbeat,
+  resolveRunnerHeartbeatMaxAgeSec, summarizeAdminAlertState,
+} from './readiness.mjs';
 import { createApiRouter } from './api.mjs';
 import { TonCenterClient } from './toncenter.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';
@@ -184,7 +191,7 @@ async function readCandlesFromD1(db, minRoundId, { maxRoundId = null, strict = f
   return candlesByRound;
 }
 
-export async function readCachedRoundsFromD1(db, nowSec, { allowStale = false, expectedController = null } = {}) {
+export async function readCachedRoundsFromD1(db, nowSec, { allowStale = false, expectedController = null, trace } = {}) {
   try {
     const rRes = await db
       .prepare('SELECT * FROM rounds_cache ORDER BY round_id DESC LIMIT 12')
@@ -203,6 +210,7 @@ export async function readCachedRoundsFromD1(db, nowSec, { allowStale = false, e
           }
         } catch {
           // 旧测试库可能未建 finality_snapshots 表，忽略表缺失
+          if (trace) { trace.d1Failed = true; warnPublicRead(trace,'d1'); }
         }
       }
     }
@@ -243,6 +251,7 @@ export async function readCachedRoundsFromD1(db, nowSec, { allowStale = false, e
     }));
     return rounds;
   } catch {
+    if (trace) { trace.d1Failed = true; warnPublicRead(trace,'d1'); }
     return null;
   }
 }
@@ -351,8 +360,8 @@ async function writeRoundsCacheToD1(db, rounds, nowSec, env) {
     );
     const results = await db.batch(stmts);
     return results.every((result) => result?.success !== false && Number(result?.meta?.changes) === 1);
-  } catch (e) {
-    console.error('[a9mini-v15-worker] writeRoundsCacheToD1 error:', e?.message || e);
+  } catch {
+    console.error('[a9mini-v15-worker] writeRoundsCacheToD1 failed');
     return false;
   }
 }
@@ -551,6 +560,13 @@ function checkDeployNetworkPair(env = {}) {
 export function validateCandidateEnv(env = {}) {
   const networkError = checkDeployNetworkPair(env);
   if (networkError?.code === 'DEPLOYMENT_NETWORK_MISMATCH') return networkError;
+  // D-02 runtime guard: launch stage, authoritative live-funds switch and raw gates
+  // must be consistent; a hand-edited/half-configured stage fails the whole worker closed.
+  if (!['strict','gas-only'].includes(env.A9_GRAM_RESERVE_MODE ?? 'strict')) {
+    return { ok:false, code:'BAD_RESERVE_MODE', missing:['A9_GRAM_RESERVE_MODE'] };
+  }
+  const launchStageError = validateLaunchStageEnv(env);
+  if (launchStageError) return launchStageError;
   const fastErrors = fastBindingErrors(env);
   if (fastErrors.length) return { ok: false, missing: fastErrors, code: 'CANDIDATE_CONFIG_INCOMPLETE' };
   // 灰度白名单语法校验：非空非法条目属于部署配置错误，必须在入口直接拦截（fail-closed）。
@@ -578,6 +594,18 @@ export function validateCandidateEnv(env = {}) {
       code: 'HOT_WALLET_ISOLATION_VIOLATION',
     };
   }
+  // D-03 owner decision: new chest-sales GRAM must be received by teamWallet.
+  // An explicit sale-wallet override may only repeat the same address; any
+  // other value would silently move sales back to a non-team wallet.
+  const presaleSaleOverride = String(env.A9_PRESALE_SALE_WALLET_ADDRESS || '').trim();
+  const teamWalletConfigured = String(env.A9_TEAM_WALLET_ADDRESS || '').trim();
+  if (presaleSaleOverride && teamWalletConfigured && addressKey(presaleSaleOverride) !== addressKey(teamWalletConfigured)) {
+    return {
+      ok: false,
+      missing: ['A9_PRESALE_SALE_WALLET_ADDRESS=A9_TEAM_WALLET_ADDRESS'],
+      code: 'PRESALE_SALE_WALLET_MISMATCH',
+    };
+  }
   const envName = String(env.A9_ENVIRONMENT || '').trim().toLowerCase();
   const netName = String(env.A9_NETWORK || '').trim().toLowerCase();
   const rawProtoVer = String(env.A9_PROTOCOL_VERSION || '').trim().toLowerCase();
@@ -597,6 +625,10 @@ export function validateCandidateEnv(env = {}) {
     if (env.A9_PRESALE_OPEN === '1') {
       if (!String(env.A9_PRESALE_HOT_WALLET_ADDRESS || '').trim() && !missing.includes('A9_PRESALE_HOT_WALLET_ADDRESS')) {
         missing.push('A9_PRESALE_HOT_WALLET_ADDRESS');
+      }
+      // 销售款进 teamWallet：开卖必须显式配置团队钱包（销售收款地址默认取它）。
+      if (!String(env.A9_TEAM_WALLET_ADDRESS || '').trim() && !missing.includes('A9_TEAM_WALLET_ADDRESS')) {
+        missing.push('A9_TEAM_WALLET_ADDRESS');
       }
 
       if (!String(env.A9_PUBLIC_ORIGIN || '').trim() && !String(env.A9_TON_PROOF_DOMAINS || '').trim()) {
@@ -620,6 +652,7 @@ export function validateCandidateEnv(env = {}) {
       'A9_ROUND_CONTROLLER_ADDRESS',
       'A9_PROMO_HOT_WALLET_ADDRESS',
       'A9_PRESALE_HOT_WALLET_ADDRESS',
+      'A9_PRESALE_SALE_WALLET_ADDRESS',
       'A9_TEAM_WALLET_ADDRESS',
     ]) {
       const val = String(env[addrKey] || '').trim();
@@ -1005,8 +1038,11 @@ export default {
       }
     }
 
+    const trace = request.method === 'GET' && isPublicReadOnlySnapshotPath(url.pathname) && isV175Protocol(env.A9_PROTOCOL_VERSION)
+      ? publicReadTrace(url.pathname) : null;
     const tc = env.TONCENTER_API_BASE
       ? new TonCenterClient({
+          fetchImpl: trace?.fetch,
           protocolVersion: env.A9_PROTOCOL_VERSION,
           apiBase: env.TONCENTER_API_BASE,
           v3ApiBase: env.TONCENTER_V3_API_BASE || null,
@@ -1034,6 +1070,7 @@ export default {
         rounds = snapshot.rounds;
       }
     }
+    if (trace && (!tc || !rcAddr)) warnPublicRead(trace,'source');
     if (tc && rcAddr && routeNeedsChainState(url.pathname, request, body, env)) {
       const cacheKey = buildChainCacheKey(env, url.pathname);
       const cached = memChainCacheByTarget.get(cacheKey) || null;
@@ -1041,6 +1078,7 @@ export default {
         && (nowSec - cached.fetchedAt) >= -CLOCK_SKEW_TOLERANCE_SEC
         && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_TTL_SEC;
       if (memFresh) {
+        if (trace) trace.cacheAgeSec = nowSec - cached.fetchedAt;
         ps = cached.ps;
         rounds = cached.rounds;
       } else {
@@ -1048,14 +1086,20 @@ export default {
           const startGen = getChainCacheGeneration(cacheKey);
           const readStartedAtMs = Date.now();
           const readSequence = ++chainReadSequence;
+          if (trace) {
+            trace.sequence = readSequence;
+            trace.stage = 'preflight';
+            trace.cacheAgeSec = cached?.fetchedAt ? nowSec - cached.fetchedAt : null;
+          }
           const proto = isV174Protocol(env.A9_PROTOCOL_VERSION)
             ? resolveProtocolVersion(env.A9_PROTOCOL_VERSION, 'v17')
             : String(env.A9_PROTOCOL_VERSION || 'v17').trim().toLowerCase();
           const useScheduledChain = usesPoolSchedule(proto);
-          const d1Rounds = hasD1 ? await readCachedRoundsFromD1(env.DB, nowSec, { allowStale: true, expectedController: rcAddr }) : null;
+          const d1Rounds = hasD1 ? await readCachedRoundsFromD1(env.DB, nowSec, { allowStale: true, expectedController: rcAddr, trace }) : null;
           let nextPs;
           let nextRounds = [];
           let cacheWriteSucceeded = true;
+          if (trace) trace.stage = 'init';
           const scheduleReader = useScheduledChain
             ? (isV175Protocol(proto) ? createV175ChainReader : createV174ChainReader)({
                 provider: publicControllerProvider(env, url.pathname),
@@ -1066,12 +1110,15 @@ export default {
                 teamWallet: env.A9_TEAM_WALLET_ADDRESS,
               })
             : null;
+          if (trace) trace.stage = 'controller';
           const [protocolResult, masterResult] = await Promise.allSettled([
             useScheduledChain ? scheduleReader.readProtocolAndPool({ verifyNetwork: true }) : tc.fetchProtocolState(rcAddr),
             jmAddr ? tc.fetchJettonMasterState(jmAddr) : null,
           ]);
           if (protocolResult.status === 'rejected') throw protocolResult.reason;
+          if (trace) trace.stage = 'master';
           if (isV175Protocol(proto) && masterResult.status === 'rejected') throw masterResult.reason;
+          if (trace) trace.stage = 'rounds';
           const jmState = masterResult.status === 'fulfilled' ? masterResult.value : null;
           const checkNowSec = Math.floor(Date.now() / 1000);
           if (useScheduledChain) {
@@ -1192,7 +1239,7 @@ export default {
                     && fallback
                     && [2, 3, 4].includes(Number(fallback.round?.status));
                   if (canFallbackHistory) {
-                    console.error(`[a9mini-v15-worker] historical round #${entry.roundId} refresh failed, reusing snapshot:`, entry.reason?.message || entry.reason);
+                    console.error('[a9mini-v15-worker] historical round refresh failed, reusing snapshot');
                     resolvedMap.set(entry.roundId, { ...fallback, candles: candlesByRound.get(entry.roundId) || fallback.candles || [] });
                   } else {
                     throw entry.reason;
@@ -1220,20 +1267,21 @@ export default {
           }
           return snapshot;
         };
-        let refreshPromise = memChainInflightByTarget.get(cacheKey);
-        if (!refreshPromise) {
-          refreshPromise = refreshChainSnapshot();
-          memChainInflightByTarget.set(cacheKey, refreshPromise);
+        const inflight = memChainInflightByTarget.get(cacheKey);
+        const job = inflight || { promise:refreshChainSnapshot(), trace };
+        if (!inflight) {
+          memChainInflightByTarget.set(cacheKey, job);
           const cleanup = () => {
-            if (memChainInflightByTarget.get(cacheKey) === refreshPromise) {
+            if (memChainInflightByTarget.get(cacheKey) === job) {
               memChainInflightByTarget.delete(cacheKey);
             }
           };
-          refreshPromise.then(cleanup, cleanup);
+          job.promise.then(cleanup, cleanup);
         }
         try {
-          ({ ps, rounds } = await refreshPromise);
-        } catch {
+          ({ ps, rounds } = await job.promise);
+        } catch (error) {
+          if (trace) warnPublicRead(job.trace, job.trace?.stage ?? 'shared', error, Boolean(inflight), trace.route);
           chainError = true;
           // 仅允许在最大容忍窗口（60s）内短时降级读缓存，超时后绝不拿陈旧快照冒充实时状态
           if (!isV175Protocol(env.A9_PROTOCOL_VERSION) && cached?.ps && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_STALE_MAX_SEC) {
@@ -1483,14 +1531,19 @@ export default {
 
     // 兑换业务必须显式配置独立热钱包，不再静默回退到推广热钱包；默认关闭，须显式设置 A9_PRESALE_OPEN=1 才开启。
     const presaleHotAddr = env.A9_PRESALE_HOT_WALLET_ADDRESS || null;
+    // D-03 业主决定：新宝箱销售 GRAM 进团队钱包（teamWallet）；presaleHotWallet
+    // 只保留发货/退款 gas 职责。显式覆盖只允许与 teamWallet 相同（validateCandidateEnv 已校验）。
+    const presaleSaleAddr = String(env.A9_PRESALE_SALE_WALLET_ADDRESS || env.A9_TEAM_WALLET_ADDRESS || '').trim() || null;
     const presaleEngine = (needPresaleEngine && presaleHotAddr)
       ? (() => {
           const presaleOpts = {
             hotWalletAddress: presaleHotAddr,
+            saleWalletAddress: presaleSaleAddr || undefined,
             promoHotWalletAddress: env.A9_PROMO_HOT_WALLET_ADDRESS || null,
             network: env.A9_NETWORK || null,
             jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS || null,
             inventoryMaxStaleSec: Number(env.A9_RUNNER_HEARTBEAT_MAX_STALE_SEC || 120),
+            gramReserveMode: env.A9_GRAM_RESERVE_MODE,
             requireInventorySnapshot: env.A9_REQUIRE_RUNNER_HEARTBEAT === '1',
             rateA9PerTon: BigInt(env.A9_PRESALE_RATE_A9_PER_TON || '2002'),
             minOrderTon: BigInt(env.A9_PRESALE_MIN_ORDER_TON || '5'),
@@ -1581,7 +1634,7 @@ export default {
             WHERE type = 'table' AND name IN ('auth_wallet_sessions','quest_card_batch_caps','quest_card_supply_anchors',
               'quest_card_supply_reservations','admin_sessions','admin_auth_failures','runner_leases',
               'cron_stage_leases','cron_stage_runs','hot_wallet_inventory_cursors','wallet_payment_intents',
-              'rate_limit_counters','d1_migrations')`).all();
+              'rate_limit_counters','presale_gram_reservations','card_a9_liability_reservations','d1_migrations')`).all();
           const present = new Set((tableRows?.results || []).map((r) => String(r?.name || '')));
           if (!present.has('auth_wallet_sessions')) missingMigrations.push('MIGRATION_0026_MISSING');
           if (!present.has('quest_card_batch_caps') || !present.has('quest_card_supply_anchors')) {
@@ -1592,12 +1645,20 @@ export default {
           if (!present.has('cron_stage_leases') || !present.has('cron_stage_runs')) missingMigrations.push('MIGRATION_0041_MISSING');
           if (!present.has('hot_wallet_inventory_cursors') || !present.has('wallet_payment_intents')) missingMigrations.push('MIGRATION_0042_MISSING');
           if (!present.has('rate_limit_counters')) missingMigrations.push('MIGRATION_0043_MISSING');
+          if (isV175Protocol(env.A9_PROTOCOL_VERSION)) {
+            if (!present.has('presale_gram_reservations')) missingMigrations.push('MIGRATION_0049_MISSING:presale_gram_reservations');
+            if (!present.has('card_a9_liability_reservations')) missingMigrations.push('MIGRATION_0049_MISSING:card_a9_liability_reservations');
+          }
           const requiredColumns = [
             ['auth_wallet_sessions', 'purpose', '0039'],
             ['runner_leases', 'lease_epoch', '0041'],
             ['admin_audit_logs', 'operator_id', '0040'],
             ['presale_orders', 'checkout_quote_json', '0044'],
             ['quest_card_listings', 'team_fee_wallet_address', '0045'],
+            ...(isV175Protocol(env.A9_PROTOCOL_VERSION) ? [
+              ['presale_inbound_txs', 'to_address', '0047'],
+              ['auth_wallet_sessions', 'tg_user_id', '0048'],
+            ] : []),
           ];
           for (const [table, column, version] of requiredColumns) {
             const rows = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
@@ -1638,11 +1699,28 @@ export default {
         } catch { dbOk = false; }
       }
       const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, missingMigrations, nowSec: checkNow });
+      // D-07：告警/Webhook 的运行时可见性。告警未配置不进入 ready 原因（避免恢复场景被锁死），
+      // 但通过 alertsConfigured / alertDeliveryDegraded 显式暴露，不再静默。
+      let alertState = null;
+      if (dbOk && hasD1) {
+        try {
+          const rows = await env.DB.prepare('SELECT status, last_sent_at, detail_json FROM admin_alert_state').all();
+          alertState = summarizeAdminAlertState(rows?.results || [], checkNow);
+        } catch { alertState = null; }
+      }
+      const ops = buildOperationsReadiness(env);
+      const alertDeliveryDegraded = ops.alertDeliveryDegraded || Boolean(alertState && alertState.stuckClaims > 0);
       return {
         ok: readiness.ready,
         ...readiness,
+        alertsConfigured: ops.alertsConfigured,
+        alertDeliveryDegraded,
+        alerts: { ...ops.alerts, state: alertState },
+        webhook: ops.webhook,
+        admin: ops.admin,
         db: { bound: hasD1, ok: dbOk, ...(dbError ? { error: dbError } : {}) },
         cacheAgeSec,
+        payouts: dbOk && hasD1 ? await readPayoutHealth(env.DB) : undefined,
         runnerHeartbeats,
       };
     };
@@ -1736,6 +1814,8 @@ export default {
     const router = createApiRouter({
       env,
       stateStore,
+      settlementReader: env.A9_ROUND_ORACLE_ENABLED === '1'
+        ? item => oracleApplies(env,item.roundId) ? verifiedSettlementTxHash(env.DB, env, item) : null : null,
       promoEngine,
       presaleEngine,
       socialStore,
@@ -1754,11 +1834,30 @@ export default {
       walletStateResolver: tc && !isLightPublicRead ? (addr) => tc.fetchWalletAccountState(addr) : null,
       supplyAnchorVerifier: tc && !isLightPublicRead ? (args) => tc.verifySupplyAnchorTx(args) : null,
       broadcaster,
+      // D-13：轻量只读路径（/api/auth/session）不构造 identityStore，直接读 D1 的 wallet_bindings。
+      telegramBindingReader: (walletAddress) => {
+        if (!walletAddress) return null;
+        if (identityStore && typeof identityStore.getTelegramUserIdByWallet === 'function') {
+          return identityStore.getTelegramUserIdByWallet(walletAddress);
+        }
+        if (hasD1 && env.DB) {
+          return env.DB.prepare('SELECT tg_user_id FROM wallet_bindings WHERE wallet_key = ? LIMIT 1')
+            .bind(addressKey(walletAddress)).first()
+            .then((row) => (row?.tg_user_id ? String(row.tg_user_id) : null))
+            .catch(() => null);
+        }
+        return null;
+      },
       healthChecker: isLightPublicRead ? null : healthChecker,
       runnerHeartbeatReader: isLightPublicRead ? null : readRunnerHeartbeats,
       candleWriter: isLightPublicRead ? null : candleWriter,
     });
     const out = await router({ method: request.method, pathname: url.pathname, query, body, headers, origin: url.origin });
+    // A verified snapshot can still fail the router's per-row controller/protocol check.
+    if (trace && !chainError && ps?.dataAvailable === true && out.status === 503
+        && out.body?.error?.code === 'CHAIN_UNAVAILABLE' && url.pathname.startsWith('/api/rounds')) {
+      warnPublicRead(trace,'roundSource');
+    }
 
     if (out.rawBody !== undefined) {
       const extra = {};
@@ -1824,15 +1923,19 @@ export default {
     };
     const runStage = (options) => runCronStage({ ...options,
       defer: typeof executionCtx?.waitUntil === 'function' ? (promise) => executionCtx.waitUntil(promise) : null });
-    const runAlertStage = async (syncedRounds = []) => runStage({
+    const runAlertStage = async (syncedRounds = [], oracleRounds = []) => runStage({
       db: env.DB, stage: 'alert_sentinel', batchLimit: 50, run: async (ctx) => {
         const db = ctx.db;
         if (env.DB) {
           await fence(ctx)();
           try {
             const broadcaster = buildBroadcaster({ ...env, DB: db }, { hasD1: Boolean(db), beforeSend: fence(ctx) });
-            const alert = await runAdminAlertSentinel({ db, env, broadcaster, syncedRounds,
+            const alert = await runAdminAlertSentinel({ db, env, broadcaster, syncedRounds, oracleRounds,
               nowSec: Math.floor(Date.now() / 1000), obsSec: Number(env.A9_OBS_SECONDS || 43200) });
+            if (alert.skipped && alert.reason === 'ADMIN_ALERT_NOT_CONFIGURED') {
+              // 非敏感错误码：只记录缺失的名称，不记录值；不抛错以免阻断其它 Cron 阶段。
+              console.error(`[a9mini-v15-worker] ADMIN_ALERT_NOT_CONFIGURED missing=${(alert.missing || []).join(',') || 'unknown'} — /api/admin/health alertsConfigured=false alertDeliveryDegraded=true`);
+            }
             if (alert.results.some(item => item.action?.includes('send_failed') || item.action === 'receipt_pending')) throw new Error('ALERT_DELIVERY_FAILED');
           } catch (alertErr) {
             console.error('[a9mini-v15-worker] admin alert sentinel error:', alertErr?.message || alertErr);
@@ -2026,6 +2129,7 @@ export default {
       if (failure) throw failure;
       return { backlog: await queueBacklog(db, 'card_rebroadcast') };
     } });
+    let oracleSnapshot;
     const roundSync = await runStage({ db: env.DB, stage: 'round_sync', batchLimit: 12, run: async (ctx) => {
       const db = ctx.db;
       const synced = [];
@@ -2076,6 +2180,7 @@ export default {
         if (protocolResult.status === 'rejected') throw protocolResult.reason;
         if (isV175Protocol(cronProto) && masterResult.status === 'rejected') throw masterResult.reason;
         const cronSnapshot = cronUsesSchedule ? protocolResult.value : null;
+        if (isV175Protocol(cronProto)) oracleSnapshot = cronSnapshot;
         const ps = cronUsesSchedule
           ? {
               ...cronSnapshot.protocolState,
@@ -2215,7 +2320,16 @@ export default {
       return { backlog: failedRoundIds.length, synced, failedRoundIds };
     } });
     // 告警哨兵独立阶段：任何前置阶段失败/超时都不影响它运行（fallback 传空轮次快照）。
-    await runAlertStage(roundSync.detail?.synced ?? []);
+    let oracleRounds = [];
+    if (hasD1 && env.A9_ROUND_ORACLE_ENABLED === '1' && isV175Protocol(env.A9_PROTOCOL_VERSION)
+        && roundSync.status === 'OK' && oracleSnapshot) {
+      try {
+        const stage = await runStage({ db:env.DB, stage:'round_oracle', batchLimit:2, timeoutSec:20,
+          run: ctx => runRoundOracle({ db:ctx.db, env, tc, snapshot:oracleSnapshot, nowSec:Math.floor(Date.now()/1000) }) });
+        oracleRounds = stage.detail?.rounds ?? [];
+      } catch { console.error('ROUND_ORACLE_UNAVAILABLE'); }
+    }
+    await runAlertStage(roundSync.detail?.synced ?? [], oracleRounds);
     } finally {
       if (globalLease) await releaseCronLease(env.DB, globalLease, Math.floor(Date.now() / 1000));
     }
@@ -2308,6 +2422,54 @@ async function evaluateAdminAlertTransition({
   return { alertKey, action: isFiring ? 'fired' : 'recovered' };
 }
 
+// Only aggregate current work. An absent/failed read must never acknowledge delivery.
+export async function readPayoutHealth(db) {
+  try {
+    const row = await db.prepare(`SELECT COUNT(*) AS pending,
+      COUNT(CASE WHEN ambiguous=1 OR last_error='BROADCAST_UNKNOWN' THEN 1 END) AS ambiguous,
+      COUNT(CASE WHEN status IN ('RETRY','FAILED','NEEDS_REVIEW') OR ambiguous=1
+        OR last_error='BROADCAST_UNKNOWN' THEN 1 END) AS failed,
+      COUNT(CASE WHEN status='NEEDS_REVIEW' THEN 1 END) AS review
+      FROM presale_payouts WHERE status IN ('PENDING','BROADCASTING','RETRY','SENT','FAILED','NEEDS_REVIEW')`).first();
+    const { pending, failed, ambiguous, review } = row;
+    if ([pending, failed, ambiguous, review].every(n => Number.isSafeInteger(n) && n >= 0)) {
+      const reason = ambiguous ? 'BROADCAST_UNKNOWN' : review ? 'PAYOUT_NEEDS_REVIEW' : failed ? 'PAYOUT_RETRY' : null;
+      return { degraded: failed > 0, pending, failed, ambiguous, reason };
+    }
+  } catch { /* A database failure is reported separately from a failed delivery. */ }
+  return { degraded: true, pending: null, failed: null, ambiguous: null, reason: 'PAYOUT_DATA_UNAVAILABLE' };
+}
+
+function topupHint(env) {
+  return `请从授权团队销售钱包 ${env.A9_TEAM_WALLET_ADDRESS || ''} 补款，备注 A9:TOPUP:YYYYMMDD:NNN。`;
+}
+
+// The private wake-up and Cron fallback share the same atomic alert claim and recovery.
+async function refundFundingAlert({ db, env, inv, broadcaster, nowSec, rateLimitSec }) {
+  const status = evaluateRefundReserveState(inv);
+  if (status.status === 'UNKNOWN' || !Number.isSafeInteger(inv?.reserve?.pendingRefundCount)) return;
+  const pending = inv.reserve.pendingRefundCount;
+  return evaluateAdminAlertTransition({
+    db, broadcaster, nowSec, rateLimitSec, adminChatId:env.A9_ADMIN_ALERT_TG_ID,
+    alertKey:'refund_funding_required', isFiring: pending > 0 && !status.ok,
+    firingText:`[A9 告警] ${pending} 笔退款待处理，热钱包缺口 ${status.shortfallNano ?? '待核实'} nanoGRAM。${topupHint(env)}如需人工原路退回，须先隔离自动退款、核对链上回执并完成复核，禁止重复退款。`,
+    recoveryText:'[A9 恢复] 待退款资金缺口已解除，请核对最终退款回执。',
+    detail:{ pending, shortfallNano:status.shortfallNano },
+  });
+}
+
+export async function checkPendingRefundFunding(env, nowSec = Math.floor(Date.now()/1000), broadcaster) {
+  if (env.A9_ENVIRONMENT !== 'production' || env.A9_NETWORK !== 'mainnet'
+      || env.A9_GRAM_RESERVE_MODE !== 'gas-only' || !env.A9_ADMIN_ALERT_TG_ID) return;
+  const row = await env.DB.prepare(`SELECT role,network,last_seen_at,meta_json FROM runner_heartbeats
+    WHERE runner_id=? AND network='mainnet' AND role='payout_daemon'`).bind('a9-v175-prod-runner').first();
+  const check = evaluateRunnerHeartbeat(row, {expectedNetwork:'mainnet', nowSec, maxAgeSec:resolveRunnerHeartbeatMaxAgeSec(env)});
+  if (!check.ok && check.reason !== 'STATUS_NOT_OK') return;
+  return refundFundingAlert({ db:env.DB, env, broadcaster:broadcaster ?? buildBroadcaster(env,{hasD1:true}),
+    nowSec, inv:check.meta?.inventory?.presale,
+    rateLimitSec:ADMIN_ALERT_RATE_LIMIT_SEC });
+}
+
 /**
  * 一人运营私人 TG 告警哨兵：
  * 独立于 A9_BROADCAST_ENABLED，仅当配置了 A9_ADMIN_ALERT_TG_ID 时激活。
@@ -2322,13 +2484,21 @@ export async function runAdminAlertSentinel({
   env = {},
   broadcaster,
   syncedRounds = [],
+  oracleRounds = [],
   nowSec = Math.floor(Date.now() / 1000),
   obsSec = Number(env.A9_OBS_SECONDS || 43200),
   rateLimitSec = ADMIN_ALERT_RATE_LIMIT_SEC,
 } = {}) {
   const adminChatId = String(env.A9_ADMIN_ALERT_TG_ID || '').trim();
   if (!adminChatId || !db || !broadcaster || typeof broadcaster.sendAdminAlert !== 'function') {
-    return { skipped: true, reason: 'ADMIN_ALERT_DISABLED', results: [] };
+    // D-07：不再静默。缺失的只是“环境变量名称”（绝不回显值）；health 同时暴露
+    // alertsConfigured:false / alertDeliveryDegraded:true。scheduled 会记录 ADMIN_ALERT_NOT_CONFIGURED。
+    const missing = [];
+    if (!adminChatId) missing.push('A9_ADMIN_ALERT_TG_ID');
+    if (!String(env.A9_BOT_TOKEN || '').trim()) missing.push('A9_BOT_TOKEN');
+    if (!db) missing.push('DB');
+    if (!broadcaster || typeof broadcaster.sendAdminAlert !== 'function') missing.push('BROADCASTER');
+    return { skipped: true, reason: 'ADMIN_ALERT_NOT_CONFIGURED', missing, results: [] };
   }
   // 缺表时静默跳过，不阻断主巡检
   try {
@@ -2385,7 +2555,9 @@ export async function runAdminAlertSentinel({
   const newestHbMeta = hbStale ? null : selected.meta;
   const degraded = newestHbMeta?.status !== 'ok';
   const notLive = needsLive && !live;
-  const cause = hbStale ? '心跳超时或时间异常' : degraded ? '发货服务降级' : '缺少可执行发货的实时心跳';
+  const cause = hbStale ? '心跳超时或时间异常'
+    : newestHbMeta?.signerReady === false ? '签名器自检失败，请检查 Acton、发货脚本及钱包地址'
+    : degraded ? '发货服务降级' : '缺少可执行发货的实时心跳';
   results.push(await evaluateAdminAlertTransition({
     db, broadcaster, adminChatId,
     alertKey: 'payout_daemon_heartbeat',
@@ -2407,6 +2579,18 @@ export async function runAdminAlertSentinel({
     nowSec, rateLimitSec,
   }));
 
+  const payouts = await readPayoutHealth(db);
+  // Queue read errors have their own alarm. Never clear a delivery alarm on an unknown result.
+  if (payouts.failed !== null || queueLimit === 0) results.push(await evaluateAdminAlertTransition({
+    db, broadcaster, adminChatId,
+    alertKey: 'payout_delivery_failure',
+    isFiring: payouts.degraded,
+    firingText: `[A9 告警][${envTag}] ${payouts.reason}，出账异常 ${payouts.failed ?? '未知'} 笔，广播结果不确定 ${payouts.ambiguous ?? '未知'} 笔。请先核对链上回执，避免重复发货。`,
+    recoveryText: `[A9 恢复][${envTag}] 出账异常已解除，待确认 ${payouts.pending} 笔。`,
+    detail: payouts,
+    nowSec, rateLimitSec,
+  }));
+
   // 2) presale_hot_wallet 扣预留后的可用 GRAM / A9 低水位 & 探测失败「库存未知」
   const mainnet = expectedNet === 'mainnet';
   const minGramNano = BigInt(env.A9_HOT_WALLET_ALERT_GRAM_NANO
@@ -2414,7 +2598,9 @@ export async function runAdminAlertSentinel({
   const minA9Raw = BigInt(env.A9_PRESALE_ALERT_A9_RAW
     || (mainnet ? '2000000000000000' : env.A9_PRESALE_MIN_A9_RAW || '2500000000000'));
   const inv = newestHbMeta?.inventory?.presale || null;
+  const gasOnly = env.A9_GRAM_RESERVE_MODE === 'gas-only';
   const probeFailed = !inv
+    || (gasOnly && (!/^\d+$/.test(String(inv.gramNano)) || !/^\d+$/.test(String(inv.a9AvailableRaw ?? inv.a9Raw))))
     || inv.probeFailed === true
     || (inv.ok === false && /probe|unknown|unavailable|error|rpc/i.test(String(inv.reason || '')))
     || (inv.gramAvailableNano === undefined && inv.gramNano === undefined && inv.a9AvailableRaw === undefined && inv.a9Raw === undefined);
@@ -2433,11 +2619,22 @@ export async function runAdminAlertSentinel({
   }));
 
   if (!probeFailed) {
-    const gramAvailRaw = inv.gramAvailableNano ?? inv.gramNano ?? null;
+    // Gas-only monitors the actual account balance. Real refund coverage has its own alert.
+    const gramAvailRaw = gasOnly ? inv.gramNano : inv.gramAvailableNano ?? inv.gramNano ?? null;
     const a9AvailRaw = inv.a9AvailableRaw ?? inv.a9Raw ?? null;
     const gramLow = gramAvailRaw !== null && /^\d+$/.test(String(gramAvailRaw)) && BigInt(gramAvailRaw) < minGramNano;
     const a9Low = a9AvailRaw !== null && /^\d+$/.test(String(a9AvailRaw)) && BigInt(a9AvailRaw) < minA9Raw;
-    const invLow = Boolean(gramLow || a9Low || inv.ok === false);
+    // An earlier A9 warning must never rate-limit a later GRAM warning.
+    if (gasOnly) {
+      results.push(await evaluateAdminAlertTransition({
+        db, broadcaster, adminChatId, nowSec, rateLimitSec,
+        alertKey:'presale_hot_wallet_gram', isFiring:gramLow,
+        firingText:`[A9 告警][${envTag}] 热钱包余额 ${inv.gramNano} nanoGRAM，低于 ${minGramNano} nanoGRAM。${topupHint(env)}`,
+        recoveryText:`[A9 恢复][${envTag}] 热钱包 GRAM 余额已恢复至告警线以上。`,
+        detail:{ gramNano:inv.gramNano, thresholdNano:minGramNano.toString() },
+      }));
+    }
+    const invLow = gasOnly ? a9Low : Boolean(gramLow || a9Low || inv.ok === false);
     results.push(await evaluateAdminAlertTransition({
       db,
       broadcaster,
@@ -2446,12 +2643,74 @@ export async function runAdminAlertSentinel({
       isFiring: invLow,
       firingText: [
         `[A9 告警][${envTag}] presale_hot_wallet 可用余额低于低水位：`,
-        `可用 GRAM(nano): ${gramAvailRaw ?? 'N/A'}（阈值 ${minGramNano.toString()}）`,
+        `${gasOnly ? '链上' : '可用'} GRAM(nano): ${gramAvailRaw ?? 'N/A'}（阈值 ${minGramNano.toString()}）`,
         `可用 A9(raw): ${a9AvailRaw ?? 'N/A'}（阈值 ${minA9Raw.toString()}）`,
         inv.reason ? `原因: ${inv.reason}` : null,
       ].filter(Boolean).join('\n'),
-      recoveryText: `[A9 恢复][${envTag}] presale_hot_wallet 可用 GRAM/A9 库存已恢复至安全水位以上。`,
+      recoveryText: `[A9 恢复][${envTag}] presale_hot_wallet 可用 ${gasOnly ? 'A9' : 'GRAM/A9'} 库存已恢复至安全水位以上。`,
       detail: { gramAvailRaw, a9AvailRaw, gramLow, a9Low },
+      nowSec,
+      rateLimitSec,
+    }));
+  }
+
+  // 2b) D-03/D-10 退款准备金（d03-reserve 心跳字段：refundReserveOk / refundReserveStatus /
+  // refundReserveShortfallNano / reserve）。只有新版心跳提供这些字段时才判定；旧心跳缺失
+  // 视为“未知”，绝不当作 0 或健康——健康页始终暴露 refundReserve.status=UNKNOWN，
+  // 需要把“未知”也升级成告警时显式设置 A9_ALERT_REFUND_RESERVE_REQUIRED=1（默认不误报）。
+  if (!probeFailed && !hbStale && env.A9_GRAM_RESERVE_MODE === 'gas-only') {
+    const alert = await refundFundingAlert({ db, env, inv, broadcaster, nowSec, rateLimitSec });
+    if (alert) results.push(alert);
+  }
+  const reserveState = evaluateRefundReserveState(inv);
+  const reserveAlertRequired = env.A9_ALERT_REFUND_RESERVE_REQUIRED === '1';
+  if (!probeFailed && (reserveState.observed || reserveAlertRequired)) {
+    const reserveFiring = reserveState.observed ? reserveState.status !== 'OK' : true;
+    results.push(await evaluateAdminAlertTransition({
+      db,
+      broadcaster,
+      adminChatId,
+      alertKey: 'refund_reserve',
+      isFiring: reserveFiring,
+      firingText: reserveState.observed
+        ? `[A9 告警][${envTag}] 退款准备金${reserveState.status === 'GAS_FLOOR_LOW' ? '低于最低 gas 底线' : '不足'}（${reserveState.status}），需补足 ${reserveState.shortfallNano ?? '未知'} nanoGRAM。请暂停新增支付并核对退款义务与热钱包余额。`
+        : `[A9 告警][${envTag}] 退款准备金状态未知：Runner 心跳未提供 refundReserve* 字段，无法确认退款义务是否已覆盖。请核对 Runner 版本与心跳。`,
+      recoveryText: `[A9 恢复][${envTag}] 退款准备金已恢复充足（status=${reserveState.status}）。`,
+      detail: {
+        status: reserveState.status,
+        shortfallNano: reserveState.shortfallNano,
+        observed: reserveState.observed,
+      },
+      nowSec,
+      rateLimitSec,
+    }));
+  }
+
+  // 2c) 账本异常：未处置入账异常 / 出账待复核 / 订单异常。需要货真价实的异常行才报；
+  // 读不到（表缺失/损坏）时不在这里误报，由既有队列告警交代“未知”。
+  let ledgerCounts = null;
+  try {
+    const row = await db.prepare(`SELECT
+      (SELECT COUNT(*) FROM presale_inbound_txs
+        WHERE decision = 'ANOMALY' AND COALESCE(anomaly_status, '') NOT IN ('CLOSED_NO_REFUND', 'REFUND_QUEUED')) AS inbound_anomaly,
+      (SELECT COUNT(*) FROM presale_payouts WHERE status = 'NEEDS_REVIEW') AS payout_review,
+      (SELECT COUNT(*) FROM presale_orders WHERE status IN ('PAYMENT_EXCEPTION', 'PAYOUT_NEEDS_REVIEW')) AS order_exception`).first();
+    const counts = [row?.inbound_anomaly, row?.payout_review, row?.order_exception].map(Number);
+    if (counts.every((n) => Number.isSafeInteger(n) && n >= 0)) {
+      ledgerCounts = { inboundAnomaly: counts[0], payoutReview: counts[1], orderException: counts[2] };
+    }
+  } catch { ledgerCounts = null; }
+  if (ledgerCounts) {
+    const total = ledgerCounts.inboundAnomaly + ledgerCounts.payoutReview + ledgerCounts.orderException;
+    results.push(await evaluateAdminAlertTransition({
+      db,
+      broadcaster,
+      adminChatId,
+      alertKey: 'ledger_anomaly',
+      isFiring: total > 0,
+      firingText: `[A9 告警][${envTag}] 账本存在未处置异常：入账异常 ${ledgerCounts.inboundAnomaly} 笔，出账待复核 ${ledgerCounts.payoutReview} 笔，订单异常 ${ledgerCounts.orderException} 笔。请先核对账本与回执，勿重复发货或退款。`,
+      recoveryText: `[A9 恢复][${envTag}] 未处置账本异常已清零。`,
+      detail: ledgerCounts,
       nowSec,
       rateLimitSec,
     }));
@@ -2507,15 +2766,37 @@ export async function runAdminAlertSentinel({
     const status = Number(rd.status);
     const stakeCloseAt = Number(rd.stakeCloseAt || 0);
     const obsEnd = stakeCloseAt > 0 ? stakeCloseAt + Number(obsSec || 43200) : 0;
+    const oracle = oracleRounds.find(r => r.roundId === rId);
+    const monitored = oracleApplies(env, rId);
+    if (monitored && obsEnd > 0 && nowSec >= obsEnd && [1,2,3].includes(status)) {
+      const settled = status !== 1;
+      const pending = settled ? oracle?.status !== 'VERIFIED' : oracle?.status !== 'READY';
+      const controller = normalizeTonAddress(env.A9_ROUND_CONTROLLER_ADDRESS);
+      results.push(await evaluateAdminAlertTransition({
+        db, broadcaster, adminChatId,
+        alertKey: `round_oracle:${expectedNet}:${controller}:${rId}`,
+        isFiring: pending,
+        firingText: settled
+          ? `[A9 告警][${envTag}] 第 #${rId} 轮链上已结算，回执尚未匹配，请核对证据，勿重复提交。`
+          : `[A9 告警][${envTag}] 第 #${rId} 轮行情或入金证据未就绪，请暂停结算。`,
+        recoveryText: settled
+          ? `[A9 恢复][${envTag}] 第 #${rId} 轮结算回执已核验。`
+          : `[A9 恢复][${envTag}] 第 #${rId} 轮行情证据已齐备，可离线复算并提交多签审核。`,
+        detail: { roundId:rId, settled }, nowSec, rateLimitSec,
+      }));
+      if (settled && pending) activeDueIds.add(rId);
+    }
     if (status === 1 && obsEnd > 0 && nowSec >= obsEnd) {
       activeDueIds.add(rId);
+      if (monitored && oracle?.status !== 'READY') continue;
+      const advice = monitored ? '行情证据齐备，请离线复算并提交多签审核。' : '请打开本地控制台扫码执行结算。';
       results.push(await evaluateAdminAlertTransition({
         db,
         broadcaster,
         adminChatId,
         alertKey: `round_settle_due:${rId}`,
         isFiring: true,
-        firingText: `[A9 提醒][${envTag}] 第 #${rId} 轮已过 12H 观察期末（obsEnd=${obsEnd}）且链上仍为 ACTIVE，请打开本地控制台扫码执行结算。`,
+        firingText: `[A9 提醒][${envTag}] 第 #${rId} 轮已过 12H 观察期末（obsEnd=${obsEnd}）且链上仍为 ACTIVE，${advice}`,
         recoveryText: `[A9 恢复][${envTag}] 第 #${rId} 轮已完成结算。`,
         detail: { roundId: rId, obsEnd },
         nowSec,

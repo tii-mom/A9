@@ -1,8 +1,9 @@
 import {installImages, installHead, manifest} from './pwa.mjs';
-import {reader, withReadingLinks} from './reader.mjs';
+import {reader, withReadingLinks, iconLinks} from './reader.mjs';
 import {policyPage} from './policy.mjs';
 import {addIllustratedPaper, illustratedAssets} from './illustrated/build.mjs';
 import {mainnetDocument} from './c-docs.mjs';
+import { writeReleaseManifest } from './release-manifest.mjs';
 // Build a self-contained Cloudflare Pages directory. No deployment or runtime credentials.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -39,6 +40,7 @@ export function assetsFor(network, surface) {
 const notFound = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>A9 · 404</title>
+${iconLinks}
 <style>body{background:#0a0e11;color:#f4f7f5;font:18px system-ui;text-align:center;padding:15vh 1rem}a{color:#78ee82}</style>
 </head><body><h1>404</h1><p>页面不存在 · Page not found</p><a href="/">A9 首页 · Home</a></body></html>\n`;
 const early = readFileSync(new URL('./js/early-read.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
@@ -59,10 +61,13 @@ async function addMainnetMetadata(files) {
   const token = JSON.parse(files.get('a9.json'));
   const manifest = JSON.parse(files.get('tonconnect-manifest.json'));
   const origin = 'https://app.a9.lat';
-  if (token.name !== 'A9' || token.symbol !== 'A9' || token.decimals !== '9' || token.image !== origin + '/' + tokenIcon ||
-      manifest.name !== 'A9' || manifest.url !== origin || manifest.iconUrl !== token.image ||
+  const iconUrl = origin + '/' + tokenIcon;
+  const iconHash = createHash('sha256').update(files.get(tokenIcon)).digest('hex');
+  // Jetton image proxies cache by URL. Keep the separate TonConnect manifest stable.
+  if (token.name !== 'A9' || token.symbol !== 'A9' || token.decimals !== '9' || token.image !== iconUrl + '?v=' + iconHash.slice(0,16) ||
+      manifest.name !== 'A9' || manifest.url !== origin || manifest.iconUrl !== iconUrl ||
       manifest.termsOfUseUrl !== origin + '/terms.html' || manifest.privacyPolicyUrl !== origin + '/privacy.html' ||
-      createHash('sha256').update(files.get(tokenIcon)).digest('hex') !== 'd736e1085a2417f2488540b166d57b35ec527adfc92e2080d3db5bc403c4840a') {
+      iconHash !== '88e69848d0fd001bfd0575b127ce8a16f833de5c6e246ad262ab66b66e6f0eb4') {
     throw Error('Review mainnet token metadata, icon and wallet manifest');
   }
 }
@@ -147,7 +152,7 @@ function page(html,network,surface='mini') {
 <meta http-equiv="Content-Security-Policy" content="${policy}">
 <script>${early}</script>
 <title>${official ? officialTitle : 'A9 · Pulse'}</title>
-<link rel="icon" href="./mark.svg">
+${iconLinks}
 ${official ? officialHead() + '\n' : ''}${installHead(network)}
 <link rel="preload" href="./fonts/rubik-ui.woff2" as="font" type="font/woff2" crossorigin>
 ${['style', 'market', 'account', 'live', 'live-market'].map(name => '<link rel="stylesheet" href="./' + name + '.css">').join('\n')}
@@ -229,12 +234,15 @@ export function readerView(html, variant) {
 }
 
 // Serialized into the Pages advanced-mode module. Only new, uncredentialed requests reach the upstream.
-function assetCache(path, type = '') {
-  // Code and documents always revalidate so a returning visitor cannot mix versions.
+function assetCache(path, type, search, status) {
+  // Never pin an error, HTML fallback, arbitrary query or a different release.
   // Aliases such as /privacy have no extension, so the response type decides.
   // no-transform keeps the edge from injecting its analytics beacon into HTML;
   // the strict CSP would block that injected script and log a console error.
   if (/text\/html/.test(type)) return 'public, max-age=0, must-revalidate, no-transform';
+  if (status !== 200) return 'no-store';
+  if (Object.hasOwn(VERSIONS,path) && search === '?v='+VERSIONS[path])
+    return 'public, max-age=31536000, immutable';
   if (/javascript|text\/css|application\/manifest\+json/.test(type)) {
     return 'public, max-age=0, must-revalidate';
   }
@@ -290,6 +298,12 @@ async function serve(request, env) {
         method: 'GET', headers: { accept: 'application/json' }, redirect: 'manual',
         signal: AbortSignal.timeout(8000),
       });
+      if (remote.status === 429) {
+        const wait = remote.headers.get('retry-after')?.trim();
+        const date = new Date(wait);
+        if (wait && (/^[0-9]+$/.test(wait) && Number.isSafeInteger(Number(wait)*1000) ||
+            Number.isFinite(date.getTime()) && date.toUTCString() === wait)) headers['retry-after'] = wait;
+      }
       if (!remote.ok || remote.status !== 200 || remote.redirected ||
           !/^application\/json(?:\s*;|$)/i.test(remote.headers.get('content-type') || '')) {
         return fail(remote.status >= 400 && remote.status <= 599 ? remote.status : 502);
@@ -320,7 +334,7 @@ async function serve(request, env) {
   for (const key of ['content-security-policy', 'referrer-policy', 'x-content-type-options']) {
     response.headers.set(key, headers[key]);
   }
-  response.headers.set('cache-control', assetCache(path, response.headers.get('content-type') || ''));
+  response.headers.set('cache-control', assetCache(path, response.headers.get('content-type') || '', url.search, response.status));
   response.headers.set('strict-transport-security', 'max-age=31536000');
   response.headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   return response;
@@ -340,7 +354,39 @@ async function serveMainnetMini(request, env) {
   return response;
 }
 
-export function releaseWorker(network, surface = 'web') {
+// Called only after the transaction graph and its dependency checks complete.
+// Fingerprint leaves first so CSS and JS hashes cover their final nested URLs.
+export function versionAssets(files) {
+  const versions = Object.create(null);
+  const record = name => {
+    versions['/'+name] = createHash('sha256').update(files.get(name)).digest('hex').slice(0,16);
+  };
+  for (const name of files.keys()) {
+    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|wallet\.js)$/.test(name)) record(name);
+  }
+  // Keep external metadata and URLs with their own query strings untouched.
+  const stamp = text => text.replace(/(url\(["']?|(?:src|srcset|href|data-art)=["']|import\(["'])(\.\/|\/)?([\w./-]+)(?=["')])/g,
+    (match, prefix, base, path) => versions['/'+path] ? match+'?v='+versions['/'+path] : match);
+  for (const name of ['style.css','market.css','account.css','live.css','live-market.css','live.js']) {
+    files.set(name,stamp(String(files.get(name))));
+    record(name);
+  }
+  if (!files.get('live.js').includes('import("./wallet.js?v='+versions['/wallet.js']+'")'))
+    throw Error('Review lazy wallet URL');
+  for (const [name,bytes] of files) {
+    if (!name.endsWith('.html')) continue;
+    let html = String(bytes);
+    if (name === 'index.html') {
+      html = html.replace('<script>','<script data-art="./foil/round.avif">')
+        .replace('<link rel="stylesheet"', '<link rel="preload" as="style" href="./live.css">\n'+
+          '<link rel="modulepreload" href="./live.js">\n<link rel="stylesheet"');
+    }
+    files.set(name,stamp(html));
+  }
+  return versions;
+}
+
+export function releaseWorker(network, surface = 'web', versions = {}) {
   if (!Object.hasOwn(upstreams, network)) throw new Error('Unknown release network');
   if (!['mini', 'web'].includes(surface)) throw new Error('Unknown release surface');
   const assets = assetsFor(network, surface);
@@ -351,6 +397,7 @@ export function releaseWorker(network, surface = 'web') {
       + serve.toString() + '\nexport default { fetch: ' + serveMainnetMini.toString() + ' };\n'
     : 'export default { fetch: ' + serve.toString() + ' };\n';
   return 'const NOT_FOUND = ' + JSON.stringify(notFound) + ';\nconst CANONICAL = ' + JSON.stringify(canonical)
+    + ';\nconst VERSIONS = ' + JSON.stringify(versions)
     + ';\nconst PUBLIC = new Set(' + JSON.stringify(paths) + ');\nconst CSP = ' + JSON.stringify(policy)
     + ';\nconst UPSTREAM = ' + JSON.stringify(upstreams[network]) + ';\n' + readerView.toString() + '\n'
     + assetCache.toString() + '\n' + handler;
@@ -414,5 +461,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const options = Object.fromEntries(['out', 'network', 'surface'].map(k => [k, {type:'string', multiple:true}]));
   const {values} = parseArgs({options});
   if (Object.keys(options).some(k => values[k]?.length !== 1)) throw new Error('Supply --out, --network and --surface exactly once');
-  console.log(JSON.stringify(await release(Object.fromEntries(Object.entries(values).map(([k,v]) => [k,v[0]])))));
+  const args = Object.fromEntries(Object.entries(values).map(([k,v]) => [k,v[0]]));
+  const result = await release(args);
+  const kind = args.network === 'testnet' ? 'readonly-testnet' : (args.surface === 'mini' ? 'readonly-mini' : 'readonly-web');
+  const { manifest, manifestPath } = await writeReleaseManifest({ dir: resolve(args.out), kind, network: args.network, surface: args.surface });
+  console.log(JSON.stringify({ ...result, version: manifest.version, treeSha256: manifest.treeSha256, manifest: manifestPath }));
 }

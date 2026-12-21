@@ -164,6 +164,24 @@ test('offline verifier rejects tampered code, contract cells, operations, parame
     ['BUNDLE_PARAMETER_MISMATCH', bundle => {
       bundle.parameters.economics.rewardPoolRaw = '1';
     }],
+    ['BUNDLE_STEPS_MISMATCH', bundle => {
+      bundle.steps[0].attachNano = '1';
+    }],
+    ['BUNDLE_STEPS_MISMATCH', bundle => {
+      bundle.steps[3].body.boc64 = bundle.steps[1].body.boc64;
+    }],
+    ['BUNDLE_STEPS_MISMATCH', bundle => {
+      bundle.steps[4].expected.roundController.poolRemainingRaw = '1';
+    }],
+    ['BUNDLE_EXECUTION_PARAMETERS_MISMATCH', bundle => {
+      bundle.parameters.execution.perSendBalanceReserveNano = '0';
+    }],
+    ['BUNDLE_EXECUTION_BUDGET_MISMATCH', bundle => {
+      bundle.budget.deployment.netCostNano = '1';
+    }],
+    ['BUNDLE_PLAN_SCHEMA_MISMATCH', bundle => {
+      bundle.schema = 'a9-v175-deployment-plan/1'; // legacy v1 is only accepted for testnet evidence
+    }],
   ];
   for (const [expectedCode, mutate] of cases) {
     const bundle = structuredClone(REHEARSAL_BUNDLE);

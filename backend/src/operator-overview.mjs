@@ -5,6 +5,10 @@ import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './read
 import { addressKey, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { formatUnits, parseDecimalUnits } from './money.mjs';
 import { readCheckoutQuote } from './presale-checkout-quote.mjs';
+import {
+  computeRefundReserve,
+} from './refund-reserve.mjs';
+import { summarizeCardLiability } from './card-liability.mjs';
 
 const big = value => {
   if (typeof value !== 'string' && typeof value !== 'bigint' && !Number.isSafeInteger(value)) return null;
@@ -51,7 +55,11 @@ export function ledgerObligations(orders, inbound, payouts, add, network = 'main
   const byHash = new Map(Array.from(inbound, i => [i.tx_hash, i]));
   const claims = new Map();
   const key = (kind, id) => kind + ':' + id;
-  const isInFlight = p => ['BROADCASTING','SENT'].includes(p.status) || Number(p.ambiguous) === 1;
+  // A payout that may already have reached the chain is in flight, even when
+  // its status was reset to NEEDS_REVIEW after a failed receipt check. Never
+  // treat an unknown broadcast as a clean zero.
+  const isInFlight = p => ['BROADCASTING','SENT'].includes(p.status) || Number(p.ambiguous) === 1
+    || (p.status === 'NEEDS_REVIEW' && Boolean(p.tx_hash));
   const claim = (kind, id, raw, flight = false) => {
     const amount = big(raw);
     if (amount === null) {
@@ -153,7 +161,17 @@ export function ledgerObligations(orders, inbound, payouts, add, network = 'main
     const bucket = (flight ? 'inFlight' : 'pending') + (kind === 'A9' ? 'OrderA9Raw' : 'RefundNano');
     balances[bucket] += amount;
   }
-  return Object.fromEntries(Object.entries(balances).map(([k, v]) => [k, v.toString()]));
+  // Counts (not amounts) drive the per-item gas budget: one refund gas per
+  // refund obligation and one delivery gas per pending/unconfirmed A9 payout.
+  const counts = { pendingRefundCount: 0, inFlightRefundCount: 0, pendingOrderCount: 0, inFlightOrderCount: 0 };
+  for (const [claimKey, { kind, flight }] of claims.entries()) {
+    // A confirmed A9 payout needs no further delivery gas, even if the order
+    // row lags behind in PAYMENT_CONFIRMED (conservative A9 amount keeps its
+    // existing semantics above).
+    if (kind === 'A9' && finalized.has(claimKey)) continue;
+    counts[(flight ? 'inFlight' : 'pending') + (kind === 'A9' ? 'OrderCount' : 'RefundCount')] += 1;
+  }
+  return { ...Object.fromEntries(Object.entries(balances).map(([k, v]) => [k, v.toString()])), ...counts };
 }
 
 function snapshotIssue(chain, network, nowMs) {
@@ -182,22 +200,63 @@ export function assessInventory(chain, network, nowMs, settings, obligations, ne
     hardStopA9Raw: hard?.toString() ?? null, lowInventoryA9Raw: low?.toString() ?? null };
 }
 
-function trustedRunnerBalances(check, source, network, nowSec, maxAgeSec) {
+// Structurally validate a heartbeat inventory snapshot. This is independent of
+// `status`/`inventory.ok` so the dashboard can still show WHY the runner
+// stopped admitting new orders (e.g. a refund-reserve shortfall).
+function readRunnerPresaleSnapshot(check, source, network, nowSec, maxAgeSec) {
   const p = check.meta?.inventory?.presale;
   const address = v => network === 'mainnet' && parseTonAddress(v)?.testOnly ? null : normalizeTonAddress(v);
   const same = (a,b) => address(a) && address(a) === address(b);
-  if (!check.ok || !p || p.ok !== true || p.network !== network ||
+  if (!check || !p || p.network !== network ||
+      !Number.isSafeInteger(check.ts) || check.ts <= 0 ||
       !same(source.jettonMaster, p.jettonMaster) || !same(source.walletAddress, p.walletAddress) ||
       !Number.isSafeInteger(p.fetchedAt) || p.fetchedAt > check.ts || nowSec - p.fetchedAt > maxAgeSec) return null;
   const balances = [p.a9Raw, p.a9AvailableRaw, p.reservedA9Raw, p.gramNano, p.gramAvailableNano, p.reservedGramNano];
   if (!balances.every(v => typeof v === 'string' && big(v) !== null)) return null;
   const [a9, availableA9, heldA9, gram, availableGram, heldGram] = balances.map(BigInt);
-  if (a9 !== availableA9 + heldA9 || gram !== availableGram + heldGram) return null;
+  // GRAM reserve semantics (D-03 round 3): reservedGramNano is the TOTAL
+  // required reserve (refund principal + gas + delivery gas + unconfirmed
+  // spend + buffer) and gramAvailableNano = max(0, gram - reserved). The same
+  // identity also holds for legacy snapshots (reserved = 0 or principal only).
+  if (a9 !== availableA9 + heldA9) return null;
+  // availableGram = max(0, gram - reserved); reserved may exceed the balance
+  // when the wallet is under-reserved (available is then 0, never negative).
+  const expectedAvailableGram = gram > heldGram ? gram - heldGram : 0n;
+  if (availableGram !== expectedAvailableGram) return null;
+  // New reserve fields, when published, must be internally consistent. A
+  // malformed/missing new snapshot is treated as untrusted (never healthy).
+  const reserve = p.reserve && typeof p.reserve === 'object' ? p.reserve : null;
+  const requiredRaw = p.requiredGramNano ?? reserve?.requiredTotalGramNano ?? null;
+  let requiredTotalGramNano = null;
+  if (requiredRaw !== null && requiredRaw !== undefined) {
+    const required = big(requiredRaw);
+    if (required === null || required !== heldGram) return null;
+    if (p.refundReserveOk !== undefined && typeof p.refundReserveOk !== 'boolean') return null;
+    if (reserve) {
+      if (reserve.hotWalletGramNano !== undefined && big(reserve.hotWalletGramNano) !== gram) return null;
+      if (reserve.requiredTotalGramNano !== undefined && big(reserve.requiredTotalGramNano) !== required) return null;
+      if (reserve.gateOk !== undefined && p.refundReserveOk !== undefined && reserve.gateOk !== p.refundReserveOk) return null;
+      if (reserve.status !== undefined && !['OK', 'SHORTFALL', 'GAS_FLOOR_LOW', 'UNKNOWN'].includes(reserve.status)) return null;
+    }
+    requiredTotalGramNano = required.toString();
+  }
   return {
     network, generatedAt: new Date(p.fetchedAt * 1000).toISOString(),
     hotWalletA9Raw: p.a9Raw, roleBalancesGram: { presaleHotWallet: formatUnits(gram) },
     availableA9, reservedA9Raw: p.reservedA9Raw, reservedGramNano: p.reservedGramNano,
+    hotWalletGramNano: p.gramNano, requiredTotalGramNano,
+    reportedOk: p.ok === true,
+    refundReserveOk: typeof p.refundReserveOk === 'boolean' ? p.refundReserveOk : null,
+    refundReserveShortfallNano: p.refundReserveShortfallNano ?? null,
+    refundReserveStatus: p.refundReserveStatus ?? reserve?.status ?? null,
   };
+}
+
+function trustedRunnerBalances(check, source, network, nowSec, maxAgeSec) {
+  if (!check?.ok) return null;
+  const snapshot = readRunnerPresaleSnapshot(check, source, network, nowSec, maxAgeSec);
+  if (!snapshot || snapshot.reportedOk !== true) return null;
+  return snapshot;
 }
 
 export function refundCoverage(roleBalances, reserveNano) {
@@ -220,6 +279,10 @@ export function defaultOperatorSettings(env = {}) {
       runnerHeartbeatMaxStaleSec: Number(env.A9_RUNNER_HEARTBEAT_MAX_STALE_SEC || 120),
       backupMaxAgeHours: Number(env.A9_BACKUP_MAX_AGE_HOURS || 24),
       depositPendingRetryAfterSec: Number(env.A9_DEPOSIT_PENDING_RETRY_AFTER_SEC || 30),
+    },
+    reserve: {
+      bufferNano: String(env.A9_REFUND_RESERVE_BUFFER_NANO ?? '100000000'),
+      minGramFloorNano: String(env.A9_HOT_WALLET_MIN_GRAM_NANO ?? '100000000'),
     },
     gates: {
       A9_REQUIRE_RUNNER_HEARTBEAT: env.A9_REQUIRE_RUNNER_HEARTBEAT ?? '1',
@@ -262,6 +325,15 @@ export async function buildOperatorOverview({
       errors.push('QUERY_FAILED: ' + sql.match(/FROM\s+(\w+)/i)?.[1]);
       return [];
     }
+  };
+  const softRows = async (sql) => {
+    try {
+      const stmt = db.prepare(sql);
+      const res = await stmt.all();
+      const values = Array.isArray(res) ? res : res?.results;
+      if (res?.success === false || !Array.isArray(values)) return null;
+      return values;
+    } catch { return null; }
   };
 
   // Cash received is a wallet movement. Only CONFIRM is a sales receipt.
@@ -319,7 +391,10 @@ export async function buildOperatorOverview({
   }
   if (anomalies.some(a => ['INVALID_OBLIGATION','INBOUND_BAD_AMOUNT','PAYOUT_BAD_AMOUNT','ORDER_BAD_AMOUNT'].includes(a.code))) errors.push('INVALID_OBLIGATION');
   if (errors.length) obligations = {};
-  const { pendingOrderA9Raw = null, inFlightOrderA9Raw = null, pendingRefundNano = null, inFlightRefundNano = null } = obligations;
+  const {
+    pendingOrderA9Raw = null, inFlightOrderA9Raw = null, pendingRefundNano = null, inFlightRefundNano = null,
+    pendingRefundCount = null, inFlightRefundCount = null, pendingOrderCount = null, inFlightOrderCount = null,
+  } = obligations;
   const refundReserveNano = sum([pendingRefundNano, inFlightRefundNano])?.toString() ?? null;
 
   // 3) Service heartbeat.
@@ -343,14 +418,40 @@ export async function buildOperatorOverview({
   const runner = runnerSource && !tiedHeartbeat
     ? trustedRunnerBalances(heartbeatCheck, runnerSource, network, nowSec, maxAgeSec)
     : null;
+  // Even a degraded/not-ok runner publishes its last validated GRAM snapshot;
+  // use it for the reserve display so an operator can see the exact shortfall.
+  const observedRunner = runnerSource && !tiedHeartbeat
+    ? readRunnerPresaleSnapshot(heartbeatCheck, runnerSource, network, nowSec, maxAgeSec)
+    : null;
   const wallet = runnerSource ? runner : chainState;
   const inventory = assessInventory(wallet, network, nowSec * 1000, inventoryCfg, obligations, runner?.availableA9);
   const inventoryStatus = inventory.status;
+  inventory.runnerReportedInventoryOk = observedRunner ? observedRunner.reportedOk : null;
   const roleBalancesGram = !inventory.issue && wallet?.roleBalancesGram && typeof wallet.roleBalancesGram === 'object'
     ? { ...wallet.roleBalancesGram } : null;
-  const coverage = refundCoverage(roleBalancesGram, refundReserveNano);
-  const inconsistentReserve = runner && refundReserveNano !== null &&
-    BigInt(runner.reservedGramNano) > BigInt(refundReserveNano);
+  // D-03 reserve: recompute from the ledger snapshot and the actual hot-wallet
+  // GRAM balance. Missing evidence yields UNKNOWN (never a healthy zero).
+  let hotGramNano = null;
+  if (runner?.hotWalletGramNano != null) hotGramNano = runner.hotWalletGramNano;
+  else if (observedRunner?.hotWalletGramNano != null) hotGramNano = observedRunner.hotWalletGramNano;
+  else if (!snapshotIssue(chainState, network, nowSec * 1000)) {
+    try { hotGramNano = parseDecimalUnits(chainState?.roleBalancesGram?.presaleHotWallet).toString(); } catch { hotGramNano = null; }
+  }
+  const reserve = computeRefundReserve({
+    obligations: errors.length ? null : obligations,
+    hotGramNano,
+    env: {
+      A9_REFUND_RESERVE_BUFFER_NANO: settings.reserve?.bufferNano,
+      A9_HOT_WALLET_MIN_GRAM_NANO: settings.reserve?.minGramFloorNano,
+    },
+  });
+  if (observedRunner && !observedRunner.reportedOk) reserve.runnerReportedOk = false;
+  const coverage = reserve.coverage;
+  // New runners publish a total reserve; legacy snapshots only held principal.
+  const runnerTotal = runner?.requiredTotalGramNano ?? null;
+  const inconsistentReserve = runnerTotal !== null && reserve.requiredTotalGramNano !== null
+    ? BigInt(runnerTotal) !== BigInt(reserve.requiredTotalGramNano)
+    : (runner && refundReserveNano !== null && BigInt(runner.reservedGramNano) > BigInt(refundReserveNano));
   if (snapshotIssue(chainState, network, nowSec * 1000)) chainState = null;
   const protocolState = chainState?.protocolState || chainState?.protocol || null;
   const round = chainState?.round || chainState?.currentRound || null;
@@ -376,6 +477,26 @@ export async function buildOperatorOverview({
   // 6) Audit tail.
   const audit = await rows('SELECT action, path, method, status_code, operator_id, created_at FROM admin_audit_logs ORDER BY created_at DESC, id DESC LIMIT 10');
 
+  // D-10: card A9 liability accounting (read-only). Card tables are optional in
+  // legacy/minimal ledgers: missing tables are shown as UNKNOWN + warning,
+  // never as a healthy zero, and never silently folded into the GRAM reserve.
+  const [clListings, clPaidIntents, clEvents, clStakeIntents] = await Promise.all([
+    softRows('SELECT * FROM quest_card_listings'),
+    softRows('SELECT * FROM quest_card_paid_intents'),
+    softRows('SELECT * FROM quest_card_events ORDER BY created_at, event_id'),
+    softRows('SELECT * FROM quest_card_stake_intents'),
+  ]);
+  const clMissing = [];
+  if (clListings === null) clMissing.push('quest_card_listings');
+  if (clPaidIntents === null) clMissing.push('quest_card_paid_intents');
+  if (clEvents === null) clMissing.push('quest_card_events');
+  if (clStakeIntents === null) clMissing.push('quest_card_stake_intents');
+  const cardLiability = clMissing.length
+    ? summarizeCardLiability({ tablesMissing: clMissing, tablesAvailable: false, nowSec })
+    : summarizeCardLiability({
+      listings: clListings, paidIntents: clPaidIntents, events: clEvents, stakeIntents: clStakeIntents, nowSec,
+    });
+
   const exceptions = [
     ...anomalies.map(a => ({ source: 'reconcile', code: a.code, key: a.key || null, detail: a.detail || null })),
     ...exceptionRows.map(r => ({ source: 'chest_job', code: r.status, key: r.order_id, detail: r.last_error || null })),
@@ -385,7 +506,20 @@ export async function buildOperatorOverview({
   // 7) New-risk pause guidance (never auto-resumes; operator decides).
   const pauseReasons = [];
   if (inconsistentReserve) pauseReasons.push('REFUND_RESERVE_MISMATCH');
-  if (coverage === 'SHORTFALL' || coverage === 'UNKNOWN') pauseReasons.push('REFUND_COVERAGE_' + coverage);
+  if (reserve.status === 'SHORTFALL') pauseReasons.push('REFUND_RESERVE_SHORTFALL');
+  else if (reserve.status === 'GAS_FLOOR_LOW') pauseReasons.push('REFUND_RESERVE_GAS_FLOOR_LOW');
+  else if (reserve.status === 'UNKNOWN') {
+    // No hot-wallet GRAM evidence: if there is an actual refund/delivery
+    // obligation (or the ledger is unreadable) fail closed and pause. With a
+    // completely clean ledger there is nothing to reserve beyond the advisory
+    // buffer, so surface a warning instead of a false incident.
+    const knownObligations = [pendingRefundNano, inFlightRefundNano, pendingOrderA9Raw, inFlightOrderA9Raw];
+    const hasLiability = knownObligations.some(v => v !== null && v !== undefined && BigInt(v) > 0n);
+    if (hasLiability || errors.length || knownObligations.some(v => v === null || v === undefined)) {
+      pauseReasons.push('REFUND_RESERVE_UNKNOWN');
+    }
+  }
+  if (observedRunner && !observedRunner.reportedOk && reserve.status === 'OK') pauseReasons.push('RUNNER_INVENTORY_NOT_OK');
   if (errors.length) pauseReasons.push('LEDGER_UNAVAILABLE');
   if (inventoryStatus === 'LOW') pauseReasons.push('INVENTORY_LOW');
   if (exceptionRows.some(r => r.status === 'NEEDS_REVIEW') || reviewOrdersRows.length ||
@@ -395,9 +529,13 @@ export async function buildOperatorOverview({
   if (!heartbeatCheck.ok) pauseReasons.push('RUNNER_HEARTBEAT_STALE');
   if (anomalies.length) pauseReasons.push('RECONCILE_ANOMALIES');
   if (chestJobsRows.some(r => r.status === 'DEAD_LETTER' && Number(r.n) > 0)) pauseReasons.push('CARD_JOB_DEAD_LETTER');
+  if (cardLiability.status === 'ACTION_REQUIRED') pauseReasons.push('CARD_LIABILITY_REVIEW');
+  else if (cardLiability.status === 'UNKNOWN' && !clMissing.length) pauseReasons.push('CARD_LIABILITY_UNKNOWN');
   const warningsList = [];
   if (backupInfo.status !== 'OK') warningsList.push('BACKUP_' + backupInfo.status);
   if (inventory.issue) warningsList.push(inventory.issue);
+  if (reserve.status === 'UNKNOWN') warningsList.push('REFUND_RESERVE_UNKNOWN');
+  if (clMissing.length) warningsList.push('CARD_LIABILITY_SCHEMA_MISSING');
   const todayAmount = v => todayKnown ? v.toString() : null;
 
   return {
@@ -428,6 +566,10 @@ export async function buildOperatorOverview({
       pendingRefundNano,
       inFlightRefundNano,
       refundReserveNano,
+      pendingRefundCount: pendingRefundCount ?? null,
+      inFlightRefundCount: inFlightRefundCount ?? null,
+      pendingOrderCount: pendingOrderCount ?? null,
+      inFlightOrderCount: inFlightOrderCount ?? null,
       ordersByStatus: Object.fromEntries(orderStatusRows.map(r => [r.status, Number(r.n)])),
       payoutsByStatus: payoutsByStatusRows.map(r => ({ kind: r.kind, status: r.status, count: Number(r.n) })),
       pendingStakeIntents: pendingStakeRows[0]?.n ?? null,
@@ -442,7 +584,14 @@ export async function buildOperatorOverview({
       snapshotAt: inventory.issue ? null : wallet?.generatedAt,
       hotWalletA9Raw: inventory.hotWalletA9Raw,
       refundReserveNano,
+      requiredReserveGramNano: reserve.requiredTotalGramNano,
+      refundReserveOk: reserve.gateOk,
+      refundReserveStatus: reserve.status,
+      refundReserveShortfallNano: reserve.suggestedTopUpGramNano,
+      reserveCoverage: reserve.coverage,
     },
+    reserve,
+    cardLiability,
     chain: {
       snapshotAt: chainState?.generatedAt || null,
       protocolState,
@@ -494,7 +643,13 @@ export function formatOperatorOverview(o) {
     + (o.risk.warnings.length ? `；提醒：${o.risk.warnings.join(', ')}` : ''));
   lines.push(`[当日] 过去 24 小时新建订单 ${o.today.ordersCreated ?? '待核验'}，完成 ${o.today.completedOrders ?? '待核验'}，销售收款 ${gram(o.today.salesReceivedNano)}，全部入账 ${gram(o.today.grossReceivedNano)}，已退 ${gram(o.today.refundsPaidNano)}，净收 ${gram(o.today.netReceivedNano)}`);
   lines.push(`[库存/待履约] 热钱包 ${a9(o.inventory.hotWalletA9Raw)}，扣除待履约及在途后 ${a9(o.inventory.availableA9Raw)} (${o.inventory.status})；待出账 A9 ${a9(o.obligations.pendingOrderA9Raw)}；在途 A9 ${a9(o.obligations.inFlightOrderA9Raw)}；卡任务 ${JSON.stringify(o.inventory.chestJobsByStatus)}`);
-  lines.push(`[钱包/退款准备金] 待退 ${gram(o.obligations.pendingRefundNano)}，在途退 ${gram(o.obligations.inFlightRefundNano)}，退款准备金合计 ${gram(o.obligations.refundReserveNano)}；角色余额 GRAM ${o.wallets.roleBalancesGram ? JSON.stringify(o.wallets.roleBalancesGram) : '待核验'}`);
+  const rv = o.reserve || {};
+  lines.push(`[钱包/退款准备金] 待退本金 ${gram(o.obligations.pendingRefundNano)}，在途退本金 ${gram(o.obligations.inFlightRefundNano)}；退款 gas ${gram(rv.refundGasReserveNano)}；退款准备金(本金+gas) ${gram(rv.refundReserveNano)}；角色余额 GRAM ${o.wallets.roleBalancesGram ? JSON.stringify(o.wallets.roleBalancesGram) : '待核验'}`);
+  lines.push(`[hot 钱包总储备] 热钱包 GRAM ${gram(rv.hotWalletGramNano)}；待履约发货 gas ${gram(rv.fulfillmentGasReserveNano)}（${rv.pendingOrderCount ?? '待核验'} 笔）；已广播未确认支出 ${gram(rv.unconfirmedSpendNano)}（A9 ${rv.unconfirmedOrderCount ?? '待核验'} 笔，A9 本金 ${a9(rv.unconfirmedA9Raw)}）；安全 buffer ${gram(rv.safetyBufferNano)}；所需总储备 ${gram(rv.requiredTotalGramNano)}；缺口 ${gram(rv.gapGramNano)}；建议补足 ${gram(rv.suggestedTopUpGramNano)}（${rv.status || 'UNKNOWN'}${rv.gateOk === false ? '，会停新单' : ''}）`);
+  if (o.cardLiability) {
+    const cl = o.cardLiability;
+    lines.push(`[卡类 A9 责任] ${cl.status || 'UNKNOWN'}：市场待处置 ${cl.counts?.marketOpen ?? '待核验'} 笔，付费卡单待核验 ${cl.counts?.paidIntentsOpen ?? '待核验'} 笔，锁仓待核验 ${cl.counts?.stakeReview ?? '待核验'} 笔；A9 在险/待退参考 ${a9(cl.a9AtRiskRaw)}；纳入统一 GRAM 准备金=${cl.reserveIncluded === true ? '是' : '否（待业主决定）'}`);
+  }
   const r = o.chain.round;
   lines.push(`[轮次/行情] ${r ? `轮次 #${r.roundId ?? '?'} 状态 ${r.status ?? r.state ?? '?'}` : '无轮次数据'}；行情 ${o.chain.market ? JSON.stringify(o.chain.market) : '待核验'}；链快照 ${o.chain.snapshotAt || '缺失'}`);
   lines.push(`[服务心跳] ${o.heartbeat.status}${o.heartbeat.ageSec != null ? `（${o.heartbeat.ageSec}s 前，上限 ${o.heartbeat.maxAgeSec}s）` : ''}`);

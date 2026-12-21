@@ -262,10 +262,9 @@ test('emergency runbooks are plans only and cover key incidents', () => {
   for (const key of ['A9_WEB_CHECKOUT_APPROVED', 'A9_TELEGRAM_GRAM_CHECKOUT_APPROVED']) {
     assert.ok(pauseNewText.includes(key), `pause-new-orders missing ${key}`);
   }
-  assert.match(pauseNew.steps[1], /A9_PRESALE_OPEN.*A9_WEB_CHECKOUT_APPROVED 与 A9_TELEGRAM_GRAM_CHECKOUT_APPROVED 均置为 "0"/);
-  assert.match(pauseNewText, /wrangler\.production\.toml/);
-  assert.match(pauseNewText, /--config wrangler\.production\.toml/);
-  assert.doesNotMatch(pauseNewText, /backend\/wrangler\.toml/);
+  assert.match(pauseNewText, /POST \/api\/presale\/intent/);
+  assert.match(pauseNewText, /LAUNCH_STAGE_GATES_INCOMPLETE/);
+  assert.match(pauseNewText, /保留生产 Container Runner/);
 
   const pauseAll = getRunbook('pause-all');
   const pauseAllText = [...pauseAll.steps, ...pauseAll.commands].join('\n');
@@ -277,27 +276,54 @@ test('emergency runbooks are plans only and cover key incidents', () => {
     assert.ok(pauseAllText.includes(key), `pause-all missing ${key}`);
   }
   assert.match(pauseAll.steps[1], /7 个业务开关.*全部置 "0".*A9_WEB_CHECKOUT_APPROVED 与 A9_TELEGRAM_GRAM_CHECKOUT_APPROVED 置 "0"/);
-  assert.match(pauseAllText, /runner\/a9-runner\.mjs stop --apply --live/);
-  assert.match(pauseAllText, /--config wrangler\.production\.toml/);
-  assert.doesNotMatch(pauseAllText, /backend\/wrangler\.toml/);
-  assert.ok(
-    pauseAll.commands.findIndex(c => c.includes('wrangler deploy'))
-      < pauseAll.commands.findIndex(c => c.includes('a9-runner.mjs stop')),
-    'close new orders before stopping the runner',
-  );
-
-  for (const action of ['pause-new-orders', 'pause-all', 'resume']) {
-    const deployCommands = getRunbook(action).commands.filter(c => c.includes('wrangler deploy'));
-    assert.ok(deployCommands.length > 0);
-    for (const command of deployCommands) assert.match(command, /--config wrangler\.production\.toml/);
+  assert.match(pauseAllText, /a9-v175-prod-runner.*RUNNER_MODE=off/);
+  assert.doesNotMatch(pauseAllText, /a9-runner\.mjs stop/);
+  assert.ok(pauseAllText.indexOf('验证 API 已只读') >= 0
+    && pauseAllText.indexOf('验证 API 已只读') < pauseAllText.indexOf('RUNNER_MODE=off'));
+  for (const text of [pauseNewText, pauseAllText]) {
+    for (const expected of ['A9_LAUNCH_STAGE=closed', 'A9_LIVE_FUNDS_ENABLED=0', 'A9_PUBLIC_READ_ONLY=1',
+      'A9_PILOT_MODE=allowlist', 'A9_REQUIRE_RUNNER_HEARTBEAT=1']) assert.ok(text.includes(expected));
   }
+});
+
+test('GRAM shortfall guidance restricts P0-1 to the sale wallet and keeps refunds pending', () => {
+  const book = getRunbook('refund-reserve-shortfall');
+  const text = book.steps.join('\n');
+  assert.equal(book.executed, false);
+  assert.match(text, /唯一授权补款源为 teamWallet/);
+  assert.match(text, /presaleHotWallet.*A9:TOPUP:YYYYMMDD:NNN/);
+  assert.match(text, /OTHER_FLOW.*authorized_internal_topup/);
+  assert.match(text, /暂停新单.*A9 发货.*保留待处理退款/);
+  assert.doesNotMatch(text, /treasury|多签/);
 });
 
 test('launch budget computes minimum GRAM and full launch sequence', async () => {
   const cfg = JSON.parse(await readFile(EXAMPLE, 'utf8'));
   const budget = computeBudget(cfg);
-  assert.equal(budget.minTotalGram, 1.2 + 1.0 + 1.0 + 0.2 + 0 + 0.5 + 0.5);
-  assert.ok(budget.recommendedTotalGram > budget.minTotalGram);
+  assert.equal(budget.planRequirement.totalRecommendedGram, '4.5');
+  const hot = budget.addressPlan.find(a => a.roles.includes('presaleHotWallet'));
+  assert.equal(hot.requiredStartGram, '0.2');
+  const note = '旧最低底线 0.2 GRAM，主网实际启动计划 1 GRAM';
+  assert.ok(hot.reasons.some(reason => reason.includes(note)));
+  assert.ok(budget.rows.find(row => row.role === 'presaleHotWallet').note.includes(note));
+  const cli = spawnSync(process.execPath, ['operations/launch-budget.mjs'], {cwd: REPO, encoding: 'utf8'});
+  assert.equal(cli.status, 0);
+  assert.ok(cli.stdout.includes(note));
+  assert.match(cli.stdout, /旧底线合计 4\.5 GRAM/);
+  assert.doesNotMatch(cli.stdout, /wrangler\.production\.toml/);
+  assert.equal(budget.execution.senders.deployer.minimumStartNano, '2121579413');
+  assert.equal(budget.execution.senders.deployer.recommendedStartNano, '2200000000');
+  assert.equal(budget.execution.senders.treasury.minimumStartNano, '1050979810');
+  assert.equal(budget.execution.senders.treasury.recommendedStartNano, '1100000000');
+  assert.equal(budget.execution.deployment.netCostNano, '2577433336');
+  assert.equal(budget.execution.deployment.feesBurnedNano, '28264052');
+  assert.equal(budget.execution.deployment.retainedInNewAccountsNano, '2549169284');
+  // 多签/keeper/roundOpener 同址只计一次
+  const shared = budget.addressPlan.find((a) => a.roles.includes('multisig'));
+  assert.deepEqual(shared.roles.sort(), ['keeper', 'multisig', 'roundOpener']);
+  assert.equal(shared.requiredStartNano, '1000000000');
+  assert.equal(budget.addressPlan.filter((a) => a.roles.includes('keeper')).length, 1);
+  assert.equal(budget.addressPlan.every((a) => a.configMatchesBudget), true);
   assert.equal(LAUNCH_SEQUENCE.length, 11);
   assert.ok(LAUNCH_SEQUENCE[0][0].includes('本地候选'));
 });

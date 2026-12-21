@@ -1,4 +1,5 @@
 import { raw } from '../js/money.js';
+import { failureNotice } from './notices.js';
 import { V175_CODE } from '../../../backend/src/v175/constants.mjs';
 import { pinnedTicketAddress, pinnedWalletAddress } from '../../../backend/src/v175/address.mjs';
 import { parseTonAddress, normalizeTonAddress } from '../../../backend/src/ton-address.mjs';
@@ -109,6 +110,8 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const proof = error?.proofStatus || error?.details?.proofStatus;
     if (proof === 'ACK_PENDING') return t('入金已受理，正在等票据确认。卡片仍锁定，请稍后核验。','Deposit accepted. Cards stay locked until the ticket confirms. Check again later.');
     if (proof === 'REJECTED') return t('入金被退回或未成功，卡片尚未核销。请保留原单等待处理。','Deposit returned or unsuccessful. Cards are unconsumed. Keep the order for review.');
+    const shared = failureNotice(error, t);
+    if (shared) return shared;
     if (error?.code === 'ONCHAIN_TX_PENDING') return t('暂未查到最终回执。','Waiting for final confirmation. ') + retry;
     if (error?.code === 'INSUFFICIENT_A9') return t('钱包中的 A9 不足，请减少选卡。','Insufficient A9. Select fewer cards.');
     if (error?.code === 'ROUND_ALREADY_PARTICIPATED') return t('本轮已有参与记录。','You already entered this round. ') + retry;
@@ -150,7 +153,9 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     if (!orders || !Array.isArray(data.cards)) root.append(note(t('卡片和原单暂不可用，请稍后刷新。','Cards and orders are unavailable. Refresh later.')));
     for (const order of orders || []) if (orderId.test(order?.intentId) && order.walletKey === wallet) recovery(order);
     if (!validId || !validUser(portfolio) || portfolio.ticketRange.fromRound !== from || portfolio.ticketRange.toRound !== to) {
-      root.append(note(t('票据状态暂不可用。请稍后刷新。','Tickets are unavailable. Refresh later.')));
+      // No ticket range exists before Round 1. Preserve recovery and any read errors.
+      if (id === 0 && orders?.length === 0 && Array.isArray(data.cards)) root.replaceChildren();
+      else root.append(note(t('票据状态暂不可用。请稍后刷新。','Tickets are unavailable. Refresh later.')));
       return;
     }
     const tickets = portfolio.tickets;

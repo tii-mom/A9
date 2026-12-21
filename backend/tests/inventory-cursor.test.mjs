@@ -300,21 +300,27 @@ test('同单仅按 A9 出款预留一次，退款不抵扣订单，已在快照�
   const add = (kind, amount) => db.prepare(`INSERT INTO presale_payouts
     (payout_id,order_id,kind,recipient,amount,query_id,status,created_at,updated_at)
     VALUES(?,'o',?,?,?,'1','NEEDS_REVIEW',1,1)`).bind(kind, kind, HOT, amount).run();
-  const check = async (expected) => {
+  // D-03 round 3: total GRAM reserve = refund principal 5 + refund gas
+  // 30,000,000 + pending delivery gas 50,000,000 (the order row stays
+  // PAYMENT_CONFIRMED in this fixture, so the obligation ledger conservatively
+  // keeps one pending delivery) + safety buffer 100,000,000.
+  const check = async (expected, expectedGram) => {
     const inv = (await d.runOnce(8500)).inventory.presale;
     assert.equal(await d.presaleEngine.repo._presaleOutstandingA9(8500, inv), expected);
     assert.equal(inv.reservedA9Raw, expected.toString());
-    assert.equal(inv.reservedGramNano, '5');
+    assert.equal(inv.reservedGramNano, expectedGram);
+    assert.equal(inv.gramNano, '1000000000000');
+    assert.equal(inv.refundReserveOk, true);
   };
   await add('REFUND', '5');
-  await check(100n);
+  await check(100n, '180000005');
   await add('A9', '108');
-  await check(108n);
+  await check(108n, '180000005');
   await db.prepare("UPDATE presale_payouts SET status='CONFIRMED', tx_hash='hash-1' WHERE kind='A9'").run();
   tc.fetchHotWalletPayoutDebitLt = async () => null;
-  await check(108n);
+  await check(108n, '180000005');
   tc.fetchHotWalletPayoutDebitLt = async () => '9000';
-  await check(108n); // 游标到达末尾，回到起点前仍无回执，继续预留。
-  await check(0n);
+  await check(108n, '180000005'); // 游标到达末尾，回到起点前仍无回执，继续预留。
+  await check(0n, '180000005');
   assert.equal((await db.prepare('SELECT status FROM presale_orders').first()).status, 'PAYMENT_CONFIRMED');
 });

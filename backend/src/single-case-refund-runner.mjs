@@ -401,6 +401,7 @@ export async function runSingleCaseRefundTick({
   clock = null,
   limit = 25,
   reconcileOnly = false,
+  beforeRefund = null,
   verifier = null,
   broadcaster = null,
   hotWalletAddress = null,
@@ -596,7 +597,8 @@ export async function runSingleCaseRefundTick({
       }
 
       if (SENDABLE_PAYOUT_STATUSES.has(payoutStatus) && Number(payout.attempts || 0) === 0 && !payout.tx_hash) {
-        if (reconcileOnly) {
+        // Preparation may have created a new liability since the tick's inventory snapshot.
+        if (reconcileOnly || (beforeRefund && !await beforeRefund())) {
           summary.skipped += 1;
           result.actions.push('RECONCILE_ONLY_PENDING_SEND');
           summary.results.push(result);
@@ -604,6 +606,10 @@ export async function runSingleCaseRefundTick({
         }
         const sent = await activeExecutor.send(orderId);
         if (!sent.ok) {
+          if (sent.code === 'ACTON_NOT_STARTED' || sent.code === 'REFUND_CLAIM_CHANGED') {
+            reconcileOnly = true;
+            summary.errors.push({ orderId, code: sent.code, message: sent.code });
+          }
           summary.blocked += 1;
           await updateSingleCaseRefundApprovalStatus({
             db: resolvedDb, orderId, status: 'SEND_BLOCKED', nowSec: baseNow, actor,

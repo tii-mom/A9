@@ -1,5 +1,7 @@
 # A9 Operations 工具
 
+> **2026-12-21 已切换为纯 TON 24 词正式新地址，旧 MULTICHAIN 地址已废弃。** 见[角色地址与三条铁律](../docs/02-主网角色地址确认-v17.5.md)。 五步部署仅由业主用外部钱包逐笔扫码确认。扫码签名与回执衔接核验通过前，停在未签名计划，禁止使用旧签名文件或导入部署钱包。
+
 所有脚本默认只读/只打印计划，不触网、不修改 Cloudflare、不签名；需要外部授权的动作只输出命令或清单，由持有人人工执行。
 
 | 脚本 | 用途 | 示例 |
@@ -13,13 +15,28 @@
 | `reconcile.mjs` | 订单状态机、出账记录、钱包借记、退款、发卡任务、滞留/歧义/待复核检查；只读 SQLite，异常退出 1 | `node operations/reconcile.mjs --db app.sqlite --json` |
 | `monitor.mjs` | 心跳/对账/库存/角色 TON/待确认入金/票据确认/失败出账/备份时效告警，告警去重与恢复通知，可选 Webhook | `node operations/monitor.mjs --config operations/config/mainnet.json --db app.sqlite --chain-state chain.json --state output/monitor-state.json --send` |
 | `emergency.mjs` | 输出可直接照抄的应急步骤：暂停/恢复/重启 runner/入金卡住/确认丢失/出账滞留/补库存 | `node operations/emergency.mjs --action pause-new-orders` |
-| `launch-budget.mjs` | 计算各角色最低 GRAM/缓冲与上线顺序 | `node operations/launch-budget.mjs --config operations/config/mainnet.json` |
+| `launch-budget.mjs` | canonical v17.5 预算：部署（逐笔实测）、运营浮存（按地址去重）、库存（A9）分开计算；可接链上余额快照算净补 | `node operations/launch-budget.mjs --config operations/config/mainnet.json --balances output/mainnet-wallet-state-20261218.json` |
+| `deploy-v175.mjs` | 生成未签名 v2 五步主网计划（禁止签名/广播参数） | `node operations/deploy-v175.mjs --out output/v175-mainnet-deployment-plan-20261221.json` |
+| `verify-v175-deployment.mjs` | 离线/RPC 验收计划与真实链上状态（只读） | `node operations/verify-v175-deployment.mjs --bundle output/v175-mainnet-deployment-plan-20261221.json` |
+| `mainnet-wallet-state.mjs` | 只读主网角色钱包状态/余额/版本快照（验证 global_id=-239） | `node operations/mainnet-wallet-state.mjs --config operations/config/mainnet.json --out output/mainnet-wallet-state-20261218.json` |
+| `v175-mainnet-exec.mjs`（第三轮修复） | 五步主网逐笔：status / prepare / sign（离线）/ authorize / submit --broadcast / receipt / recover / reconstruct；真实交易证据链（发送+目标+步骤 2/5 下游 hop+postconditions）；严格 journal/guard/锁与状态机；CLI `--json` + 退出码 0/2/3/4/5/6；`expired-safe-to-reprepare` 需完整无效果证明 | 见 `docs/81-主网五步执行与签名手册-v175.md`（§2.5–2.9） |
+| `ops-console.mjs` | D-07：只读 health/overview/reviews/alerts-status/webhook-plan/webhook-status；写命令（alert-test/session-issue/session-revoke-self）必须 `--confirm`；token 仅 env 或仓库外 600 文件 | 见 `docs/94-D07-D13-D15-运营入口渠道与定时化.md` |
+| `ops-scheduler.mjs` + `lib/ops-scheduler.mjs` | D-15：打印/安装（`--install --confirm`，只写 plist，不调用 launchctl）monitor/daily-report/reconcile/backup 定时任务；`--run-job` 带 O_EXCL 锁防重、日志轮转/退出码记录；默认只打印计划 | 见 `docs/94` §4 |
+| `refund-reserve.mjs` + `card-liability.mjs` | D-03/D-10：退款准备金/卡类 A9 责任只读核算（DB/链快照/JSON），六档建议表仅建议；不自动补款/退款/划转 | 见 `docs/93-D03-D10-退款准备金与卡类责任.md` |
+| `open-round.mjs` + `lib/market-oracle.mjs` | D-04：真实/隔离行情两源核对、池深度、可复算开轮预计算单、人工复核 HTML/MD/JSON 与 OpenRound 提案包（只读/离线，零网络；默认不发送/不自动开轮；真实无池时阻断） | 见 `docs/95-D04-真实数据核实与开轮复核入口.md` |
+| `cloudflare-inventory.mjs` + `cloudflare-cleanup.mjs` | Cloudflare 第三轮只读盘点（232 资源分类/在途/书签/大小）与备份/清理授权单生成；cleanup 仍 preview-only、门禁拒绝在途/受保护资源；不写/不删 | 见 `docs/91-Cloudflare第三轮盘点与授权清单.md` |
+| `lib/v175-economics.mjs` | canonical 参数 + 测试网逐笔实测账目（唯一预算来源） | 由预算/计划/验收器引用 |
+| `lib/ton-wallet-signer.mjs` | 离线 TON 钱包派生与 external-in 签名（v4R2/v5R1/v3R2）；需 `.github/ci-tools` 的 `@ton/ton`、`@ton/crypto`；第二轮增加期望签名消息重建/内部消息哈希/钱包 init 哈希，供 P0-03 独立核对 BOC | `node --test operations/tests/ton-wallet-signer.test.mjs` |
+| `lib/ton-wallet-signer.mjs`（续） | P1-A 辅助：外部/内部消息、StateInit/地址派生/重建签名消息哈希；仅本机签名库，不联网 | `docs/81` §2.3 |
+| `v175-mainnet-exec.mjs`（第二轮历史） | P0-01/02/04 修复记录；`readFacts` 真实 getter；mintable 语义；真实交易证据+后置状态；并发 `broadcast.lock`（第二轮旧锁已被第三轮全局 guard 锁替代） | 见 `docs/81`、`docs/90` |
+| `telegram-webhook-plan.mjs` | D-07 Webhook 计划（只读/离线） | 见 `docs/88`/`docs/94` |
 
 ## 配置
 
+上线前先读[纯 TON 主网地址与三条铁律](../docs/02-主网角色地址确认-v17.5.md)。仅 `presaleHotWallet` 的独立单钱包 Acton 文件可通过 `A9_ACTON_WALLET` Secret 接入生产 Cloudflare Container Runner。其余四个角色由业主外部钱包管理。启用 LIVE 前须核实旧 A9mini 不会并发发币或退款。
+
 - `operations/config/mainnet.example.json`：示例配置（占位地址，`exampleOnly: true`），预检会警告并拒绝 `--production`。
-- 上线前复制为 `operations/config/mainnet.json`（`.gitignore` 已排除）并填真实角色地址、去掉 `exampleOnly`/`placeholder`；配置中不允许出现密钥类字段（预检会报错）。
-- 真实密钥只放 Cloudflare/密钥管理或 Mac 本地 `~/.config/a9/a9-runner.env`（权限 600），不入库。
+- 初次生成本地 `operations/config/mainnet.json` 时，按[公开角色表](config/mainnet.roles.v175.json)核对地址，去掉 `exampleOnly`/`placeholder`。禁止覆盖已有配置或写入任何凭据。
 
 ## 演练与验证
 

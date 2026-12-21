@@ -1,0 +1,2586 @@
+{
+  "schema": "a9-cloudflare-readonly-inventory/2",
+  "generatedAt": "2026-12-19T01:18:11.557Z",
+  "startedAt": "2026-12-19T01:15:44.403Z",
+  "wranglerVersion": "4.174.0",
+  "accountMasked": "ff43…c7a",
+  "readOnly": true,
+  "destructiveActionsExecuted": [],
+  "summary": {
+    "totalResourcesRecorded": 232,
+    "a9ScopeResources": 110,
+    "outOfScopeResources": 122,
+    "byClass": {
+      "keep": 14,
+      "backup-required": 23,
+      "clean-first": 23,
+      "clean-after-switch": 44,
+      "unknown": 8,
+      "forbidden": 120
+    },
+    "a9ByClass": {
+      "keep": 14,
+      "backup-required": 23,
+      "clean-first": 23,
+      "clean-after-switch": 44,
+      "unknown": 6,
+      "forbidden": 0
+    },
+    "categories": {
+      "cloudflare-account": {
+        "observed": 1,
+        "a9Scope": 1,
+        "outOfScope": 0,
+        "byClass": {
+          "keep": 1
+        }
+      },
+      "dns-zone": {
+        "observed": 1,
+        "a9Scope": 1,
+        "outOfScope": 0,
+        "byClass": {
+          "keep": 1
+        }
+      },
+      "telegram-bot": {
+        "observed": 1,
+        "a9Scope": 1,
+        "outOfScope": 0,
+        "byClass": {
+          "keep": 1
+        }
+      },
+      "public-endpoint": {
+        "observed": 8,
+        "a9Scope": 8,
+        "outOfScope": 0,
+        "byClass": {
+          "keep": 6,
+          "clean-after-switch": 1,
+          "unknown": 1
+        }
+      },
+      "worker": {
+        "observed": 35,
+        "a9Scope": 35,
+        "outOfScope": 0,
+        "byClass": {
+          "clean-first": 1,
+          "clean-after-switch": 33,
+          "unknown": 1
+        }
+      },
+      "d1": {
+        "observed": 51,
+        "a9Scope": 40,
+        "outOfScope": 11,
+        "byClass": {
+          "keep": 1,
+          "backup-required": 23,
+          "clean-first": 16,
+          "forbidden": 11
+        }
+      },
+      "pages-project": {
+        "observed": 72,
+        "a9Scope": 11,
+        "outOfScope": 61,
+        "byClass": {
+          "keep": 1,
+          "clean-first": 6,
+          "clean-after-switch": 4,
+          "forbidden": 61
+        }
+      },
+      "queue": {
+        "observed": 9,
+        "a9Scope": 2,
+        "outOfScope": 7,
+        "byClass": {
+          "clean-after-switch": 1,
+          "unknown": 1,
+          "forbidden": 7
+        }
+      },
+      "kv-namespace": {
+        "observed": 26,
+        "a9Scope": 1,
+        "outOfScope": 25,
+        "byClass": {
+          "clean-after-switch": 1,
+          "forbidden": 25
+        }
+      },
+      "r2-bucket": {
+        "observed": 18,
+        "a9Scope": 0,
+        "outOfScope": 18,
+        "byClass": {
+          "unknown": 2,
+          "forbidden": 16
+        }
+      },
+      "durable-object-namespace": {
+        "observed": 1,
+        "a9Scope": 1,
+        "outOfScope": 0,
+        "byClass": {
+          "unknown": 1
+        }
+      },
+      "worker-route": {
+        "observed": 5,
+        "a9Scope": 5,
+        "outOfScope": 0,
+        "byClass": {
+          "clean-after-switch": 4,
+          "unknown": 1
+        }
+      },
+      "worker-custom-domain": {
+        "observed": 4,
+        "a9Scope": 4,
+        "outOfScope": 0,
+        "byClass": {
+          "keep": 3,
+          "unknown": 1
+        }
+      }
+    },
+    "probes": [
+      {
+        "key": "a9",
+        "url": "https://a9.lat/",
+        "status": 200,
+        "contentType": "text/html",
+        "location": null,
+        "bytes": 8298,
+        "sha256": "002b2c861875465d257ce835f227b23bfb91a0ef4975c21fda444a1e5431ce29",
+        "title": "A9 · 涨价解锁协议 · Price-Unlock on TON"
+      },
+      {
+        "key": "www",
+        "url": "https://www.a9.lat/",
+        "status": 301,
+        "contentType": null,
+        "location": "https://a9.lat/",
+        "bytes": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "title": null
+      },
+      {
+        "key": "app",
+        "url": "https://app.a9.lat/",
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "location": null,
+        "bytes": 11081,
+        "sha256": "f00831dd76d62ddcecb47c300164f37363fa61628642b92a6bbe1ce55dcc137a",
+        "title": "A9"
+      },
+      {
+        "key": "a9json",
+        "url": "https://app.a9.lat/a9.json",
+        "status": 200,
+        "contentType": "application/json; charset=utf-8",
+        "location": null,
+        "bytes": 465,
+        "sha256": "3202356a4e038e2da2d0fc393b3fb0e6b9a7cb356ce22afb066d757c592933eb",
+        "title": null,
+        "metadata": {
+          "name": "A9",
+          "symbol": "A9",
+          "decimals": "9",
+          "image": "https://app.a9.lat/assets/token/a9-token-2048.png",
+          "websites": [
+            "https://a9.lat",
+            "https://app.a9.lat"
+          ],
+          "social": [
+            "https://t.me/a9lat",
+            "https://x.com/A9_Ton"
+          ]
+        }
+      },
+      {
+        "key": "icon",
+        "url": "https://app.a9.lat/assets/token/a9-token-2048.png",
+        "status": 200,
+        "contentType": "image/png",
+        "location": null,
+        "bytes": 208594,
+        "sha256": "0718ce6f4f3ebc2a401941d216d60b78e948fb523658522d9064cc36b9da1f1d",
+        "title": null
+      },
+      {
+        "key": "apiHealth",
+        "url": "https://api.a9.lat/api/health",
+        "status": 503,
+        "contentType": "application/json; charset=utf-8",
+        "location": null,
+        "bytes": 374,
+        "sha256": "ba8df303fed0311933b9a58992b055a29aa31ebdd942d6350568d5cabc9eeff2",
+        "title": null,
+        "errorCode": "PRODUCTION_CONFIG_INCOMPLETE",
+        "missingConfigNames": [
+          "A9_JETTON_MASTER_ADDRESS",
+          "A9_ROUND_CONTROLLER_ADDRESS",
+          "A9_PROMO_HOT_WALLET_ADDRESS",
+          "A9_PRESALE_HOT_WALLET_ADDRESS"
+        ]
+      },
+      {
+        "key": "test",
+        "url": "https://test.a9.lat/",
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "location": null,
+        "bytes": 2143,
+        "sha256": "070e53a4f3080ae593c1b8ba560448fbb38a44a24546ef2913bda12e0ba6bc0e",
+        "title": "A9 · 测试网"
+      },
+      {
+        "key": "bronze",
+        "url": "https://bronze-testnet.a9.lat/",
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "location": null,
+        "bytes": 2157,
+        "sha256": "f72cc011994f0501f1a0b698f4a99841cfcd51adfcea23b12914f08df435ab48",
+        "title": "A9 Bronze · 测试网"
+      },
+      {
+        "key": "bronzeHealth",
+        "url": "https://bronze-testnet.a9.lat/api/health",
+        "status": 403,
+        "contentType": "application/json; charset=utf-8",
+        "location": null,
+        "bytes": 48,
+        "sha256": "c9b2b3281c1b4e5c77ef21b97fab5d687d242a257ae80e0c4c724e13b8c7e2c0",
+        "title": null,
+        "errorCode": null,
+        "missingConfigNames": null
+      },
+      {
+        "key": "statusPage",
+        "url": "https://a9-v175-status-20261218.pages.dev/",
+        "status": 200,
+        "contentType": "text/html; charset=utf-8",
+        "location": null,
+        "bytes": 2046,
+        "sha256": "1fd9859313d5ee1db12a40e6e913cb1c5cfa4c22d44a9944cc20544bb8a457ac",
+        "title": "A9 v17.5 · 上线核验中"
+      }
+    ],
+    "account": {
+      "id": "REDACTED_ACCOUNT",
+      "maskedId": "ff43…c7a"
+    }
+  },
+  "comparison": {
+    "schema": "a9-cloudflare-inventory-diff/1",
+    "baselinePath": "output/cloudflare-inventory-20261218-v2.json",
+    "baselineGeneratedAt": "2026-12-18T15:07:47.727Z",
+    "currentGeneratedAt": "2026-12-19T01:18:11.557Z",
+    "method": "按 cleanupId（type:id/uuid）精确对比；只比较稳定资源元数据，忽略探测时间/相对时间文案/evidence 文本/checkedAt。非 A9 仅计数不列名。",
+    "totals": {
+      "previous": 232,
+      "current": 232,
+      "added": 0,
+      "removed": 0,
+      "changed": 19,
+      "unchanged": 212,
+      "nonA9": {
+        "addedCount": 0,
+        "removedCount": 0,
+        "changedCount": 1
+      }
+    },
+    "summaryDelta": {
+      "totalResourcesRecorded": 0,
+      "a9ScopeResources": 0,
+      "outOfScopeResources": 0,
+      "byClass": {},
+      "a9ByClass": {}
+    },
+    "added": [],
+    "removed": [],
+    "changed": [
+      {
+        "cleanupId": "d1:0b908874-552d-4029-9715-388d3c083be4",
+        "type": "d1",
+        "name": "a9-v174-c-test",
+        "id": "0b908874-552d-4029-9715-388d3c083be4",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-v174-c-test\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":0,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_total\":0,",
+              "jsonLength": 1571
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:1d84e595-f13d-4fef-9e66-67981566cea2",
+        "type": "d1",
+        "name": "a9-bronze-testnet-main",
+        "id": "1d84e595-f13d-4fef-9e66-67981566cea2",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "size",
+            "from": 1429504,
+            "to": 1507328
+          },
+          {
+            "field": "counts",
+            "from": {
+              "truncatedJson": "{\"name\":\"a9-bronze-testnet-main\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":2,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":2,\"intents_pending\":0,\"presale_payouts_total\":1,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":1,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_t",
+              "jsonLength": 1435
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-bronze-testnet-main\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":2,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":2,\"intents_pending\":0,\"presale_payouts_total\":1,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":1,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_t",
+              "jsonLength": 1717
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:31670814-7b82-4e04-b8e9-f1b8ee155d82",
+        "type": "d1",
+        "name": "a9-qa-silver-r5-20261211-8d6c4b2f",
+        "id": "31670814-7b82-4e04-b8e9-f1b8ee155d82",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-qa-silver-r5-20261211-8d6c4b2f\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":0,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,",
+              "jsonLength": 1588
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:37822eec-1e1b-4659-825a-f88c17b3404a",
+        "type": "d1",
+        "name": "a9-readonly-20261212-62e4e24",
+        "id": "37822eec-1e1b-4659-825a-f88c17b3404a",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-readonly-20261212-62e4e24\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":0,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouc",
+              "jsonLength": 1583
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:4e428117-7cc8-45b6-9728-b27da3f89b57",
+        "type": "d1",
+        "name": "a9-v174-c-phone-auth-test",
+        "id": "4e428117-7cc8-45b6-9728-b27da3f89b57",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-v174-c-phone-auth-test\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":0,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"voucher",
+              "jsonLength": 1581
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:540a3d77-0e4a-400e-9a99-a65f962db99d",
+        "type": "d1",
+        "name": "a9-c-lab-ledger",
+        "id": "540a3d77-0e4a-400e-9a99-a65f962db99d",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "truncatedJson": "{\"name\":\"a9-c-lab-ledger\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":3,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":1,\"intents_total\":16,\"intents_pending\":0,\"presale_payouts_total\":2,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_total\":",
+              "jsonLength": 1747
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-c-lab-ledger\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":3,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":1,\"intents_total\":16,\"intents_pending\":0,\"presale_payouts_total\":2,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_total\":",
+              "jsonLength": 1747
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:5689e438-62bd-4742-8a7a-6d06eb7de454",
+        "type": "d1",
+        "name": "a9-v174-c-recovery-late",
+        "id": "5689e438-62bd-4742-8a7a-6d06eb7de454",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-v174-c-recovery-late\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":1,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_",
+              "jsonLength": 1692
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:578dd159-ac1c-4495-a175-884be5a188be",
+        "type": "d1",
+        "name": "a9-verify-fbfeb35",
+        "id": "578dd159-ac1c-4495-a175-884be5a188be",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-verify-fbfeb35\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":0,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_total\"",
+              "jsonLength": 1572
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:87b9892f-f038-4305-a20b-b1318d57e6a1",
+        "type": "d1",
+        "name": "a9-verify-21c20bf",
+        "id": "87b9892f-f038-4305-a20b-b1318d57e6a1",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-verify-21c20bf\",\"status\":\"legacy-schema-row-counts\",\"kind\":\"legacy-schema-table-row-counts\",\"error\":\"A request to the Cloudflare API (/accounts/<account>/d1/database/87b9892f-f038-4305-a20b-b1318d57e6a1/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]\",\"currentSchemaMetricsAvailable\":false,\"schemaProbe\":{\"tableCount\":41,\"tables\":[\"_cf_KV\",\"admin_events\",\"auth_nonces\",\"auto_jobs\",\"book_levels\",\"bot_outbox\",\"bot_pushes\",\"bot_updates\",\"burn_ledger\",\"candles\",\"claim_events\",\"claims\",\"",
+              "jsonLength": 1933
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:a408ed6c-01b7-4786-9019-7dd64f49c242",
+        "type": "d1",
+        "name": "a9mini-v17-candidate",
+        "id": "a408ed6c-01b7-4786-9019-7dd64f49c242",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "size",
+            "from": 17207296,
+            "to": 17756160
+          },
+          {
+            "field": "counts",
+            "from": {
+              "truncatedJson": "{\"name\":\"a9mini-v17-candidate\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":17,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":3,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":14,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_t",
+              "jsonLength": 1534
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9mini-v17-candidate\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":17,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":3,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":14,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_t",
+              "jsonLength": 1818
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:a698f65a-ae46-4567-95d9-fbf5d4ead48d",
+        "type": "d1",
+        "name": "a9-isolated-c3f6381",
+        "id": "a698f65a-ae46-4567-95d9-fbf5d4ead48d",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-isolated-c3f6381\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":0,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_tota",
+              "jsonLength": 1574
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:b2bf8136-8057-42eb-882c-c72953c310a0",
+        "type": "d1",
+        "name": "a9-v174-c-restore",
+        "id": "b2bf8136-8057-42eb-882c-c72953c310a0",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-v174-c-restore\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":1,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":1,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_total\"",
+              "jsonLength": 1695
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:b2f59ca6-5fc4-4c64-9d58-47734d404c0f",
+        "type": "d1",
+        "name": "a9-v174-c-phone-lab-test",
+        "id": "b2f59ca6-5fc4-4c64-9d58-47734d404c0f",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-v174-c-phone-lab-test\",\"status\":\"legacy-schema-row-counts\",\"kind\":\"legacy-schema-table-row-counts\",\"error\":\"A request to the Cloudflare API (/accounts/<account>/d1/database/b2f59ca6-5fc4-4c64-9d58-47734d404c0f/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]\",\"currentSchemaMetricsAvailable\":false,\"schemaProbe\":{\"tableCount\":4,\"tables\":[\"_cf_KV\",\"full_jobs\",\"full_state\",\"mobile_run\"]},\"tableRowCounts\":{\"full_jobs\":0,\"full_state\":1,\"mobile_run\":1},\"tableRowCountsError\":null,\"flags\":",
+              "jsonLength": 706
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:bb8be000-e6db-48ba-8afc-1cf606d5ea98",
+        "type": "d1",
+        "name": "a9-c-lab-alerts",
+        "id": "bb8be000-e6db-48ba-8afc-1cf606d5ea98",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "size",
+            "from": 1748992,
+            "to": 1994752
+          },
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-c-lab-alerts\",\"status\":\"legacy-schema-row-counts\",\"kind\":\"legacy-schema-table-row-counts\",\"error\":\"A request to the Cloudflare API (/accounts/<account>/d1/database/bb8be000-e6db-48ba-8afc-1cf606d5ea98/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]\",\"currentSchemaMetricsAvailable\":false,\"schemaProbe\":{\"tableCount\":3,\"tables\":[\"_cf_KV\",\"alert_notifications\",\"alert_receipts\"]},\"tableRowCounts\":{\"alert_notifications\":319,\"alert_receipts\":4503},\"tableRowCountsError\":null,\"flags\":[\"当前",
+              "jsonLength": 702
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:c0fd3a2a-e7e4-4c50-98d0-4bfd785d2d5e",
+        "type": "d1",
+        "name": "a9-account-t13-719ed5c",
+        "id": "c0fd3a2a-e7e4-4c50-98d0-4bfd785d2d5e",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-account-t13-719ed5c\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":0,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_t",
+              "jsonLength": 1578
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b",
+        "type": "d1",
+        "name": "a9-verify-39f14f5",
+        "id": "c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-verify-39f14f5\",\"status\":\"legacy-schema-row-counts\",\"kind\":\"legacy-schema-table-row-counts\",\"error\":\"A request to the Cloudflare API (/accounts/<account>/d1/database/c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]\",\"currentSchemaMetricsAvailable\":false,\"schemaProbe\":{\"tableCount\":37,\"tables\":[\"_cf_KV\",\"admin_events\",\"auth_nonces\",\"auto_jobs\",\"book_levels\",\"bot_outbox\",\"bot_pushes\",\"bot_updates\",\"burn_ledger\",\"candles\",\"claim_events\",\"claims\",\"",
+              "jsonLength": 1705
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:ccc22581-ed68-43ae-aff2-d2ba36a6e1f8",
+        "type": "d1",
+        "name": "a9-qa-f7dcef9-empty",
+        "id": "ccc22581-ed68-43ae-aff2-d2ba36a6e1f8",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-qa-f7dcef9-empty\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":0,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouchers_tota",
+              "jsonLength": 1574
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:e32a0ef2-4a21-44ee-8882-236810f8c887",
+        "type": "d1",
+        "name": "a9-c-lab-sessions",
+        "id": "e32a0ef2-4a21-44ee-8882-236810f8c887",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-c-lab-sessions\",\"status\":\"legacy-schema-row-counts\",\"kind\":\"legacy-schema-table-row-counts\",\"error\":\"A request to the Cloudflare API (/accounts/<account>/d1/database/e32a0ef2-4a21-44ee-8882-236810f8c887/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]\",\"currentSchemaMetricsAvailable\":false,\"schemaProbe\":{\"tableCount\":4,\"tables\":[\"_cf_KV\",\"auth_wallet_proof_payloads\",\"auth_wallet_sessions\",\"referral_short_codes\"]},\"tableRowCounts\":{\"auth_wallet_proof_payloads\":31,\"auth_wallet_sessi",
+              "jsonLength": 775
+            }
+          }
+        ]
+      },
+      {
+        "cleanupId": "d1:edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+        "type": "d1",
+        "name": "a9-bronze-testnet-sessions",
+        "id": "edd0530e-8c41-4e77-a907-b893c8bfbdf7",
+        "class": "backup-required",
+        "inA9Scope": true,
+        "changes": [
+          {
+            "field": "counts",
+            "from": {
+              "status": "not-checked",
+              "note": "非关键库本轮不做计数检查；不得视为无在途订单/退款/未结责任。"
+            },
+            "to": {
+              "truncatedJson": "{\"name\":\"a9-bronze-testnet-sessions\",\"status\":\"ok\",\"kind\":\"current-schema-aggregate-counts\",\"metrics\":{\"orders_total\":0,\"orders_pending_ton\":0,\"orders_paid_a9\":0,\"orders_refunded\":0,\"orders_expired\":0,\"intents_total\":0,\"intents_pending\":0,\"presale_payouts_total\":0,\"presale_payouts_inflight\":0,\"presale_payouts_needs_review\":0,\"refund_payouts_total\":0,\"refund_payouts_unsettled\":0,\"promo_claims_total\":0,\"promo_claims_unsettled\":0,\"promo_payouts_total\":0,\"promo_payouts_inflight\":0,\"promo_payouts_needs_review\":0,\"vouche",
+              "jsonLength": 1581
+            }
+          }
+        ]
+      }
+    ],
+    "focus": {
+      "newProduction": {
+        "dataPlaneFieldsChanged": [],
+        "timeTravelBookmark": {
+          "from": "0000000e-00000000-00005145-46c1b3a303e2307c2af9168444293de8",
+          "to": "00000012-00000000-00005146-34ad89f5389eccb66c3a7f0766c91694",
+          "changed": true
+        }
+      },
+      "oldD1Bookmarks": {
+        "recorded": 39,
+        "unavailable": []
+      }
+    }
+  },
+  "newProductionVerification": {
+    "checkedAt": "2026-12-19T01:16:43.599Z",
+    "status": "ok",
+    "uuid": "9fecb9bb-06ae-4662-a7c7-d8f15fd019c0",
+    "name": "a9-v175-prod-ledger",
+    "createdAt": "2026-12-18T11:53:02.481Z",
+    "databaseSize": 1261568,
+    "numTablesReported": 79,
+    "sqliteMasterTableCount": 80,
+    "appTableCount": 78,
+    "systemTables": [
+      "_cf_KV",
+      "d1_migrations"
+    ],
+    "migrations": [
+      {
+        "id": 1,
+        "name": "0001_a9_v175_bootstrap.sql",
+        "applied_at": "2026-12-18 12:18:07"
+      }
+    ],
+    "pendingMigrationsReadOnlyNote": "未运行 migrations apply；d1_migrations 仅 1 行登记 0001_a9_v175_bootstrap.sql。",
+    "seedCounts": {
+      "promo_budget_ledger": 6,
+      "quest_card_batch_caps": 6,
+      "quest_card_promo_quotas": 18,
+      "quest_card_transparency_state": 1,
+      "d1_migrations": 1
+    },
+    "timeTravelBookmark": "00000012-00000000-00005146-34ad89f5389eccb66c3a7f0766c91694",
+    "readOnly": {
+      "changes": 0,
+      "changedDb": false,
+      "rowsWritten": 0,
+      "queries": 5
+    },
+    "note": "只读核对 UUID、表数量（78 张业务表 + d1_migrations + _cf_KV = sqlite_master 80）、迁移登记与 4 类种子计数；未写入、未迁移、未导出。"
+  },
+  "keyOldD1Checks": [
+    {
+      "name": "a9mini-v15-prod",
+      "checkedAt": "2026-12-19T01:17:08.506Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 43,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-v174-c-prod",
+      "checkedAt": "2026-12-19T01:17:08.507Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-v174-c-business",
+      "checkedAt": "2026-12-19T01:17:11.716Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-c-lab-ledger",
+      "checkedAt": "2026-12-19T01:17:11.724Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 3,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 1,
+        "intents_total": 16,
+        "intents_pending": 0,
+        "presale_payouts_total": 2,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 5,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 3,
+        "stake_intents_not_closed": 3
+      },
+      "statusBreakdown": {
+        "orders_by_status": {
+          "COMPLETED": 2,
+          "EXPIRED": 1
+        },
+        "payouts_by_status": {
+          "A9:CONFIRMED": 2
+        },
+        "intents_by_status": {
+          "VERIFIED": 16
+        },
+        "inbound_by_decision": {
+          "ANOMALY": 1,
+          "CONFIRM": 2,
+          "IGNORE_DUST": 2
+        },
+        "chests_by_status": {},
+        "stake_intents_by_status": {
+          "VERIFIED": 3
+        }
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 6,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 490
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [
+          [
+            "ANOMALY",
+            1
+          ]
+        ],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": [
+          [
+            "VERIFIED",
+            3
+          ]
+        ]
+      },
+      "flags": [
+        "入金决策非正常终态：ANOMALY=1",
+        "未关闭质押意图：VERIFIED=3"
+      ],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-bronze-testnet-main",
+      "checkedAt": "2026-12-19T01:17:14.541Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 2,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 2,
+        "intents_pending": 0,
+        "presale_payouts_total": 1,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 1,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 3,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {
+          "PENDING_PAYMENT": 1,
+          "REFUNDED": 1
+        },
+        "payouts_by_status": {
+          "REFUND:CONFIRMED": 1
+        },
+        "intents_by_status": {
+          "VERIFIED": 2
+        },
+        "inbound_by_decision": {
+          "CONFIRM": 1,
+          "IGNORE_DUST": 2
+        },
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [
+          [
+            "PENDING_PAYMENT",
+            1
+          ]
+        ],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [
+        "在途/非终态订单：PENDING_PAYMENT=1"
+      ],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9mini-v17-candidate",
+      "checkedAt": "2026-12-19T01:17:14.579Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 17,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 3,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 14,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 166,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 5,
+        "user_chests_unsettled": 5,
+        "stake_intents_total": 1,
+        "stake_intents_not_closed": 1
+      },
+      "statusBreakdown": {
+        "orders_by_status": {
+          "COMPLETED": 14,
+          "EXPIRED": 3
+        },
+        "payouts_by_status": {
+          "A9:CONFIRMED": 14
+        },
+        "intents_by_status": {},
+        "inbound_by_decision": {
+          "ANOMALY": 93,
+          "CONFIRM": 14,
+          "IGNORE_DUST": 59
+        },
+        "chests_by_status": {
+          "LOCKED": 4,
+          "READY": 1
+        },
+        "stake_intents_by_status": {
+          "VERIFIED": 1
+        }
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 43,
+        "admin_audit_logs": 16,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 80,
+        "rounds_cache": 4,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 5,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [
+          [
+            "ANOMALY",
+            93
+          ]
+        ],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [
+          [
+            "LOCKED",
+            4
+          ],
+          [
+            "READY",
+            1
+          ]
+        ],
+        "openStakes": [
+          [
+            "VERIFIED",
+            1
+          ]
+        ]
+      },
+      "flags": [
+        "入金决策非正常终态：ANOMALY=93",
+        "未结束宝箱：LOCKED=4，READY=1",
+        "未关闭质押意图：VERIFIED=1"
+      ],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-testnet-v13",
+      "checkedAt": "2026-12-19T01:17:17.556Z",
+      "status": "ok",
+      "kind": "v13-legacy-aggregate-counts",
+      "metrics": {
+        "purchases_total": 12,
+        "purchases_by_state": "{\"decided\":5,\"sending\":1,\"settled\":6}",
+        "purchases_with_refund_nano": 11,
+        "refund_receipts": 0,
+        "refund_ledger_rows": 3,
+        "refund_ledger_by_kind": "{\"claim\":2,\"credit\":1}",
+        "payout_lists_by_status": "{}",
+        "claims_rows": 0,
+        "claims_by_kind": "{}",
+        "stakes_rows": 2,
+        "users_rows": 1
+      },
+      "statusBreakdown": {
+        "purchases_by_state": {
+          "decided": 5,
+          "sending": 1,
+          "settled": 6
+        },
+        "refund_ledger_by_kind": {
+          "claim": 2,
+          "credit": 1
+        },
+        "payout_lists_by_status": {},
+        "claims_by_kind": {}
+      },
+      "openSummary": {
+        "purchasesNotSettled": [
+          [
+            "decided",
+            5
+          ],
+          [
+            "sending",
+            1
+          ]
+        ],
+        "purchasesWithRefundNano": 11,
+        "refundReceipts": 0,
+        "refundLedgerRows": 3
+      },
+      "flags": [
+        "presale_purchases 未 settled：decided=5，sending=1",
+        "含应退金额的 purchases：11；refund_receipts=0",
+        "refund_ledger 行数：3"
+      ],
+      "note": "旧 v13 测试网库，按该库实际表结构做只读聚合；未读取或导出任何数据行；列名与当前 schema 不同。"
+    },
+    {
+      "name": "a9-account-t13-719ed5c",
+      "checkedAt": "2026-12-19T01:17:17.620Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 4,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 33
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-bronze-testnet-sessions",
+      "checkedAt": "2026-12-19T01:17:19.228Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-c-lab-alerts",
+      "checkedAt": "2026-12-19T01:17:21.012Z",
+      "status": "legacy-schema-row-counts",
+      "kind": "legacy-schema-table-row-counts",
+      "error": "A request to the Cloudflare API (/accounts/<account>/d1/database/bb8be000-e6db-48ba-8afc-1cf606d5ea98/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]",
+      "currentSchemaMetricsAvailable": false,
+      "schemaProbe": {
+        "tableCount": 3,
+        "tables": [
+          "_cf_KV",
+          "alert_notifications",
+          "alert_receipts"
+        ]
+      },
+      "tableRowCounts": {
+        "alert_notifications": 319,
+        "alert_receipts": 4503
+      },
+      "tableRowCountsError": null,
+      "flags": [
+        "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+      ],
+      "note": "当前 schema 关键聚合查询因表结构不同不适用；仅按 sqlite_master 实际表逐一只读 COUNT(*) 行数，未读取任何数据行；关键业务状态/未结责任须按该库实际 schema 在备份窗口人工核对。"
+    },
+    {
+      "name": "a9-c-lab-sessions",
+      "checkedAt": "2026-12-19T01:17:22.522Z",
+      "status": "legacy-schema-row-counts",
+      "kind": "legacy-schema-table-row-counts",
+      "error": "A request to the Cloudflare API (/accounts/<account>/d1/database/e32a0ef2-4a21-44ee-8882-236810f8c887/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]",
+      "currentSchemaMetricsAvailable": false,
+      "schemaProbe": {
+        "tableCount": 4,
+        "tables": [
+          "_cf_KV",
+          "auth_wallet_proof_payloads",
+          "auth_wallet_sessions",
+          "referral_short_codes"
+        ]
+      },
+      "tableRowCounts": {
+        "auth_wallet_proof_payloads": 31,
+        "auth_wallet_sessions": 23,
+        "referral_short_codes": 0
+      },
+      "tableRowCountsError": null,
+      "flags": [
+        "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+      ],
+      "note": "当前 schema 关键聚合查询因表结构不同不适用；仅按 sqlite_master 实际表逐一只读 COUNT(*) 行数，未读取任何数据行；关键业务状态/未结责任须按该库实际 schema 在备份窗口人工核对。"
+    },
+    {
+      "name": "a9-isolated-c3f6381",
+      "checkedAt": "2026-12-19T01:17:25.681Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 43,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-qa-f7dcef9-empty",
+      "checkedAt": "2026-12-19T01:17:27.121Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 45,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-qa-silver-r5-20261211-8d6c4b2f",
+      "checkedAt": "2026-12-19T01:17:28.859Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 45,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-readonly-20261212-62e4e24",
+      "checkedAt": "2026-12-19T01:17:30.500Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 5
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-v174-c-phone-auth-test",
+      "checkedAt": "2026-12-19T01:17:32.151Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 1,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 54
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-v174-c-phone-lab-test",
+      "checkedAt": "2026-12-19T01:17:33.790Z",
+      "status": "legacy-schema-row-counts",
+      "kind": "legacy-schema-table-row-counts",
+      "error": "A request to the Cloudflare API (/accounts/<account>/d1/database/b2f59ca6-5fc4-4c64-9d58-47734d404c0f/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]",
+      "currentSchemaMetricsAvailable": false,
+      "schemaProbe": {
+        "tableCount": 4,
+        "tables": [
+          "_cf_KV",
+          "full_jobs",
+          "full_state",
+          "mobile_run"
+        ]
+      },
+      "tableRowCounts": {
+        "full_jobs": 0,
+        "full_state": 1,
+        "mobile_run": 1
+      },
+      "tableRowCountsError": null,
+      "flags": [
+        "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+      ],
+      "note": "当前 schema 关键聚合查询因表结构不同不适用；仅按 sqlite_master 实际表逐一只读 COUNT(*) 行数，未读取任何数据行；关键业务状态/未结责任须按该库实际 schema 在备份窗口人工核对。"
+    },
+    {
+      "name": "a9-v174-c-recovery-late",
+      "checkedAt": "2026-12-19T01:17:35.480Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 1,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 1,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {
+          "PENDING_PAYMENT": 1
+        },
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {
+          "ANOMALY": 1
+        },
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 1,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [
+          [
+            "PENDING_PAYMENT",
+            1
+          ]
+        ],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [
+          [
+            "ANOMALY",
+            1
+          ]
+        ],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [
+        "在途/非终态订单：PENDING_PAYMENT=1",
+        "入金决策非正常终态：ANOMALY=1"
+      ],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-v174-c-restore",
+      "checkedAt": "2026-12-19T01:17:38.575Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 1,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 1,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 1,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 1,
+        "paid_intents_open": 1,
+        "user_chests_total": 5,
+        "user_chests_unsettled": 4,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {
+          "COMPLETED": 1
+        },
+        "payouts_by_status": {
+          "A9:CONFIRMED": 1
+        },
+        "intents_by_status": {},
+        "inbound_by_decision": {
+          "CONFIRM": 1
+        },
+        "chests_by_status": {
+          "ACTIVE": 1,
+          "LOCKED": 3,
+          "OPENED": 1
+        },
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 28,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 1,
+        "user_chests": 5,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [
+          [
+            "ACTIVE",
+            1
+          ],
+          [
+            "LOCKED",
+            3
+          ]
+        ],
+        "openStakes": []
+      },
+      "flags": [
+        "未结束宝箱：ACTIVE=1，LOCKED=3"
+      ],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-v174-c-test",
+      "checkedAt": "2026-12-19T01:17:41.915Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 46,
+        "admin_audit_logs": 25,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 62
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-verify-21c20bf",
+      "checkedAt": "2026-12-19T01:17:45.027Z",
+      "status": "legacy-schema-row-counts",
+      "kind": "legacy-schema-table-row-counts",
+      "error": "A request to the Cloudflare API (/accounts/<account>/d1/database/87b9892f-f038-4305-a20b-b1318d57e6a1/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]",
+      "currentSchemaMetricsAvailable": false,
+      "schemaProbe": {
+        "tableCount": 41,
+        "tables": [
+          "_cf_KV",
+          "admin_events",
+          "auth_nonces",
+          "auto_jobs",
+          "book_levels",
+          "bot_outbox",
+          "bot_pushes",
+          "bot_updates",
+          "burn_ledger",
+          "candles",
+          "claim_events",
+          "claims",
+          "config",
+          "d1_migrations",
+          "guesses",
+          "junxiang",
+          "metrics",
+          "payout_items",
+          "payout_lists",
+          "presale_config_changes",
+          "presale_purchases",
+          "presale_refund_receipts",
+          "rally_registrations",
+          "rate_limit",
+          "referral_checks",
+          "referrals",
+          "refund_ledger",
+          "reward_attribution_boundary",
+          "reward_attribution_history",
+          "round_rewards",
+          "rounds",
+          "session_revocations",
+          "share_clicks",
+          "squads",
+          "stakes",
+          "trades",
+          "unlock_pool",
+          "users",
+          "wallet_bindings",
+          "warmup_registrations",
+          "warmup_reward_ledger"
+        ]
+      },
+      "tableRowCounts": {
+        "admin_events": 22,
+        "auth_nonces": 0,
+        "auto_jobs": 1,
+        "book_levels": 0,
+        "bot_outbox": 0,
+        "bot_pushes": 0,
+        "bot_updates": 0,
+        "burn_ledger": 1,
+        "candles": 3,
+        "claim_events": 3,
+        "claims": 0,
+        "config": 25,
+        "d1_migrations": 34,
+        "guesses": 0,
+        "junxiang": 1,
+        "metrics": 27,
+        "payout_items": 0,
+        "payout_lists": 0,
+        "presale_config_changes": 1,
+        "presale_purchases": 2,
+        "presale_refund_receipts": 0,
+        "rally_registrations": 0,
+        "rate_limit": 3,
+        "referral_checks": 0,
+        "referrals": 0,
+        "refund_ledger": 2,
+        "reward_attribution_boundary": 1,
+        "reward_attribution_history": 1,
+        "round_rewards": 2,
+        "rounds": 10,
+        "session_revocations": 0,
+        "share_clicks": 0,
+        "squads": 0,
+        "stakes": 3,
+        "trades": 0,
+        "unlock_pool": 1,
+        "users": 1,
+        "wallet_bindings": 0,
+        "warmup_registrations": 0,
+        "warmup_reward_ledger": 0
+      },
+      "tableRowCountsError": null,
+      "flags": [
+        "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+      ],
+      "note": "当前 schema 关键聚合查询因表结构不同不适用；仅按 sqlite_master 实际表逐一只读 COUNT(*) 行数，未读取任何数据行；关键业务状态/未结责任须按该库实际 schema 在备份窗口人工核对。"
+    },
+    {
+      "name": "a9-verify-39f14f5",
+      "checkedAt": "2026-12-19T01:17:45.039Z",
+      "status": "legacy-schema-row-counts",
+      "kind": "legacy-schema-table-row-counts",
+      "error": "A request to the Cloudflare API (/accounts/<account>/d1/database/c8c5cee2-c78b-44d0-a2d5-6c9721a0ca1b/query) failed. no such table: presale_orders: SQLITE_ERROR [code: 7500]",
+      "currentSchemaMetricsAvailable": false,
+      "schemaProbe": {
+        "tableCount": 37,
+        "tables": [
+          "_cf_KV",
+          "admin_events",
+          "auth_nonces",
+          "auto_jobs",
+          "book_levels",
+          "bot_outbox",
+          "bot_pushes",
+          "bot_updates",
+          "burn_ledger",
+          "candles",
+          "claim_events",
+          "claims",
+          "config",
+          "d1_migrations",
+          "guesses",
+          "junxiang",
+          "metrics",
+          "payout_items",
+          "payout_lists",
+          "presale_purchases",
+          "rally_registrations",
+          "rate_limit",
+          "referral_checks",
+          "referrals",
+          "refund_ledger",
+          "round_rewards",
+          "rounds",
+          "session_revocations",
+          "share_clicks",
+          "squads",
+          "stakes",
+          "trades",
+          "unlock_pool",
+          "users",
+          "wallet_bindings",
+          "warmup_registrations",
+          "warmup_reward_ledger"
+        ]
+      },
+      "tableRowCounts": {
+        "admin_events": 10,
+        "auth_nonces": 0,
+        "auto_jobs": 0,
+        "book_levels": 0,
+        "bot_outbox": 0,
+        "bot_pushes": 0,
+        "bot_updates": 0,
+        "burn_ledger": 0,
+        "candles": 0,
+        "claim_events": 0,
+        "claims": 0,
+        "config": 25,
+        "d1_migrations": 31,
+        "guesses": 0,
+        "junxiang": 0,
+        "metrics": 29,
+        "payout_items": 0,
+        "payout_lists": 0,
+        "presale_purchases": 0,
+        "rally_registrations": 0,
+        "rate_limit": 1,
+        "referral_checks": 0,
+        "referrals": 0,
+        "refund_ledger": 0,
+        "round_rewards": 0,
+        "rounds": 10,
+        "session_revocations": 0,
+        "share_clicks": 0,
+        "squads": 0,
+        "stakes": 2,
+        "trades": 0,
+        "unlock_pool": 1,
+        "users": 0,
+        "wallet_bindings": 0,
+        "warmup_registrations": 0,
+        "warmup_reward_ledger": 0
+      },
+      "tableRowCountsError": null,
+      "flags": [
+        "当前 schema 关键聚合不适用：已按实际表名只读 COUNT(*)，旧/特殊 schema 的业务语义须人工按实际表结构核对"
+      ],
+      "note": "当前 schema 关键聚合查询因表结构不同不适用；仅按 sqlite_master 实际表逐一只读 COUNT(*) 行数，未读取任何数据行；关键业务状态/未结责任须按该库实际 schema 在备份窗口人工核对。"
+    },
+    {
+      "name": "a9-verify-fbfeb35",
+      "checkedAt": "2026-12-19T01:17:49.756Z",
+      "status": "ok",
+      "kind": "current-schema-aggregate-counts",
+      "metrics": {
+        "orders_total": 0,
+        "orders_pending_ton": 0,
+        "orders_paid_a9": 0,
+        "orders_refunded": 0,
+        "orders_expired": 0,
+        "intents_total": 0,
+        "intents_pending": 0,
+        "presale_payouts_total": 0,
+        "presale_payouts_inflight": 0,
+        "presale_payouts_needs_review": 0,
+        "refund_payouts_total": 0,
+        "refund_payouts_unsettled": 0,
+        "promo_claims_total": 0,
+        "promo_claims_unsettled": 0,
+        "promo_payouts_total": 0,
+        "promo_payouts_inflight": 0,
+        "promo_payouts_needs_review": 0,
+        "vouchers_total": 0,
+        "vouchers_pending": 0,
+        "inbound_total": 0,
+        "inbound_refund_decisions": 0,
+        "inbound_needs_review": 0,
+        "actuarial_total": 0,
+        "actuarial_open": 0,
+        "paid_intents_total": 0,
+        "paid_intents_open": 0,
+        "user_chests_total": 0,
+        "user_chests_unsettled": 0,
+        "stake_intents_total": 0,
+        "stake_intents_not_closed": 0
+      },
+      "statusBreakdown": {
+        "orders_by_status": {},
+        "payouts_by_status": {},
+        "intents_by_status": {},
+        "inbound_by_decision": {},
+        "chests_by_status": {},
+        "stake_intents_by_status": {}
+      },
+      "genericCounts": {
+        "promo_budget_ledger": 6,
+        "quest_card_batch_caps": 6,
+        "quest_card_promo_quotas": 18,
+        "d1_migrations": 43,
+        "admin_audit_logs": 0,
+        "wallet_bindings": 0,
+        "user_progression": 0,
+        "quest_cards": 0,
+        "rounds_cache": 0,
+        "promo_balances": 0,
+        "referrals": 0,
+        "user_chests": 0,
+        "admin_sessions": 0,
+        "rate_limit_counters": 0
+      },
+      "openSummary": {
+        "openOrders": [],
+        "openPayouts": [],
+        "openRefundPayouts": 0,
+        "openPromoClaims": 0,
+        "openPromoPayouts": 0,
+        "openVouchers": 0,
+        "openInbound": [],
+        "openActuarial": 0,
+        "openIntents": [],
+        "openChests": [],
+        "openStakes": []
+      },
+      "flags": [],
+      "note": "只读聚合计数（SELECT COUNT / json_group_object）；未读取或导出任何数据行；仅覆盖列出的表，不等于完整对账。"
+    },
+    {
+      "name": "a9-mainnet",
+      "checkedAt": "2026-12-19T01:17:54.768Z",
+      "status": "ok",
+      "kind": "table-list-only",
+      "tables": [
+        "_cf_KV"
+      ],
+      "appTableCount": 0,
+      "flags": [],
+      "note": "仅做 sqlite_master 表名检查（a9-mainnet 不在关键计数库集合）；若只有 _cf_KV 则无业务表，但仍需授权与复查。"
+    }
+  ],
+  "limitations": {
+    "scopeDefinition": "A9 范围来自 docs/75、上一轮 output/cloudflare-inventory-20261218.json 基线以及显式已知的新 v17.5 资源；不使用名称前缀/正则匹配生成清理范围。",
+    "accountWideWorkerEnumeration": "unavailable：wrangler 4.174.0 没有列出账号全部 Worker 的只读子命令；只逐名复核旧基线 35 个 Worker，并探测 a9-v175-prod-api / a9-v175-prod-web / a9-v175-status-20261218 三个候选名。账号内非 A9 Worker 未枚举；如另有新建 Worker 未在候选清单中，本清单不会发现。",
+    "pendingNewWorkers": {
+      "a9_v175_prod_api": false,
+      "a9_v175_prod_web": false,
+      "note": "探测不存在即未部署；新 Worker 的部署不在本轮范围。"
+    },
+    "routes": "unavailable：wrangler 无 Worker routes 只读列表子命令；保留旧基线 5 条路由（verifiedThisRun=false），未在控制台复核当前是否仍存在。",
+    "customDomains": "unavailable：wrangler 无账户级 Workers 自定义域只读列表命令；保留旧基线 4 条记录（verifiedThisRun=false）。",
+    "dns": "unavailable：wrangler 无 DNS 记录读取命令；旧基线也没有 DNS 记录明细。仅保留 a9.lat 区域 ID（旧基线）与公网 HTTP 探测；未列 DNS 记录数。",
+    "cronTriggers": "unavailable：wrangler 无 Cron/triggers 只读列表子命令；本轮未列出任何 Cron 触发器，不代表不存在。清理旧 Worker 前必须在控制台核对并停用 Cron。新环境计划中的 */1 * * * * 尚未部署。",
+    "durableObjects": "partial：wrangler 无 DO 命名空间列表命令；仅从 Worker 最新版本绑定发现 a9-login-7b2cb32 的 CHECKS/LoginCheck 命名空间（05039a3c…）；账号级其他 DO 未枚举，DO 备份/删除命令不可用。",
+    "webhooks": "unavailable/outside：Telegram Webhook 由 Bot API 管理，本轮未访问、未改动；Cloudflare 账号级 Webhook/通知未枚举。",
+    "workersBindings": "绑定以各 Worker 最新版本（wrangler versions view resources.bindings）为准；历史版本、已删除版本或外部服务可能仍有引用。service 名称依赖按绑定字面值记录。",
+    "plainTextBindings": "plain_text 绑定只保留名称与类型；未记录任何值。secret_text 只保留名称。",
+    "d1Counts": "第三轮只读聚合检查了全部 23 个 backup-required 旧库（含 7 个重点在途库与其余恢复/会话/告警/测试库；旧 v13 按其实际 schema 口径），另检查 a9-mainnet 表名（仅 _cf_KV、0 业务表）；16 个 clean-first 旧测试/演练/暂存库未做聚合计数，不得视为无在途责任。若 schema 不匹配则记录 inaccessible/unknown 并附只读表名探测，不按 0 处理。未导出任何 D1 行。",
+    "d1Bookmarks": "旧 A9 D1 的 Time Travel 书签为读取时点只读证据（见各 D1 资源 timeTravel），不可用时逐库记录 error，不代表有备份；备份窗口必须重新逐库获取并记录。新生产库书签见 newProductionVerification.timeTravelBookmark。",
+    "d1InactiveOrMissingTables": "若计数查询失败或表不存在，记录为 inaccessible/unknown，不按 0 处理。",
+    "queueBacklog": "unavailable：wrangler queues info 不返回积压消息数量或正文；未读取队列消息。",
+    "kvValues": "未读取任何 KV 键/值；KV 备份与内容核对需要单独授权。",
+    "r2Ownership": "R2 仅按旧基线确认 A9 相关为 0；quest-assets 与 quest-assets-dev 名称可能与 A9 任务卡素材有关，归入 unknown；未读取对象。",
+    "probes": "公网探测为本机只读 GET，可能受本机网络/代理影响；仅作当前行为佐证，不替代 Cloudflare 控制台状态。",
+    "noCloudflareMutation": "本脚本只读：未部署、未删除、未改域/路由/DNS、未注入密钥、未迁移、未导出 D1、未改任何业务开关。",
+    "comparison": "comparison 与上一轮 output/cloudflare-inventory-20261218-v2.json 按 cleanupId 精确对比；非 A9 仅计数不列名；探测时间/相对时间文案/evidence 文本/checkedAt 不参与比较。"
+  },
+  "baselineSource": "output/cloudflare-inventory-20261218.json（历史只读基线；仅用于 Wrangler 无法枚举的 routes/domains/zone 与旧 Pages 创建时间）",
+  "classLegend": {
+    "keep": "必须保留（禁删）",
+    "backup-required": "旧业务/状态资源：必须先备份、隔离还原、对账；在线依赖切换稳定并另获删除授权后才可清理",
+    "clean-first": "仅候选：无已知当前依赖的旧测试/演练/元数据资源；仍需逐 ID 授权（D1 还须备份回执与复查）",
+    "clean-after-switch": "旧线上/旧服务资源：新站部署、只读验收、逐域切换并稳定后，按精确 ID 授权清理",
+    "unknown": "归属/退役范围/依赖未确认（含无法导出备份的 DO、DLQ、归属不明 R2）：先保留待业主确认",
+    "forbidden": "非 A9 资源：禁删，不纳入清理，不生成命令"
+  },
+  "hashes": {
+    "rawInventoryPath": "output/cloudflare-inventory-20261219.json（gitignored 0600 原始快照，不提交）",
+    "rawInventorySha256": "23f8e6356d76bbf601d40d299e4b65d821da2b4641fd7b34c331d8dc8dfdb4e5",
+    "previousInventoryPath": "output/cloudflare-inventory-20261218-v2.json",
+    "previousInventorySha256": "13d50eae14b445facaf5adf6359f0f73824e01ce2d73cd3ee4dd7781eccf1747"
+  }
+}

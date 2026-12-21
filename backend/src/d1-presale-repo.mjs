@@ -1,5 +1,5 @@
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
-import { PresaleError, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt } from './presale-hotwallet.mjs';
+import { PresaleError, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt, DELIVERY_GAS_FEE_NANO, REFUND_GAS_FEE_NANO, JETTON_TRANSFER_GAS_NANO, DEFAULT_REFUND_RESERVE_BUFFER_NANO, DEFAULT_MIN_GRAM_FLOOR_NANO, LATE_PAYMENT_RESERVE_GRACE_SEC } from './presale-hotwallet.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
 import { readCheckoutQuote, chestRewardVersion } from './presale-checkout-quote.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
@@ -12,6 +12,15 @@ import { buildSupplyReserveStatements } from './d1-card-supply-reservations.mjs'
 //    (D1 runs a batch as a single transaction and rolls back on any failure).
 // ---------------------------------------------------------------------------
 const RESERVING_SQL = `(status IN (${RESERVING_STATUSES.map((s) => `'${s}'`).join(', ')}) OR (status = 'PENDING_PAYMENT' AND expires_at >= ?))`;
+
+// Keep the same liability in the diagnostic and atomic checkout paths. Expiry
+// alone cannot release an explicit reservation while a wallet scan is behind.
+function unpaidGramSql(hasReservations) {
+  return `(o.status IN ('PENDING_PAYMENT','PENDING_TON','EXPIRED','CANCELLED')
+    AND (o.expires_at = 0 OR o.expires_at + CAST(? AS INTEGER) >= ? OR o.inbound_tx_hash IS NOT NULL
+      ${hasReservations ? `OR EXISTS (SELECT 1 FROM presale_gram_reservations g
+        WHERE g.order_id=o.order_id AND g.status='RESERVED')` : ''}))`;
+}
 
 // Use the primary key for Base64 and narrow the mixed-case legacy hex
 // lookup to indexed prefixes. Do not apply NOCASE to a Base64 key.
@@ -129,6 +138,7 @@ function rowToInbound(r) {
     txHash: r.tx_hash,
     orderId: r.order_id || null,
     sender: r.sender || null,
+    toAddress: r.to_address || null,
     valueNano: String(r.value_nano),
     memo: r.memo || '',
     decision: r.decision,
@@ -578,9 +588,9 @@ export class D1PresaleRepo {
         this.db
           .prepare(
             `INSERT INTO presale_inbound_txs
-               (tx_hash, order_id, sender, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
+               (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
              SELECT
-               ${claim}, ?, ?, ?, ?,
+               ${claim}, ?, ?, ?, ?, ?,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'ANOMALY' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'order_state_race' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'OPEN' END,
@@ -588,7 +598,7 @@ export class D1PresaleRepo {
                ?`,
           )
           .bind(
-            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.valueNano, inbound.memo,
+            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.toAddress || null, inbound.valueNano, inbound.memo,
             orderUpdate.orderId, inbound.txHash, inbound.decision,
             orderUpdate.orderId, inbound.txHash, inbound.reason,
             orderUpdate.orderId, inbound.txHash, plannedAnomalyStatus,
@@ -600,11 +610,11 @@ export class D1PresaleRepo {
       stmts.push(
         this.db
           .prepare(
-            `INSERT INTO presale_inbound_txs (tx_hash, order_id, sender, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
-             VALUES (${claim}, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO presale_inbound_txs (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
+             VALUES (${claim}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .bind(
-            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.valueNano, inbound.memo, inbound.decision, inbound.reason,
+            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.toAddress || null, inbound.valueNano, inbound.memo, inbound.decision, inbound.reason,
             inbound.anomaly ? inbound.anomaly.status : null, inbound.anomaly ? inbound.anomaly.refundTo : null, inbound.createdAt,
           ),
       );
@@ -1005,13 +1015,13 @@ export class D1PresaleRepo {
     // Inventory accounting uses the sender's debit; the order receipt links the buyer's credit.
     const stmts = [
       this.db
-        .prepare(`UPDATE presale_payouts SET status = 'CONFIRMED', tx_hash = ?, updated_at = ?
+        .prepare(`UPDATE presale_payouts SET status = 'CONFIRMED', tx_hash = ?, ambiguous = 0, last_error = NULL, updated_at = ?
           WHERE payout_id = ? AND kind = 'A9' AND order_id = ? AND recipient = ? AND amount = ?
           AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')
           AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT'))${guard.sql}`)
         .bind(opts.a9Receipt.senderTxHash, nowSec, payoutId, orderId, payout.recipient, payout.amount, orderId, ...guard.vals),
       this.db
-        .prepare(`UPDATE presale_orders SET status = 'COMPLETED', payout_tx_hash = ?, updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')${linked.sql}`)
+        .prepare(`UPDATE presale_orders SET status = 'COMPLETED', payout_tx_hash = ?, last_error = NULL, updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')${linked.sql}`)
         .bind(txHash, nowSec, orderId, ...linked.vals),
     ];
     if (credit) {
@@ -1023,6 +1033,18 @@ export class D1PresaleRepo {
              WHERE EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = 'COMPLETED')`,
           )
           .bind(credit.orderId, credit.referrer, credit.amountRaw, credit.status, credit.createdAt, credit.updatedAt, orderId),
+      );
+    }
+    if (await this._hasTable('presale_gram_reservations')) {
+      stmts.push(
+        this.db
+          .prepare(
+            `UPDATE presale_gram_reservations
+             SET status = 'FULFILLED', release_reason = 'A9_CONFIRMED', updated_at = ?
+             WHERE order_id = ? AND status IN ('RESERVED', 'PAID_ACTIVE', 'REFUND_PENDING')
+               AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = 'COMPLETED')`,
+          )
+          .bind(nowSec, orderId, orderId),
       );
     }
     const out = await this.db.batch(stmts);
@@ -1066,6 +1088,16 @@ export class D1PresaleRepo {
                WHERE order_id = ? AND inbound_tx_hash = ? AND status = 'REFUNDED' AND payout_tx_hash = ?)`,
         ).bind(payoutId, txHash, nowSec, orderId, inboundTxHash, txHash),
       );
+      if (await this._hasTable('presale_gram_reservations')) {
+        stmts.push(
+          this.db.prepare(
+            `UPDATE presale_gram_reservations
+             SET status = 'REFUNDED', release_reason = 'REFUND_CONFIRMED', updated_at = ?
+             WHERE order_id = ? AND status IN ('RESERVED', 'PAID_ACTIVE', 'REFUND_PENDING')
+               AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = 'REFUNDED')`,
+          ).bind(nowSec, orderId, orderId),
+        );
+      }
     }
     const out = await this.db.batch(stmts);
     return changes(out?.[0]) === 1 && (!orderId || changes(out?.[1]) === 1);
@@ -1240,7 +1272,125 @@ export class D1PresaleRepo {
    * - Any 0-row SQL update or concurrent conflict triggers a NOT NULL rollback of the ENTIRE batch.
    * - Requires the order reservation and payout debit tables before accepting any new order.
    */
-  async createOrderAtomic(o, resv, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null } = {}) {
+  async _hasTable(tableName) {
+    const row = await this.db
+      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+      .bind(tableName)
+      .first();
+    return row?.ok === 1;
+  }
+
+  /**
+   * 仅作诊断与对账汇总使用；正式并发资金保护已直接下沉到 createOrderAtomic 的单语句 SQL WHERE 中。
+   */
+  async _presaleOutstandingGramNano(nowSec, gasOnly = false) {
+    let sum = 0n;
+    const payoutRows = await this.db.prepare(
+      `SELECT kind, amount, order_id FROM presale_payouts
+       WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')`,
+    ).all();
+    const payoutOrderIds = new Set();
+    for (const r of (payoutRows?.results || [])) {
+      if (r.kind === 'REFUND') {
+        sum += BigInt(r.amount || 0) + REFUND_GAS_FEE_NANO;
+        if (r.order_id) payoutOrderIds.add(r.order_id);
+      } else if (r.kind === 'A9') {
+        sum += BigInt(JETTON_TRANSFER_GAS_NANO);
+        if (r.order_id) payoutOrderIds.add(r.order_id);
+      }
+    }
+    const orderRows = await this.db.prepare(
+      `SELECT order_id, status, ton_nano, checkout_quote_json FROM presale_orders o
+       WHERE ${unpaidGramSql(await this._hasTable('presale_gram_reservations'))}
+          OR status IN ('PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
+                        'NEEDS_REVIEW', 'PAYMENT_EXCEPTION', 'REFUND_PENDING', 'REFUND_SENT', 'PAID_A9')`,
+    ).bind(LATE_PAYMENT_RESERVE_GRACE_SEC, nowSec).all();
+    for (const r of (orderRows?.results || [])) {
+      if (payoutOrderIds.has(r.order_id)) continue;
+      let payTon = BigInt(r.ton_nano || 0) + DELIVERY_GAS_FEE_NANO;
+      if (r.checkout_quote_json) {
+        try {
+          const q = JSON.parse(r.checkout_quote_json);
+          if (q?.payTonNano && /^\d+$/.test(String(q.payTonNano))) payTon = BigInt(q.payTonNano);
+        } catch {}
+      }
+      const principal = gasOnly && !['NEEDS_REVIEW','PAYMENT_EXCEPTION','REFUND_PENDING','REFUND_SENT'].includes(r.status) ? 0n : payTon;
+      sum += principal + BigInt(JETTON_TRANSFER_GAS_NANO);
+    }
+    return sum;
+  }
+
+  _gramReserveWhereFragment(gramCapNano, newGramNeed, nowSec, hasGramReserveTable, gasOnly) {
+    const addGram = split9(newGramNeed);
+    const capGram = split9(gramCapNano);
+    // Gas-only removes hypothetical refunds. Actual refunds and review cases still reserve principal.
+    const quotePayExpr = `CASE
+      ${gasOnly ? "WHEN o.status NOT IN ('NEEDS_REVIEW','PAYMENT_EXCEPTION','REFUND_PENDING','REFUND_SENT') THEN '0'" : ''}
+      WHEN o.checkout_quote_json IS NOT NULL
+        AND json_valid(o.checkout_quote_json)
+        AND json_extract(o.checkout_quote_json, '$.payTonNano') IS NOT NULL
+        AND CAST(json_extract(o.checkout_quote_json, '$.payTonNano') AS TEXT) GLOB '[0-9]*'
+        AND CAST(json_extract(o.checkout_quote_json, '$.payTonNano') AS TEXT) NOT GLOB '*[^0-9]*'
+      THEN CAST(json_extract(o.checkout_quote_json, '$.payTonNano') AS TEXT)
+      ELSE NULL
+    END`;
+    const sql = `
+           AND EXISTS (
+             SELECT 1 FROM (
+               SELECT
+                 (COALESCE(SUM(hi_g), 0) + CAST(? AS INTEGER)
+                   + (COALESCE(SUM(lo_g), 0) + CAST(? AS INTEGER)) / 1000000000) AS tot_hi,
+                 ((COALESCE(SUM(lo_g), 0) + CAST(? AS INTEGER)) % 1000000000) AS tot_lo
+               FROM (
+                 SELECT
+                   ${hiExpr('amount')} AS hi_g,
+                   ${loExpr('amount')} + CAST(? AS INTEGER) AS lo_g
+                 FROM presale_payouts
+                 WHERE kind = 'REFUND'
+                   AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')
+                 UNION ALL
+                 SELECT
+                   0 AS hi_g,
+                   CAST(? AS INTEGER) AS lo_g
+                 FROM presale_payouts
+                 WHERE kind = 'A9'
+                   AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')
+                 UNION ALL
+                 SELECT
+                   CASE WHEN (${quotePayExpr}) IS NOT NULL THEN ${hiExpr(`(${quotePayExpr})`)} ELSE ${hiExpr('o.ton_nano')} END AS hi_g,
+                   CASE WHEN (${quotePayExpr}) IS NOT NULL
+                        THEN ${loExpr(`(${quotePayExpr})`)} + CAST(? AS INTEGER)
+                        ELSE ${loExpr('o.ton_nano')} + CAST(? AS INTEGER) + CAST(? AS INTEGER)
+                   END AS lo_g
+                 FROM presale_orders o
+                 WHERE (
+                   ${unpaidGramSql(hasGramReserveTable)}
+                   OR o.status IN ('PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
+                                   'NEEDS_REVIEW', 'PAYMENT_EXCEPTION', 'REFUND_PENDING', 'REFUND_SENT', 'PAID_A9')
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM presale_payouts p
+                   WHERE p.order_id = o.order_id
+                     AND p.status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')
+                 )
+               )
+             ) WHERE tot_hi < CAST(? AS INTEGER) OR (tot_hi = CAST(? AS INTEGER) AND tot_lo <= CAST(? AS INTEGER))
+           )`;
+    const args = [
+      addGram.hi, addGram.lo, addGram.lo,
+      REFUND_GAS_FEE_NANO.toString(),
+      JETTON_TRANSFER_GAS_NANO.toString(),
+      JETTON_TRANSFER_GAS_NANO.toString(),
+      DELIVERY_GAS_FEE_NANO.toString(),
+      JETTON_TRANSFER_GAS_NANO.toString(),
+      String(LATE_PAYMENT_RESERVE_GRACE_SEC),
+      nowSec,
+      capGram.hi, capGram.hi, capGram.lo,
+    ];
+    return { sql, args };
+  }
+
+  async createOrderAtomic(o, resv, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, gasOnly = false } = {}) {
     await this._assertOrderSchema();
 
     const version = chestRewardVersion(readCheckoutQuote(o));
@@ -1388,6 +1538,22 @@ export class D1PresaleRepo {
           capPresale.hi, capPresale.hi, capPresale.lo,
         );
       }
+      const gramCap = inventorySnapshot?.presale
+        ? (inventorySnapshot.presale.gramCapNano
+          ?? inventorySnapshot.presale.gramNano
+          ?? inventorySnapshot.presale.gramAvailableNano
+          ?? null)
+        : null;
+      const orderQuote = readCheckoutQuote(o);
+      const newPayTon = BigInt(orderQuote?.payTonNano ?? (BigInt(o.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
+      const newGramNeed = (gasOnly ? 0n : newPayTon) + BigInt(JETTON_TRANSFER_GAS_NANO) + DEFAULT_REFUND_RESERVE_BUFFER_NANO + DEFAULT_MIN_GRAM_FLOOR_NANO;
+      const hasGramReserveTable = await this._hasTable('presale_gram_reservations');
+      if (gramCap !== null && gramCap !== undefined) {
+        // 真正的数据库单语句原子并发保护：不再在 JS 中查完余额再写盘。
+        const gramWhere = this._gramReserveWhereFragment(BigInt(gramCap), newGramNeed, nowSec, hasGramReserveTable, gasOnly);
+        whereClause += gramWhere.sql;
+        tailArgs.push(...gramWhere.args);
+      }
 
       const stmts = [
         this.db
@@ -1440,6 +1606,39 @@ export class D1PresaleRepo {
             nowSec,
           ),
       ];
+
+      if (hasGramReserveTable) {
+        const totalOrderGram = (gasOnly ? 0n : newPayTon) + BigInt(JETTON_TRANSFER_GAS_NANO);
+        const snapBasis = inventorySnapshot?.presale?.gramBalanceBasis
+          ?? (inventorySnapshot?.presale?.gramNano !== null && inventorySnapshot?.presale?.gramNano !== undefined
+            ? 'total'
+            : (gramCap !== null && gramCap !== undefined ? 'net_fallback' : null));
+        // 若 Statement 1 因并发容量/资金不足插入 0 行，(SELECT order_id ...) 返回 NULL，触发整批 NOT NULL 回滚。
+        stmts.push(
+          this.db
+            .prepare(
+              `INSERT INTO presale_gram_reservations
+                 (order_id, principal_nano, delivery_gas_nano, refund_gas_nano, total_reserved_nano,
+                  status, snapshot_gram_nano, snapshot_basis, snapshot_at, release_reason, created_at, updated_at)
+               VALUES (
+                 (SELECT order_id FROM presale_orders WHERE order_id = ?),
+                 ?, ?, ?, ?, 'RESERVED', ?, ?, ?, NULL, ?, ?
+               )`,
+            )
+            .bind(
+              o.orderId,
+              newPayTon.toString(),
+              JETTON_TRANSFER_GAS_NANO.toString(),
+              REFUND_GAS_FEE_NANO.toString(),
+              totalOrderGram.toString(),
+              gramCap !== null && gramCap !== undefined ? BigInt(gramCap).toString() : null,
+              snapBasis,
+              resv.snapshotAt ?? null,
+              nowSec,
+              nowSec,
+            ),
+        );
+      }
 
       if (needCardReserve) {
         const cnt = Number(resv.promoCardCount);
@@ -1513,6 +1712,16 @@ export class D1PresaleRepo {
           const usedPresale = await this._presaleOutstandingA9(nowSec, inventorySnapshot.presale);
           if (usedPresale + newPresaleNeed > inventorySnapshot.presale.a9Raw) {
             return { ok: false, code: 'HOT_WALLET_LOW_INVENTORY' };
+          }
+          if (gramCap !== null && gramCap !== undefined) {
+            const usedGram = await this._presaleOutstandingGramNano(nowSec, gasOnly);
+            if (usedGram + newGramNeed > BigInt(gramCap)) {
+              return {
+                ok: false,
+                code: 'HOT_WALLET_LOW_INVENTORY',
+                message: 'presale hot-wallet GRAM refund/gas reserve insufficient for concurrent orders',
+              };
+            }
           }
         }
         if (needCardReserve) {
@@ -1659,6 +1868,53 @@ export class D1PresaleRepo {
       if (isMissingTableErr(e)) return false;
       throw e;
     }
+  }
+
+  // Runner only, after a complete scan of both wallets. An earlier cancellation
+  // may already have released the distinct promotion/card reservation.
+  async releaseExpiredGramReservations(scanThroughSec) {
+    if (!await this._hasTable('presale_gram_reservations')) return 0;
+    const result = await this.db.prepare(
+      `UPDATE presale_gram_reservations SET status='RELEASED', release_reason='UNPAID_AFTER_GRACE', updated_at=?
+       WHERE status='RESERVED' AND order_id IN (
+         SELECT g.order_id FROM presale_gram_reservations g JOIN presale_orders o ON o.order_id=g.order_id
+         WHERE g.status='RESERVED' AND o.status IN ('EXPIRED','CANCELLED')
+           AND o.expires_at > 0 AND o.expires_at < ? AND o.inbound_tx_hash IS NULL AND o.payout_tx_hash IS NULL
+           AND o.last_error IS NULL AND o.memo IS NOT NULL AND o.memo<>''
+           AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs i WHERE i.order_id=o.order_id OR i.memo=o.memo)
+           AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=o.order_id)
+           AND NOT EXISTS (SELECT 1 FROM presale_referral_credits c WHERE c.order_id=o.order_id)
+         ORDER BY g.updated_at LIMIT 50
+       )`,
+    ).bind(scanThroughSec, scanThroughSec - LATE_PAYMENT_RESERVE_GRACE_SEC).run();
+    return changes(result);
+  }
+
+  // Legacy completions can retain the same broadcast error on both rows.
+  // Debit and receipt hashes MUST be distinct. Never change timestamps, receipts or audit history.
+  async clearCompletedPayoutErrors() {
+    if (!await this._hasTable('presale_gram_reservations')) return 0;
+    const settled = `SELECT o.order_id FROM presale_orders o
+      JOIN presale_payouts p ON p.order_id=o.order_id AND p.payout_id='a9:'||o.order_id
+      JOIN presale_inbound_txs i ON i.order_id=o.order_id AND i.tx_hash=o.inbound_tx_hash
+      JOIN presale_gram_reservations g ON g.order_id=o.order_id AND g.status='FULFILLED' AND g.release_reason='A9_CONFIRMED'
+      WHERE o.status='COMPLETED' AND p.status='CONFIRMED' AND p.kind='A9'
+        AND i.decision='CONFIRM' AND p.inbound_tx_hash=i.tx_hash AND p.recipient=o.wallet_address
+        AND length(o.a9_amount_raw) BETWEEN 1 AND 18 AND o.a9_amount_raw NOT GLOB '*[^0-9]*'
+        AND length(o.bonus_a9_raw) BETWEEN 1 AND 18 AND o.bonus_a9_raw NOT GLOB '*[^0-9]*'
+        AND p.amount=CAST(CAST(o.a9_amount_raw AS INTEGER)+CAST(o.bonus_a9_raw AS INTEGER) AS TEXT)
+        AND p.updated_at=o.updated_at AND p.tx_hash<>o.payout_tx_hash
+        AND length(p.tx_hash)=64 AND p.tx_hash NOT GLOB '*[^0-9a-f]*'
+        AND length(o.payout_tx_hash)=64 AND o.payout_tx_hash NOT GLOB '*[^0-9a-f]*'
+        AND (p.last_error IS NULL OR o.last_error IS NULL OR p.last_error=o.last_error)
+        AND NOT EXISTS (SELECT 1 FROM presale_payouts q WHERE q.order_id=o.order_id AND q.payout_id<>p.payout_id)`;
+    const results = await this.db.batch([
+      this.db.prepare(`UPDATE presale_orders SET last_error=NULL WHERE order_id IN
+        (${settled} AND o.last_error IS NOT NULL LIMIT 50)`),
+      this.db.prepare(`UPDATE presale_payouts SET last_error=NULL, ambiguous=0 WHERE kind='A9' AND order_id IN
+        (${settled} AND (p.last_error IS NOT NULL OR p.ambiguous=1) LIMIT 50)`),
+    ]);
+    return changes(results[0]) + changes(results[1]);
   }
 
   /**

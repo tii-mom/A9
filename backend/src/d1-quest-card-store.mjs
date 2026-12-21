@@ -17,6 +17,8 @@ import {
   supplyPoolKey,
   DEFAULT_ROUND_SUPPLY_CAPS,
   NEWBIE_FREE_CARD_COUNT,
+  NEWBIE_CARD_QUOTA_EXHAUSTED_ERROR,
+  buildNewbieQuotaView,
   MAX_SLOTS_PER_ROUND,
   MAX_NEWBIE_FREE_SLOTS_PER_ROUND,
   FUSION_MEMO_REGEX,
@@ -383,15 +385,23 @@ export class D1QuestCardEngine {
     const boundRound = (roundId !== null && roundId !== undefined && roundId !== '')
       ? Math.max(1, Number(roundId))
       : null;
+    // D-12：T1_NEWBIE_BOUND 是新人长期活动池，不读取 rounds_cache、不校验 batch_1 的
+    // start_round..end_round（1–10 轮窗口只约束按轮直发的 T1_TRADABLE..T5_TRADABLE 与预留）。
+    // 仍走同一张批次上限行，保留 max_supply=1,000,000 全局封顶、RESERVED 预留扣减与
+    // 透明度/锚定/对账口径；不改 GENESIS_BATCH_1_CAPS 或 0001 库中的锚定参数。
+    const newbieLifetimePool = key === 'T1_NEWBIE_BOUND';
+    const roundGuard = newbieLifetimePool
+      ? ''
+      : `AND COALESCE(?, (SELECT MAX(round_id) FROM rounds_cache), 1) BETWEEN start_round AND end_round`;
+    const binds = newbieLifetimePool ? [count, nowSec, key, count] : [count, nowSec, key, count, boundRound];
     return [
       this.db.prepare(`UPDATE quest_card_batch_caps SET minted_count=minted_count+?, updated_at=?
         WHERE batch_id='batch_1' AND pool_key=? AND minted_count+?+COALESCE((
           SELECT SUM(r.reserved_count) FROM quest_card_supply_reservations r
           WHERE r.batch_id=quest_card_batch_caps.batch_id AND r.pool_key=quest_card_batch_caps.pool_key
             AND r.status='RESERVED'
-        ),0)<=max_supply
-        AND COALESCE(?, (SELECT MAX(round_id) FROM rounds_cache), 1) BETWEEN start_round AND end_round`)
-        .bind(count, nowSec, key, count, boundRound),
+        ),0)<=max_supply ${roundGuard}`)
+        .bind(...binds),
       // A named CHECK constraint aborts the entire D1 transaction when the CAS misses.
       this.db.prepare(`INSERT INTO quest_card_batch_caps(batch_id,pool_key,tier,tradable,max_supply,minted_count,start_round,end_round)
         SELECT 'batch_1',?,?,?,0,-1,1,10 WHERE changes()=0
@@ -528,21 +538,52 @@ export class D1QuestCardEngine {
     throw new QuestCardError('SERIAL_ALLOCATION_CONFLICT', '稀缺卡编号并发冲突，请重试', 409);
   }
 
+  // D-12：新人名额只读视图（与 buildNewbieQuotaView 同口径）。缺表时返回 null，不影响发卡主流程。
+  async getNewbieQuota() {
+    try {
+      const promo = await this.db.prepare(
+        "SELECT cap_count, reserved_count, minted_count FROM quest_card_promo_quotas WHERE channel = 'NEWBIE_FREE' AND tier = 'T1'",
+      ).first();
+      const supply = await this.db.prepare(
+        `SELECT c.max_supply, c.minted_count,
+           COALESCE((SELECT SUM(r.reserved_count) FROM quest_card_supply_reservations r
+             WHERE r.batch_id = c.batch_id AND r.pool_key = c.pool_key AND r.status = 'RESERVED'), 0) AS reserved_count
+         FROM quest_card_batch_caps c WHERE c.batch_id = 'batch_1' AND c.pool_key = 'T1_NEWBIE_BOUND'`,
+      ).first();
+      if (!promo || !supply) return null;
+      return buildNewbieQuotaView({
+        promoCap: promo.cap_count,
+        promoMinted: promo.minted_count,
+        promoReserved: promo.reserved_count,
+        supplyCap: supply.max_supply,
+        supplyMinted: supply.minted_count,
+        supplyReserved: supply.reserved_count,
+      });
+    } catch (error) {
+      if (/no such table/i.test(String(error?.message || error))) return null;
+      throw error;
+    }
+  }
+
   async claimNewbieCards({ userId, walletAddress = null }, nowSec = Math.floor(Date.now() / 1000)) {
     const uid = String(userId || '').trim();
     if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
     const wKey = walletAddress ? addressKey(walletAddress) : null;
+    const loadClaimedCards = async () => {
+      const existing = await this.db.prepare(
+        "SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC",
+      ).bind(uid).all();
+      return (existing?.results || []).map(mapCardRow);
+    };
+    const alreadyClaimedResult = async () => {
+      const cards = await loadClaimedCards();
+      return { claimed: false, alreadyClaimed: true, count: cards.length, cards, newbieQuota: await this.getNewbieQuota() };
+    };
 
     const existingClaim = await this.db.prepare(
       'SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ? OR wallet_key = ? LIMIT 1',
     ).bind(uid, wKey).first();
-    if (existingClaim) {
-      const existing = await this.db.prepare(
-        "SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC",
-      ).bind(uid).all();
-      const cards = (existing?.results || []).map(mapCardRow);
-      return { claimed: false, alreadyClaimed: true, count: cards.length, cards };
-    }
+    if (existingClaim) return alreadyClaimedResult();
     const spec = QUEST_CARD_TIERS.T1;
     const stmts = [
       ...this._batchDebit('T1', false, NEWBIE_FREE_CARD_COUNT, nowSec, null, 'NEWBIE_FREE'),
@@ -575,25 +616,29 @@ export class D1QuestCardEngine {
     try {
       await this.db.batch(stmts);
     } catch (e) {
-        this._checkSupplyError(e);
-      if (isUniqueConstraintError(e)) {
-        const existing = await this.db
-          .prepare("SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC")
-          .bind(uid)
-          .all();
-        const cards = (existing?.results || []).map(mapCardRow);
-        return { claimed: false, alreadyClaimed: true, count: cards.length, cards };
+      const batchCapReached = String(e?.message || '').includes('BATCH_SUPPLY_CAP_REACHED');
+      // 并发下同一用户的两笔领取：赢家已提交后，输家可能先撞配额 CHECK/NOT NULL 守卫。
+      // 若领取记录已存在则按幂等返回原卡，不误报“名额耗尽”。（整批已回滚，无任何扣减。）
+      if (batchCapReached || isNotNullAbortError(e)) {
+        const racedClaim = await this.db.prepare(
+          'SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ? OR wallet_key = ? LIMIT 1',
+        ).bind(uid, wKey).first();
+        if (racedClaim) return alreadyClaimedResult();
       }
+      // D-12：新人池 CAS 未命中（全局 1,000,000 张用尽或池行/预留不足）由命名 CHECK 触发。
+      // 统一为精确的新人名额耗尽错误码，不再暴露易误解的 BATCH_SUPPLY_CAP_REACHED（“本批已结束”）。
+      if (batchCapReached) {
+        throw new QuestCardError(NEWBIE_CARD_QUOTA_EXHAUSTED_ERROR.code, NEWBIE_CARD_QUOTA_EXHAUSTED_ERROR.message, NEWBIE_CARD_QUOTA_EXHAUSTED_ERROR.status);
+      }
+      this._checkSupplyError(e);
+      if (isUniqueConstraintError(e)) return alreadyClaimedResult();
+      // 渠道配额行（NEWBIE_FREE:T1）不足时，PROMO_QUOTA_DEBIT 守卫以 NOT NULL 中止整批。
       if (isNotNullAbortError(e)) throw new QuestCardError('PROMO_CARD_QUOTA_EXHAUSTED', '新人冲关卡渠道额度已用完', 503);
       throw e;
     }
 
-    const rows = await this.db
-      .prepare("SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC")
-      .bind(uid)
-      .all();
-    const cards = (rows?.results || []).map(mapCardRow);
-    return { claimed: true, alreadyClaimed: false, count: cards.length, cards };
+    const cards = await loadClaimedCards();
+    return { claimed: true, alreadyClaimed: false, count: cards.length, cards, newbieQuota: await this.getNewbieQuota() };
   }
 
   async mintChestCards(
@@ -793,7 +838,14 @@ export class D1QuestCardEngine {
       createdAt: Number(it.created_at),
       updatedAt: Number(it.updated_at),
     }));
-    return { cards: items, summaryByTier, newbieClaimed: Boolean(newbieRow), discountVouchers, pendingStakeIntents };
+    return {
+      cards: items,
+      summaryByTier,
+      newbieClaimed: Boolean(newbieRow),
+      newbieQuota: await this.getNewbieQuota(),
+      discountVouchers,
+      pendingStakeIntents,
+    };
   }
 
   async createPaidCardIntent({ userId, walletAddress, kind, tier, cardIds }, nowSec) {

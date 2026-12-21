@@ -1,0 +1,156 @@
+import {cardFace, icon} from '../js/primitives.js';
+import {scale,raw} from '../js/money.js';
+import {detailButton} from './dashboard.js';
+import {html} from '../js/live-market.js';
+
+// These are rule illustrations, never wallet balances or the user's inventory.
+const faces = [100n,1000n,10000n,100000n,1000000n];
+export const face = tier => {
+  const i = Number(tier.slice(1)) - 1;
+  return /^T[1-5]$/.test(tier) ? cardFace(tier,faces[i]*scale) : '';
+};
+
+export function walletArt(team) {
+  return team
+    ? '<picture><source type="image/avif" srcset="foil/crest.avif"><img class="crest" alt="" src="foil/crest.webp"></picture>'
+    : '<picture><source type="image/avif" srcset="foil/mint.avif"><img class="mint" alt="" src="foil/mint.webp"></picture>';
+}
+
+// Display only. Aggregate the returned successful tickets by A9 amount,
+// including past claims. Never infer release progress from time or the 20% rule.
+export function rewardProgress(user) {
+  if (user?.ticketsAvailable !== true || !Array.isArray(user.tickets)) return null;
+  let unlocked = 0n, total = 0n;
+  for (const ticket of user.tickets) {
+    if (typeof ticket?.roundState !== 'string') return null;
+    if (ticket.roundState !== 'SUCCEEDED' || ticket.exited) continue;
+    const parts = [ticket.rewardClaimedRaw, ticket.claimableRewardRaw, ticket.lockedRemainingRaw];
+    if (ticket.pending || !parts.every(n=>typeof n==='string' && /^(0|[1-9]\d{0,36})$/.test(n))) return null;
+    const [received, ready, locked] = parts.map(BigInt);
+    unlocked += received + ready;
+    total += received + ready + locked;
+  }
+  return total ? Number(unlocked * 100n / total) : null;
+}
+
+export function rewardDial(t, progress) {
+  const value = progress == null ? '—' : progress+'%';
+  return `<div class="dial member-dial">
+    <svg viewBox="0 0 100 100" aria-hidden="true">
+      <circle cx="50" cy="50" r="41" pathLength="100" stroke-dasharray="1.6 .4"/>
+      ${progress ? `<circle cx="50" cy="50" r="41" pathLength="100" stroke-dasharray="${progress} 100"/>` : ''}
+    </svg><b>${value}</b><span>${t('奖金解锁','Unlocked')}</span></div>`;
+}
+
+export function inventoryTiles(t, summary) {
+  return faces.map((limit,i)=>{
+    const tier = 'T'+(i+1);
+    const n = summary?.[tier]?.owned;
+    const known = Number.isSafeInteger(n) && n>=0;
+    const count = !known ? t('待核实','Unknown') : n ? t('持有','Owned')+' × '+n : t('未持有','None');
+    const layers = known ? Math.min(3, Math.max(0,n-1)) : 0;
+    return `<button type="button" class="member-tier collectible panel" data-tier="${tier}" aria-expanded="false">
+      <span class="preview-card${n && known?'':' dim'}" data-layers="${layers}">
+        ${'<i aria-hidden="true"></i>'.repeat(layers)}${face(tier)}
+      </span>
+      <span class="between">${count}${icon('upRight',17)}</span>
+      <span class="tier-detail">${t('单卡额度','Per card')} · ${raw(limit*scale)} A9</span>
+    </button>`;
+  }).join('');
+}
+
+function vaultGuide(t) {
+  return `<section class="panel guide-unlock">
+    <h2>${icon('timer')}${t('奖金解锁规则','Reward schedule')}</h2>
+    <div class="unlock-rule"><div><strong>20%</strong>${t('通关结算后可领','At settlement')}</div>
+      <div><strong>80%</strong>${t('14 天逐秒解锁','Over 14 days')}</div></div>
+    <p>${t('本金另计，通关后可与首笔奖金一起领取。','On a pass, claim your principal with the first reward payment.')}</p>
+  </section>
+  <section class="guide-tiers"><div class="between"><h2>${t('冲关卡图鉴','Card guide')}</h2>
+    <a class="inline" href="#/market">${t('宝箱商城','Chests')} ${icon('chevronRight',16)}</a></div>
+    <div class="tier-gallery">${faces.map((value,i)=>`<div class="panel">${face('T'+(i+1))}</div>`).join('')}</div>
+    <p>${t('卡面代表锁仓额度。每轮最多使用 3 张卡，需自备等额 A9。','A card sets your stake limit. Use up to 3 per round with matching A9.')}</p>
+  </section>`;
+}
+
+function teamGuide(t) {
+  const steps = [
+    ['link',t('分享邀请链接','Share your invite'),t('连接钱包后可复制专属链接或邀请码。','Connect to copy your link or invite code.')],
+    ['timer',t('先绑定，再锁仓','Link before staking'),t('以合约确认锁仓的时间为准。最迟在到账同一秒完成绑定，之后绑定不补发历史奖励。','Link by the second the stake arrives on-chain. Later links only count towards future stakes.')],
+    ['cards',t('通关后查看奖励','Check rewards after a pass'),t('符合条件的邀请奖励以冲关卡发到金库，受发卡额度限制。','Eligible rewards arrive in your vault as cards, subject to issuance limits.')]
+  ];
+  return `<section class="panel guide-invite"><h2>${t('邀请规则','How invites work')}</h2>
+    ${steps.map(([key,title,copy])=>`<div>${icon(key)}<div><strong>${title}</strong><p>${copy}</p></div></div>`).join('')}</section>`;
+}
+
+export function privateView(t, team, connected) {
+  const title = team ? connected ? t('我的战队','My squad') : t('战队','Squad')
+    : connected ? t('我的金库','My vault') : t('金库','Vault');
+  const back = team ? `<a href="#/round" class="circle" aria-label="${t('返回冲关','Back to Quest')}">${icon('arrowLeft')}</a>` : '';
+  const link = team ? ['rewards','vault',t('金库','Vault')] : ['team','team',t('战队','Squad')];
+  const content = connected ? '' : `<section class="panel guest-card ${team?'squad-funds':'funds'}">
+      ${walletArt(team)}
+      <h2>${icon(team?'team':'wallet',22)} ${team?t('战队与邀请','Squad and invites'):t('钱包资产','Wallet assets')}</h2>
+      <strong>${team?t('邀请好友一起冲关','Quest with friends'):t('查看我的资产','View my assets')}</strong>
+      <p>${team?t('连接后查看成员、邀请记录和绑定状态。','Connect to see members, referrals and link status.'):t('连接后查看余额、冲关卡与宝箱订单。','Connect to see your balance, cards and orders.')}</p>
+      <button class="btn primary" data-connect>${icon('wallet',18)} ${t('连接钱包','Connect wallet')}</button>
+    </section>${team?teamGuide(t):vaultGuide(t)}`;
+  return `<div class="page-head"><div class="title">${back}<h1>${title}</h1></div>
+    <a class="inline" href="#/${link[0]}">${icon(link[1],18)} ${link[2]}</a></div>
+    <div class="tx-list tx-private ${team?'tx-squad':'tx-vault'} ${connected?'tx-member':'tx-guest'}">${content}</div>`;
+}
+
+export function marketTools(t) {
+  return `<div class="m-wallet">
+    <a href="#/rewards?view=orders" class="m-balance">${icon('receipt',17)}${t('我的订单','My orders')}</a>
+    <button class="m-layout" type="button" aria-label="${t('紧凑布局','Compact layout')}" aria-pressed="false">
+      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
+      <rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/>
+      <rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>
+    </button></div>`;
+}
+
+// All text below is validated by public-data.catalog. Reuse the canonical
+// chest action so that the same quote and ordering checks always run.
+export function catalogSummary(skus,t) {
+  return `<div class="chest-info">${skus.map(sku=>`<button data-chest="${html(sku.skuId)}" data-metal="${html(sku.tier)}">
+    <span class="m-chest-art" data-metal="${html(sku.tier)}"></span>
+    <span>${html(t(sku.zh,sku.en))} · ${html(raw(sku.baseA9Raw))} A9<br><small>${html(t(sku.guaranteedCardsZh,sku.guaranteedCardsEn) || t('赠卡待核实','Cards unverified'))}</small></span>
+    <b>${html(raw(sku.totalPayNano))} GRAM</b>${icon('chevronRight',15)}</button>`).join('')}</div>`;
+}
+
+export function mountCatalog(app, t, skus) {
+  const page = app.querySelector('.m-live');
+  if (!page) return;
+  page.classList.add('m-phone');
+  const grid = page.querySelector('.m-grid');
+  if (!grid) return;
+  grid.insertAdjacentHTML('afterend',detailButton('chest-info','bag',t('宝箱详情','Chest details')));
+  const layout = page.querySelector('.m-layout');
+  page.querySelector('.m-caption').append(page.querySelector('.m-balance'));
+  layout.onclick = () => {
+    layout.setAttribute('aria-pressed',String(page.classList.toggle('m-compact')));
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+      grid.animate([{opacity:.6,transform:'translateY(5px)'},{opacity:1,transform:'none'}],{duration:185,easing:'ease-out'});
+  };
+  const tiers = ['T2','T3','T4'].filter(tier=>skus.some(s=>s.guaranteedCardsZh?.includes(tier)));
+  if (!tiers.length) return;
+  const filters = document.createElement('div');
+  filters.className='catalog-filter';
+  filters.setAttribute('role','group');
+  filters.setAttribute('aria-label',t('按赠卡筛选','Filter by included card'));
+  for (const tier of ['',...tiers]) {
+    const button=document.createElement('button');
+    button.textContent=tier || t('全部','All');
+    button.setAttribute('aria-pressed',String(!tier));
+    button.onclick=()=>{
+      for (const choice of filters.children) choice.setAttribute('aria-pressed',String(choice===button));
+      for (const card of grid.children) {
+        const sku=skus.find(s=>s.skuId===card.dataset.chest);
+        card.hidden=!!tier && !sku?.guaranteedCardsZh?.includes(tier);
+      }
+    };
+    filters.append(button);
+  }
+  layout.before(filters);
+}

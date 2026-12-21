@@ -52,7 +52,7 @@ const PROMO_HOT = '0:' + '22'.repeat(32);
 const JETTON_MASTER = '0:' + '33'.repeat(32);
 const W = (hex) => '0:' + hex.repeat(32);
 
-function makeSnap(nowSec, { presaleA9Raw, promoA9Raw, network = 'testnet', jettonMaster = JETTON_MASTER, presaleWallet = PRESALE_HOT, promoWallet = PROMO_HOT, fetchedAt = nowSec } = {}) {
+function makeSnap(nowSec, { presaleA9Raw, promoA9Raw, gramNano = '5000000000', network = 'testnet', jettonMaster = JETTON_MASTER, presaleWallet = PRESALE_HOT, promoWallet = PROMO_HOT, fetchedAt = nowSec } = {}) {
   return {
     presale: {
       ok: true,
@@ -61,8 +61,8 @@ function makeSnap(nowSec, { presaleA9Raw, promoA9Raw, network = 'testnet', jetto
       walletAddress: presaleWallet,
       fetchedAt,
       a9Raw: String(presaleA9Raw),
-      a9AvailableRaw: String(presaleA9Raw), gramAvailableNano: '5000000000',
-      gramNano: '5000000000',
+      a9AvailableRaw: String(presaleA9Raw), gramAvailableNano: gramNano,
+      gramNano,
     },
     promo: {
       ok: true,
@@ -178,7 +178,9 @@ await test('Reconciliation #1: concurrent orders only allow inventory-covered co
   assert.equal((await budgetLedger.getBucket('presale_promo')).spentRaw, '0');
 
   // Promo hot-wallet inventory check retired: referred orders succeed independently of promo wallet A9
-  const snapPromoTight = makeSnap(nowSec + 1, { presaleA9Raw: 100_000n * A9, promoA9Raw: 0n });
+  // Up to seven outstanding bronze orders need 7 × 1.10 + 0.20 GRAM.
+  const gramNano = '8000000000';
+  const snapPromoTight = makeSnap(nowSec + 1, { presaleA9Raw: 100_000n * A9, promoA9Raw: 0n, gramNano });
   const refRace = await Promise.allSettled([
     presaleEngine.createOrderIntent(W('c1'), null, nowSec + 1, { skuId: 'chest_bronze', referrerId: W_REF, inventorySnapshot: snapPromoTight }),
     presaleEngine.createOrderIntent(W('c2'), null, nowSec + 1, { skuId: 'chest_bronze', referrerId: W_REF, inventorySnapshot: snapPromoTight }),
@@ -226,7 +228,7 @@ await test('Reconciliation #1: concurrent orders only allow inventory-covered co
   const dedupOk = await presaleEngine.createOrderIntent(W('d2'), null, nowSec + 12, {
     skuId: 'chest_bronze',
     referrerId: W_REF,
-    inventorySnapshot: makeSnap(nowSec + 12, { presaleA9Raw: 100_000n * A9, promoA9Raw: 560n * A9 }),
+    inventorySnapshot: makeSnap(nowSec + 12, { presaleA9Raw: 100_000n * A9, promoA9Raw: 560n * A9, gramNano }),
   });
   assert.equal(dedupOk.status, 'PENDING_PAYMENT');
 
@@ -1019,6 +1021,7 @@ async function exerciseDaemonInventory(dbOverride = null) {
     executeFlag: true,
     tonCenter: mockTc,
     presaleA9Broadcaster: async (inst) => ({ txHash: `out-${inst.orderId}` }),
+    presaleRefundBroadcaster: async () => assert.fail('unexpected refund'),
     promoBroadcaster: async (inst) => ({ txHash: `promo-${inst.claimId}` }),
     payoutVerifier: async (p, options) => options?.preflight ? { state: 'NOT_FOUND' } : confirmedA9Fixture(p, PRESALE_HOT, { master: JETTON_MASTER }),
     logger: { log() {}, error() {} },

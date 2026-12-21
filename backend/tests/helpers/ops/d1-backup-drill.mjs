@@ -88,6 +88,7 @@ export function verifyDatabase(db, { exact = false } = {}) {
   const fresh = new DatabaseSync(':memory:');
   try {
     fresh.exec(readFileSync(join(WORKER_DIR, 'schema.sql'), 'utf8'));
+    fresh.exec(readFileSync(join(WORKER_DIR, 'migrations/0050_v175_round_oracle.sql'), 'utf8'));
     const expected = schemaMap(fresh);
     const actual = schemaMap(db);
     const missingObjects = [...expected.keys()].filter(k => !actual.has(k));
@@ -178,6 +179,7 @@ export async function runPayoutRestoreDrill() {
   try {
     db = createSqliteFileD1(livePath);
     db.exec(readFileSync(join(WORKER_DIR, 'schema.sql'), 'utf8'));
+    db.exec(readFileSync(join(WORKER_DIR, 'migrations/0050_v175_round_oracle.sql'), 'utf8'));
     const hotWalletAddress = '0:' + '11'.repeat(32);
     const buyer = '0:' + '22'.repeat(32);
     const now = 1700000000;
