@@ -1,5 +1,6 @@
 import { checkStandaloneD1 } from './v175/database.mjs';
 import { createV175ChainReader } from './v175/chain-reader.mjs';
+import { publicReadTrace, warnPublicRead } from './chain-read-diagnostics.mjs';
 import { oracleApplies, runRoundOracle } from './v175/round-oracle.mjs';
 import { verifiedSettlementTxHash } from './v175/settlement-receipt.mjs';
 import { newCheckout } from './v175/checkout.mjs';
@@ -190,7 +191,7 @@ async function readCandlesFromD1(db, minRoundId, { maxRoundId = null, strict = f
   return candlesByRound;
 }
 
-export async function readCachedRoundsFromD1(db, nowSec, { allowStale = false, expectedController = null } = {}) {
+export async function readCachedRoundsFromD1(db, nowSec, { allowStale = false, expectedController = null, trace } = {}) {
   try {
     const rRes = await db
       .prepare('SELECT * FROM rounds_cache ORDER BY round_id DESC LIMIT 12')
@@ -209,6 +210,7 @@ export async function readCachedRoundsFromD1(db, nowSec, { allowStale = false, e
           }
         } catch {
           // 旧测试库可能未建 finality_snapshots 表，忽略表缺失
+          if (trace) { trace.d1Failed = true; warnPublicRead(trace,'d1'); }
         }
       }
     }
@@ -249,6 +251,7 @@ export async function readCachedRoundsFromD1(db, nowSec, { allowStale = false, e
     }));
     return rounds;
   } catch {
+    if (trace) { trace.d1Failed = true; warnPublicRead(trace,'d1'); }
     return null;
   }
 }
@@ -357,8 +360,8 @@ async function writeRoundsCacheToD1(db, rounds, nowSec, env) {
     );
     const results = await db.batch(stmts);
     return results.every((result) => result?.success !== false && Number(result?.meta?.changes) === 1);
-  } catch (e) {
-    console.error('[a9mini-v15-worker] writeRoundsCacheToD1 error:', e?.message || e);
+  } catch {
+    console.error('[a9mini-v15-worker] writeRoundsCacheToD1 failed');
     return false;
   }
 }
@@ -1035,8 +1038,11 @@ export default {
       }
     }
 
+    const trace = request.method === 'GET' && isPublicReadOnlySnapshotPath(url.pathname) && isV175Protocol(env.A9_PROTOCOL_VERSION)
+      ? publicReadTrace(url.pathname) : null;
     const tc = env.TONCENTER_API_BASE
       ? new TonCenterClient({
+          fetchImpl: trace?.fetch,
           protocolVersion: env.A9_PROTOCOL_VERSION,
           apiBase: env.TONCENTER_API_BASE,
           v3ApiBase: env.TONCENTER_V3_API_BASE || null,
@@ -1064,6 +1070,7 @@ export default {
         rounds = snapshot.rounds;
       }
     }
+    if (trace && (!tc || !rcAddr)) warnPublicRead(trace,'source');
     if (tc && rcAddr && routeNeedsChainState(url.pathname, request, body, env)) {
       const cacheKey = buildChainCacheKey(env, url.pathname);
       const cached = memChainCacheByTarget.get(cacheKey) || null;
@@ -1071,6 +1078,7 @@ export default {
         && (nowSec - cached.fetchedAt) >= -CLOCK_SKEW_TOLERANCE_SEC
         && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_TTL_SEC;
       if (memFresh) {
+        if (trace) trace.cacheAgeSec = nowSec - cached.fetchedAt;
         ps = cached.ps;
         rounds = cached.rounds;
       } else {
@@ -1078,14 +1086,20 @@ export default {
           const startGen = getChainCacheGeneration(cacheKey);
           const readStartedAtMs = Date.now();
           const readSequence = ++chainReadSequence;
+          if (trace) {
+            trace.sequence = readSequence;
+            trace.stage = 'preflight';
+            trace.cacheAgeSec = cached?.fetchedAt ? nowSec - cached.fetchedAt : null;
+          }
           const proto = isV174Protocol(env.A9_PROTOCOL_VERSION)
             ? resolveProtocolVersion(env.A9_PROTOCOL_VERSION, 'v17')
             : String(env.A9_PROTOCOL_VERSION || 'v17').trim().toLowerCase();
           const useScheduledChain = usesPoolSchedule(proto);
-          const d1Rounds = hasD1 ? await readCachedRoundsFromD1(env.DB, nowSec, { allowStale: true, expectedController: rcAddr }) : null;
+          const d1Rounds = hasD1 ? await readCachedRoundsFromD1(env.DB, nowSec, { allowStale: true, expectedController: rcAddr, trace }) : null;
           let nextPs;
           let nextRounds = [];
           let cacheWriteSucceeded = true;
+          if (trace) trace.stage = 'init';
           const scheduleReader = useScheduledChain
             ? (isV175Protocol(proto) ? createV175ChainReader : createV174ChainReader)({
                 provider: publicControllerProvider(env, url.pathname),
@@ -1096,12 +1110,15 @@ export default {
                 teamWallet: env.A9_TEAM_WALLET_ADDRESS,
               })
             : null;
+          if (trace) trace.stage = 'controller';
           const [protocolResult, masterResult] = await Promise.allSettled([
             useScheduledChain ? scheduleReader.readProtocolAndPool({ verifyNetwork: true }) : tc.fetchProtocolState(rcAddr),
             jmAddr ? tc.fetchJettonMasterState(jmAddr) : null,
           ]);
           if (protocolResult.status === 'rejected') throw protocolResult.reason;
+          if (trace) trace.stage = 'master';
           if (isV175Protocol(proto) && masterResult.status === 'rejected') throw masterResult.reason;
+          if (trace) trace.stage = 'rounds';
           const jmState = masterResult.status === 'fulfilled' ? masterResult.value : null;
           const checkNowSec = Math.floor(Date.now() / 1000);
           if (useScheduledChain) {
@@ -1222,7 +1239,7 @@ export default {
                     && fallback
                     && [2, 3, 4].includes(Number(fallback.round?.status));
                   if (canFallbackHistory) {
-                    console.error(`[a9mini-v15-worker] historical round #${entry.roundId} refresh failed, reusing snapshot:`, entry.reason?.message || entry.reason);
+                    console.error('[a9mini-v15-worker] historical round refresh failed, reusing snapshot');
                     resolvedMap.set(entry.roundId, { ...fallback, candles: candlesByRound.get(entry.roundId) || fallback.candles || [] });
                   } else {
                     throw entry.reason;
@@ -1250,20 +1267,21 @@ export default {
           }
           return snapshot;
         };
-        let refreshPromise = memChainInflightByTarget.get(cacheKey);
-        if (!refreshPromise) {
-          refreshPromise = refreshChainSnapshot();
-          memChainInflightByTarget.set(cacheKey, refreshPromise);
+        const inflight = memChainInflightByTarget.get(cacheKey);
+        const job = inflight || { promise:refreshChainSnapshot(), trace };
+        if (!inflight) {
+          memChainInflightByTarget.set(cacheKey, job);
           const cleanup = () => {
-            if (memChainInflightByTarget.get(cacheKey) === refreshPromise) {
+            if (memChainInflightByTarget.get(cacheKey) === job) {
               memChainInflightByTarget.delete(cacheKey);
             }
           };
-          refreshPromise.then(cleanup, cleanup);
+          job.promise.then(cleanup, cleanup);
         }
         try {
-          ({ ps, rounds } = await refreshPromise);
-        } catch {
+          ({ ps, rounds } = await job.promise);
+        } catch (error) {
+          if (trace) warnPublicRead(job.trace, job.trace?.stage ?? 'shared', error, Boolean(inflight), trace.route);
           chainError = true;
           // 仅允许在最大容忍窗口（60s）内短时降级读缓存，超时后绝不拿陈旧快照冒充实时状态
           if (!isV175Protocol(env.A9_PROTOCOL_VERSION) && cached?.ps && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_STALE_MAX_SEC) {
@@ -1835,6 +1853,11 @@ export default {
       candleWriter: isLightPublicRead ? null : candleWriter,
     });
     const out = await router({ method: request.method, pathname: url.pathname, query, body, headers, origin: url.origin });
+    // A verified snapshot can still fail the router's per-row controller/protocol check.
+    if (trace && !chainError && ps?.dataAvailable === true && out.status === 503
+        && out.body?.error?.code === 'CHAIN_UNAVAILABLE' && url.pathname.startsWith('/api/rounds')) {
+      warnPublicRead(trace,'roundSource');
+    }
 
     if (out.rawBody !== undefined) {
       const extra = {};

@@ -81,6 +81,12 @@ test('readiness rejects E1 state with unverified, wrong or missing code', () => 
   for (const change of [{codeVerified:false},{codeHash:null},{codeHash:'0'.repeat(64)},{protocolMismatch:true},{protocolVersion:'v17.4-c'}]) assert.equal(ready(change),false);
 });
 
+function localEnv(DB) {
+  const text = readFileSync(new URL('../wrangler.toml',import.meta.url),'utf8').split('[env.production.vars]')[1].split(/^\[/m)[0];
+  return {...Object.fromEntries([...text.matchAll(/^(\w+) = "([^"]*)"/gm)].map(m=>[m[1],m[2]])), DB,
+    A9_ROUND_CONTROLLER_ADDRESS:rc, A9_JETTON_MASTER_ADDRESS:master, A9_PRESALE_HOT_WALLET_ADDRESS:addr('7'), A9_TEAM_WALLET_ADDRESS:addr('4')};
+}
+
 test('fresh standalone database → Worker health/config/rounds → Pulse; fail on removed seed or migration', async t => {
   const tmp = mkdtempSync(join(tmpdir(),'a9-fresh-'));
   const file = join(tmp,'db.sqlite');
@@ -88,9 +94,7 @@ test('fresh standalone database → Worker health/config/rounds → Pulse; fail 
   assert.throws(()=>initLocal(file), /EEXIST/);
   const DB = createSqliteFileD1(file);
   t.after(()=>{DB.close();rmSync(tmp,{recursive:true,force:true});});
-  const text = readFileSync(new URL('../wrangler.toml',import.meta.url),'utf8').split('[env.production.vars]')[1].split(/^\[/m)[0];
-  const env = {...Object.fromEntries([...text.matchAll(/^(\w+) = "([^"]*)"/gm)].map(m=>[m[1],m[2]])), DB,
-    A9_ROUND_CONTROLLER_ADDRESS:rc, A9_JETTON_MASTER_ADDRESS:master, A9_PRESALE_HOT_WALLET_ADDRESS:addr('7'), A9_TEAM_WALLET_ADDRESS:addr('4')};
+  const env = localEnv(DB);
   const rpc = await rpcFixture();
   t.mock.method(TonCenterClient.prototype,'_request',rpc.request);
   const call = path=>worker.fetch(new Request('https://api.a9.lat'+path,{headers:{'cf-connecting-ip':'192.0.2.10'}}),env);
@@ -113,3 +117,140 @@ test('fresh standalone database → Worker health/config/rounds → Pulse; fail 
   DB.exec('DELETE FROM d1_migrations');
   assert.match(JSON.stringify(await (await call('/api/health')).json()),/MIGRATION_BASELINE_MISSING/);
 });
+
+async function diagnosticFixture(t) {
+  const rpc=await rpcFixture();
+  const settings={failure:null, d1:false, calls:0, logs:[], rpc};
+  // A new object per test gives each scenario its own in-memory cache bucket.
+  const env=localEnv({prepare(sql){
+    if (settings.d1 && sql.includes('FROM rounds_cache')) throw Error('canary-database');
+    return {all:async()=>({results:[]}), bind(){return this;},first:async()=>null};
+  },batch:async statements=>statements.map(()=>({meta:{changes:1}}))});
+  env.TONCENTER_API_BASE='https://rpc.invalid';
+  // No real transport or credentials. Exercise the actual retry loop without
+  // reserving unkeyed network slots across test cases.
+  const perform=TonCenterClient.prototype._requestUrl;
+  t.mock.method(TonCenterClient.prototype,'_requestUrl',function(...args){
+    this.minIntervalMs=0;
+    return perform.apply(this,args);
+  });
+  settings.env=env;
+  settings.read=path=>worker.fetch(new Request('https://site.invalid/api/'+path+'?marker=canary-query'),env);
+  t.mock.method(console,'warn',(...args)=>{
+    assert.equal(args.length,1);
+    assert.doesNotMatch(args[0],/canary|https?:|0:[a-f0-9]{64}/i);
+    settings.logs.push(JSON.parse(args[0]));
+  });
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    const target=new URL(url);
+    assert.equal(target.origin,'https://rpc.invalid');
+    settings.calls++;
+    if (settings.failure) return settings.failure(target.pathname,opts);
+    return Response.json(await rpc.request(target.pathname+target.search,opts));
+  });
+  return settings;
+}
+
+test('v17.5 D1 cache exception is recoverable and still starts RPC reads',async t=>{
+  const f=await diagnosticFixture(t);
+  f.d1=true;
+  const result=await f.read('rounds');
+  assert.equal(result.status,200);
+  assert.equal((await result.json()).data.length,1);
+  assert.equal(f.calls,7);
+  assert.equal(f.logs[0].reason,'D1_CACHE_READ');
+  assert.equal(f.logs[0].d1Failed,true);
+});
+
+test('v17.5 identical master/controller fails before fetch, stays closed and rate-limits logs',async t=>{
+  const f=await diagnosticFixture(t);
+  f.env.A9_JETTON_MASTER_ADDRESS=rc;
+  for (let i=0;i<2;i++) {
+    const result=await f.read('rounds');
+    assert.equal(result.status,503);
+    assert.equal((await result.json()).error.code,'CHAIN_UNAVAILABLE');
+  }
+  assert.equal(f.calls,0);
+  assert.equal(f.logs.length,1);
+  assert.equal(f.logs[0].reason,'READER_INIT');
+  assert.equal(f.logs[0].rpcAttempts,0);
+});
+
+test('shared failure keeps the owner diagnosis and clears the failed promise before retry',async t=>{
+  const f=await diagnosticFixture(t);
+  const held=Promise.withResolvers();
+  const ready=Promise.withResolvers();
+  f.failure=async ()=>{ready.resolve();await held.promise;return new Response('canary-body',{status:403});};
+  const owner=f.read('config');
+  await ready.promise;
+  const subscriber=f.read('rounds');
+  await new Promise(resolve=>setImmediate(resolve));
+  held.resolve();
+  const [config,rounds]=await Promise.all([owner,subscriber]);
+  assert.equal(config.status,200);
+  assert.equal((await config.json()).data.poolState.dataAvailable,false);
+  assert.equal(rounds.status,503);
+  assert.equal(f.calls,2);
+  assert.equal(f.logs.length,2);
+  const [first,second]=f.logs;
+  assert.equal(first.refresh,second.refresh);
+  assert.equal(first.ownRpcAttempts,2);
+  assert.equal(second.ownRpcAttempts,0);
+  assert.deepEqual(f.logs.map(x=>[x.route,x.shared,x.rpcAttempts,x.reason]),[
+    ['/api/config',false,2,'RPC_HTTP'],['/api/rounds',true,2,'RPC_HTTP']]);
+  f.failure=null;
+  assert.equal((await f.read('rounds')).status,200);
+  assert.equal(f.calls,9);
+  assert.equal((await f.read('config')).status,200);
+  assert.equal(f.calls,9);
+});
+
+for (const [kind,status] of [['RPC_429',429],['RPC_5XX',503],['RPC_TIMEOUT',0],['RPC_NETWORK',null]]) {
+  test('public snapshot classifies '+kind+' after bounded transport retries without logging upstream details',async t=>{
+    const f=await diagnosticFixture(t);
+    t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn));
+    f.failure=async ()=>{
+      if (status===null) throw new TypeError('canary-network');
+      if (!status) throw new DOMException('canary-timeout','TimeoutError');
+      return new Response('canary-upstream',{status});
+    };
+    const response=await f.read('rounds');
+    assert.equal(response.status,503);
+    assert.equal((await response.json()).error.code,'CHAIN_UNAVAILABLE');
+    assert.equal(f.logs.length,1);
+    assert.equal(f.logs[0].reason,kind);
+    assert.equal(f.logs[0].rpcAttempts,8);
+  });
+}
+
+test('master code mismatch fails the public read even if the controller passed',async t=>{
+  const f=await diagnosticFixture(t);
+  f.rpc.methods.get_jetton_data[4]=['cell',{bytes:rcCode}];
+  const result=await f.read('rounds');
+  assert.equal(result.status,503);
+  assert.equal(f.logs[0].stage,'master');
+  assert.equal(f.logs[0].reason,'CONTRACT_MISMATCH');
+});
+
+test('a failing diagnostic sink cannot turn a D1 cache miss into a failed public read',async t=>{
+  const f=await diagnosticFixture(t);
+  console.warn.mock.mockImplementation(()=>{throw Error('canary-sink');});
+  f.d1=true;
+  assert.equal((await f.read('config')).status,200);
+  assert.equal(console.warn.mock.callCount(),1);
+  assert.equal(f.calls,7);
+});
+
+for (const kind of ['SYNC_MISSING','SYNC_STALE','CONTRACT_MISMATCH']) {
+  test('snapshot verification rejects '+kind+' without a stale fallback',async t=>{
+    const f=await diagnosticFixture(t);
+    if (kind==='SYNC_MISSING') delete f.rpc.info.sync_utime;
+    if (kind==='SYNC_STALE') f.rpc.info.sync_utime=now-61;
+    if (kind==='CONTRACT_MISMATCH') f.rpc.methods.get_protocol_state[9]=num(1);
+    const result=await f.read('rounds');
+    assert.equal(result.status,503);
+    assert.equal((await result.json()).error.code,'CHAIN_UNAVAILABLE');
+    assert.equal(f.logs[0].reason,kind);
+    assert.equal(f.logs[0].rpcAttempts,kind==='CONTRACT_MISMATCH'?7:4);
+  });
+}

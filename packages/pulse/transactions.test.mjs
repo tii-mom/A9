@@ -34,6 +34,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
     page.setDefaultTimeout(6000);
     let phase,reads=0,balances=0,sessions=0;
     const captured=new Map();
+    const startup=[];
     await page.clock.install();
     const built=async file=>readFile(join(out,file));
     for(const file of ['live.js','wallet.js','_worker.js','index.html']) manifest.files[surface+'/'+file]=hash(await built(file));
@@ -66,7 +67,11 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       if(path.startsWith('/api/')){
         const headers=await req.allHeaders();
         const pub=url.origin===origin;
-        if(pub) assert.ok(['/api/rounds','/api/config'].includes(path));
+        if(pub) assert.ok(req.method()==='GET' && ['/api/rounds','/api/config'].includes(path));
+        if(startup.length<4) {
+          startup.push(req.method()+' '+path);
+          if(path==='/api/rounds' && startup.length<=2) return route.fulfill({status:503,json:{ok:false}});
+        }
         if(!web && headers.cookie) errors.push('Unexpected cookie');
         if(web && headers.authorization) errors.push('Unexpected token');
         // During virtual time only, replay this page's isolated read responses.
@@ -106,7 +111,10 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
     const chest=page.locator('[data-chest="chest_bronze"]');
     const account=page.locator('[data-wallet]');
     try {
+      await page.locator('#app [data-action=refresh]').waitFor();
+      // Keep the browser and isolated Worker's signature clocks aligned during checkout.
       await chest.waitFor();
+      assert.deepEqual(startup.sort(),['GET /api/config','GET /api/config','GET /api/rounds','GET /api/rounds']);
       assert.equal(await page.locator('[data-chest]').count(),6);
       await account.press('Enter');
       await account.filter({hasText:'0:'}).waitFor();

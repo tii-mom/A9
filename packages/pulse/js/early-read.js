@@ -27,14 +27,10 @@
       method: 'GET', mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
       cache: 'no-store', headers: { Accept: 'application/json' }, signal,
     });
-    if (!response.ok || response.redirected) {
-      throw Object.assign(Error('read'), {
-        code: !response.redirected && response.status === 503 ? 'SERVICE_NOT_READY' : 'API_UNAVAILABLE',
-      });
-    }
+    if (!response.ok || response.redirected) return {failure:response};
     return { body: await response.json(), receivedAt: Date.now() };
   }
-  const result = Promise.all([read('/api/config'), read('/api/rounds')]);
-  result.catch(() => {}); // The consumer may start after a rejected read.
+  // Keep both outcomes so a fast 503 cannot hide a concurrent Retry-After.
+  const result = Promise.allSettled([read('/api/config'), read('/api/rounds')]);
   document[key] = { controller, started, result };
 })();

@@ -5,7 +5,7 @@ import test from 'node:test';
 import {
   readTelegramInitData, readTelegramStartParam, readLaunchReferral, parseInviteParam, buildInviteLinks,
 } from './launch.js';
-import {privateClient} from './client.js';
+import {privateClient, reviewAndSend} from './client.js';
 import {failureNotice} from './notices.js';
 
 const wallet = '0:' + '3'.repeat(64);
@@ -143,6 +143,33 @@ function harness({surface = 'mini', initData = '', verifyError = null} = {}) {
 }
 
 for (const surface of ['mini', 'web']) {
+  test(surface+' never replays an order, signing review or ambiguous wallet submission',async t=>{
+    const h=harness({surface});
+    const attempts=[];
+    let approved=false, sends=0;
+    const expiresAt=Math.floor(Date.now()/1000)+180;
+    const client=privateClient({surface,origin:surface==='mini'?'https://app.a9.lat':'https://a9.lat',
+      request:async(url,init)=>{
+        const path=new URL(url).pathname;
+        if (!['/api/presale/intent','/api/wallet/signing-review'].includes(path)) return h.request(url,init);
+        attempts.push(init.method+' '+path);
+        if (!approved) return Response.json({ok:false,error:{code:'UNAVAILABLE'}},{status:503});
+        return Response.json({ok:true,data:{intentId:'web17-pay:local',expiresAt}});
+      }});
+    t.after(()=>client.clear());
+    await client.login(h.connect);
+    const review=()=>reviewAndSend({client,wallet,current:()=>({chain:'-239',address:wallet}),
+      intent:{action:'presale',refId:'local',transaction:{validUntil:expiresAt}},
+      send:async()=>{sends++;throw Error('unknown wallet result');}});
+    await assert.rejects(client.post('/api/presale/intent'),{code:'UNAVAILABLE'});
+    await assert.rejects(review(),{code:'UNAVAILABLE'});
+    assert.equal(sends,0);
+    approved=true;
+    await assert.rejects(review(),/unknown wallet result/);
+    assert.deepEqual(attempts,['POST /api/presale/intent','POST /api/wallet/signing-review','POST /api/wallet/signing-review']);
+    assert.equal(sends,1);
+  });
+
   test(`D-13 ${surface} login carries telegramInitData only where supported and keeps initData out of URL/headers`, async () => {
     const h = harness({surface, initData: surface === 'mini' ? RAW_INIT : ''});
     const client = privateClient({surface, origin: surface === 'mini' ? 'https://app.a9.lat' : 'https://a9.lat',

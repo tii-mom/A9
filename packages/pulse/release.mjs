@@ -294,6 +294,12 @@ async function serve(request, env) {
         method: 'GET', headers: { accept: 'application/json' }, redirect: 'manual',
         signal: AbortSignal.timeout(8000),
       });
+      if (remote.status === 429) {
+        const wait = remote.headers.get('retry-after')?.trim();
+        const date = new Date(wait);
+        if (wait && (/^[0-9]+$/.test(wait) && Number.isSafeInteger(Number(wait)*1000) ||
+            Number.isFinite(date.getTime()) && date.toUTCString() === wait)) headers['retry-after'] = wait;
+      }
       if (!remote.ok || remote.status !== 200 || remote.redirected ||
           !/^application\/json(?:\s*;|$)/i.test(remote.headers.get('content-type') || '')) {
         return fail(remote.status >= 400 && remote.status <= 599 ? remote.status : 502);

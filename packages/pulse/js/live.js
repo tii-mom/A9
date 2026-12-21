@@ -33,7 +33,7 @@ const navItems = () => [
 let data, error, pending, nextRead, refreshAt, expiry, received;
 let onTeam = route().route.tab === 'team';
 let chartMode = 'qualified';
-let staleRetries = 0;
+let retries = 0, retryUntil = 0, expiresAt = 0, retrying = false;
 const isAborted = r => r.state === 'TECHNICAL_ABORTED';
 const refundNote = () => t('有效本金可申请全额退回。','You can claim a full refund of eligible principal.');
 const isActive = r => ['STAKING_OPEN','OBSERVING','UNOPENED'].includes(r.state);
@@ -258,23 +258,17 @@ function message(title,details,retry=false) {
       : `<a class="btn" href="#/round">${icon('arrowLeft',17)}${t('返回冲关','Back to Quest')}</a>`}</section>`;
 }
 
-// Separate a service that is not configured yet from transport failures. Never
-// ask the visitor to check their network when the server is closed.
+const syncing = () => t('正在同步链上数据，请稍候','Syncing on-chain data. Please wait.');
 function errorView(code) {
-  if (code === 'SERVICE_NOT_READY') return {prep:true,
-    title:network === 'mainnet' ? t('主网筹备中','Mainnet preparation') : t('服务筹备中','Service preparation'),
-    details:network === 'mainnet'
-      ? t('实时轮次尚未开放。规则、风险说明与绿皮书仍可阅读；开放后这里会显示真实轮次和锁仓数据，不展示任何模拟余额。',
-        'Live rounds are not open yet. Rules, risk disclosures and the Greenpaper remain available. Real round and stake data will appear here once the service opens; no simulated balances are shown.')
-      : t('实时轮次尚未开放。规则与风险说明仍可阅读；恢复后这里会显示真实轮次和锁仓数据。',
-        'Live rounds are not open yet. Rules and risk disclosures remain available. Real round and stake data will appear once the service recovers.')};
+  if (code === 'SERVICE_NOT_READY' || code === 'RATE_LIMITED') return {prep:true, title:syncing(),
+    details:t('将自动重试。你仍可查看规则、风险说明与绿皮书。','Retrying automatically. Rules, risks and the Greenpaper are still available.')};
   if (code === 'OFFLINE') return {title:t('网络已断开','You are offline'),
     details:t('恢复网络连接后，页面会自动重新读取。','Reconnect and the page will retry automatically.')};
   if (code === 'TIMEOUT') return {title:t('读取超时','Read timed out'),
     details:t('服务暂未响应，请稍后重试。','The service did not respond. Please retry later.')};
   if (code === 'NETWORK_MISMATCH' || code === 'PROTOCOL_MISMATCH') return {title:t('数据版本不符','Version mismatch'),
     details:t('已停止展示与当前规则不一致的数据，请稍后重试。','Data that does not match the current rules is not shown. Please retry later.')};
-  if (code === 'STALE_ROUND' || code === 'STALE_CONFIG') return {title:t('数据已过期','Data expired'),
+  if (code === 'STALE_ROUND' || code === 'STALE_CONFIG') return {prep:true, title:t('数据已过期','Data expired'),
     details:t('正在重新核对最新数据，过期数值已清除。','Re-checking the latest data. Expired values have been cleared.')};
   if (code === 'ROUND_MISMATCH') return {title:t('轮次正在切换','Round changing'),
     details:t('轮次正在同步，请稍后重试。','The round is changing. Please retry.')};
@@ -299,6 +293,18 @@ function body({route:r,query}) {
   return quest();
 }
 
+function showReadStatus() {
+  app.querySelector('[data-read-retry]')?.remove();
+  const r = route().route;
+  if (!retrying || !data || (r.path !== '/round' && r.tab !== 'market')) return;
+  const hint = document.createElement('p');
+  hint.className = 'live-note';
+  hint.dataset.readRetry = '';
+  hint.setAttribute('role','status');
+  hint.textContent = syncing()+t('。正在重试，当前显示上次核验的数据。',' Retrying. Showing the last verified data.');
+  app.prepend(hint);
+}
+
 function render() {
   const match = route();
   const focused = document.activeElement?.closest('nav a');
@@ -317,6 +323,7 @@ function render() {
     <button data-action="network">${icon('eye',16)} ${t('数据来源','Data source')}</button>
   </footer>`;
   experience?.mount({app,match,t,data,render});
+  showReadStatus();
   if (focused) {
     const group = focused.parentElement.className;
     const links = group ? app.querySelectorAll('nav a') : header.querySelectorAll('nav a');
@@ -466,6 +473,8 @@ document.addEventListener('click',e=>{
 // of the public round snapshot must not restart their observer or reset forms.
 const activeVault = () => experience && !document.hidden && app.querySelector('.tx-vault.tx-member');
 function clear(code) {
+  expiresAt = 0;
+  retrying = false;
   clearTimeout(expiry);
   data = null;
   error = code;
@@ -490,23 +499,35 @@ function stop() {
 async function refresh(reset = false, manual = false) {
   if (document.hidden || (onTeam && !manual)) return;
   clearTimeout(nextRead);
+  // Manual retries and foreground resumes must also respect Retry-After.
+  const cooldown = retryUntil - Date.now();
+  if (cooldown > 0) {
+    if (!data && !onTeam) clear('RATE_LIMITED');
+    if (!onTeam) nextRead = setTimeout(refresh,Math.min(cooldown,2147483647));
+    return;
+  }
   if (!reset && !manual && modal.open && modal.querySelector('.practice')) {
     nextRead = setTimeout(refresh,1000);
     return;
   }
   pending?.abort();
   const current = pending = new AbortController();
-  if (reset) clear();
+  if (reset && (!data || Date.now() >= expiresAt)) clear();
   try {
     const update = await loadPublicData({expectedNetwork:network,signal:current.signal});
     if (current.signal.aborted) return;
-    const duration = Math.min(update.syncedAt + 60000,
-      ...update.rounds.map(item=>item.chainReadAt + (isActive(item) ? 15000 : 60000))) - Date.now();
+    const deadline = Math.min(update.syncedAt + 60000,
+      ...update.rounds.map(item=>item.chainReadAt + (isActive(item) ? 15000 : 60000)));
+    const duration = deadline - Date.now();
     if (duration <= 0) throw Object.assign(new Error('Expired'), {code:'STALE_ROUND'});
     const changed = !data || (experience && JSON.stringify(data.config?.checkoutChannels) !== JSON.stringify(update.config?.checkoutChannels)) || data.roundId !== update.roundId || data.state !== update.state ||
       data.poolRemainingRaw !== update.poolRemainingRaw ||
       JSON.stringify([data.rounds,data.skus],signature) !== JSON.stringify([update.rounds,update.skus],signature);
-    staleRetries = 0;
+    retries = 0;
+    retryUntil = 0;
+    retrying = false;
+    expiresAt = deadline;
+    showReadStatus();
     data = update;
     received = performance.now() - update.roundAgeMs;
     error = null;
@@ -529,14 +550,18 @@ async function refresh(reset = false, manual = false) {
   } catch (err) {
     if (current.signal.aborted) return;
     const stale = err.code === 'STALE_ROUND' || err.code === 'STALE_CONFIG';
-    // An expired read can trigger a background refresh upstream. Do not
-    // synchronize every retry with the active round's 15-second lifetime.
-    // A closed service is polled slowly instead of once per 15 seconds.
-    const wait = err.code === 'SERVICE_NOT_READY' ? 60000
-      : stale ? [1500, 3500, 7500][staleRetries] ?? 15000 : 15000;
-    staleRetries = stale ? Math.min(3, staleRetries + 1) : 0;
-    clear(err.code || 'API_UNAVAILABLE');
-    if (!onTeam) nextRead = setTimeout(refresh,wait);
+    const transient = err.transient || err.code === 'RATE_LIMITED' || err.code === 'TIMEOUT';
+    const delay = transient || stale ? [1500,3500,7500][retries] ?? 15000 + Math.floor(Math.random()*15001) : 15000;
+    retries = transient || stale ? Math.min(3,retries+1) : 0;
+    const wait = Math.max(delay,err.retryAfterMs || 0);
+    refreshAt = Date.now() + wait;
+    if (err.code === 'RATE_LIMITED') retryUntil = refreshAt;
+    // Keep the original expiry timer. Never extend validity or reuse data after a validation failure.
+    if (transient && data && Date.now() < expiresAt && !onTeam) {
+      retrying = true;
+      showReadStatus();
+    } else clear(err.code || 'API_UNAVAILABLE');
+    if (!onTeam) nextRead = setTimeout(refresh,Math.min(wait,2147483647));
   } finally {
     if (pending === current) pending = null;
   }

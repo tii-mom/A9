@@ -292,7 +292,9 @@ test('HTTP, response and abort failures never surface a previous snapshot', asyn
   await assert.rejects(loadPublicData({ signal: controller.signal }), { name: 'AbortError' });
   assert.equal(calls.length, 2);
   globalThis.fetch.mock.mockImplementation(async () => new Response('unavailable', { status: 503 }));
-  await assert.rejects(loadPublicData(), { code: 'SERVICE_NOT_READY' });
+  await assert.rejects(loadPublicData(), { code: 'SERVICE_NOT_READY', transient:true });
+  globalThis.fetch.mock.mockImplementation(async () => { throw new TypeError('offline'); });
+  await assert.rejects(loadPublicData(), { code:'API_UNAVAILABLE', transient:true });
   globalThis.fetch.mock.mockImplementation(async () => Response.json({ ok: false, data: {} }));
   await assert.rejects(loadPublicData(), { code: 'INVALID_RESPONSE' });
   globalThis.fetch.mock.mockImplementation(async () => new Response('<html>not JSON</html>'));
@@ -399,4 +401,18 @@ test('startup must revalidate the pair at consumption time, including network an
       assert.equal(globalThis.fetch.mock.callCount(), 2);
     });
   }
+});
+
+test('startup and regular reads respect the longest Retry-After, including HTTP dates and mixed failures',async t=>{
+  const {start}=await pageFixture(t);
+  let other=503;
+  globalThis.fetch.mock.mockImplementation(async path=>path==='/api/config'
+    ? new Response(null,{status:other,headers:{'retry-after':'45'}})
+    : new Response(null,{status:429,headers:{'retry-after':new Date(ms+27000).toUTCString()}}));
+  start();
+  await assert.rejects(loadPublicData(),{code:'RATE_LIMITED',retryAfterMs:27000});
+  other=429;
+  await assert.rejects(loadPublicData(),{code:'RATE_LIMITED',retryAfterMs:45000});
+  globalThis.fetch.mock.mockImplementation(async()=>new Response(null,{status:429,headers:{'retry-after':'unexpected'}}));
+  await assert.rejects(loadPublicData(),{code:'RATE_LIMITED',retryAfterMs:15000});
 });

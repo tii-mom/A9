@@ -281,6 +281,14 @@ test('Pages forwards exactly the two fixed public GETs to the selected origin, o
       assert.deepEqual(await failure.json(),{ok:false});
     }
     assert.equal(seen.length,6);
+    for (const value of ['27','Tue, 22 Dec 2026 10:30:00 GMT','-1','later','123abc']) {
+      answer=()=>new Response('not for public clients',{status:429,headers:{'retry-after':value,'x-canary':'hidden'}});
+      const limited=await call('/api/rounds');
+      assert.equal(limited.status,429);
+      assert.equal(limited.headers.get('retry-after'),value==='27' || value.startsWith('Tue') ? value : null);
+      assert.equal(limited.headers.has('x-canary'),false);
+      assert.deepEqual(await limited.json(),{ok:false});
+    }
     stub.mock.restore();
   }
 });

@@ -92,7 +92,8 @@ async function fixture(t, surface, network = 'testnet') {
       const headers = await req.allHeaders();
       if (url.search || headers.cookie || headers.authorization || headers.referer) return block(route);
       state.reads.push(path);
-      if (state.fail === path) return route.fulfill({ status:503, json:{ ok:false } });
+      if (state.fail === path) return route.fulfill({ status:state.retryAfter ? 429 : 503,
+        headers:state.retryAfter ? {'retry-after':state.retryAfter} : {}, json:{ ok:false } });
       const json = { ok:true, data:state.responses[path], ts:state.responses['/api/config'].syncedAt };
       if (path === '/api/rounds' && state.holdNext) {
         const held = state.holdNext;
@@ -256,7 +257,7 @@ test('legacy links open the intended read-only view, including direct orders and
   assert.equal(await find('script, form, input').count(), 0);
 });
 
-test('automatic round change removes outdated details, failed refresh clears prices and retry recovers', async t => {
+test('automatic round change and transient failure keep verified prices only to the original deadline', async t => {
   const { state, page, open, visible, click, find } = await fixture(t, 'web');
   await open('#/round');
   await click('.status');
@@ -273,8 +274,15 @@ test('automatic round change removes outdated details, failed refresh clears pri
 
   state.fail = '/api/rounds';
   await page.clock.fastForward(8000);
+  await visible('[data-read-retry]');
+  assert.match(await find('[data-read-retry]').textContent(), /正在同步链上数据，请稍候/);
+  assert.equal(await find('.status[data-round="3"]').count(),1);
+  assert.match(await find('#modal').textContent(), /42\.000000000 A9/);
+  await page.clock.fastForward(5999);
+  await visible('[data-read-retry]');
+  await page.clock.fastForward(1);
   await visible('#app [data-action=refresh]');
-  assert.match(await find('h1').textContent(), /服务筹备中/);
+  assert.equal(await find('[data-read-retry]').count(),0);
   assert.equal(await find('#modal').textContent(), '');
   await click('#app .public-info [data-action=rules]');
   await visible('#modal .public-copy');
@@ -707,6 +715,7 @@ for (const surface of ['mini','web']) {
 
 test('a stale active round clears the view, rechecks promptly, backs off and resets after recovery', async t => {
   const {page,state,open,visible,find} = await fixture(t,'mini');
+  await page.addInitScript(()=>{Math.random=()=>0;});
   state.responses['/api/rounds'].at(-1).chainReadAt = initial - 16000;
   await open('#/round');
   await visible('#app [data-action=refresh]');
@@ -958,4 +967,99 @@ test('legacy language, theme and query state survive the sandbox target and back
   url = new URL(page.url());
   assert.equal(url.search, '?lang=zh&theme=light');
   assert.equal(await find('html').getAttribute('data-theme'), 'light');
+});
+
+test('503 on initial public GET retries at 1.5/3.5/7.5s, jitters, recovers and resets',async t=>{
+  const {page,state,open,visible,find}=await fixture(t,'web','mainnet');
+  await page.addInitScript(()=>{Math.random=()=>0.5;});
+  state.fail='/api/rounds';
+  await open('#/round');
+  const retry='#app [data-action=refresh]';
+  await visible(retry);
+  assert.match(await find('h1').textContent(),/正在同步链上数据，请稍候/);
+  let elapsed=0;
+  for (const delay of [1500,3500,7500,22500]) {
+    const before=state.reads.length;
+    const button=await find(retry).elementHandle();
+    await page.clock.fastForward(delay-1);
+    assert.equal(state.reads.length,before);
+    elapsed+=delay;
+    if (delay===22500) {
+      delete state.fail;
+      state.responses=snapshot(initial+elapsed,'mainnet',3);
+    }
+    await page.clock.fastForward(1);
+    await button.waitForElementState('hidden');
+    assert.deepEqual(state.reads.slice(before).sort(),endpoints);
+  }
+  await visible('.status[data-round="3"]');
+  state.fail='/api/config';
+  await page.clock.fastForward(8000);
+  await visible('[data-read-retry]');
+  assert.equal(await find('.status[data-round="3"]').count(),1);
+  delete state.fail;
+  // Public round timestamps are integer seconds, even on a half-second retry.
+  state.responses=snapshot(initial+elapsed+9000,'mainnet',4);
+  await page.clock.fastForward(1500);
+  await visible('.status[data-round="4"]');
+  assert.equal(await find('[data-read-retry]').count(),0);
+});
+
+test('429 survives manual retry, background and foreground, with no hidden public polling',async t=>{
+  const {page,state,open,visible,click,find}=await fixture(t,'mini','mainnet');
+  state.fail='/api/config';
+  state.retryAfter='20';
+  await open('#/market');
+  const retry='#app [data-action=refresh]';
+  await visible(retry);
+  await click(retry);
+  const toggle=hidden=>page.evaluate(hidden=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+    document.dispatchEvent(new Event('visibilitychange'));
+  },hidden);
+  await toggle(true);
+  await page.clock.fastForward(10000);
+  await toggle(false);
+  await page.clock.fastForward(9999);
+  assert.equal(state.reads.length,2);
+  delete state.fail;
+  state.responses=snapshot(initial+20000,'mainnet',2);
+  await page.clock.fastForward(1);
+  await visible('.m-grid');
+  assert.equal(state.reads.length,4);
+  state.fail='/api/rounds';
+  delete state.retryAfter;
+  await page.clock.fastForward(8000);
+  await visible('[data-read-retry]');
+  assert.equal(await find('[data-chest]').count(),6);
+  await toggle(true);
+  await page.clock.fastForward(60000);
+  assert.equal(state.reads.length,6);
+  delete state.fail;
+  state.responses=snapshot(initial+88000,'mainnet',3);
+  await toggle(false);
+  await visible('.m-grid');
+  assert.equal(state.reads.length,8);
+});
+
+test('unopened mainnet round never keeps the last catalog beyond its 60s sync deadline',async t=>{
+  const {page,state,open,visible,find}=await fixture(t,'mini','mainnet');
+  state.responses=snapshot(initial,'mainnet',0);
+  await open('#/market');
+  await visible('.m-grid');
+  state.fail='/api/config';
+  state.retryAfter='45';
+  await page.clock.fastForward(30000);
+  await visible('[data-read-retry]');
+  await page.clock.fastForward(29999);
+  assert.equal(await find('[data-chest]').count(),6);
+  await page.clock.fastForward(1);
+  await visible('#app [data-action=refresh]');
+  assert.equal(await find('[data-chest],[data-read-retry]').count(),0);
+  assert.equal(state.reads.length,4);
+  delete state.fail;
+  state.responses=snapshot(initial+75000,'mainnet',0);
+  await page.clock.fastForward(15000);
+  await visible('.m-grid');
+  assert.equal(state.reads.length,6);
 });
