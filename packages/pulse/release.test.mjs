@@ -188,9 +188,19 @@ test('mainnet mini keeps the frozen token URI without opening other routes or re
   const token = JSON.parse(await readFile(new URL('../protocol/a9.json', import.meta.url)));
   const manifest = JSON.parse(await readFile(new URL('../protocol/tonconnect-manifest.json', import.meta.url)));
   assert.equal(manifest.url, 'https://app.a9.lat');
-  assert.equal(token.image, 'https://app.a9.lat/assets/token/a9-token-2048.png');
+  assert.equal(manifest.iconUrl, 'https://app.a9.lat/assets/token/a9-token-2048.png');
+  const png = await readFile(new URL('../protocol/assets/token/a9-token-2048.png', import.meta.url));
+  const version = createHash('sha256').update(png).digest('hex').slice(0,16);
+  assert.equal(token.image, manifest.iconUrl + '?v=' + version);
   const code = releaseWorker('mainnet','mini');
   const {default:worker} = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+  const icon = await worker.fetch(new Request(token.image), {ASSETS:{fetch:request => {
+    assert.equal(request.url, manifest.iconUrl);
+    return new Response(png, {headers:{'content-type':'image/png'}});
+  }}});
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get('access-control-allow-origin'), '*');
+  assert.deepEqual(Buffer.from(await icon.arrayBuffer()), png);
   const env = {ASSETS:{fetch:() => new Response('fallback', {headers:{'content-type':'text/html'}})}};
   for (const name of appMetadata) {
     const url = 'https://app.a9.lat/' + name;

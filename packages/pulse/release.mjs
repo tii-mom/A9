@@ -60,10 +60,13 @@ async function addMainnetMetadata(files) {
   const token = JSON.parse(files.get('a9.json'));
   const manifest = JSON.parse(files.get('tonconnect-manifest.json'));
   const origin = 'https://app.a9.lat';
-  if (token.name !== 'A9' || token.symbol !== 'A9' || token.decimals !== '9' || token.image !== origin + '/' + tokenIcon ||
-      manifest.name !== 'A9' || manifest.url !== origin || manifest.iconUrl !== token.image ||
+  const iconUrl = origin + '/' + tokenIcon;
+  const iconHash = createHash('sha256').update(files.get(tokenIcon)).digest('hex');
+  // Jetton image proxies cache by URL. Keep the separate TonConnect manifest stable.
+  if (token.name !== 'A9' || token.symbol !== 'A9' || token.decimals !== '9' || token.image !== iconUrl + '?v=' + iconHash.slice(0,16) ||
+      manifest.name !== 'A9' || manifest.url !== origin || manifest.iconUrl !== iconUrl ||
       manifest.termsOfUseUrl !== origin + '/terms.html' || manifest.privacyPolicyUrl !== origin + '/privacy.html' ||
-      createHash('sha256').update(files.get(tokenIcon)).digest('hex') !== '88e69848d0fd001bfd0575b127ce8a16f833de5c6e246ad262ab66b66e6f0eb4') {
+      iconHash !== '88e69848d0fd001bfd0575b127ce8a16f833de5c6e246ad262ab66b66e6f0eb4') {
     throw Error('Review mainnet token metadata, icon and wallet manifest');
   }
 }

@@ -24,8 +24,12 @@
     ]
   },
   "contractInstances": {
-    "jettonMaster": null,
-    "roundController": null,
+    "jettonMaster": "EQD5ERoni3ivh1NENIOFB7LqvkCZxCukHEnMxDJQvGabgDmT",
+    "roundController": "EQDS2JL7UTzLH7DBcWoOugjY83IATPoQa3fcGt-3a-fdiK4J",
     "stakeTicket": null
+  },
+  "jettonWallets": {
+    "treasuryJettonWallet": "EQAlmVMKliRKcxlYkCjQ2Q8x4GC3r40kkRz_3mS5HgwunxZx",
+    "controllerJettonWallet": "EQDSpnwiKP-9wdmUGLPXdyMTjAVYveKANshCuKLPPAlu_LxV"
   }
 }
