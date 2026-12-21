@@ -1354,7 +1354,7 @@ export function validateSenderTransaction(tx, step, expectedInternalHashHex = nu
  * exact value/body/StateInit, successful compute+action and (for deployments)
  * an active end state.
  */
-function validateTargetTransaction(tx, step) {
+export function validateTargetTransaction(tx, step) {
   const reasons = [];
   const desc = tx?.description || {};
   const compute = desc.compute_ph || {};
@@ -1577,7 +1577,7 @@ async function findNextHop({ chain, hop, currentRawTx }) {
  * Final balances alone are never accepted; every hop must exist, be uniquely
  * referenced by the previous on-chain out-message hash, and execute successfully.
  */
-async function followDownstreamChain({ chain, plan, step, targetRawTx, targetSummary }) {
+export async function followDownstreamChain({ chain, plan, step, targetRawTx, targetSummary }) {
   let hops;
   if (step.step === 2) {
     hops = [{ source: step.to.raw, to: plan.addresses.treasuryJettonWallet.raw, value: step.forwardNano, label: 'mint-to-treasury-jetton-wallet' }];

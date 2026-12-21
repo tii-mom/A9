@@ -338,6 +338,11 @@ export async function readGuard(guardDir, planHash, step) {
   try { guard = JSON.parse(text); } catch (error) {
     fail('GUARD_CORRUPT', `attempt guard ${path} is not valid JSON (${error.message})`, EXIT_CODES.MANUAL_REVIEW);
   }
+  // TonConnect wallets broadcast on approval. The desktop executor must never
+  // replace an outstanding (or completed) wallet attempt with a second send.
+  if (guard?.schema === 'a9-tonconnect-attempt/1') {
+    fail('TONCONNECT_ATTEMPT_EXISTS', 'Use the TonConnect receipt check. Do not resubmit.', EXIT_CODES.MANUAL_REVIEW);
+  }
   if (!guard || typeof guard !== 'object' || guard.schema !== GUARD_SCHEMA || guard.planHash !== planHash
       || guard.step !== step || !Array.isArray(guard.attempts)) {
     fail('GUARD_CORRUPT', `attempt guard ${path} has invalid schema/content`, EXIT_CODES.MANUAL_REVIEW);
