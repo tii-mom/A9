@@ -63,7 +63,8 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   await find('.price-wait').waitFor();
   assert.equal(await find('#timer,.history-item,.public-bars,.growth,canvas,[data-round]').count(),0);
   assert.equal(await find('.price-wait .ranges button:disabled').count(),5);
-  assert.match(await find('.quest-facts').textContent(),/1,234,567,890\.123456789 A9/);
+  assert.match(await find('.quest-facts').textContent(),/≈1,234,567,890\.12 A9/);
+  assert.ok(await find('.quest-facts [title="1,234,567,890.123456789 A9"]').count());
   assert.match(await find('.price-state').textContent(),/待真实行情接入/);
   assert.equal(await find('main .verify-project a[target="_blank"][rel="noopener noreferrer"]').count(),4);
   await page.evaluate(()=>{
@@ -119,6 +120,7 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
     await find('[data-practice='+key+']').click();
     assert.equal(await find('.practice-hours .hit').count(),8);
     assert.match(await find('.practice-refunds').innerText(),/5%[\s\S]*95 A9[\s\S]*10%[\s\S]*90 A9[\s\S]*15%[\s\S]*85 A9/);
+    assert.equal(await find('.practice-shop').getAttribute('href'),'#/market');
     await find('[data-practice=again]').click();
   }
   assert.deepEqual(requests,baseline);
@@ -156,7 +158,8 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   await find('.tx-quest #timer').waitFor();
   assert.equal(await find('.price-wait,.growth,canvas').count(),0);
   await find('[data-chart=stake]').click();
-  assert.equal(await find('.public-bars button').first().getAttribute('aria-label'),'Round 1 · 91.000000000 A9');
+  assert.equal(await find('.public-bars button').first().getAttribute('aria-label'),'Round 1 · 91 A9');
+  assert.equal(await find('.public-bars button').first().getAttribute('title'),'91.000000000 A9');
   await find('[data-chart=qualified]').click();
   await fits();
   data['/api/config'].network='testnet';

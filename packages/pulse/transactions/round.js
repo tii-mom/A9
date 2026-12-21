@@ -1,4 +1,5 @@
-import { raw } from '../js/money.js';
+import { a9Line } from '../js/money.js';
+import { reference } from './verification.js';
 import { failureNotice } from './notices.js';
 import { V175_CODE } from '../../../backend/src/v175/constants.mjs';
 import { pinnedTicketAddress, pinnedWalletAddress } from '../../../backend/src/v175/address.mjs';
@@ -7,7 +8,7 @@ import { buildV15StakeTx, buildV17EarlyExitTx, buildV175ClaimTx } from '../../..
 
 const now = () => Math.floor(Date.now() / 1000);
 const uint = value => typeof value === 'string' && /^(0|[1-9]\d{0,36})$/.test(value);
-const amount = value => uint(value) ? raw(value) + ' A9' : '—';
+const amount = value => uint(value) ? a9Line(value) : ['—'];
 const fresh = (at, ttl) => Number.isSafeInteger(at) && at <= Date.now() + 5000 && Date.now() - at < ttl;
 const settled = new Set(['SUCCEEDED','FAILED_PERMANENT','TECHNICAL_ABORTED']);
 const stakePath = '/api/cards/stake-intent';
@@ -29,9 +30,10 @@ function element(tag, css, label) {
   return node;
 }
 const note = text => element('p', 'muted', text);
-function line(label, value) {
+function line(label, value, exact) {
   const row = element('div', 'bill-row');
   row.append(element('span','',label), element('strong','',value));
+  if (exact) row.lastElementChild.title=exact;
   return row;
 }
 
@@ -138,7 +140,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const seq = ++revision;
     const validId = Number.isInteger(to) && to > 0 && to <= 0xffffffff;
     const from = validId ? Math.max(1, to - 7) : 0;
-    root.replaceChildren(notice, note(t('正在核对卡片和票据…','Checking cards and tickets…')));
+    root.replaceChildren(notice, element('p','muted loading-sheen',t('正在核对卡片和票据…','Checking cards and tickets…')));
     const [mine, user] = await Promise.allSettled([
       client.get('/api/cards/mine'), client.get(validId ? ticketQuery(from, to) : userPath),
     ]);
@@ -195,7 +197,8 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const status = note(order.reconciliationStatus === 'REVIEW'
       ? t('正在复核，卡片仍锁定。','Under review. Cards stay locked.')
       : retry);
-    block.append(line(t('原单','Order'), order.intentId), line(t('锁仓额度','Stake'), amount(order.totalFaceRaw)),status);
+    block.insertAdjacentHTML('beforeend',reference(t,t('原单','Order'),'intent',order.intentId));
+    block.append(line(t('锁仓额度','Stake'), ...amount(order.totalFaceRaw)),status);
     block.append(button(t('核验原单','Check original order'), async () => {
       try {
         notice.textContent = await verify(order);
@@ -238,7 +241,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const owned = items.filter(c => c?.status === 'OWNED' && c.ownerUserId === wallet &&
       (!c.ownerWalletKey || c.ownerWalletKey === wallet) && cardId.test(c.cardId) && /^T[1-5]$/.test(c.tier) &&
       uint(c.faceValueRaw) && c.faceValueRaw === cards.tiers?.[c.tier]?.faceValueRaw && BigInt(c.faceValueRaw) >= 100000000000n);
-    block.append(line(t('钱包可用','Available'),amount(portfolio.a9BalanceRaw)));
+    block.append(line(t('钱包可用','Available'),...amount(portfolio.a9BalanceRaw)));
     if (!owned.length) {
       block.append(note(t('还没有可插入的冲关卡。','No eligible cards yet.')));
       return;
@@ -248,6 +251,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const slots = [];
     const total = line(t('锁仓合计','Total stake'),'');
     const info = note('');
+    info.classList.add('stake-gap');
     const submit = button(t('核对锁仓','Review stake'), () => reviewStake(selected(),portfolio), true);
     const selected = () => slots.map(s => owned.find(c => c.cardId === s.value)).filter(Boolean);
     const update = () => {
@@ -259,9 +263,17 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
           (chosen.some(item => item.cardId === c.cardId) || (hasStarter && c.sourceKind === 'NEWBIE_FREE')));
       }
       const value = chosen.reduce((sum,c) => sum + BigInt(c.faceValueRaw),0n);
-      total.lastElementChild.textContent = raw(value) + ' A9';
+      [total.lastElementChild.textContent,total.lastElementChild.title]=a9Line(value);
       const short = value - BigInt(portfolio.a9BalanceRaw);
-      info.textContent = short > 0n ? t('还差 ','Short by ') + raw(short) + ' A9' : '';
+      info.replaceChildren();
+      if (short>0n) {
+        const [text,exact]=a9Line(short);
+        const gap=element('strong','',t('还差 ','Short by ')+text);
+        gap.title=exact;
+        const link=element('a','inline',t('去宝箱商城补齐 ↗','Get A9 in the shop ↗'));
+        link.href='#/market';
+        info.append(gap,link);
+      }
       submit.disabled = !chosen.length || short > 0n || !windowOpen(current);
     };
     for (let index = 1; index <= 3; index++) {
@@ -271,7 +283,10 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       select.append(new Option(t('未插入','Empty'),''));
       for (const c of owned) {
         const source = c.sourceKind === 'NEWBIE_FREE' ? t('新人 ','Free ') : '';
-        select.append(new Option(source + c.tier + ' · ' + amount(c.faceValueRaw) + ' · ' + c.cardId.slice(-6), c.cardId));
+        const [text,exact]=amount(c.faceValueRaw);
+        const option=new Option(source+c.tier+' · '+text+' · '+c.cardId.slice(-6),c.cardId);
+        option.title=exact;
+        select.append(option);
       }
       select.addEventListener('change',update);
       slots.push(select);
@@ -292,7 +307,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     return present({
       title:t('确认插卡锁仓','Confirm stake'),
       rows:[[t('轮次','Round'),String(id)], [t('消耗冲关卡','Cards consumed'),chosen.map(c => c.tier + ' · ' + c.cardId).join(', ')],
-        [t('从钱包锁仓','Stake from wallet'),raw(value) + ' A9'],[attached,'0.30 GRAM'],
+        [t('从钱包锁仓','Stake from wallet'),...a9Line(value)],[attached,'0.30 GRAM'],
         [t('我的 A9 钱包','My A9 wallet'),portfolio.jettonWallet],[t('锁仓合约','Controller'),config.contracts.roundController],
         [t('未通关','Failed round'), t('按入账时段损失 5% 或 10%','Lose 5% or 10% depending on deposit time')],
         [t('提前解押','Early exit'),t('退还 85%，销毁 15%，本轮不可重入','85% returned, 15% burned. No re-entry.')]],
@@ -344,7 +359,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
   function ticketPanel(ticket, unresolved, seq) {
     const n = ticket.roundId;
     const block = panel(roundName(n) + t(' · 锁仓票据',' · Stake ticket'));
-    block.append(line(t('原锁仓','Original stake'),amount(ticket.amountRaw)));
+    block.append(line(t('原锁仓','Original stake'),...amount(ticket.amountRaw)));
     if (ticket.exited === true) return block.append(note(t('已提前解押，本轮不能重复参加。','Exited early. Re-entry is unavailable.')));
     if (ticket.pending !== false || unresolved) return block.append(note(t('等待链上确认，请勿重复操作。','Waiting for confirmation. Do not repeat the transaction.')));
     if (ticket.exited !== false || ticket.owner !== wallet || ticket.rc !== rc || ticket.protocolVersion !== 'v17.5' ||
@@ -354,9 +369,9 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const exit = n === id && windowOpen(current) && validRound(current,n) && exitQuote(ticket);
     const claim = claimQuote(ticket);
     const rows = exit
-      ? [[t('返还 85%','85% returned'),amount(ticket.earlyExitRefundRaw)],[t('销毁 15%','15% burned'),amount(ticket.earlyExitBurnRaw)]]
-      : [[t('可领本金','Claimable principal'),amount(ticket.claimablePrincipalRaw)],
-         [t('可领奖励','Unlocked reward'),amount(ticket.claimableRewardRaw)],[t('未解锁奖励','Locked reward'),amount(ticket.lockedRemainingRaw)]];
+      ? [[t('返还 85%','85% returned'),...amount(ticket.earlyExitRefundRaw)],[t('销毁 15%','15% burned'),...amount(ticket.earlyExitBurnRaw)]]
+      : [[t('可领本金','Claimable principal'),...amount(ticket.claimablePrincipalRaw)],
+         [t('可领奖励','Unlocked reward'),...amount(ticket.claimableRewardRaw)],[t('未解锁奖励','Locked reward'),...amount(ticket.lockedRemainingRaw)]];
     block.append(...rows.map(pair => line(...pair)));
     if (!claim && !exit) return block.append(note(t('目前没有可操作的款项。','No action is available right now.')));
     if (!canSign) return;

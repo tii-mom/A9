@@ -24,7 +24,8 @@ export function practice(t, choice) {
     <p>${t('通关结算后可领回本金和 20% 的个人奖金。其余 80% 在 14 天内逐秒解锁。','On a pass, claim your stake and 20% of your reward at settlement. The other 80% unlocks every second over 14 days.')}</p>
     <p>${t('锁仓消耗冲关卡，网络费另付 GRAM。技术中止时请核对卡片和费用记录。','Staking uses cards. GRAM network fees apply. Check your records after a technical abort.')}</p>
     <div class="pair"><button class="btn" data-practice="again">${t('再猜一次','Try again')}</button>
-    <button class="btn primary" data-action="close">${t('完成练习','Finish')}</button></div>`;
+    <button class="btn" data-action="close">${t('完成练习','Finish')}</button></div>
+    <a class="btn primary practice-shop" href="#/market">${t('去宝箱商城','Explore chests')} ${icon('chevronRight',17)}</a>`;
   const guess = `<h3>${t('只差一格，这轮能过吗？','One more hit needed. Will this round pass?')}</h3>
     <div class="pair"><button class="btn primary" data-practice="pass">${t('能过','Pass')}</button>
       <button class="btn" data-practice="miss">${t('不能','Miss')}</button></div>

@@ -1,5 +1,5 @@
 import { icon as originalIcon } from './icons.js';
-import { raw } from './money.js';
+import { a9Markup } from './money.js';
 const custom = {
   book: '<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>',
   play:'<path d="M6 4L20 12L6 20Z" fill="currentColor"/>',
@@ -34,7 +34,7 @@ export function cardFace(tier, valueRaw) {
   return `<span class="pass pass-${i+1}" style="--rank:${i+1}">
     <i></i><span class="pass-tier">${tier}</span><span class="stamp"></span>
     <span class="emblem"></span>
-    <b>${raw(valueRaw)} A9</b>
+    <b>${a9Markup(valueRaw)} A9</b>
   </span>`;
 }
 

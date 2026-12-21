@@ -1,3 +1,6 @@
+import {receiptTracker,showFusion,showReceipt,nextFusion} from './milestones.js';
+import {openPoster} from './poster.js';
+import {supplyPanel} from './supply.js';
 import {privateClient, reviewAndSend, requireThat, mainnetKey} from './client.js';
 import {reviewOrder, ordersPath, orderState, deliveryStep, checkoutAvailable} from './checkout.js';
 import {renderCards} from './cards.js';
@@ -5,7 +8,7 @@ import {renderRound} from './round.js';
 import {failureNotice} from './notices.js';
 import {manualSafariReturn} from './return-policy.js';
 import {readTelegramInitData, readLaunchReferral, buildInviteLinks, readChestLaunch, chestLink} from './launch.js';
-import {raw} from '../js/money.js';
+import {raw,a9Display,a9Line} from '../js/money.js';
 import {icon} from '../js/primitives.js';
 import {dashboard, priceStatus} from './dashboard.js';
 import {practice} from './practice.js';
@@ -67,9 +70,10 @@ const box = (title,host) => {
   host.append(section);
   return section;
 };
-const row = (host,name,text) => {
+const row = (host,name,text,exact) => {
   const r = el('div','bill-row');
   r.append(el('span','',name),el('strong','',text ?? '—'));
+  if (exact) r.lastElementChild.title=exact;
   host.append(r);
 };
 const message = el('div','tx-status');
@@ -83,11 +87,9 @@ function say(text='') {
   if (text.includes(returnNote()) || text === safariHint()) noticeTimer = setTimeout(()=>say(),16000);
 }
 function failure(e) {
-  const code = String(e?.code||'');
   const shared = failureNotice(e, t);
   if (shared) return shared;
-  const detail = /^[A-Z_0-9]{2,60}$/.test(code) ? ' · '+code : '';
-  return t('未能核实，请到金库查单。切勿重复付款。','Unverified. Check Vault orders before trying again. Do not pay twice.')+detail;
+  return t('未能核实，请到金库查单。切勿重复付款。','Unverified. Check Vault orders before trying again. Do not pay twice.');
 }
 async function run(fn) {
   if (busy) return;
@@ -98,6 +100,8 @@ async function run(fn) {
   finally { busy = false; }
 }
 function reset() {
+  celebrations.length=0;
+  for (const popup of document.querySelectorAll('dialog.moment[open]')) popup.close();
   stopOrders();
   resumeVersion++;
   checkingSession = false;
@@ -248,6 +252,62 @@ function shareButton(target, label, message) {
   return button;
 }
 
+function posterButton(sku) {
+  const code=String(me?.referralCode || '').toUpperCase();
+  const links=buildInviteLinks({code,botHandle:'A9_TonBot'});
+  if (!links) return null;
+  const wallet=me.walletKey;
+  const link=sku ? chestLink({surface,code,skuId:sku.skuId}) : mini ? links.telegram : links.web;
+  if (!link) return null;
+  const valid=()=>me?.walletKey===wallet && !suspended && !document.hidden && button.isConnected && !busy &&
+    (!document.querySelector('dialog[open]') || button.closest('dialog[open]'));
+  const button=el('button','btn make-poster',t('生成邀请海报','Create poster'));
+  button.type='button';
+  button.insertAdjacentHTML('afterbegin',icon('download',16));
+  button.onclick=async ()=>{
+    if (!valid() || button.disabled || busy) return;
+    button.disabled=true;
+    const label=button.innerHTML;
+    button.textContent=t('正在绘制…','Creating…');
+    try {
+      await openPoster(t,code,link,valid,sku);
+      button.innerHTML=label;
+    } catch { button.textContent=t('海报生成失败，点此重试','Retry poster'); }
+    finally { button.disabled=false; }
+  };
+  return button;
+}
+
+const observeOrders=receiptTracker();
+const celebrations=[];
+const upgraded=new Set();
+function showNext() {
+  if (!me || suspended || document.hidden || document.querySelector('dialog[open]')) return;
+  const item=celebrations.shift();
+  if (!item || item.wallet!==me.walletKey) return;
+  const {wallet,output,receipt,config}=item;
+  if (output) {
+    const recipe=config.questCards.fusionRecipes?.[output.tier];
+    const left=recipe ? client.get('/api/cards/mine').then(result=>nextFusion(result.cards,output,wallet,recipe)).catch(()=>null)
+      : Promise.resolve(null);
+    showFusion(t,output,left);
+    return;
+  }
+  const sku=config?.chestMall?.skus?.find(x=>x.skuId===receipt.skuId);
+  if (!sku) return;
+  const drops=referralDrops(config,sku.skuId);
+  const actions=[];
+  if (drops && me.referralCode) {
+    actions.push(shareButton({skuId:sku.skuId},t('邀请好友购此箱 · 可得 ','Invite a buyer · Earn ')+drops,
+      t('一起看看 A9 的','Explore A9 · ')+t(sku.zh,sku.en)));
+    actions.push(el('small','moment-terms',rewardTerms()));
+  }
+  const poster=posterButton(sku);
+  if (poster) actions.push(poster);
+  showReceipt(t,receipt,sku,actions);
+}
+document.addEventListener('close',showNext,true);
+
 function skuShare(sku) {
   const name = t(sku.zh,sku.en);
   const button = shareButton({skuId:sku.skuId},t('分享','Share'),t('一起看看 A9 的','Explore A9 · ')+name);
@@ -264,6 +324,8 @@ function referralStrip(sku,config,detail=false) {
     : t('邀购奖励','Invite reward')),el('strong','',reward));
   line.append(text,skuShare(sku));
   if (detail) {
+    const poster=posterButton(sku);
+    if (poster) line.append(poster);
     line.append(el('small','',rewardTerms()),el('span','share-feedback'));
     line.lastChild.setAttribute('role','status');
   }
@@ -342,6 +404,8 @@ function invitePanel(host, query, write) {
       }),
       btn(t('分享邀请','Share invite'),()=>shareInvite(links.link))
     );
+    const poster=posterButton();
+    if (poster) actions.append(poster);
     section.append(actions);
   } else {
     section.append(btn(t('复制邀请码','Copy code'),copyCode));
@@ -406,7 +470,7 @@ function present({title,rows,prepare,after,existing=false,config}) {
   const body = el('div','sheet tx-block');
   body.append(el('h2','',title));
   row(body,t('付款钱包','Your wallet'),wallet);
-  for (const [name,text] of rows) row(body,name,text);
+  for (const pair of rows) row(body,...pair);
   body.append(el('p','return-note',returnNote()));
   const close = btn(t('返回','Back'),()=>review.close());
   const submit = btn(t('复核并打开钱包','Verify and open wallet'),async ()=>{
@@ -450,7 +514,7 @@ function watchOrders(wallet,host,refreshHoldings) {
   const version = orderVersion;
   const active = () => version === orderVersion && !document.hidden && !suspended &&
     me?.walletKey === wallet && (!host || host.isConnected);
-  const status = el('p','',t('正在读取…','Loading…'));
+  const status = el('p','loading-sheen',t('正在读取…','Loading…'));
   host?.append(status);
   let watching = false;
   async function update() {
@@ -462,6 +526,8 @@ function watchOrders(wallet,host,refreshHoldings) {
       const list = await client.get(ordersPath(wallet));
       if (!active()) return;
       requireThat(Array.isArray(list) && list.every(o=>mainnetKey(o.walletAddress)===wallet));
+      for (const receipt of observeOrders(wallet,list)) celebrations.push({wallet,receipt,config:settings});
+      if (celebrations.length) queueMicrotask(showNext);
       const submitted = submittedId && list.find(o=>o.orderId === submittedId);
       const pending = list.some(o=>[1,2].includes(deliveryStep(o))) ||
         (submitted && submitted.status === 'PENDING_PAYMENT' && submitted.expiresAt*1000>Date.now());
@@ -480,6 +546,7 @@ function watchOrders(wallet,host,refreshHoldings) {
       watching = true;
     } catch (error) {
       if (!active()) return;
+      status.classList.remove('loading-sheen');
       status.textContent = t('查单暂不可用，请到金库刷新。切勿重复付款。','Check Vault again shortly. Never pay twice.');
       if (host) host.append(status);
       else if (!busy) say(status.textContent);
@@ -507,6 +574,7 @@ async function resume() {
     if (version !== resumeVersion || document.hidden || me?.walletKey !== wallet) return;
     suspended = false;
     render();
+    showNext();
     if (!document.querySelector('#chest-orders')) {
       watchOrders(wallet);
       await readBalance(wallet);
@@ -549,7 +617,7 @@ function orderActions(host,o,wallet) {
   // 收款地址以订单报价快照 payTo 为准（新订单=teamWallet，旧单可能=presaleHotWallet）。
   if (o.payTo) ref(t('收款地址','Recipient'),'address',o.payTo);
   row(item,t('应付','Amount due'),raw(o.payTonNano)+' GRAM');
-  row(item,t('预期实收','Expected'),raw(o.totalA9Raw)+' A9');
+  row(item,t('预期实收','Expected'),...a9Line(o.totalA9Raw));
   if (o.inboundTxHash) ref(t('付款回执','Payment receipt'),'tx',o.inboundTxHash);
   if (o.payoutTxHash) ref(t('发货回执','Payout receipt'),'tx',o.payoutTxHash);
   if (o.refundTonNano !== '0') row(item,t('退回金额','Refund amount'),raw(o.refundTonNano)+' GRAM');
@@ -564,22 +632,47 @@ function orderActions(host,o,wallet) {
 }
 function form(host,label,fields,send) {
   const form = el('form','tx-actions');
-  for (const [key,title,value] of fields) {
+  form.setAttribute('aria-label',label);
+  for (const [key,title,value,hint] of fields) {
     const input = el('input','');
     input.name=key; input.placeholder=title; input.required=true; input.maxLength=100;
     input.setAttribute('aria-label',title);
     input.value = value || '';
+    if (key==='teamId') {
+      // Clean pasted line breaks/spaces before length validation. Never silently cut an ID.
+      input.removeAttribute('maxlength');
+      input.pattern='.{1,100}';
+      const clean=()=>{ input.value=input.value.replace(/\s+/g,''); };
+      input.addEventListener('input',clean);
+      clean();
+    }
     form.append(input);
+    if (hint) {
+      const guide=el('small','tx-guide',hint);
+      guide.id='guide-'+key;
+      input.setAttribute('aria-describedby',guide.id);
+      form.append(guide);
+    }
   }
   form.append(el('button','btn',label));
   form.onsubmit = e=>{e.preventDefault(); run(()=>send(Object.fromEntries(new FormData(form))));};
   host.append(form);
+  return form;
+}
+function groupLink(status) {
+  switch (String(status).toLowerCase()) {
+    case 'bound': return t('已绑定','Linked');
+    case 'unbound': return t('未绑定','Not linked');
+    case 'verifying': return t('待核实管理员','Admin check pending');
+    case 'expired': return t('已过期，请重新绑定','Expired · Link again');
+    default: return t('待核实','Pending confirmation');
+  }
 }
 async function fill(host,fn) {
-  const status = el('p','',t('正在读取…','Loading…'));
+  const status = el('p','loading-sheen',t('正在读取…','Loading…'));
   host.append(status);
   try { await fn(); status.remove(); }
-  catch { status.textContent=t('数据待核实。请刷新重试。','Unavailable. Refresh to retry.'); }
+  catch { status.classList.remove('loading-sheen'); status.textContent=t('数据待核实。请刷新重试。','Unavailable. Refresh to retry.'); }
 }
 // Every action here is a deliberate click. No write runs just because a link was opened.
 async function verifiedPost(wallet,path,body) {
@@ -702,19 +795,27 @@ function personal(host,wallet,query,team,config) {
     profile.classList.add('squad-funds','member-squad');
     profile.insertAdjacentHTML('afterbegin',walletArt(true));
     header.before(profile,invite);
+    form(group,t('加入战队','Join squad'),[
+      ['teamId',t('战队 ID','Squad ID'),query.teamId,t('请队友从「战队概览」复制战队 ID 发给你，粘贴时会自动去空格。','Ask a member to copy the ID from Squad overview. Spaces are removed on paste.')]
+    ],body=>write('/api/team/join',body));
+    const captain=form(group,t('队长申请绑定','Request captain verification'),[
+      ['teamId',t('本队 ID','Your squad ID')],['name',t('战队名','Squad name')],['tgGroupHandle','@group'],
+      ['tgChatId',t('群数字 ID','Numeric group ID'),null,t('把 @A9_TonBot 设为群管理员，再粘贴群数字 ID（通常以 -100 开头），不要填群链接。','Make @A9_TonBot a group admin and paste the numeric group ID (usually starts with -100), not the group link.')]
+    ],body=>write('/api/team/bind-tg',body));
     fill(profile,async ()=>{
       const team = await client.get('/api/team/'+encodeURIComponent(wallet));
       row(profile,t('战队','Squad'),team?.name);
       if (team) {
-        row(profile,'ID',team.teamId);
         row(profile,t('成员','Members'),team.memberCount);
-        row(profile,t('群绑定','Group link'),team.bindStatus);
-        if (mainnetKey(team.captainWallet) === wallet)
+        row(profile,t('群绑定','Group link'),groupLink(team.bindStatus));
+        profile.insertAdjacentHTML('beforeend',reference(t,t('战队 ID','Squad ID'),'id',team.teamId));
+        if (team.teamId && team.captainWallet && mainnetKey(team.captainWallet) === wallet) {
+          const id=captain.elements.namedItem('teamId');
+          if (!id.value) id.value=team.teamId;
           group.append(btn(t('核实群管理员','Verify admins'),()=>write('/api/team/verify-tg',{teamId:team.teamId})));
+        }
       }
     });
-    form(group,t('加入战队','Join squad'),[['teamId',t('战队 ID','Squad ID'),query.teamId]],body=>write('/api/team/join',body));
-    form(group,t('队长申请绑定','Request captain verification'),[['name',t('战队名','Squad name')],['tgGroupHandle','@group'],['tgChatId',t('群 ID','Group ID')]],body=>write('/api/team/bind-tg',body));
     return;
   }
   const balance = box(t('钱包余额','Wallet balance'),host);
@@ -758,15 +859,21 @@ function personal(host,wallet,query,team,config) {
       masked = hidden;
       eye.setAttribute('aria-label',hidden ? t('显示余额','Show balance') : t('隐藏余额','Hide balance'));
       eye.innerHTML = icon(hidden ? 'concealed' : 'eye',18);
-      const format = n => hidden ? '••••••' : raw(n);
-      const text = format(u.a9BalanceRaw);
+      const {text,exact}=hidden ? {text:'••••••'} : a9Display(u.a9BalanceRaw);
+      if (exact) {
+        amount.title=exact;
+        amount.tabIndex=0;
+        amount.setAttribute('aria-label',exact);
+      } else {
+        for (const attr of ['title','tabindex','aria-label']) amount.removeAttribute(attr);
+      }
       amount.textContent = text;
       amount.append(el('small','',' A9'));
       amount.classList.toggle('long',text.length>10);
       const values = el('div','stake-values');
-      const total = n => u.ticketsAvailable && n!=null ? format(n)+' A9' : '—';
-      row(values,t('可领取','Claimable'),total(u.claimableRaw));
-      row(values,t('锁仓','Staked'),total(u.lockedRaw));
+      const total = n => !u.ticketsAvailable || n==null ? ['—'] : hidden ? ['•••••• A9'] : a9Line(n);
+      row(values,t('可领取','Claimable'),...total(u.claimableRaw));
+      row(values,t('锁仓','Staked'),...total(u.lockedRaw));
       overview.replaceChildren(values);
       overview.insertAdjacentHTML('beforeend',rewardDial(t,hidden ? null : progress));
       eye.onclick = ()=>mask(!hidden);
@@ -854,6 +961,7 @@ function mount({app,match,data,render:paint}) {
   for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
   const wallet = suspended || document.hidden ? null : me?.walletKey;
   const {route:r,query} = match;
+  if (data?.config?.network==='mainnet') supplyPanel(app.querySelector('.verify-project:not(:has(.verify-warning))'),t);
   const outlet = app.querySelector('.tx-list');
   if (outlet) {
     if (wallet) personal(outlet,wallet,query,r.tab==='team',data?.config);
@@ -877,6 +985,7 @@ function mount({app,match,data,render:paint}) {
   if (market) {
     mountCatalog(app,t,data.skus);
     catalogInvites(app,data);
+    if (data.config.network==='mainnet') supplyPanel(app.querySelector('.m-live:has(.m-grid)'),t);
   }
   if (!market && !wallet) return;
   const tab = r.path === '/market/history' ? 'trade' : query.tab === 'fuse' ? 'fusion' : query.tab;
@@ -889,6 +998,12 @@ function mount({app,match,data,render:paint}) {
   }
   const presentFor = config => options => present({...options,config});
   const ctx = {host,t,client,config:data.config,rounds:data.rawRounds,tab,wallet,present:presentFor(data.config),
+    onFusion(output){
+      if (me?.walletKey!==wallet || upgraded.has(output.cardId)) return;
+      upgraded.add(output.cardId);
+      celebrations.push({wallet,output,config:data.config});
+      queueMicrotask(showNext);
+    },
     view:r.path === '/market/history' ? 'orders' : query.view || 'buy',canPay:canPay(data.config)};
   if (!market) {
     const slot = app.querySelector('[data-welcome]');
@@ -921,7 +1036,11 @@ function chest({sku,modal,data}) {
     const referrerId = pendingReferrer();
     const order = await client.post('/api/presale/intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',
       ...(referrerId ? {referrerId} : {})},crypto.randomUUID());
-    present({...reviewOrder({order,sku,client,config,wallet,t,channel}),config});
+    const observePending=item=>{
+      if (me?.walletKey===wallet && item.skuId===sku.skuId && mainnetKey(item.walletAddress)===wallet)
+        observeOrders(wallet,[item]);
+    };
+    present({...reviewOrder({order,sku,client,config,wallet,t,channel,observePending}),config});
   },'primary wide');
   target.replaceWith(button);
 }
@@ -932,7 +1051,7 @@ document.querySelector('#header').addEventListener('click',event=>{
 export const experience = {
   // Keep Telegram's original launch fragment in memory for wallet login.
   launchHash: mini && target ? (target.chestId ? '#/rewards' : '#/market') : null,
-  teamRewards,
+  teamRewards,supplyPanel,
   account:()=>'<button data-wallet class="account">'+(me ? me.walletKey.slice(0,5)+'…'+me.walletKey.slice(-4) : t('连接钱包','Connect wallet'))+
     '<span class="account-icon">'+icon('wallet',18)+'</span></button>',
   vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest,

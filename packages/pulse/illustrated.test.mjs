@@ -44,7 +44,7 @@ function checkCSV(text) {
   assert.equal(rows.length,0);
 }
 
-test('illustrated mainnet exports under Pages CSP, including reader links and all 48 layouts', async t=>{
+test('illustrated mainnet exports under Pages CSP, including reader links and V4 reader in 80 layouts', async t=>{
   const browser=await chromium.launch();
   t.after(()=>browser.close());
   const root=await mkdtemp(join(tmpdir(),'paper-release-'));
@@ -57,6 +57,9 @@ test('illustrated mainnet exports under Pages CSP, including reader links and al
     const origin='http://127.0.0.1:'+server.address().port;
     const page=await browser.newPage();
     page.setDefaultTimeout(5000);
+    await page.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{
+      value:{writeText:async text=>{window.copiedAddress=text;}}
+    }));
     const errors=[];
     page.on('pageerror',err=>errors.push(err.message));
     page.on('console',msg=>{if(/content security policy/i.test(msg.text()))errors.push(msg.text());});
@@ -103,9 +106,55 @@ test('illustrated mainnet exports under Pages CSP, including reader links and al
         assert.equal(await row.locator('.on').count(),n);
         assert.equal(await row.locator('strong').innerText(),n+' / 12 · '+(en?(n===7?'Miss':'Pass'):(n===7?'没过关':'过关')));
       }
-      for(const width of [320,360,375,390,430,1440]){
+      assert.equal(await page.locator('script').count(),1);
+      assert.equal(await page.locator('script[src="/greenpaper/reader.js"][integrity]').count(),1);
+      assert.doesNotMatch(riskText,/小安|小林|未核验任何实际部署或资金状态/);
+      const example=page.locator('.base-example');
+      assert.match(await example.locator(':scope > p').textContent(),/≈2,874,743\.32 A9.*≈492,813\.14 A9/);
+      assert.match(await example.locator('details').textContent(),/2,874,743\.326488706 A9.*492,813\.141683778 A9/s);
+      const deployed=[
+        'EQD5ERoni3ivh1NENIOFB7LqvkCZxCukHEnMxDJQvGabgDmT',
+        'EQDS2JL7UTzLH7DBcWoOugjY83IATPoQa3fcGt-3a-fdiK4J',
+        'EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv'
+      ];
+      assert.deepEqual(await page.locator('.contract code').allTextContents(),deployed);
+      for(const [i,address] of deployed.entries()){
+        const item=page.locator('.contract').nth(i);
+        assert.equal(await item.locator('a').getAttribute('href'),'https://tonviewer.com/'+address);
+        await item.locator('[data-copy]').click();
+        assert.equal(await page.evaluate(()=>window.copiedAddress),address);
+      }
+      for(const hash of ['#/rewards','#/round?practice=1','#/market']){
+        assert.equal(await page.locator('a.cta[href$="'+hash+'"]').count(),1);
+      }
+      for(const width of [320,360,375,390,430,760,820,1280,1380,1440]){
         await page.setViewportSize({width,height:880});
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+        const layout=await page.evaluate(()=>{
+          const rect=s=>document.querySelector(s).getBoundingClientRect();
+          const [a,b]=document.querySelectorAll('#price table');
+          return {
+            mode:rect('#mode').height,
+            gap:b.getBoundingClientRect().top-a.getBoundingClientRect().bottom,
+            stripe:getComputedStyle(document.querySelector('.track div'),'::before').height,
+            clip:getComputedStyle(document.querySelector('.track div')).overflow,
+            inset:getComputedStyle(document.querySelector('.track div'),'::before').left,
+            header:getComputedStyle(document.querySelector('header')).position,
+            progress:rect('#progress').height
+          };
+        });
+        assert.equal(layout.mode,44);
+        assert.ok(layout.gap>=36);
+        assert.equal(layout.inset,'0px');
+        assert.equal(layout.stripe,'2px');
+        assert.equal(layout.clip,'hidden');
+        const visible=page.locator('.contract '+(width<=760?'.compact-address':'code')).first();
+        assert.ok(await visible.isVisible());
+        assert.equal(await visible.getAttribute('aria-label'),deployed[0]);
+        assert.equal(await visible.getAttribute('title'),deployed[0]);
+        assert.equal((await visible.innerText()).includes('…'),width<=760);
+        assert.equal(layout.header,'sticky');
+        assert.equal(layout.progress,2);
       }
       await page.setViewportSize({width:320,height:800});
       await page.click('[data-pct="12"]');
@@ -115,7 +164,14 @@ test('illustrated mainnet exports under Pages CSP, including reader links and al
       await page.selectOption('#hits','7');
       assert.match(await page.innerText('#amount'),en?/Credited less than 6 hours after opening, get back 95 A9\. Credited at hour 6 or later, get back 90 A9/:/开轮后不足 6 小时入账，退 95 枚。刚好满 6 小时及之后入账，退 90 A9/);
       assert(await page.isDisabled('#time'));
+      assert.equal(await page.locator('[data-day]:disabled').count(),4);
       await page.click('#reset');
+      for(const day of [0,3,7,14]){
+        const btn=page.locator('[data-day="'+day+'"]');
+        await btn.click();
+        assert.equal(await btn.getAttribute('aria-pressed'),'true');
+        assert.equal(await page.inputValue('#time'),String(day*86400));
+      }
       for(const [sec,sum] of [[0,140],[604800,220],[1209600,300]]){
         await page.fill('#time',String(sec));
         assert.match(await page.innerText('#amount'),new RegExp('= '+sum+' A9'));
@@ -126,6 +182,11 @@ test('illustrated mainnet exports under Pages CSP, including reader links and al
         await page.click('[data-k="'+k+'"]');
         assert.ok((await page.innerText('#point')).includes(price));
       }
+      assert.equal(await page.locator('#plot .threshold text').textContent(),'$1.00');
+      assert.equal(await page.locator('#plot #wash stop').count(),2);
+      await page.locator('#plot').hover({position:{x:8,y:40}});
+      assert.equal(await page.inputValue('#step'),'0');
+      assert.match(await page.innerText('#point'),/0\.00116000/);
       await page.selectOption('#mode','1');
       assert.match(await page.innerText('#point'),/0\.00232000/);
       await page.locator('#price details summary').click();
@@ -133,6 +194,8 @@ test('illustrated mainnet exports under Pages CSP, including reader links and al
       assert.equal(download.suggestedFilename(),'steps.csv');
       checkCSV(await readFile(await download.path(),'utf8'));
       await page.click('a[href="#price"]');
+      await page.waitForSelector('#paper-toc a[href="#price"][aria-current="location"]',{state:'attached'});
+      assert.ok(await page.evaluate(()=>document.querySelector('#progress').getBoundingClientRect().width>0));
       for(const index of [0,1,0,1]){
         const switcher=page.locator('.switch').nth(index);
         const next=await switcher.getAttribute('href');

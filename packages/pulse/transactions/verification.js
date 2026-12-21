@@ -20,7 +20,7 @@ export function explorer(kind,value) {
 export function reference(t,label,kind,value,contract=false) {
   const id = String(value ?? '');
   const url = explorer(kind,id);
-  const short = id.length > 16 ? id.slice(0,6)+'…'+id.slice(-6) : id;
+  const short = id.length > (kind==='intent'?12:16) ? id.slice(0,6)+'…'+id.slice(-6) : id;
   const copy = html(t('复制','Copy ')+label);
   return `<div class="verify-row"><span>${html(label)}</span>
     <div class="verify-tools"><b dir="ltr" title="${html(id)}">${html(short)||'—'}</b>

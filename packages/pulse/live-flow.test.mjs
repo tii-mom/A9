@@ -141,7 +141,8 @@ for (const surface of ['web', 'mini']) {
     assert.equal(await find('[data-chart=stake]:focus').count(),1);
     assert.match(await find('.public-figure').textContent(), /≈9,007,199\.25 A9/);
     await click('.public-figure');
-    assert.match(await find('#modal').textContent(), /9,007,199\.254740993 A9/);
+    assert.match(await find('#modal').textContent(), /≈9,007,199\.25 A9/);
+    assert.ok(await find('#modal [title="9,007,199.254740993 A9"]').count());
     assert.match(await find('#modal').textContent(), /\$0\.00174000/);
     await close();
     await click('[data-chart=qualified]');
@@ -262,7 +263,8 @@ test('automatic round change and transient failure keep verified prices only to 
   await open('#/round');
   await click('.status');
   await visible('#modal[open]');
-  assert.match(await find('#modal').textContent(), /9,007,199\.254740993/);
+  assert.match(await find('#modal').textContent(), /≈9,007,199\.25 A9/);
+  assert.ok(await find('#modal [title="9,007,199.254740993 A9"]').count());
   state.responses = snapshot(initial + 8000, 'testnet', 3);
   await page.clock.fastForward(8000);
   await visible('.status[data-round="3"]');
@@ -270,14 +272,16 @@ test('automatic round change and transient failure keep verified prices only to 
   assert.equal(await find('#modal').textContent(), '');
   assert.doesNotMatch(await find('#app').textContent(), /9,007,199/);
   await click('.status');
-  assert.match(await find('#modal').textContent(), /42\.000000000 A9/);
+  assert.match(await find('#modal').textContent(), /42 A9/);
+  assert.ok(await find('#modal [title="42.000000000 A9"]').count());
 
   state.fail = '/api/rounds';
   await page.clock.fastForward(8000);
   await visible('[data-read-retry]');
   assert.match(await find('[data-read-retry]').textContent(), /正在同步链上数据，请稍候/);
   assert.equal(await find('.status[data-round="3"]').count(),1);
-  assert.match(await find('#modal').textContent(), /42\.000000000 A9/);
+  assert.match(await find('#modal').textContent(), /42 A9/);
+  assert.ok(await find('#modal [title="42.000000000 A9"]').count());
   await page.clock.fastForward(5999);
   await visible('[data-read-retry]');
   await page.clock.fastForward(1);
@@ -430,7 +434,8 @@ test('web: reading order and Greenpaper remain usable on short screens and deskt
         assert.ok(button.y+button.height<=risk.y && risk.y+risk.height<nav.y);
         assert.ok(await find('.public-ticket .quest-facts').isHidden());
         await click('.public-ticket .round-summary');
-        assert.match(await find('dialog .round-ledger').textContent(),/9,007,199\.254740993 A9.*5,103,000,000\.000000000 A9/s);
+        assert.match(await find('dialog .round-ledger').textContent(),/≈9,007,199\.25 A9.*5,103,000,000 A9/s);
+        assert.ok(await find('dialog .round-ledger [title="9,007,199.254740993 A9"]').count());
         await click('dialog .sheet-head [data-action=close]');
       }
     }

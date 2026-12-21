@@ -1,5 +1,5 @@
 import {cardFace, icon} from '../js/primitives.js';
-import {scale,raw} from '../js/money.js';
+import {scale,raw,a9Markup} from '../js/money.js';
 import {detailButton} from './dashboard.js';
 import {html} from '../js/live-market.js';
 
@@ -54,7 +54,7 @@ export function inventoryTiles(t, summary) {
         ${'<i aria-hidden="true"></i>'.repeat(layers)}${face(tier)}
       </span>
       <span class="between">${count}${icon('upRight',17)}</span>
-      <span class="tier-detail">${t('单卡额度','Per card')} · ${raw(limit*scale)} A9</span>
+      <span class="tier-detail">${t('单卡额度','Per card')} · ${a9Markup(limit*scale)} A9</span>
     </button>`;
   }).join('');
 }
@@ -115,7 +115,7 @@ export function marketTools(t) {
 export function catalogSummary(skus,t) {
   return `<div class="chest-info">${skus.map(sku=>`<button data-chest="${html(sku.skuId)}" data-metal="${html(sku.tier)}">
     <span class="m-chest-art" data-metal="${html(sku.tier)}"></span>
-    <span>${html(t(sku.zh,sku.en))} · ${html(raw(sku.baseA9Raw))} A9<br><small>${html(t(sku.guaranteedCardsZh,sku.guaranteedCardsEn) || t('赠卡待核实','Cards unverified'))}</small></span>
+    <span>${html(t(sku.zh,sku.en))} · ${a9Markup(sku.baseA9Raw)} A9<br><small>${html(t(sku.guaranteedCardsZh,sku.guaranteedCardsEn) || t('赠卡待核实','Cards unverified'))}</small></span>
     <b>${html(raw(sku.totalPayNano))} GRAM</b>${icon('chevronRight',15)}</button>`).join('')}</div>`;
 }
 

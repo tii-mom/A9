@@ -1,5 +1,5 @@
 import {icon, questHeading} from '../js/primitives.js';
-import {raw, usd} from '../js/money.js';
+import {a9Markup, usd} from '../js/money.js';
 
 export function detailButton(action, symbol, name) {
   return `<button class="mini-info" data-action="${action}" aria-haspopup="dialog">
@@ -80,8 +80,8 @@ export function dashboard({t, data:r, fan, roundName, label, clock, chart, histo
     <span>${title}${icon('chevronRight',15)}</span>
     <span><strong>${value}</strong></span></button>`;
   const stats = `<section class="quest-facts" aria-label="${t('本轮数据','Round data')}">
-    ${tile('trophy',t('未分配奖池','Unallocated pool'),raw(r.poolRemainingRaw)+' A9')}
-    ${tile('layers',t('本轮锁仓','Staked'),r.roundId?raw(r.totalAcceptedStakeRaw)+' A9':t('开轮后启用','Awaiting round'))}
+    ${tile('trophy',t('未分配奖池','Unallocated pool'),a9Markup(r.poolRemainingRaw)+' A9')}
+    ${tile('layers',t('本轮锁仓','Staked'),r.roundId?a9Markup(r.totalAcceptedStakeRaw)+' A9':t('开轮后启用','Awaiting round'))}
     ${r.roundId ? tile('target',t('开轮基准价 / 目标价','Open / Target'),usd(r.roundBasePriceUsdE8)+' / '+usd(r.targetPriceUsdE8)):''}
     </section>`;
   const previous = r.rounds.slice(0,-1).reverse();

@@ -2,7 +2,7 @@ import {experience} from './experience.js';
 import './route-metadata.js';
 import {installGuide} from './install.js';
 import {loadPublicData} from './public-data.js';
-import {fullAmount, raw, roundAmount, scale, usd} from './money.js';
+import {a9Line, a9Markup, scale, usd} from './money.js';
 import {bindSheet, captureNavigation, cardFace, icon, paperLink, paperPath, policyLinks, questHeading, ticketArt} from './primitives.js';
 import {roundGuide} from './round-guide.js';
 import {market, chestDetail} from './live-market.js';
@@ -76,8 +76,8 @@ function publicTicket(r) {
   const open=t('开轮基准价','Opening price');
   const action=`data-round="${r.roundId}"`;
   const figures = [
-    [t('本轮锁仓','Staked'),raw(r.totalAcceptedStakeRaw)],
-    [t('未分配奖池','Unallocated pool'),raw(data.poolRemainingRaw)]
+    [t('本轮锁仓','Staked'),a9Markup(r.totalAcceptedStakeRaw)],
+    [t('未分配奖池','Unallocated pool'),a9Markup(data.poolRemainingRaw)]
   ];
   return `<section class="participate public-ticket">
     ${ticketArt(roundName(r.roundId),label(r.state),active ? caption : '',active ? clock(r) : '',action,fan())}
@@ -109,7 +109,7 @@ function chart(r) {
   const rounds = data.rounds.slice(-6);
   const max = counts ? 12n : rounds.reduce((a,b)=>a > b.totalAcceptedStakeRaw ? a : b.totalAcceptedStakeRaw,1n);
   const value = item => counts ? item.qualifiedCandles : item.totalAcceptedStakeRaw;
-  const formatted = item => value(item) == null ? '—' : counts ? String(value(item)) : roundAmount(value(item)).replace('<','&lt;');
+  const formatted = item => value(item) == null ? '—' : counts ? String(value(item)) : a9Markup(value(item));
   const aborted = counts && isAborted(r);
   const waiting = counts && r.qualifiedCandles == null;
   const phase = r.state === 'STAKING_OPEN' ? t('等待冲价','Awaiting challenge') : t('达标次数待核验','Results pending');
@@ -127,8 +127,9 @@ function chart(r) {
     <div class="public-bars${counts?' counts':''}">${rounds.map(item => {
       const v = value(item);
       const pct = v == null ? 0 : Number(BigInt(v)*10000n/max)/100;
-      const detail = counts && isAborted(item) ? label(item.state) : v == null ? t('待核验','Pending') : counts ? v+' / 12' : fullAmount(v)+' A9';
-      return `<button data-round="${item.roundId}" aria-label="${roundName(item.roundId)} · ${detail}">
+      const [compact,exact]=counts ? [] : a9Line(v);
+      const detail = counts && isAborted(item) ? label(item.state) : v == null ? t('待核验','Pending') : counts ? v+' / 12' : compact;
+      return `<button data-round="${item.roundId}" ${exact?'title="'+exact+'"':''} aria-label="${roundName(item.roundId)} · ${detail}">
         <i style="--height:${pct}%" class="${v == null ? 'unknown' : counts && v < 8 ? 'below' : ''}"><b>${counts ? formatted(item) : ''}</b></i>
         <span>#${item.roundId}</span></button>`;
     }).join('')}</div></section>`;
@@ -380,8 +381,8 @@ function report(r,fromList) {
   const at = now();
   show(roundName(r.roundId) + ' · ' + t('战报','Report'),
     score(r) + '<div class="round-ledger">' +
-    row(t('本轮锁仓','Staked'),fullAmount(r.totalAcceptedStakeRaw)+' A9') +
-    (r === data ? row(t('未分配奖池','Unallocated pool'),fullAmount(data.poolRemainingRaw)+' A9') : '') +
+    row(t('本轮锁仓','Staked'),a9Markup(r.totalAcceptedStakeRaw)+' A9') +
+    (r === data ? row(t('未分配奖池','Unallocated pool'),a9Markup(data.poolRemainingRaw)+' A9') : '') +
     row(t('目标价','Target price'),usd(r.targetPriceUsdE8)) +
     row(t('开轮基准价','Opening price'),usd(r.roundBasePriceUsdE8)) +
     `</div><section class="round-times"><h3 class="between">${t('轮次时间线','Timeline')}<small>UTC+8</small></h3>
@@ -395,6 +396,7 @@ document.addEventListener('click',e=>{
   const {action,chart:mode,round,chest,restore} = button.dataset;
   if (experience && action === 'about') {
     show(t('关于 A9 · 公开核验','About A9 · Verify'),experience.about(t,data?.config,true));
+    if (data?.config?.network==='mainnet') experience.supplyPanel(modal.querySelector('.verify-project:not(:has(.verify-warning))'),t);
     return;
   }
   if (experience && button.dataset.practice) {
@@ -606,6 +608,7 @@ window.addEventListener('hashchange',()=>{
   }
   render();
   glide?.();
+  openPracticeLink();
   window.scrollTo(0,0);
 });
 document.addEventListener('visibilitychange',()=>document.hidden ? stop() : refresh(true));
@@ -622,3 +625,8 @@ setInterval(()=>{
 },500);
 render();
 refresh();
+openPracticeLink();
+function openPracticeLink() {
+  const {route:r,query}=route();
+  if (experience && r.path==='/round' && query.practice==='1') show(...experience.practice(t,'start'));
+}

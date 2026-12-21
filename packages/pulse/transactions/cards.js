@@ -1,5 +1,6 @@
-import { raw, scale } from '../js/money.js';
+import { a9Line, raw, scale } from '../js/money.js';
 import { cardFace } from '../js/primitives.js';
+import { reference } from './verification.js';
 import { failureNotice } from './notices.js';
 import {
   V15_GAS, buildA9FusionFeeTx, buildDualA9MarketTransferTx, canonicalTonAddress, parseTonAddress,
@@ -13,7 +14,7 @@ const listingId = /^qcl_[a-f0-9]{12}$/;
 const intentId = /^qpi_[a-f0-9]{24}$/;
 const now = () => Math.floor(Date.now() / 1000);
 const amount = value => typeof value === 'string' && /^[1-9]\d{0,36}$/.test(value) && BigInt(value) < 1n << 120n;
-const a9 = value => amount(value) ? raw(value) + ' A9' : '—';
+const a9 = value => amount(value) ? a9Line(value) : ['—'];
 const gas = count => raw(BigInt(V15_GAS.A9_JETTON_TRANSFER_NANO) * count) + ' GRAM';
 const fee = (value, bps) => (BigInt(value) * BigInt(bps) / 10000n).toString();
 const randomId = () => (crypto.getRandomValues(new BigUint64Array(1))[0] || 1n).toString();
@@ -90,9 +91,10 @@ function node(tag, className, label) {
   return el;
 }
 const note = label => node('p', 'muted', label);
-function row(label, value) {
+function row(label, value, exact) {
   const el = node('div', 'bill-row');
   el.append(node('span', '', label), node('strong', '', value));
+  if (exact) el.lastElementChild.title=exact;
   return el;
 }
 function panel(title, spec) {
@@ -110,7 +112,7 @@ function panel(title, spec) {
   return el;
 }
 
-export async function renderCards({ host, t, client, config, tab, view, wallet, canPay, present }) {
+export async function renderCards({ host, t, client, config, tab, view, wallet, canPay, present, onFusion }) {
   const root = node('div', 'tx-list');
   host.replaceChildren(root);
   const settings = config?.questCards || {};
@@ -168,7 +170,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const area = node('div', 'tx-list');
     parent.append(area);
     async function run() {
-      area.replaceChildren(note(t('读取中…','Loading…')));
+      area.replaceChildren(node('p','muted loading-sheen',t('读取中…','Loading…')));
       try {
         const items = await fetchAndRender();
         if (active()) area.replaceChildren(...items);
@@ -228,6 +230,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const card = kind === 'FUSE' ? res?.outputCard : res?.card;
     check(cardId.test(card?.cardId) && card.tier === (kind === 'FUSE' ? tiers[tiers.indexOf(tier)+1] : tier),
       'ONCHAIN_TX_PENDING');
+    if (kind==='FUSE' && active() && card.ownerWalletKey===wallet && card.status==='OWNED') onFusion?.(card);
     return t('已核验并发卡 ','Verified and issued ') + card.tier + ' · ' + card.cardId;
   }
 
@@ -239,7 +242,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       rows: [
         ...(ids ? [[t('将消耗的卡片','Cards to consume'), ids.join(' · ')]] : []),
         [t('获得','Receive'),output + (bound ? t(' · 绑定，不可交易',' · Bound, non-tradable') : t(' · 可交易',' · Tradable'))],
-        [ids ? t('合成费','Fusion fee') : t('购卡总额','Card price'), a9(total)],
+        [ids ? t('合成费','Fusion fee') : t('购卡总额','Card price'), ...a9(total)],
         [t('团队收款地址','Team wallet'), settings.teamWalletAddress],
         [networkFee,gas(1n)],
       ],
@@ -262,7 +265,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
 
   function purchase(item) {
     const card = panel(tierName(item), item);
-    card.append(row(t('标价','Price'),a9(item.askA9Raw)),row(t('卡片','Card'),item.cardId));
+    card.append(row(t('标价','Price'),...a9(item.askA9Raw)),row(t('卡片','Card'),item.cardId));
     const seller = address(item.sellerWalletAddress);
     if (seller === wallet) {
       card.append(note(t('自己的挂单，可在订单中改价或撤单。','Your listing. Edit or cancel it in Orders.')));
@@ -285,11 +288,11 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
           rows:[
             [t('卡片','Card'),item.tier + ' · ' + item.cardId],
             [t('订单备注','Order memo'),memo],
-            [t('卖家实收','Seller receives'),a9(sellerA9Raw)],
+            [t('卖家实收','Seller receives'),...a9(sellerA9Raw)],
             [t('卖家地址','Seller wallet'),sellerAddress],
-            [t('市场服务费','Market fee'),a9(teamFeeA9Raw)],
+            [t('市场服务费','Market fee'),...a9(teamFeeA9Raw)],
             [t('团队收款地址','Team wallet'),teamWallet],
-            [t('合计','Total'),a9(item.askA9Raw)], [networkFee,gas(2n)],
+            [t('合计','Total'),...a9(item.askA9Raw)], [networkFee,gas(2n)],
             [t('请在此时间前确认','Confirm by'), time(deadline)],
             [t('若只到账一笔','If only one transfer arrives'),retry],
           ],
@@ -315,7 +318,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     if (spec?.tier !== tier || !amount(total) || !amount(spec.faceValueRaw)) return;
     const title = t('官方购卡','Official card') + ' · ' + tier;
     const card = panel(title,spec);
-    card.append(row(t('封顶价','Cap price'),a9(total)),note(t('绑定卡，不可交易。','Bound card. Non-tradable.')));
+    card.append(row(t('封顶价','Cap price'),...a9(total)),note(t('绑定卡，不可交易。','Bound card. Non-tradable.')));
     if (enabled('officialCapEnabled')) {
       card.append(button(t('核对购卡','Review purchase'),()=>cardReview({ title,tier,total,bound:true }),true));
     } else card.append(note(readOnly));
@@ -347,11 +350,11 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
             : await client.post(market, {walletAddress:wallet,cardId:item.cardId,askA9Raw:value},id);
           check(order?.status === 'OPEN' && order.cardId === item.cardId && order.askA9Raw === value &&
             listingId.test(order.listingId) && (!current || current === order.listingId) && order.sellerWalletKey === wallet);
-          block.replaceChildren(row(t('已上架','Listed'),a9(value)),row(t('订单','Order'),order.listingId));
+          block.replaceChildren(row(t('已上架','Listed'),...a9(value)),row(t('订单','Order'),order.listingId));
         } finally { preview.disabled = input.disabled = false; }
       },true);
-      info.replaceChildren(row(t('标价','Price'),a9(value)),row(t('预计市场费','Est. fee'),a9(cost)),
-        row(t('预计实收','Est. proceeds'),a9((BigInt(value)-BigInt(cost)).toString())),
+      info.replaceChildren(row(t('标价','Price'),...a9(value)),row(t('预计市场费','Est. fee'),...a9(cost)),
+        row(t('预计实收','Est. proceeds'),...a9((BigInt(value)-BigInt(cost)).toString())),
         note(t('折扣以买家锁单时为准。','Discounts apply at reservation.')),submit);
     });
     form.append(input,preview);
@@ -365,7 +368,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       OPEN:t('在售','Listed'), LOCKED:t('已锁单','Reserved'), FILLED:t('已成交','Filled'), CANCELLED:t('已撤单','Cancelled'),
     }[item.status] || t('待核对','Under review');
     const block = panel((seller ? t('卖出','Sell') : t('买入','Buy')) + ' · ' + item.tier + ' · ' + state,item);
-    block.append(row(t('订单','Order'),id),row(t('标价','Price'),a9(item.askA9Raw)));
+    block.append(row(t('订单','Order'),id),row(t('标价','Price'),...a9(item.askA9Raw)));
     if (!listingId.test(id)) return block;
     if (item.status === 'FILLED') {
       if (item.buyTxHash) block.append(row(t('卖家收款记录','Seller receipt'),item.buyTxHash));
@@ -395,7 +398,8 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   function pending(item) {
     const {kind,tier,intentId:id} = item;
     const block = panel((kind === 'FUSE' ? t('合成','Fusion') : t('官方购卡','Official card')) + ' · ' + tier);
-    block.append(row(t('付款单','Payment order'),id),row(t('金额','Amount'),a9(item.amountRaw)));
+    block.insertAdjacentHTML('beforeend',reference(t,t('付款单','Payment order'),'intent',id));
+    block.append(row(t('金额','Amount'),...a9(item.amountRaw)));
     if (item.status === 'REVIEW') block.append(note(t('等待人工审核。','Awaiting manual review.')));
     block.append(note(retry));
     if (intentId.test(id) && tiers.includes(tier) && ['FUSE','OFFICIAL_CAP'].includes(kind)) {
@@ -433,7 +437,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
           (!bound || c.sourceKind === 'NEWBIE_FREE'));
         const title = tier + ' × ' + requiredCount + ' → ' + toTier + (bound ? t(' · 新人绑定',' · Newbie bound') : t(' · 可交易',' · Tradable'));
         const block = panel(title,settings.tiers?.[toTier]);
-        block.append(row(t('合成费','Fusion fee'),a9(total)),row(t('可使用','Available'),group.length + ' / ' + requiredCount));
+        block.append(row(t('合成费','Fusion fee'),...a9(total)),row(t('可使用','Available'),group.length + ' / ' + requiredCount));
         blocks.push(block);
         if (!enabled('fuseEnabled') || group.length < requiredCount) continue;
         const details = node('details');
@@ -472,6 +476,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     return blocks.length ? blocks : [note(readOnly)];
   }
 
+  if (tab==='fusion') root.append(node('p','fusion-hint',t('每轮最多带 3 张卡 · 合成后单卡额度翻 10 倍','Up to 3 cards per round · Fuse for 10× the limit per card')));
   if (!signedIn) { root.append(note(login)); return; }
   if (tab === 'trade' && view === 'orders') {
     const sales = panel(t('市场订单','Market orders'));
