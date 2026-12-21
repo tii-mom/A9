@@ -1870,7 +1870,7 @@ export function createApiRouter({
       if (e instanceof PromoError || e instanceof PresaleError || e instanceof GrowthError || e instanceof V17RewardError) {
         return err(e.code, e.message, 400);
       }
-      console.error('[a9-api] unhandled internal error:', e?.stack || e?.message || e);
+      console.error('[a9-api] unhandled internal error');
       return err('INTERNAL_ERROR', 'internal server error', 500);
     } finally {
       if (webhookClaim) {

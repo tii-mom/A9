@@ -1,6 +1,9 @@
 import { checkStandaloneD1 } from './v175/database.mjs';
 import { createV175ChainReader } from './v175/chain-reader.mjs';
-import { publicReadTrace, warnPublicRead } from './chain-read-diagnostics.mjs';
+import {
+  PUBLIC_PATHS, PUBLIC_VARY, DISPLAY_LIMIT_MS, VERIFIED_TTL_MS, displaySnapshot, hasIdentity, publicDeadline, snapshotAge,
+} from './v175/public-snapshot.mjs';
+import { failureKind, publicReadTrace, warnPublicRead } from './chain-read-diagnostics.mjs';
 import { oracleApplies, runRoundOracle } from './v175/round-oracle.mjs';
 import { verifiedSettlementTxHash } from './v175/settlement-receipt.mjs';
 import { newCheckout } from './v175/checkout.mjs';
@@ -38,7 +41,6 @@ import { D1IdentityStore, MemoryIdentityStore } from './auth.mjs';
 import { TelegramBroadcaster, D1BroadcastLog, MemoryBroadcastLog } from './tg-broadcaster.mjs';
 import { addressKey, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { PILOT_ALLOWLIST_VAR, validatePilotAllowlistConfig } from './pilot-allowlist.mjs';
-import { clientIpFromHeaders } from './audit-log.mjs';
 import { acquireCronLease, releaseCronLease, runCronStage } from './cron-coordinator.mjs';
 import { knownStakeCount, knownStakeRaw, knownRoundScore } from './round-stake-count.mjs';
 import { readRoundsInBatchesSettled } from './round-reads.mjs';
@@ -394,6 +396,10 @@ function resolveD1Namespace(env) {
     return explicit ? `d1:${id}:${explicit}` : `d1:${id}`;
   }
   return explicit ? `d1:other:${explicit}` : 'd1:other';
+}
+
+function isTransientRead(trace,error) {
+  return ['RPC_TIMEOUT','RPC_429','RPC_5XX'].includes(failureKind(trace.stage,error,trace));
 }
 
 function isPublicReadOnlySnapshotPath(pathname) {
@@ -920,18 +926,16 @@ export default {
     const url = new URL(request.url);
     // 边缘层 403/429/503 拦截改走结构化无阻塞日志，禁止在未鉴权异常路径同步写 D1 造成写放大
     const logEdgeReject = (action, statusCode, detail = null) => {
-      const deploymentGate = action === 'edge.config_rejected';
       try {
         console.warn(JSON.stringify({
           level: 'warn',
           source: 'a9mini-edge',
           action,
-          // A deployment-wide rejection is not a user incident. Retain the
-          // two public probes but never include account/order paths or IPs.
-          path: !deploymentGate || url.pathname === '/api/health' || url.pathname === '/api/config' ? url.pathname : null,
-          method: request.method,
+          // Persist only known public routes, never arbitrary path segments or IPs.
+          path: PUBLIC_PATHS.has(url.pathname) || url.pathname === '/api/health' ? url.pathname : null,
+          method: ['GET','HEAD','POST','PATCH','DELETE','PUT'].includes(request.method) ? request.method : null,
           statusCode,
-          clientIp: deploymentGate ? null : clientIpFromHeaders(request.headers),
+          clientIp: null,
           detail,
         }));
       } catch {}
@@ -997,7 +1001,7 @@ export default {
           error: { code: 'RATE_LIMITED', message: 'too many requests, please retry shortly' },
           ts: Date.now(),
         }),
-        { status: 429, headers: corsHeaders('application/json; charset=utf-8', { 'retry-after': String(rl.retryAfter) }, corsOrigin) },
+        { status: 429, headers: corsHeaders('application/json; charset=utf-8', { 'cache-control':'no-store', 'retry-after': String(rl.retryAfter) }, corsOrigin) },
       );
     }
     const query = Object.fromEntries(url.searchParams.entries());
@@ -1038,11 +1042,23 @@ export default {
       }
     }
 
-    const trace = request.method === 'GET' && isPublicReadOnlySnapshotPath(url.pathname) && isV175Protocol(env.A9_PROTOCOL_VERSION)
+    const v175 = isV175Protocol(env.A9_PROTOCOL_VERSION);
+    const publicGet = v175 && request.method === 'GET' && PUBLIC_PATHS.has(url.pathname);
+    const hasPrivateAuthHeader = hasIdentity(request.headers);
+    const display = publicGet && !hasPrivateAuthHeader && url.href === url.origin + url.pathname;
+    const probe = v175 && request.method === 'GET' && url.pathname === '/api/health';
+    const trace = publicGet || probe || (v175 && request.method === 'GET' && isPublicReadOnlySnapshotPath(url.pathname))
       ? publicReadTrace(url.pathname) : null;
+    const deadline = (publicGet || probe) && !hasPrivateAuthHeader ? publicDeadline(trace) : null;
+    const unavailable = () => new Response(JSON.stringify({ok:false,
+      error:{code:'CHAIN_UNAVAILABLE',message:'Chain data temporarily unavailable'},ts:Date.now()}),
+      {status:503,headers:corsHeaders(undefined,{'cache-control':'no-store','retry-after':'2'},corsOrigin)});
+    let displayResult;
+
     const tc = env.TONCENTER_API_BASE
       ? new TonCenterClient({
-          fetchImpl: trace?.fetch,
+          fetchImpl: deadline?.fetch ?? trace?.fetch,
+          ...(deadline ? {timeoutMs:3000, maxRetries:1} : {}),
           protocolVersion: env.A9_PROTOCOL_VERSION,
           apiBase: env.TONCENTER_API_BASE,
           v3ApiBase: env.TONCENTER_V3_API_BASE || null,
@@ -1055,6 +1071,8 @@ export default {
     const jmAddr = env.A9_JETTON_MASTER_ADDRESS || null;
     const hasD1 = Boolean(env.DB);
     const nowSec = Math.floor(Date.now() / 1000);
+    // Never cache health. Overlap the read-only checks with verification of the chain.
+    const healthProbe = probe ? readHealthDatabase() : null;
 
     // 无链上数据源时不伪造剩余奖池或轮次（P0-G）。
     let ps = { dataAvailable: false, currentRoundId: null, successCount: null, poolRemainingRaw: null, carryRaw: null, teamPoolRemainingRaw: null, teamCarryRaw: null };
@@ -1072,9 +1090,14 @@ export default {
     }
     if (trace && (!tc || !rcAddr)) warnPublicRead(trace,'source');
     if (tc && rcAddr && routeNeedsChainState(url.pathname, request, body, env)) {
-      const cacheKey = buildChainCacheKey(env, url.pathname);
-      const cached = memChainCacheByTarget.get(cacheKey) || null;
-      const memFresh = cached?.ps
+      // Neither the display cache nor an in-flight background job can serve a signature,
+      // an authenticated request, or an explicit fresh probe.
+      const force = v175 && (url.searchParams.getAll('fresh').includes('1') || hasPrivateAuthHeader || request.method !== 'GET'
+        || (publicGet && !display) || url.pathname.startsWith('/api/admin/'));
+      const cacheKey = (display ? 'display:' : probe ? 'health:' : '') + buildChainCacheKey(env, url.pathname);
+      const cached = force ? null : memChainCacheByTarget.get(cacheKey) || null;
+      const memFresh = !display && cached?.ps
+        && (!probe || snapshotAge(cached) <= VERIFIED_TTL_MS)
         && (nowSec - cached.fetchedAt) >= -CLOCK_SKEW_TOLERANCE_SEC
         && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_TTL_SEC;
       if (memFresh) {
@@ -1095,7 +1118,10 @@ export default {
             ? resolveProtocolVersion(env.A9_PROTOCOL_VERSION, 'v17')
             : String(env.A9_PROTOCOL_VERSION || 'v17').trim().toLowerCase();
           const useScheduledChain = usesPoolSchedule(proto);
-          const d1Rounds = hasD1 ? await readCachedRoundsFromD1(env.DB, nowSec, { allowStale: true, expectedController: rcAddr, trace }) : null;
+          // Verified v17.5 storage contains the complete round dictionary. No
+          // unversioned D1 rows or cache writes in the anonymous display path.
+          const chainOnly = publicGet || probe;
+          const d1Rounds = hasD1 && !chainOnly ? await readCachedRoundsFromD1(env.DB, nowSec, { allowStale: true, expectedController: rcAddr, trace }) : null;
           let nextPs;
           let nextRounds = [];
           let cacheWriteSucceeded = true;
@@ -1115,6 +1141,12 @@ export default {
             useScheduledChain ? scheduleReader.readProtocolAndPool({ verifyNetwork: true }) : tc.fetchProtocolState(rcAddr),
             jmAddr ? tc.fetchJettonMasterState(jmAddr) : null,
           ]);
+          // A concurrent code/network mismatch takes precedence over a transient transport failure.
+          if (display && masterResult.status === 'rejected' && protocolResult.status === 'rejected'
+              && !isTransientRead(trace,masterResult.reason)) {
+            trace.stage = 'master';
+            throw masterResult.reason;
+          }
           if (protocolResult.status === 'rejected') throw protocolResult.reason;
           if (trace) trace.stage = 'master';
           if (isV175Protocol(proto) && masterResult.status === 'rejected') throw masterResult.reason;
@@ -1168,7 +1200,7 @@ export default {
               nextRounds = d1Rounds;
             } else {
               const cachedRoundsById = new Map();
-              for (const item of [...(useScheduledChain ? [] : d1Rounds || []), ...(cached?.rounds || [])]) {
+              for (const item of [...(useScheduledChain ? [] : d1Rounds || []), ...(chainOnly ? [] : cached?.rounds || [])]) {
                 const id = Number(item.roundId);
                 if (!Number.isInteger(id) || id < 1 || id > currentRoundId) continue;
                 if (!cachedRoundsById.has(id) || Number(item.chainFetchedAt || 0) > Number(cachedRoundsById.get(id).chainFetchedAt || 0)) {
@@ -1247,7 +1279,7 @@ export default {
                 }
               }
               nextRounds = Array.from(resolvedMap.values()).sort((a, b) => Number(a.roundId) - Number(b.roundId));
-              if (hasD1 && !shadowReadOnly && freshlyFetched.length) {
+              if (hasD1 && !chainOnly && !shadowReadOnly && freshlyFetched.length) {
                 cacheWriteSucceeded = await writeRoundsCacheToD1(env.DB, freshlyFetched, Math.floor(Date.now() / 1000), env);
               }
             }
@@ -1255,7 +1287,12 @@ export default {
           const readCompletedAtMs = Date.now();
           if (!isV175Protocol(proto)) nextPs.syncedAt = readCompletedAtMs;
           const snapshot = { ps: nextPs, rounds: nextRounds };
-          if (cacheWriteSucceeded) {
+          deadline?.signal.throwIfAborted();
+          if (deadline && (snapshotAge(snapshot) > DISPLAY_LIMIT_MS ||
+              (nextPs.poolSchedule?.roundActive && snapshotAge(snapshot) > VERIFIED_TTL_MS))) {
+            throw new Error('v17.5 stale sync time');
+          }
+          if (cacheWriteSucceeded && !force) {
             commitChainCache(cacheKey, {
               expectedGeneration: startGen,
               readStartedAtMs,
@@ -1267,28 +1304,42 @@ export default {
           }
           return snapshot;
         };
-        const inflight = memChainInflightByTarget.get(cacheKey);
-        const job = inflight || { promise:refreshChainSnapshot(), trace };
-        if (!inflight) {
-          memChainInflightByTarget.set(cacheKey, job);
-          const cleanup = () => {
-            if (memChainInflightByTarget.get(cacheKey) === job) {
-              memChainInflightByTarget.delete(cacheKey);
+        const refresh = () => deadline ? deadline.run(refreshChainSnapshot) : refreshChainSnapshot();
+        const flight = () => {
+          const inflight = !force && memChainInflightByTarget.get(cacheKey);
+          if (inflight) return {job:inflight,shared:true};
+          const job = {promise:refresh(),trace};
+          if (!force) {
+            memChainInflightByTarget.set(cacheKey,job);
+            const cleanup = () => {
+              if (memChainInflightByTarget.get(cacheKey) === job) memChainInflightByTarget.delete(cacheKey);
+            };
+            job.promise.then(cleanup,cleanup);
+          }
+          return {job,shared:false};
+        };
+        const report = (job,error,shared,outcome) => {
+          if (trace) warnPublicRead(job.trace,job.trace?.stage ?? 'shared',error,shared,trace.route,outcome);
+        };
+        if (display) {
+          displayResult = await displaySnapshot({
+            env,origin:url.origin,target:cacheKey,ctx,local:()=>memChainCacheByTarget.get(cacheKey),flight,report,
+            transient:(job,error)=>isTransientRead(job.trace,error),
+          });
+          if (!displayResult) return unavailable();
+          ({ps,rounds} = displayResult.snapshot);
+          chainError = Boolean(displayResult.stale);
+        } else {
+          const {job,shared} = flight();
+          try {
+            ({ps,rounds} = await job.promise);
+          } catch (error) {
+            report(job,error,shared);
+            chainError = true;
+            if (!v175 && cached?.ps && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_STALE_MAX_SEC) {
+              ps = cached.ps;
+              rounds = cached.rounds;
             }
-          };
-          job.promise.then(cleanup, cleanup);
-        }
-        try {
-          ({ ps, rounds } = await job.promise);
-        } catch (error) {
-          if (trace) warnPublicRead(job.trace, job.trace?.stage ?? 'shared', error, Boolean(inflight), trace.route);
-          chainError = true;
-          // 仅允许在最大容忍窗口（60s）内短时降级读缓存，超时后绝不拿陈旧快照冒充实时状态
-          if (!isV175Protocol(env.A9_PROTOCOL_VERSION) && cached?.ps && (nowSec - cached.fetchedAt) <= CHAIN_CACHE_STALE_MAX_SEC) {
-            ps = cached.ps;
-            rounds = cached.rounds;
-          } else {
-            ps = { dataAvailable: false, currentRoundId: null, successCount: null, poolRemainingRaw: null, carryRaw: null, teamPoolRemainingRaw: null, teamCarryRaw: null };
           }
         }
       }
@@ -1304,7 +1355,7 @@ export default {
               { roundId: targetRid, round: extraRd, candles: [], chainFetchedAt: Math.floor(Date.now() / 1000) },
             ].sort((a, b) => Number(a.roundId) - Number(b.roundId));
           } catch (extraErr) {
-            console.error(`[a9mini-v15-worker] settle extra round #${targetRid} read error:`, extraErr?.message || extraErr);
+            console.error('[a9mini-v15-worker] settle extra round read error');
           }
         }
       }
@@ -1385,6 +1436,7 @@ export default {
       }
     }
 
+    if (publicGet && (!ps.dataAvailable || (chainError && !displayResult?.stale))) return unavailable();
     const stateStore = {
       isRoundCountFresh: (item) => ps?.dataAvailable === true
         && isFreshRound(item?.round?.status, item?.chainFetchedAt, Math.floor(Date.now() / 1000)),
@@ -1579,35 +1631,31 @@ export default {
         })()
       : null;
 
-    const readRunnerHeartbeats = hasD1
-      ? async () => {
-          try {
-            const res = await env.DB
-              .prepare('SELECT runner_id, role, network, last_seen_at, meta_json FROM runner_heartbeats ORDER BY last_seen_at DESC')
-              .all();
-            return (res?.results || []).map((r) => {
-              let meta = null;
-              if (r.meta_json) {
-                try { meta = JSON.parse(String(r.meta_json)); } catch { meta = { status: 'invalid' }; }
-              }
-              return {
-                runnerId: String(r.runner_id),
-                role: String(r.role),
-                network: String(r.network || ''),
-                lastSeenAt: Number(r.last_seen_at || 0),
-                meta,
-              };
-            });
-          } catch {
-            return [];
+    async function readRunnerHeartbeats() {
+      if (!hasD1) return [];
+      try {
+        const res = await env.DB
+          .prepare('SELECT runner_id, role, network, last_seen_at, meta_json FROM runner_heartbeats ORDER BY last_seen_at DESC')
+          .all();
+        return (res?.results || []).map((r) => {
+          let meta = null;
+          if (r.meta_json) {
+            try { meta = JSON.parse(String(r.meta_json)); } catch { meta = { status: 'invalid' }; }
           }
-        }
-      : async () => [];
+          return {
+            runnerId: String(r.runner_id),
+            role: String(r.role),
+            network: String(r.network || ''),
+            lastSeenAt: Number(r.last_seen_at || 0),
+            meta,
+          };
+        });
+      } catch {
+        return [];
+      }
+    }
 
-    const healthChecker = async ({ nowSec: checkNow }) => {
-      const cacheKey = rcAddr ? buildChainCacheKey(env) : null;
-      const cached = cacheKey ? memChainCacheByTarget.get(cacheKey) : null;
-      const cacheAgeSec = cached?.fetchedAt ? Math.max(0, checkNow - cached.fetchedAt) : null;
+    async function readHealthDatabase() {
       let dbOk = !hasD1;
       let dbError = null;
       if (hasD1) {
@@ -1660,8 +1708,12 @@ export default {
               ['auth_wallet_sessions', 'tg_user_id', '0048'],
             ] : []),
           ];
+          const tables = [...new Set(requiredColumns.map(([name])=>name))];
+          const info = tables.map(table=>env.DB.prepare(`PRAGMA table_info(${table})`));
+          const columns = probe && env.DB.batch
+            ? await env.DB.batch(info) : await Promise.all(info.map(stmt=>stmt.all()));
           for (const [table, column, version] of requiredColumns) {
-            const rows = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
+            const rows = columns[tables.indexOf(table)];
             if (!(rows?.results || []).some((r) => String(r?.name || '') === column)) {
               missingMigrations.push(`MIGRATION_${version}_MISSING_COLUMN:${table}.${column}`);
             }
@@ -1698,16 +1750,27 @@ export default {
           }
         } catch { dbOk = false; }
       }
-      const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, missingMigrations, nowSec: checkNow });
       // D-07：告警/Webhook 的运行时可见性。告警未配置不进入 ready 原因（避免恢复场景被锁死），
       // 但通过 alertsConfigured / alertDeliveryDegraded 显式暴露，不再静默。
       let alertState = null;
       if (dbOk && hasD1) {
         try {
           const rows = await env.DB.prepare('SELECT status, last_sent_at, detail_json FROM admin_alert_state').all();
-          alertState = summarizeAdminAlertState(rows?.results || [], checkNow);
+          alertState = summarizeAdminAlertState(rows?.results || [], Math.floor(Date.now()/1000));
         } catch { alertState = null; }
       }
+      const payouts = dbOk && hasD1 ? await readPayoutHealth(env.DB) : undefined;
+      return {dbOk,dbError,runnerHeartbeats,pendingOrders,missingMigrations,alertState,payouts};
+    }
+
+    const healthChecker = async ({ nowSec: checkNow }) => {
+      const cacheKey = rcAddr ? (probe ? 'health:' : '') + buildChainCacheKey(env) : null;
+      const cached = cacheKey ? memChainCacheByTarget.get(cacheKey) : null;
+      const cacheAgeSec = probe && ps?.syncedAt ? Math.max(0, checkNow - Math.floor(ps.syncedAt/1000))
+        : cached?.fetchedAt ? Math.max(0, checkNow - cached.fetchedAt) : null;
+      const {dbOk,dbError,runnerHeartbeats,pendingOrders,missingMigrations,alertState,payouts} =
+        await (healthProbe ?? readHealthDatabase());
+      const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, missingMigrations, nowSec: checkNow });
       const ops = buildOperationsReadiness(env);
       const alertDeliveryDegraded = ops.alertDeliveryDegraded || Boolean(alertState && alertState.stuckClaims > 0);
       return {
@@ -1720,7 +1783,7 @@ export default {
         admin: ops.admin,
         db: { bound: hasD1, ok: dbOk, ...(dbError ? { error: dbError } : {}) },
         cacheAgeSec,
-        payouts: dbOk && hasD1 ? await readPayoutHealth(env.DB) : undefined,
+        payouts,
         runnerHeartbeats,
       };
     };
@@ -1859,6 +1922,9 @@ export default {
       warnPublicRead(trace,'roundSource');
     }
 
+    if (publicGet && url.pathname === '/api/cards/supply-transparency' && out.status >= 500) {
+      warnPublicRead(trace,'supply');
+    }
     if (out.rawBody !== undefined) {
       const extra = {};
       if (out.contentType?.startsWith('image/')) {
@@ -1879,13 +1945,6 @@ export default {
       return resp;
     }
     // 公开只读共享缓存白名单：仅限无用户身份的公开成功 GET 响应，且请求未携带任何私人凭证、响应不写 Cookie。
-    const hasPrivateAuthHeader = Boolean(
-      request.headers.get('cookie') ||
-      request.headers.get('authorization') ||
-      request.headers.get('x-a9-session') ||
-      request.headers.get('x-telegram-init-data') ||
-      request.headers.get('x-a9-admin-token'),
-    );
     const hasSetCookies = Array.isArray(out.cookies) && out.cookies.length > 0;
     const isPublicReadRoute = request.method === 'GET' && out.status === 200 && query.fresh !== '1' && !hasPrivateAuthHeader && !hasSetCookies && (
       url.pathname === '/api/config' ||
@@ -1899,7 +1958,35 @@ export default {
     const jsonExtraHeaders = isPublicReadRoute
       ? { 'cache-control': 'public, max-age=5, s-maxage=5, stale-while-revalidate=15' }
       : { 'cache-control': 'no-store' };
+    if (publicGet) {
+      const age = snapshotAge({ps});
+      if (age > DISPLAY_LIMIT_MS || age < -5000 ||
+          (!displayResult?.stale && ps.poolSchedule?.roundActive && age > VERIFIED_TTL_MS)) return unavailable();
+      if (displayResult?.stale && out.status === 200) {
+        const flags = {degraded:true,stale:true,syncedAt:ps.syncedAt,ageSec:Math.floor(age/1000)};
+        const {data} = out.body;
+        if (isRoundsRead && Array.isArray(data)) {
+          out.body.data = data.map(row=>({...row,chainReadStale:true,snapshotStale:true,secondsRemaining:null}));
+        } else if ((isConfigRead || url.pathname === '/api/cards/supply-transparency') &&
+                   data && typeof data === 'object' && !Array.isArray(data)) {
+          out.body.data = {...data,...flags};
+        } else return unavailable();
+        Object.assign(out.body,flags);
+      }
+      jsonExtraHeaders['cache-control'] = 'no-store';
+      if (out.status === 503) jsonExtraHeaders['retry-after'] = '2';
+      if (display && isPublicReadRoute && !chainError && out.body?.ok === true) {
+        // Never let a browser or downstream cache extend the 15-second live window.
+        if (!ps.poolSchedule?.roundActive && age <= 5000) jsonExtraHeaders['cache-control'] = 'public, max-age=5, s-maxage=10, must-revalidate';
+        if (displayResult?.publish) {
+          const put = displayResult.publish();
+          if (ctx?.waitUntil) ctx.waitUntil(put);
+          else await put;
+        }
+      }
+    }
     const responseHeaders = new Headers(corsHeaders('application/json; charset=utf-8', jsonExtraHeaders, corsOrigin));
+    if (publicGet) responseHeaders.set('vary',PUBLIC_VARY);
     if (shadowReadOnly) responseHeaders.set('x-a9-public-mode', 'readonly');
     for (const cookie of out.cookies ?? []) responseHeaders.append('set-cookie', cookie);
     return new Response(JSON.stringify(out.body), { status: out.status, headers: responseHeaders });
@@ -1938,7 +2025,7 @@ export default {
             }
             if (alert.results.some(item => item.action?.includes('send_failed') || item.action === 'receipt_pending')) throw new Error('ALERT_DELIVERY_FAILED');
           } catch (alertErr) {
-            console.error('[a9mini-v15-worker] admin alert sentinel error:', alertErr?.message || alertErr);
+            console.error('[a9mini-v15-worker] admin alert sentinel error');
             throw alertErr;
           }
         }
@@ -1985,7 +2072,7 @@ export default {
           } catch (cleanupErr) {
             failure ??= cleanupErr;
             if (!/no such table/i.test(String(cleanupErr?.message || cleanupErr))) {
-              console.error('[a9-worker] scheduled cleanup failed:', cleanupErr?.message || cleanupErr);
+              console.error('[a9-worker] scheduled cleanup failed');
             }
           }
         }
@@ -2015,7 +2102,7 @@ export default {
             cardEngine: new D1QuestCardEngine({ db }), nowSec: Math.floor(Date.now() / 1000) });
           if (result.errors) throw new Error(`WARMUP_RETRY_REQUIRED:${result.errors}`);
         } catch (error) {
-          console.error('[a9-worker] warmup reward jobs failed:', error?.message || error);
+          console.error('[a9-worker] warmup reward jobs failed');
           throw error;
         }
       }
@@ -2052,7 +2139,7 @@ export default {
             (args) => tc.verifyMarketNoPayment({ ...args, jettonMasterAddress: env.A9_JETTON_MASTER_ADDRESS }, db));
         } catch (error) {
           failure ??= error;
-          console.error('[a9mini-worker] card payment reconciliation failed:', error?.message || error);
+          console.error('[a9mini-worker] card payment reconciliation failed');
         }
       }
       // 即便二级市场关闭期间，定时任务也继续核验并释放存量过期锁单
@@ -2073,7 +2160,7 @@ export default {
           });
         } catch (error) {
           failure ??= error;
-          console.error('[a9mini-worker] market reconciliation failed:', error?.message || error);
+          console.error('[a9mini-worker] market reconciliation failed');
         }
       }
       if (hasD1 && env.A9_ROUND_CONTROLLER_ADDRESS) {
@@ -2091,7 +2178,7 @@ export default {
           });
         } catch (error) {
           failure ??= error;
-          console.error('[a9mini-worker] stake reconciliation failed:', error?.message || error);
+          console.error('[a9mini-worker] stake reconciliation failed');
         }
       }
       if (failure) throw failure;
@@ -2116,14 +2203,14 @@ export default {
           await retryPaidChestCardJobs({ db, questCardEngine: cronQuestCardEngine, nowSec });
         } catch (cardJobErr) {
           failure ??= cardJobErr;
-          console.error('[a9mini-v15-worker] retryPaidChestCardJobs error:', cardJobErr?.message || cardJobErr);
+          console.error('[a9mini-v15-worker] retryPaidChestCardJobs error');
         }
         await fence(ctx)();
         try {
           await retryPromoCardJobs({ db, questCardEngine: cronQuestCardEngine, identityStore, broadcaster, nowSec });
         } catch (promoJobErr) {
           failure ??= promoJobErr;
-          console.error('[a9mini-v15-worker] retryPromoCardJobs error:', promoJobErr?.message || promoJobErr);
+          console.error('[a9mini-v15-worker] retryPromoCardJobs error');
         }
       }
       if (failure) throw failure;
@@ -2205,7 +2292,7 @@ export default {
                 .bind(startId, ps.currentRoundId).all();
               versions = new Map((rows?.results || []).map((row) => [Number(row.round_id), Number(row.updated_at)]));
             } catch (error) {
-              console.error('[a9mini-v15-worker] cannot read round cache versions:', error?.message || error);
+              console.error('[a9mini-v15-worker] cannot read round cache versions');
             }
           }
           let cacheWriteSucceeded = !hasD1 || versions !== null;
@@ -2231,10 +2318,7 @@ export default {
             const syncedAtSec = Math.floor(Date.now() / 1000);
             for (const errEntry of roundErrors) {
               failedRoundIds.push(errEntry.roundId);
-              console.error(
-                `[a9mini-v15-worker] scheduled round #${errEntry.roundId} read error:`,
-                errEntry.reason?.message || errEntry.reason,
-              );
+              console.error('[a9mini-v15-worker] scheduled round read error');
             }
             for (const item of rounds) {
               const { roundId: rId, round: rd, candles: roundCandles } = item;
@@ -2248,7 +2332,7 @@ export default {
                       await predictionEngine.settleRoundBets(rId, rd.status === 2, Number(rd.qualifiedCandles || 0));
                     }
                   } catch (settleErr) {
-                    console.error(`[a9mini-v15-worker] round #${rId} prediction settle error:`, settleErr?.message || settleErr);
+                    console.error('[a9mini-v15-worker] round prediction settle error');
                   }
                 }
                 await guard();
@@ -2262,7 +2346,7 @@ export default {
                     dmLimit: 10,
                   });
                 } catch (bcErr) {
-                  console.error(`[a9mini-v15-worker] round #${rId} broadcast error:`, bcErr?.message || bcErr);
+                  console.error('[a9mini-v15-worker] round broadcast error');
                 }
               }
             }
@@ -2305,7 +2389,7 @@ export default {
         }
       } catch (e) {
         if (e?.code === 'CRON_LEASE_REVOKED') throw e;
-        console.error('[a9mini-v15-worker] scheduled sync error:', e?.message || e);
+        console.error('[a9mini-v15-worker] scheduled sync error');
         throw e;
       } finally {
         try {
@@ -2314,7 +2398,7 @@ export default {
             await predictionEngine.reclaimExpiredVouchers(Date.now(), { budgetLedger, limit: 50 });
           }
         } catch (reclaimErr) {
-          console.error('[a9mini-v15-worker] expired voucher reclaim error:', reclaimErr?.message || reclaimErr);
+          console.error('[a9mini-v15-worker] expired voucher reclaim error');
         }
       }
       return { backlog: failedRoundIds.length, synced, failedRoundIds };
@@ -2721,7 +2805,7 @@ export async function runAdminAlertSentinel({
   try {
     snapshot = await reviewSnapshot(db);
   } catch (error) {
-    console.error('[a9-worker] review snapshot unavailable:', error?.message || error);
+    console.error('[a9-worker] review snapshot unavailable');
   }
   const { reviewOrders = [], reviewJobs = [], chestReviews = [], cardReviews = [] } = snapshot || {};
   const hasReview = !snapshot || [reviewOrders, reviewJobs, cardReviews, chestReviews].some(rows => rows.length > 0);

@@ -2139,7 +2139,7 @@ export class D1QuestCardEngine {
         ).bind(nowSec, intent.intent_id).run();
         // An individual RPC or evidence error must not prevent the remaining
         // intents in this batch from being reconciled.
-        if (error?.code !== 'ONCHAIN_TX_PENDING') console.error('[stake-reconcile] intent failed:', intent.intent_id, error?.code || error?.message);
+        if (error?.code !== 'ONCHAIN_TX_PENDING') console.error('[stake-reconcile] intent failed');
       }
     }
   }

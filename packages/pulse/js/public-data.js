@@ -165,6 +165,11 @@ function retryDelay(response) {
 function unpack({body, receivedAt}) {
   requireField(body?.ok === true && !body.error && body.data != null
     && body.isDemo !== true && body.mode !== 'demo', 'INVALID_RESPONSE');
+  // Never promote a display-only fallback to an actionable model. The existing
+  // retry banner may retain an earlier independently verified, unexpired view.
+  if (body.degraded || body.stale || body.data.degraded || body.data.stale) {
+    throw Object.assign(Error('Synchronizing'), {code:'SERVICE_NOT_READY',transient:true});
+  }
   return { data: body.data, receivedAt };
 }
 
@@ -191,9 +196,14 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal } = {
   const timer = early ? null : setTimeout(abort, 8000);
   try {
     const results = await (early?.result ?? Promise.allSettled([read('/api/config', controller.signal), read('/api/rounds', controller.signal)]));
-    const limited = results.map(r=>r.value?.failure).filter(r=>r?.status === 429 && !r.redirected);
+    const failures = results.map(r=>r.value?.failure).filter(r=>r && !r.redirected);
+    const limited = failures.filter(r=>r.status === 429);
+    const busy = failures.filter(r=>r.status === 503 && r.headers.has('retry-after'));
     if (limited.length) throw Object.assign(Error('Rate limited'), {
-      code:'RATE_LIMITED', retryAfterMs:Math.max(...limited.map(retryDelay)),
+      code:'RATE_LIMITED', retryAfterMs:Math.max(...limited.concat(busy).map(retryDelay)),
+    });
+    if (busy.length) throw Object.assign(Error('Service busy'), {
+      code:'SERVICE_NOT_READY', transient:true, retryAfterMs:Math.max(...busy.map(retryDelay)),
     });
     controller.signal.throwIfAborted();
     requireField(!globalThis.document?.hidden, 'PAGE_HIDDEN');

@@ -135,7 +135,8 @@ async function diagnosticFixture(t) {
     return perform.apply(this,args);
   });
   settings.env=env;
-  settings.read=path=>worker.fetch(new Request('https://site.invalid/api/'+path+'?marker=canary-query'),env);
+  settings.read=(path,headers={},ctx,instance=worker)=>instance.fetch(new Request('https://site.invalid/api/'+path,
+    {headers:{referer:'https://ref.invalid/?marker=canary-query',...headers}}),env,ctx);
   t.mock.method(console,'warn',(...args)=>{
     assert.equal(args.length,1);
     assert.doesNotMatch(args[0],/canary|https?:|0:[a-f0-9]{64}/i);
@@ -145,7 +146,7 @@ async function diagnosticFixture(t) {
     const target=new URL(url);
     assert.equal(target.origin,'https://rpc.invalid');
     settings.calls++;
-    if (settings.failure) return settings.failure(target.pathname,opts);
+    if (settings.failure) return settings.failure(target.pathname+target.search,opts);
     return Response.json(await rpc.request(target.pathname+target.search,opts));
   });
   return settings;
@@ -154,9 +155,9 @@ async function diagnosticFixture(t) {
 test('v17.5 D1 cache exception is recoverable and still starts RPC reads',async t=>{
   const f=await diagnosticFixture(t);
   f.d1=true;
-  const result=await f.read('rounds');
+  const result=await f.read('rounds/1');
   assert.equal(result.status,200);
-  assert.equal((await result.json()).data.length,1);
+  assert.equal((await result.json()).data.roundId,1);
   assert.equal(f.calls,7);
   assert.equal(f.logs[0].reason,'D1_CACHE_READ');
   assert.equal(f.logs[0].d1Failed,true);
@@ -187,8 +188,9 @@ test('shared failure keeps the owner diagnosis and clears the failed promise bef
   await new Promise(resolve=>setImmediate(resolve));
   held.resolve();
   const [config,rounds]=await Promise.all([owner,subscriber]);
-  assert.equal(config.status,200);
-  assert.equal((await config.json()).data.poolState.dataAvailable,false);
+  assert.equal(config.status,503);
+  assert.equal((await config.json()).error.code,'CHAIN_UNAVAILABLE');
+  assert.equal(config.headers.get('retry-after'),'2');
   assert.equal(rounds.status,503);
   assert.equal(f.calls,2);
   assert.equal(f.logs.length,2);
@@ -219,7 +221,7 @@ for (const [kind,status] of [['RPC_429',429],['RPC_5XX',503],['RPC_TIMEOUT',0],[
     assert.equal((await response.json()).error.code,'CHAIN_UNAVAILABLE');
     assert.equal(f.logs.length,1);
     assert.equal(f.logs[0].reason,kind);
-    assert.equal(f.logs[0].rpcAttempts,8);
+    assert.equal(f.logs[0].rpcAttempts,4);
   });
 }
 
@@ -234,9 +236,12 @@ test('master code mismatch fails the public read even if the controller passed',
 
 test('a failing diagnostic sink cannot turn a D1 cache miss into a failed public read',async t=>{
   const f=await diagnosticFixture(t);
+  // Separate this detail-route warning from the preceding 30s log limiter bucket.
+  t.mock.method(Date,'now',()=>(now+31)*1000);
+  f.rpc.info.sync_utime=now+31;
   console.warn.mock.mockImplementation(()=>{throw Error('canary-sink');});
   f.d1=true;
-  assert.equal((await f.read('config')).status,200);
+  assert.equal((await f.read('rounds/1')).status,200);
   assert.equal(console.warn.mock.callCount(),1);
   assert.equal(f.calls,7);
 });
@@ -254,3 +259,328 @@ for (const kind of ['SYNC_MISSING','SYNC_STALE','CONTRACT_MISMATCH']) {
     assert.equal(f.logs[0].rpcAttempts,kind==='CONTRACT_MISMATCH'?7:4);
   });
 }
+
+async function publicFixture(t) {
+  const f=await diagnosticFixture(t);
+  let instant=now*1000;
+  t.mock.method(Date,'now',()=>instant);
+  f.advance=seconds=>{instant+=1000*seconds;};
+  const entries=new Map(), jobs=[];
+  Object.assign(f,{hits:0,puts:0,matches:0,entries,ctx:{waitUntil(p){jobs.push(p);}},
+    flush:async()=>{while (jobs.length) await Promise.all(jobs.splice(0));}});
+  const previous=Object.getOwnPropertyDescriptor(globalThis,'caches');
+  Object.defineProperty(globalThis,'caches',{configurable:true,value:{default:{
+    async match(key) {
+      f.matches++;
+      if (f.hung) return new Promise(()=>{});
+      if(f.cacheDown) throw Error('unavailable');
+      const hit=entries.get(key.url);
+      if(hit) f.hits++;
+      return hit?.clone();
+    },
+    async put(key,response) {
+      if(f.cacheDown) throw Error('unavailable');
+      f.puts++;
+      entries.set(key.url,response.clone());
+    },
+  }}});
+  t.after(()=>previous?Object.defineProperty(globalThis,'caches',previous):delete globalThis.caches);
+  return f;
+}
+
+test('shared verified chain cache survives an isolate change, rebinds CORS, contains no account or config response',async t=>{
+  const f=await publicFixture(t);
+  const first=await f.read('config',{origin:'https://a9.lat'},f.ctx);
+  await f.flush();
+  assert.equal(first.status,200);
+  assert.equal(f.puts,1);
+  assert.equal(f.calls,7);
+  const [key,entry]=[...f.entries][0];
+  assert.doesNotMatch(key,/canary|rpc\.invalid|0:[a-f0-9]{64}/);
+  assert.equal(entry.headers.get('set-cookie'),null);
+  assert.doesNotMatch(await entry.clone().text(),/canary|checkoutChannels|walletKey|owner|adminToken|session|tg_user_id|meta_json/i);
+  // A different ESM instance gets fresh memory but the same simulated edge.
+  const isolated=(await import('../src/cf-worker.mjs?other-isolate')).default;
+  const hit=await f.read('rounds',{origin:'https://app.a9.lat'},f.ctx,isolated);
+  assert.equal(hit.status,200);
+  assert.equal(hit.headers.get('access-control-allow-origin'),'https://app.a9.lat');
+  assert.equal((await hit.json()).data[0].roundId,1);
+  assert.equal(f.hits,1);
+  assert.equal(f.calls,7);
+  f.env.A9_TEAM_WALLET_ADDRESS=addr('9');
+  assert.equal((await f.read('rounds',{},f.ctx,isolated)).status,503);
+  assert.equal(f.hits,1);
+  assert.equal(f.puts,1);
+});
+
+test('cold concurrent pair coalesces; soft-age waitUntil refresh never blocks the visitor',async t=>{
+  const f=await publicFixture(t);
+  const group=()=>Promise.all(Array.from({length:16},(_,i)=>f.read(i%2?'config':'rounds',{},f.ctx)));
+  assert.ok((await group()).every(r=>r.status===200));
+  await f.flush();
+  assert.equal(f.calls,7);
+  assert.equal(f.puts,1);
+  f.advance(9);
+  const barrier=Promise.withResolvers();
+  f.failure=async (path,opts)=>{
+    await barrier.promise;
+    return Response.json(await f.rpc.request(path,opts));
+  };
+  const warm=await group();
+  assert.ok(warm.every(r=>r.status===200 && r.headers.get('cache-control')==='no-store'));
+  assert.equal(f.calls,9);
+  f.rpc.info.sync_utime=now+9;
+  barrier.resolve();
+  await f.flush();
+  assert.equal(f.calls,14);
+  assert.equal(f.puts,2);
+  const after=await f.read('config');
+  assert.equal((await after.json()).data.syncedAt,(now+9)*1000);
+});
+
+for (const fault of [503,'timeout']) test('18s supply snapshot survives '+fault+' as a labelled, uncacheable object',async t=>{
+  const f=await publicFixture(t);
+  const dir=mkdtempSync(join(tmpdir(),'a9-supply-'));
+  const file=join(dir,'db.sqlite');
+  initLocal(file);
+  const db=createSqliteFileD1(file);
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  Object.assign(f.env,{DB:db,A9_PUBLIC_READ_ONLY:'0',A9_LAUNCH_STAGE:'',A9_LIVE_FUNDS_ENABLED:''});
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn));
+  assert.equal((await f.read('rounds')).status,200);
+  f.advance(18);
+  f.failure=async()=>{
+    if (fault==='timeout') throw new DOMException('offline','TimeoutError');
+    return new Response('',{status:fault});
+  };
+  const res=await f.read('cards/supply-transparency');
+  assert.equal(res.status,200);
+  assert.equal(res.headers.get('cache-control'),'no-store');
+  const body=await res.json();
+  assert.equal(body.ok,true);
+  assert.ok(Array.isArray(body.data.pools));
+  for (const item of [body,body.data]) {
+    assert.equal(item.degraded,true);
+    assert.equal(item.stale,true);
+    assert.equal(item.syncedAt,now*1000);
+    assert.equal(item.ageSec,18);
+  }
+  f.advance(43);
+  assert.equal((await f.read('cards/supply-transparency')).status,503);
+  await f.flush();
+  assert.equal(f.puts,1);
+});
+
+for (const fault of ['timeout',429,503]) test('bounded display fallback on '+fault+' retains actual sync time, then expires',async t=>{
+  const f=await publicFixture(t);
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn));
+  assert.equal((await f.read('rounds')).status,200);
+  f.advance(19);
+  f.failure=async()=>{
+    if (fault==='timeout') throw new DOMException('offline','TimeoutError');
+    return new Response('',{status:fault});
+  };
+  const pair=await Promise.all([f.read('config'),f.read('rounds')]);
+  for (const res of pair) {
+    assert.equal(res.status,200);
+    assert.equal(res.headers.get('cache-control'),'no-store');
+    const body=await res.json();
+    assert.equal(body.stale,true);
+    assert.equal(body.degraded,true);
+    assert.equal(body.syncedAt,now*1000);
+    assert.equal(body.ageSec,19);
+    if (Array.isArray(body.data)) {
+      assert.equal(body.data[0].chainReadStale,true);
+      assert.equal(body.data[0].secondsRemaining,null);
+    } else assert.equal(body.data.stale,true);
+  }
+  assert.equal(f.puts,1);
+  for (const path of ['config?fresh=1','rounds?fresh=1','cards/supply-transparency?fresh=1']) {
+    assert.equal((await f.read(path)).status,503);
+  }
+  f.advance(42);
+  for (const path of ['config','rounds']) {
+    const res=await f.read(path);
+    assert.equal(res.status,503);
+    assert.equal(res.headers.get('retry-after'),'2');
+    assert.equal(res.headers.get('cache-control'),'no-store');
+    assert.equal((await res.json()).data,undefined);
+  }
+  assert.equal(f.puts,1);
+});
+
+test('private, fresh, authenticated and write requests cannot read or populate display cache',async t=>{
+  const f=await publicFixture(t);
+  await f.read('config');
+  const count=f.matches;
+  for (const headers of [{cookie:'canary'},{authorization:'canary'},{'x-a9-admin-session':'canary'},
+    {'x-telegram-init-data':'canary'},{'x-a9-session':''}]) {
+    const calls=f.calls;
+    const res=await f.read('rounds',headers);
+    assert.equal(res.headers.get('cache-control'),'no-store');
+    assert.equal(f.calls-calls,7);
+  }
+  for (const path of ['config?fresh=1','rounds?fresh=1','health?fresh=1','health?fresh=1']) {
+    const calls=f.calls;
+    const res=await f.read(path);
+    assert.equal(res.headers.get('cache-control'),'no-store');
+    assert.equal(f.calls-calls,7);
+  }
+  for (const path of ['auth/session','cards/mine','presale/orders']) {
+    assert.equal((await f.read(path)).headers.get('cache-control'),'no-store');
+  }
+  for (const method of ['POST','PATCH','DELETE']) {
+    const r=await worker.fetch(new Request('https://site.invalid/api/wallet/signing-review',{method}),f.env,f.ctx);
+    assert.equal(r.status,405); // read-only deployment gate still runs first
+    assert.equal(r.headers.get('cache-control'),'no-store');
+  }
+  assert.equal(f.matches,count);
+  assert.equal(f.puts,1);
+});
+
+test('cache outage is a miss, verification failures cannot be masked by a warm snapshot',async t=>{
+  const f=await publicFixture(t);
+  f.cacheDown=true;
+  assert.equal((await f.read('config')).status,200);
+  f.advance(16);
+  f.rpc.info.sync_utime=now+16;
+  f.rpc.methods.get_protocol_state[9]=num(1);
+  const res=await f.read('config');
+  assert.equal(res.status,503);
+  assert.equal(res.headers.get('cache-control'),'no-store');
+  assert.equal(f.puts,0);
+});
+
+test('no prior snapshot: non-200 never enters cache and a new job immediately recovers',async t=>{
+  const f=await publicFixture(t);
+  f.failure=async()=>new Response('',{status:403});
+  for(const r of await Promise.all([f.read('config'),f.read('rounds')])) {
+    assert.equal(r.status,503);
+    assert.equal(r.headers.get('retry-after'),'2');
+  }
+  assert.equal(f.entries.size,0);
+  assert.equal(f.calls,2);
+  f.failure=null;
+  assert.equal((await f.read('config')).status,200);
+  assert.equal(f.calls,9);
+  assert.equal(f.puts,1);
+});
+
+test('public whole-job deadline aborts stalled transport, including the retry; normal client keeps its defaults',async t=>{
+  const f=await publicFixture(t);
+  const normal=client();
+  assert.equal(normal.maxRetries,3);
+  assert.equal(normal.timeoutMs,8000);
+  let aborted=0;
+  f.failure=(_,opts)=>new Promise((resolve,reject)=>{
+    opts.signal.addEventListener('abort',()=>{aborted++;reject(opts.signal.reason);},{once:true});
+  });
+  const keepAlive=setTimeout(()=>{},7000);
+  t.after(()=>clearTimeout(keepAlive));
+  const start=performance.now();
+  const res=await f.read('rounds');
+  const elapsed=performance.now()-start;
+  assert.equal(res.status,503);
+  assert.ok(elapsed>=4900 && elapsed<5800,String(elapsed));
+  assert.equal(f.calls,4);
+  assert.equal(aborted,4);
+  assert.equal(f.puts,0);
+  f.failure=null;
+  assert.equal((await f.read('rounds')).status,200);
+});
+
+test('verified NO_ROUND is cacheable for 5/10 seconds; a 60s-old display never gains age on read',async t=>{
+  const f=await publicFixture(t);
+  const [config,,aux]=parseBoc(f.rpc.info.data)[0].refs;
+  const protocol=[0,0,2435000,0,0,0,0,0,0,0];
+  f.rpc.info.data=await serializeBoc(cellFromBits('0'+pack(protocol,[32,32,128,128,128,128,64,64,128,128])
+    +'0'+bits(0,16),[config,aux]));
+  f.rpc.methods.get_protocol_state=protocol.map(num);
+  f.rpc.methods.get_pool_schedule=[2435,0,2435,0,0].map(num);
+  const a=await f.read('config');
+  const b=await f.read('rounds');
+  for(const res of [a,b]) {
+    assert.equal(res.status,200);
+    assert.equal(res.headers.get('cache-control'),'public, max-age=5, s-maxage=10, must-revalidate');
+  }
+  assert.equal((await a.json()).data.poolState.currentRoundId,0);
+  assert.deepEqual((await b.json()).data,[]);
+  f.advance(60);
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn));
+  f.failure=async()=>new Response('',{status:503});
+  const fallback=await (await f.read('rounds')).json();
+  assert.equal(fallback.stale,true);
+  assert.equal(fallback.ageSec,60);
+  assert.deepEqual(fallback.data,[]);
+  f.advance(0.001);
+  assert.equal((await f.read('rounds')).status,503);
+  assert.equal(f.puts,1);
+});
+
+test('actual D1 adapter, admin authentication failure and payment gates cannot use stale or public results',async t=>{
+  const f=await publicFixture(t);
+  const dir=mkdtempSync(join(tmpdir(),'a9-public-'));
+  const file=join(dir,'db.sqlite');
+  initLocal(file);
+  const db=createSqliteFileD1(file);
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  Object.assign(f.env,{DB:db,A9_PUBLIC_READ_ONLY:'0',A9_LAUNCH_STAGE:'',A9_LIVE_FUNDS_ENABLED:''});
+  const res=await f.read('rounds');
+  assert.equal(res.status,200);
+  assert.equal(f.puts,1);
+  const publicSupply = await (await f.read('cards/supply-transparency')).json();
+  assert.equal(publicSupply.ok,true);
+  assert.doesNotMatch(JSON.stringify(publicSupply), /walletKey|accountId|owner_wallet|tg_user_id/);
+  const count=f.matches;
+  f.failure=async()=>new Response('',{status:403});
+  const admin=await f.read('admin/health');
+  assert.ok([401,403,503].includes(admin.status));
+  assert.equal(admin.headers.get('cache-control'),'no-store');
+  for (const [path,action] of [['wallet/signing-review','stake'],['wallet/signing-review','claim'],
+    ['wallet/signing-review','early_exit'],['cards/stake-intent','stake'],['presale/intent','presale']]) {
+    const request=new Request('https://site.invalid/api/'+path,{method:'POST',
+      headers:{origin:'https://a9.lat','content-type':'application/json'},body:JSON.stringify({action})});
+    const result=await worker.fetch(request,f.env,f.ctx);
+    assert.ok(result.status>=400);
+    assert.equal(result.headers.get('cache-control'),'no-store');
+  }
+  assert.equal(f.matches,count);
+  assert.equal(f.puts,1);
+  await f.flush();
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM presale_orders').first()).n,0);
+});
+
+test('hung edge lookup releases its slot and never blocks the verified source',async t=>{
+  const f=await publicFixture(t);
+  const keepAlive=setTimeout(()=>{},2000);
+  t.after(()=>clearTimeout(keepAlive));
+  f.hung=true;
+  assert.equal((await f.read('config')).status,200);
+  assert.equal(f.calls,7);
+  f.advance(16);
+  f.rpc.info.sync_utime=now+16;
+  f.hung=false;
+  assert.equal((await f.read('config')).status,200);
+  assert.equal(f.puts,1);
+});
+
+test('a failed background refresh does not advance syncedAt; the next foreground read can recover',async t=>{
+  const f=await publicFixture(t);
+  assert.equal((await f.read('rounds')).status,200);
+  f.advance(9);
+  f.failure=async()=>new Response('',{status:403});
+  const warm=await f.read('config',{},f.ctx);
+  assert.equal((await warm.json()).data.syncedAt,now*1000);
+  await f.flush();
+  assert.equal(f.puts,1);
+  assert.ok(f.logs.some(x=>x.outcome==='background' && x.cacheSource==='memory'));
+  f.advance(7);
+  assert.equal((await f.read('config')).status,503);
+  assert.equal(f.puts,1);
+  f.failure=null;
+  f.rpc.info.sync_utime=now+16;
+  const recovered=await f.read('config');
+  assert.equal(recovered.status,200);
+  assert.equal((await recovered.json()).data.syncedAt,(now+16)*1000);
+  assert.equal(f.puts,2);
+});
