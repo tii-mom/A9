@@ -122,6 +122,7 @@ test('candidate stake flow in Chromium, no network and no connected wallet', asy
     await slots.nth(1).selectOption(cardIds[3]);
     assert.ok(await button('Review stake').isDisabled());
     assert.match(await body(),/Short by 999,000 A9/);
+    assert.equal(await page.locator('.stake-gap a').getAttribute('href'),'#/market');
     await pick();
     assert.equal(await page.evaluate(() => posts.length),0);
     const rows = await page.evaluate(() => review.rows.flat());
@@ -200,7 +201,8 @@ test('candidate stake flow in Chromium, no network and no connected wallet', asy
       assert.equal(await button('Review stake').count(),0);
       assert.match(await body(),/850 A9/);
       assert.match(await body(),/150 A9/);
-      assert.match(await body(),/0.000000123 A9/);
+      assert.match(await body(),/<0\.01 A9/);
+      assert.ok(await page.locator('[title="0.000000123 A9"]').count());
       await button(early ? 'Exit early' : 'Claim unlocked A9').click();
       const intent = await page.evaluate(() => review.prepare());
       assert.equal(intent.action,early ? 'early_exit' : 'claim');

@@ -1,5 +1,5 @@
 import {icon, questHeading} from '../js/primitives.js';
-import {raw, usd} from '../js/money.js';
+import {a9Markup, usd} from '../js/money.js';
 
 export function detailButton(action, symbol, name) {
   return `<button class="mini-info" data-action="${action}" aria-haspopup="dialog">
@@ -80,8 +80,8 @@ export function dashboard({t, data:r, fan, roundName, label, clock, chart, histo
     <span>${title}${icon('chevronRight',15)}</span>
     <span><strong>${value}</strong></span></button>`;
   const stats = `<section class="quest-facts" aria-label="${t('本轮数据','Round data')}">
-    ${tile('trophy',t('未分配奖池','Unallocated pool'),raw(r.poolRemainingRaw)+' A9')}
-    ${tile('layers',t('本轮锁仓','Staked'),r.roundId?raw(r.totalAcceptedStakeRaw)+' A9':t('开轮后启用','Awaiting round'))}
+    ${tile('trophy',t('未分配奖池','Unallocated pool'),a9Markup(r.poolRemainingRaw)+' A9')}
+    ${tile('layers',t('本轮锁仓','Staked'),r.roundId?a9Markup(r.totalAcceptedStakeRaw)+' A9':t('开轮后启用','Awaiting round'))}
     ${r.roundId ? tile('target',t('开轮基准价 / 目标价','Open / Target'),usd(r.roundBasePriceUsdE8)+' / '+usd(r.targetPriceUsdE8)):''}
     </section>`;
   const previous = r.rounds.slice(0,-1).reverse();
@@ -90,7 +90,7 @@ export function dashboard({t, data:r, fan, roundName, label, clock, chart, histo
     ${previous.length ? historyRows(previous.slice(0,3)) : `<div class="empty-reports">${icon('flag',22)}
       <div>${t('暂无已核验的往期战报','No verified reports yet')}<small>${t('轮次结算后可查看达标次数和锁仓量','Qualifying intervals and stakes appear after settlement')}</small></div></div>`}</section>`;
   if (details) return `<div class="quest-grid mini-round round-info">${questHeading(t,name,tryIt,true)}${stats}${past}</div>`;
-  return `<div class="quest-grid tx-quest mini-round">
+  return `${signedIn?'<div class="welcome-slot" data-welcome></div>':''}<div class="quest-grid tx-quest mini-round">
     ${art}${r.roundId?chart(r):pricePanel(t,r)}${entry(t,r,signedIn)}
     ${heading}${stats}${past}</div>`;
 }

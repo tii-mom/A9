@@ -138,7 +138,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       }
       await page.locator('header a[href="#/rewards"]').click();
       await page.getByText(web?'已实收并发卡':'Received · Cards issued').waitFor();
-      await page.getByText('1,000.000000001 A9').waitFor();
+      await page.locator('[title="1,000.000000001 A9"]').filter({hasText:'≈1,000 A9'}).first().waitFor();
       await snap('vault');
       const visible=hidden=>page.evaluate(value=>{
         Object.defineProperty(document,'hidden',{configurable:true,value});
@@ -189,6 +189,11 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       phase=null;
       await page.clock.fastForward(9100);
       await stage(3);
+      const delivery=page.locator('.moment.delivery[open]');
+      await delivery.waitFor();
+      assert.match(await delivery.locator('h2').innerText(),/1,500/);
+      assert.match(await delivery.locator('.moment-receipt').innerText(),/T2 × 3/);
+      await delivery.locator('.moment-close').click();
       const completed=reads;
       await page.clock.fastForward(10000);
       assert.equal(reads,completed);

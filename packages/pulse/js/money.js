@@ -74,3 +74,29 @@ export function releasedAt(bill, seconds) {
   const unlocked=BigInt(bill.immediateRewardRaw)+BigInt(bill.vestingPrincipalRaw)*elapsed/span;
   return {unlocked, remaining:BigInt(bill.totalRewardRaw)-unlocked};
 }
+
+// Presentation only. This self-contained function also runs in the SRI-pinned
+// paper reader. Quotes, signed amounts, GRAM and E8 prices never pass through it.
+export function a9Display(value) {
+  if (value==null || value==='') return {text:'—',exact:''};
+  const n=BigInt(value);
+  if (n<0n) throw new RangeError('Negative A9 amount');
+  const digits=String(n).padStart(10,'0');
+  const whole=digits.slice(0,-9).replace(/\B(?=(\d{3})+(?!\d))/g,',');
+  const tail=digits.slice(-9);
+  const fraction=tail.slice(0,2).replace(/0+$/,'');
+  const prefix=/[1-9]/.test(tail.slice(2)) ? '≈' : '';
+  const text=n>0n && n<10000000n ? '<0.01' : prefix+whole+(fraction?'.'+fraction:'');
+  return {text,exact:whole+'.'+tail+' A9'};
+}
+
+// Each bill row carries its exact amount as an independent tooltip.
+export function a9Line(value) {
+  const {text,exact}=a9Display(value);
+  return [exact ? text+' A9' : text,exact];
+}
+
+export function a9Markup(value) {
+  const {text,exact}=a9Display(value);
+  return exact ? '<span title="'+exact+'">'+text.replace('<','&lt;')+'</span>' : text;
+}

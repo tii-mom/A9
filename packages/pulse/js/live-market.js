@@ -1,11 +1,11 @@
 import { icon } from './primitives.js';
-import { raw } from './money.js';
+import { raw,a9Line,a9Display } from './money.js';
 
 export const html = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;')
   .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const tradeRoute = '#/market?tab=trade&amp;view=';
 const chestArt = sku => `<span class="m-chest-art" data-metal="${html(sku.tier)}" aria-hidden="true"></span>`;
-const row = (label, text) => `<div class="bill-row"><span>${label}</span><strong>${html(text)}</strong></div>`;
+const row = (label, text, exact) => `<div class="bill-row"><span>${label}</span><strong${exact ? ' title="'+html(exact)+'"' : ''}>${html(text)}</strong></div>`;
 const gram = value => raw(value) + ' GRAM';
 const guaranteed = (sku, t) => t(sku.guaranteedCardsZh, sku.guaranteedCardsEn);
 
@@ -26,11 +26,12 @@ function chestCard(sku, t) {
   const name = html(t(sku.zh, sku.en));
   const total = gram(sku.totalPayNano);
   const cards = guaranteed(sku,t);
+  const amount = a9Display(sku.baseA9Raw);
   return `<button type="button" class="m-sku" data-chest="${html(sku.skuId)}" data-metal="${html(sku.tier)}" aria-haspopup="dialog">
     <strong class="m-title">${name}</strong>
     <span class="m-plinth">${chestArt(sku)}</span>
     <span class="m-sku-info">
-      <b>${raw(sku.baseA9Raw)} <small>A9</small></b>
+      <b title="${amount.exact}">${html(amount.text)} <small>A9</small></b>
       <span>${cards ? `${t('固定送','Incl.')} <span>${html(cards)}</span>` : t('赠卡待核实','Cards unverified')}</span>
     </span>
     <span class="m-foot"><span><span class="m-pay">${t('合计','Total')}</span> <b>${total}</b></span>
@@ -77,18 +78,19 @@ export function market(data, t, query = {}, experience = null) {
 
 export function chestDetail(sku,t) {
   const cards = guaranteed(sku,t);
+  const amount = a9Display(sku.baseA9Raw);
   const unknown = t('待核实','Unverified');
   return `<div class="m-live-detail">
     <div class="m-unbox" data-metal="${html(sku.tier)}">
       ${chestArt(sku)}
       <div class="m-sku-info">
         <span>${sku.maxBoostA9Raw > 0n ? t('发至钱包的基础数量','Base amount to wallet') : t('固定发至钱包','Fixed amount to wallet')}</span>
-        <b>${raw(sku.baseA9Raw)} <small>A9</small></b>
+        <b title="${amount.exact}">${html(amount.text)} <small>A9</small></b>
         <span>${cards ? t('金库固定赠卡','Fixed cards in Vault') : t('赠卡','Cards')} <span>${html(cards || unknown)}</span></span>
       </div>
     </div>
-    ${sku.maxBoostA9Raw > 0n ? row(t('额外 A9 上限','Maximum bonus'), raw(sku.maxBoostA9Raw) + ' A9') : ''}
-    ${row(t('累计冲关额度','Total entry capacity'),cards ? raw(sku.cardQuotaA9Raw) + ' A9' : unknown)}
+    ${sku.maxBoostA9Raw > 0n ? row(t('额外 A9 上限','Maximum bonus'), ...a9Line(sku.maxBoostA9Raw)) : ''}
+    ${row(t('累计冲关额度','Total entry capacity'),...(cards ? a9Line(sku.cardQuotaA9Raw) : [unknown]))}
     ${row(t('箱价','Chest'),gram(sku.priceNano))}
     ${row(t('配送费','Delivery'),gram(sku.deliveryFeeNano))}
     <div class="m-payment">

@@ -1,6 +1,6 @@
 import {buildV15PresaleTx} from '../../../backend/src/vendor/v15-tx.js';
 import {mainnetKey,requireThat} from './client.js';
-import {raw} from '../js/money.js';
+import {raw,a9Line} from '../js/money.js';
 
 const now = () => Math.floor(Date.now()/1000);
 const fresh = (at, current) => Number.isSafeInteger(at) && at <= current + 5000 && current - at < 60000;
@@ -128,7 +128,7 @@ export function orderState(o,t) {
   })[o.status] || t('待人工核对，请勿重付','Under review. Do not pay again.');
 }
 
-export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web'}) {
+export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web',observePending}) {
   const o = verifyOrder(order,sku,config,wallet,channel);
   const find = async () => (await client.get(ordersPath(wallet))).find(i=>i.orderId === o.orderId);
   const gram = v=>raw(v)+' GRAM';
@@ -137,8 +137,8 @@ export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web'}) 
     rows:[[t('订单','Order'),o.orderId],[t('收款地址','Recipient'),o.payTo],
       [t('箱价','Chest'),gram(o.tonNano)],[t('配送费','Delivery'),gram(o.deliveryFeeNano)],
       [t('实付，另计网络费','Total + network fee'),gram(o.payTonNano)],
-      [t('钱包实收目标','Expected in wallet'),raw(o.totalA9Raw)+' A9'],
-      [t('金库赠卡','Vault cards'),sku.guaranteedCardsEn],
+      [t('钱包实收目标','Expected in wallet'),...a9Line(o.totalA9Raw)],
+      [t('金库赠卡','Vault cards'),t(sku.guaranteedCardsZh,sku.guaranteedCardsEn)],
       [t('被动退款扣费','Return fee'),gram(o.refundFeeNano)],
       ...(o.userFaultFeeNano === null ? [] : [[t('用户原因扣费','User error fee'),gram(o.userFaultFeeNano)]]),
       [t('付款时限','Expires'),new Date(o.expiresAt*1000).toISOString()],
@@ -149,6 +149,11 @@ export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web'}) 
       return {action:'presale',refId:o.orderId,queryId:'0',transaction:buildV15PresaleTx({
         payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})};
     },
-    async after(){ return orderState(await find(),t); },
+    async after(){
+      const item=await find();
+      // A payout may finish between this first read and the next Vault poll.
+      if ([1,2].includes(deliveryStep(item))) observePending?.(item);
+      return orderState(item,t);
+    },
   };
 }
