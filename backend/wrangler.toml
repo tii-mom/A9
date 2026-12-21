@@ -157,3 +157,18 @@ A9_ROUND_CONTROLLER_ADDRESS = ""
 A9_PROMO_HOT_WALLET_ADDRESS = ""
 A9_PRESALE_HOT_WALLET_ADDRESS = ""
 A9_TEAM_WALLET_ADDRESS = ""
+
+# Public API diagnostics only. Never emit invocation details or query strings.
+[env.production.observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = true
+
+[env.production.observability.logs]
+enabled = true
+head_sampling_rate = 1
+persist = true
+invocation_logs = false
+
+[env.production.observability.traces]
+enabled = false
