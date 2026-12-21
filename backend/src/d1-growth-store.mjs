@@ -470,12 +470,9 @@ export class D1SocialStore {
     const aliases = addressAliases(walletAddress);
     if (!aliases.length) return null;
     const ph = aliases.map(() => '?').join(', ');
-    const mem = await this.db
-      .prepare(`SELECT team_id FROM team_members WHERE wallet_address IN (${ph}) LIMIT 1`)
-      .bind(...aliases)
-      .first();
-    if (!mem) return null;
-    const t = await this.db.prepare('SELECT * FROM team_groups WHERE team_id = ?').bind(mem.team_id).first();
+    const t = await this.db.prepare(`SELECT g.* FROM team_members m
+      JOIN team_groups g ON g.team_id = m.team_id
+      WHERE m.wallet_address IN (${ph}) LIMIT 1`).bind(...aliases).first();
     if (!t) return null;
     return {
       teamId: t.team_id,

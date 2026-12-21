@@ -2382,46 +2382,37 @@ export class TonCenterClient {
     let jettonWallet = null;
     let a9BalanceRaw = null;
     let balanceAvailable = false;
-    if (jettonMasterAddress) {
-      try {
-        const jw = await this.fetchUserJettonWallet(jettonMasterAddress, ownerAddress);
-        jettonWallet = jw.jettonWallet;
-        a9BalanceRaw = jw.a9BalanceRaw;
-        balanceAvailable = Boolean(jw.balanceAvailable);
-      } catch {
-        jettonWallet = null;
-        a9BalanceRaw = null;
-        balanceAvailable = false;
-      }
-    }
-    const tickets = [];
+    const ids = roundControllerAddress && Array.isArray(roundIds) ? roundIds : [];
     let ticketsAvailable = Boolean(roundControllerAddress);
-    if (roundControllerAddress && Array.isArray(roundIds) && roundIds.length) {
-      const results = new Array(roundIds.length).fill(null);
-      const concurrency = Math.min(4, roundIds.length);
-      let cursor = 0;
-      await Promise.all(
-        Array.from({ length: concurrency }, async () => {
-          while (cursor < roundIds.length) {
-            const idx = cursor;
-            cursor += 1;
-            const rId = roundIds[idx];
-            try {
-              const t = await this.fetchUserTicket(roundControllerAddress, ownerAddress, rId, {
-                strictV17,
-                ...(e1 ? { protocolVersion: 'v17.5' } : isV174 ? { protocolVersion, verifyCodeHash: verifyTicketCode } : {}),
-              });
-              if (t && BigInt(t.amountRaw) > 0n) results[idx] = t;
-            } catch {
-              ticketsAvailable = false;
-            }
-          }
-        }),
-      );
-      for (const item of results) {
-        if (item) tickets.push(item);
+    const results = new Array(ids.length);
+    // Balance occupies one of the four slots. Preserve round order even if
+    // RPCs finish out of order, and keep failures distinct from zero balances.
+    let cursor = jettonMasterAddress ? -1 : 0;
+    const worker = async () => {
+      while (cursor < ids.length) {
+        const index = cursor++;
+        if (index === -1) {
+          try {
+            const jw = await this.fetchUserJettonWallet(jettonMasterAddress, ownerAddress);
+            jettonWallet = jw.jettonWallet;
+            a9BalanceRaw = jw.a9BalanceRaw;
+            balanceAvailable = Boolean(jw.balanceAvailable);
+          } catch { /* keep unavailable */ }
+          continue;
+        }
+        try {
+          const ticket = await this.fetchUserTicket(roundControllerAddress, ownerAddress, ids[index], {
+            strictV17,
+            ...(e1 ? { protocolVersion: 'v17.5' } : isV174 ? { protocolVersion, verifyCodeHash: verifyTicketCode } : {}),
+          });
+          if (ticket && BigInt(ticket.amountRaw) > 0n) results[index] = ticket;
+        } catch {
+          ticketsAvailable = false;
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, ids.length - cursor) }, worker));
+    const tickets = results.filter(Boolean);
     const onchainAvailable = Boolean(
       (jettonMasterAddress || roundControllerAddress) &&
       (!jettonMasterAddress || balanceAvailable) &&

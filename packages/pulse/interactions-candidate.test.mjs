@@ -1067,3 +1067,25 @@ test('V4 · private reads, exact balance privacy, squad guidance and copying the
   assert.deepEqual(state.signingActions,[]);
   assert.deepEqual(errors,[]);
 });
+
+test('verified pre-round keeps inventory recovery and skips the unused portfolio, team and market stay separate',async t=>{
+  const {page,state,login,errors,origin}=await openCandidate(t,'web',{deferNavigation:true});
+  state.config.poolState.currentRoundId=0;
+  state.rounds=[];
+  await page.goto(origin+'/?lang=en#/market');
+  await login();
+  const privatePaths=()=>state.requests.map(r=>r.path).filter(p=>/^\/api\/(user\/|team\/|market\/listings|cards\/mine)/.test(p));
+  state.requests.length=0;
+  await page.evaluate(()=>location.hash='/market?tab=invalid');
+  await page.locator('[data-chest]').first().waitFor();
+  await page.evaluate(()=>location.hash='/team');
+  await page.locator('.member-squad .bill-row').first().waitFor();
+  assert.equal(privatePaths().length,1);
+  assert.ok(privatePaths()[0].startsWith('/api/team/'));
+  state.requests.length=0;
+  state.pendingStakeIntents=[{intentId:'qsi_123456789abc',walletKey:wallet,roundId:1,totalFaceRaw:'1000000000',reconciliationStatus:'PENDING'}];
+  await page.evaluate(()=>location.hash='/round');
+  await page.locator('[data-copy-ref="qsi_123456789abc"]').waitFor();
+  assert.deepEqual(privatePaths(),['/api/cards/mine']);
+  assert.deepEqual(errors,[]);
+});

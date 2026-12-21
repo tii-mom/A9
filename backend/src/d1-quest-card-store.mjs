@@ -50,6 +50,15 @@ import {
 
 export const MARKET_REVIEW_ESCALATION_SEC = 24 * 60 * 60;
 
+async function readBatch(db, statements) {
+  const rows = await db.batch(statements);
+  if (!Array.isArray(rows) || rows.length !== statements.length ||
+      statements.some((_,i) => rows[i]?.success === false || !Array.isArray(rows[i]?.results))) {
+    throw new QuestCardError('CARD_READ_UNAVAILABLE', '冲关卡数据暂不可用', 503);
+  }
+  return rows;
+}
+
 function mapCardRow(r) {
   if (!r) return null;
   return formatCardRecord({
@@ -347,14 +356,20 @@ export class D1QuestCardEngine {
     return Number(row?.max_sn || 0) + 1;
   }
 
+  _roundCapsQuery(roundId) {
+    return this.db.prepare("SELECT tier, max_supply, minted_count FROM round_card_supply_caps WHERE round_id = ? AND tier IN ('T4','T5')")
+      .bind(Number(roundId));
+  }
+
   async getRoundSupplyStatus(roundId) {
+    return this._roundCaps(roundId, await this._roundCapsQuery(roundId).all());
+  }
+
+  _roundCaps(roundId, result) {
     const rId = Number(roundId);
     const out = {};
     for (const tier of ['T4', 'T5']) {
-      const row = await this.db
-        .prepare('SELECT max_supply, minted_count FROM round_card_supply_caps WHERE round_id = ? AND tier = ?')
-        .bind(rId, tier)
-        .first();
+      const row = result.results.find(r => r.tier === tier);
       const maxSupply = row ? Number(row.max_supply) : DEFAULT_ROUND_SUPPLY_CAPS[tier];
       const mintedCount = row ? Number(row.minted_count) : 0;
       out[tier] = { roundId: rId, tier, maxSupply, mintedCount, remaining: Math.max(0, maxSupply - mintedCount) };
@@ -541,20 +556,19 @@ export class D1QuestCardEngine {
   // D-12：新人名额只读视图（与 buildNewbieQuotaView 同口径）。缺表时返回 null，不影响发卡主流程。
   async getNewbieQuota() {
     try {
-      const promo = await this.db.prepare(
-        "SELECT cap_count, reserved_count, minted_count FROM quest_card_promo_quotas WHERE channel = 'NEWBIE_FREE' AND tier = 'T1'",
-      ).first();
       const supply = await this.db.prepare(
-        `SELECT c.max_supply, c.minted_count,
+        `SELECT c.max_supply, c.minted_count, p.cap_count, p.minted_count AS promo_minted,
+           p.reserved_count AS promo_reserved,
            COALESCE((SELECT SUM(r.reserved_count) FROM quest_card_supply_reservations r
              WHERE r.batch_id = c.batch_id AND r.pool_key = c.pool_key AND r.status = 'RESERVED'), 0) AS reserved_count
-         FROM quest_card_batch_caps c WHERE c.batch_id = 'batch_1' AND c.pool_key = 'T1_NEWBIE_BOUND'`,
+         FROM quest_card_batch_caps c JOIN quest_card_promo_quotas p ON p.channel = 'NEWBIE_FREE' AND p.tier = 'T1'
+         WHERE c.batch_id = 'batch_1' AND c.pool_key = 'T1_NEWBIE_BOUND'`,
       ).first();
-      if (!promo || !supply) return null;
+      if (!supply) return null;
       return buildNewbieQuotaView({
-        promoCap: promo.cap_count,
-        promoMinted: promo.minted_count,
-        promoReserved: promo.reserved_count,
+        promoCap: supply.cap_count,
+        promoMinted: supply.promo_minted,
+        promoReserved: supply.promo_reserved,
         supplyCap: supply.max_supply,
         supplyMinted: supply.minted_count,
         supplyReserved: supply.reserved_count,
@@ -782,10 +796,17 @@ export class D1QuestCardEngine {
       await this._releaseExpiredStakeIntents(nowSec);
     }
     const uid = String(userId || '').trim();
-    const res = await this.db
-      .prepare("SELECT * FROM quest_cards WHERE owner_user_id = ? AND status != 'FUSED_BURNED' ORDER BY created_at DESC")
-      .bind(uid)
-      .all();
+    // Wait for both cleanup passes before reading the owner's inventory.
+    // Keep the optional quota read separate for older schemas without promo tables.
+    const [[res, claims, vRes, siRes], newbieQuota] = await Promise.all([
+      readBatch(this.db, [
+        this.db.prepare("SELECT * FROM quest_cards WHERE owner_user_id = ? AND status != 'FUSED_BURNED' ORDER BY created_at DESC").bind(uid),
+        this.db.prepare('SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ?').bind(uid),
+        this.db.prepare("SELECT * FROM quest_card_discount_vouchers WHERE user_id = ? AND status = 'AVAILABLE'").bind(uid),
+        this.db.prepare("SELECT * FROM quest_card_stake_intents WHERE user_id = ? AND status IN ('PENDING','REVIEW') ORDER BY created_at DESC").bind(uid),
+      ]),
+      this.getNewbieQuota(),
+    ]);
     let items = (res?.results || []).map(mapCardRow);
     if (status) items = items.filter((c) => c.status === status);
     if (tier) items = items.filter((c) => c.tier === normalizeTier(tier));
@@ -800,11 +821,6 @@ export class D1QuestCardEngine {
         listed: items.filter((c) => c.tier === t && c.status === 'LISTED').length,
       };
     }
-    const newbieRow = await this.db.prepare('SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ?').bind(uid).first();
-    const vRes = await this.db
-      .prepare("SELECT * FROM quest_card_discount_vouchers WHERE user_id = ? AND status = 'AVAILABLE'")
-      .bind(uid)
-      .all();
     const discountVouchers = (vRes?.results || []).map((v) => ({
       voucherId: v.voucher_id,
       userId: v.user_id,
@@ -815,10 +831,6 @@ export class D1QuestCardEngine {
       createdAt: Number(v.created_at),
       updatedAt: Number(v.updated_at),
     }));
-    const siRes = await this.db
-      .prepare("SELECT * FROM quest_card_stake_intents WHERE user_id = ? AND status IN ('PENDING','REVIEW') ORDER BY created_at DESC")
-      .bind(uid)
-      .all();
     const pendingStakeIntents = (siRes?.results || []).map((it) => ({
       intentId: it.intent_id,
       roundId: Number(it.round_id),
@@ -841,8 +853,8 @@ export class D1QuestCardEngine {
     return {
       cards: items,
       summaryByTier,
-      newbieClaimed: Boolean(newbieRow),
-      newbieQuota: await this.getNewbieQuota(),
+      newbieClaimed: Boolean(claims.results.length),
+      newbieQuota,
       discountVouchers,
       pendingStakeIntents,
     };
@@ -2587,14 +2599,16 @@ export class D1QuestCardEngine {
     if (cursorObj) listBinds.push(safeLimit + 1);
     else listBinds.push(safeLimit + 1, safeOffset);
 
-    const [pageRes, aggRes, tradesRes] = await Promise.all([
-      this.db.prepare(listSql).bind(...listBinds).all(),
-      this.db
-        .prepare("SELECT counts.tier, counts.open_count, (SELECT ask_a9_raw FROM quest_card_listings WHERE status = 'OPEN' AND tier = counts.tier ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT 1) AS floor_raw FROM (SELECT tier, COUNT(*) AS open_count FROM quest_card_listings WHERE status = 'OPEN' GROUP BY tier) counts")
-        .all(),
-      this.db
-        .prepare("SELECT listing_id, tier, ask_a9_raw, updated_at FROM quest_card_listings WHERE status = 'FILLED' ORDER BY updated_at DESC, listing_id DESC LIMIT 120")
-        .all(),
+    // One snapshot after lock reconciliation. Neither the page nor competition
+    // state is reused across requests.
+    const [pageRes, aggRes, tradesRes, capsRes] = await readBatch(this.db, [
+      this.db.prepare(listSql).bind(...listBinds),
+      this.db.prepare(`SELECT counts.tier, counts.open_count,
+        (SELECT ask_a9_raw FROM quest_card_listings WHERE status = 'OPEN' AND tier = counts.tier
+         ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT 1) AS floor_raw
+        FROM (SELECT tier, COUNT(*) AS open_count FROM quest_card_listings WHERE status = 'OPEN' GROUP BY tier) counts`),
+      this.db.prepare("SELECT listing_id, tier, ask_a9_raw, updated_at FROM quest_card_listings WHERE status = 'FILLED' ORDER BY updated_at DESC, listing_id DESC LIMIT 120"),
+      ...(roundId ? [this._roundCapsQuery(roundId)] : []),
     ]);
 
     const mapped = (pageRes?.results || []).map(mapListingRow);
@@ -2627,7 +2641,7 @@ export class D1QuestCardEngine {
       askA9Raw: t.ask_a9_raw,
       filledAt: Number(t.updated_at),
     }));
-    const supplyCaps = roundId ? await this.getRoundSupplyStatus(roundId) : null;
+    const supplyCaps = roundId ? this._roundCaps(roundId, capsRes) : null;
     return {
       items: filtered,
       totalOpen,

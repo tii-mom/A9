@@ -339,3 +339,29 @@ test('eligibility and referral display fail closed on missing, malformed or depl
     assert.equal(read([item]),'');
   assert.equal(referralDrops({},'chest_bronze'),'');
 });
+
+test('inventory sharing ends on completion, mutation or session change and excludes review requests',async()=>{
+  const h=harness({surface:'web'});
+  let reads=0,writes=0;
+  const client=privateClient({surface:'web',origin:'https://a9.lat',request:async(url,init)=>{
+    const path=new URL(url).pathname;
+    if(!['/api/cards/mine','/api/wallet/signing-review'].includes(path)) return h.request(url,init);
+    assert.equal(init.cache,'no-store');
+    const n=init.method==='GET' ? ++reads : ++writes;
+    return {ok:true,json:async()=>({ok:true,data:{n}})};
+  }});
+  await client.login(h.connect);
+  const mine=()=>client.get('/api/cards/mine');
+  assert.deepEqual(await Promise.all([mine(),mine()]),[{n:1},{n:1}]);
+  assert.equal((await mine()).n,2);
+  const old=mine();
+  const reviews=[1,2].map(()=>client.post('/api/wallet/signing-review',{}));
+  const fresh=mine();
+  await Promise.all(reviews);
+  assert.equal(writes,2);
+  assert.notEqual((await old).n,(await fresh).n);
+  const stale=mine();
+  client.clear();
+  await assert.rejects(stale,{code:'SESSION_CHANGED'});
+  await assert.rejects(mine(),{code:'AUTH_REQUIRED'});
+});
