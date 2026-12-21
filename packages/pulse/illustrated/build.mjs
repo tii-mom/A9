@@ -1,6 +1,7 @@
-// Read-only v17.4 C illustrated edition. No demo exporter or runtime data dependencies.
+// Read-only v17.5 illustrated edition. No demo exporter or runtime data dependencies.
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
+import {iconLinks} from '../reader.mjs'
 import {model} from './math.mjs'
 import {illustratedDisclosures} from '../c-docs.mjs'
 
@@ -38,10 +39,10 @@ function render(view,integrity){
  const paths=ks.map(k=>path(k))
  const num=k=>(k/100).toFixed(2)+'×'
  const fields=t(['这轮准备分多少','大家共锁了多少','其中我锁了多少'],['Bonus budget','Total locked','My part of that total'])
- const description=t('A9 第三版图解绿皮书（v17.4 C）：70 亿 A9 冲关奖励的分配、12 小时冲价 12 段至少 8 段达标、目标价与 2,435 轮账本、14 天逐秒解锁及本金损失说明。','A9 illustrated Greenpaper (v17.4 C): 7 billion A9 quest rewards, at least 8 of 12 hourly intervals at target, the 2,435-round ledger, 14-day vesting and principal-loss disclosures.')
- const html=`<!doctype html><html lang="${t('zh-CN','en')}" class="${light?'light':''}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>A9 · ${t('绿皮书','Greenpaper')} · v17.4 C</title><meta name="description" content="${description}"><link rel="icon" href="/mark.svg"><style>${read('style.css').replace('../../fonts','/fonts')}</style><noscript><style>.interactive{display:none}</style></noscript>
+ const description=t('A9 第三版图解绿皮书（v17.5）：70 亿 A9 冲关奖励的分配、12 小时冲价 12 段至少 8 段达标、目标价与 2,435 轮账本、14 天逐秒解锁及本金损失说明。','A9 illustrated Greenpaper (v17.5): 7 billion A9 quest rewards, at least 8 of 12 hourly intervals at target, the 2,435-round ledger, 14-day vesting and principal-loss disclosures.')
+ const html=`<!doctype html><html lang="${t('zh-CN','en')}" class="${light?'light':''}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>A9 · ${t('绿皮书','Greenpaper')} · v17.5</title><meta name="description" content="${description}">${iconLinks}<style>${read('style.css').replace('../../fonts','/fonts')}</style><noscript><style>.interactive{display:none}</style></noscript></head><body>
 <header><nav><a href="${home}"><img src="/mark.svg" width="36" alt="A9">${t('首页','Home')}</a><a href="#paper-toc">${t('目录','Index')}</a><a class="switch" href="${link('greenpaper',!en)}">${t('English','中文')}</a><a class="switch" href="${link('greenpaper',en,!light)}">${light?t('深色','Dark'):t('浅色','Light')}</a></nav></header>
-<main id="paper-main"><section class="hero" id="token-data"><div><small>A9 / ${t('绿皮书','GREENPAPER')}　·　v17.4 C　·　${t('主网规则 · 只读','MAINNET · READ ONLY')}</small>
+<main id="paper-main"><section class="hero" id="token-data"><div><small>A9 / ${t('绿皮书','GREENPAPER')}　·　v17.5　·　${t('主网规则 · 只读','MAINNET · READ ONLY')}</small>
 <h1 id="token-data-title"><span id="english-title"></span>${t('<b>70 亿 A9</b><br>怎么分？','<b>7 billion A9</b><br>Who gets what?')}</h1>
 <p>${t('A9 是一种数字代币。总共计划发行 100 亿枚，其中 70 亿枚留作冲关奖励。把总量分成 10 份，奖励就占 7 份。','A9 is a digital token. Of the planned 10 billion tokens, 7 billion are for Quest rewards. That is 7 out of every 10.')}</p><div class="tenths" aria-hidden="true">${Array.from({length:10},(_,i)=>'<i class="'+(i<7?'filled':'')+'"></i>').join('')}</div><p>${t('每轮先定目标价。12 小时里，至少 8 个小时的平均价达标才过关。过关后按各自锁的份量分奖金。','At least 8 of 12 hourly averages must meet the price goal. Then the bonus is split according to how much each person locked.')}</p>
 <p class="first-claim">${t('过关后，可先申请拿回本金和 <b>20%</b> 的奖金。其余奖金在 <b>14 天</b>里慢慢解锁。','After a pass, you can claim your original tokens and <b>20%</b> of the bonus. The rest unlocks over <b>14 days</b>.')}</p>
@@ -110,9 +111,9 @@ ${[
 ['如何查证','How to verify','设计初始及最大供应量为 10,000,000,000 A9，销毁减少当前供应。按网络核实 JettonMaster 的供应量、销毁和增发权状态，JettonWallet 的实际余额，RoundController 的目标与结算，StakeTicket 的个人凭证与已处理金额。未核验任何实际部署或资金状态。','Planned initial and maximum supply is 10,000,000,000 A9. Burns reduce supply. Check the network and JettonMaster supply, burns and mint authority, JettonWallet balances, RoundController target and settlement, and StakeTicket entitlement and processed amounts. No deployment or funding state is attested.']
 ].map(x=>'<details><summary>'+t(x[0],x[1])+'</summary>'+t(x[2],x[3])+'</details>').join('')}
 <details class="paper-details"><summary>${t('主网预算与费用核验','Mainnet budget and fee checks')}</summary>${illustratedDisclosures()}</details>
-<p>Pulse cf076ac · round-guide.js / primitives.js<br>v17.4 C 4450b61 · profiles.mjs / types.tolk / RoundController.tolk / v174-chain-reader.mjs</p>
+<p>A9 v17.5 · JettonMaster / RoundController / StakeTicket</p>
 </section><footer><a href="#paper-main">↑ A9</a><a href="${home}#/rules">${t('帮助','Help')}</a><a href="${link('terms')}">${t('条款','Terms')}</a><a href="${link('privacy')}">${t('隐私','Privacy')}</a></footer></main>
-<script defer src="/${script}" integrity="${integrity}"></script></html>`
+<script defer src="/${script}" integrity="${integrity}"></script></body></html>`
  if(/<(?:iframe|form|object|embed|base)\b|\bon\w+\s*=|javascript:|本地演示|local demo/i.test(html)
    ||html.match(/<script\b/gi)?.length!==1) throw Error('Unexpected illustrated document markup')
  return html

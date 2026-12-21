@@ -54,6 +54,20 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
       assert.deepEqual(tree, await snapshot(repeat));
       const extra = network === 'mainnet' && surface === 'mini' ? appMetadata : [];
       const illustrated = network === 'mainnet';
+      const icons = ['favicon.ico','mark.svg'].map(name =>
+        name+'?v='+createHash('sha256').update(tree.get(name)).digest('hex').slice(0,12));
+      const shell = await readFile(new URL('./index.html',import.meta.url),'utf8');
+      for (const [path,bytes] of [...tree, ['demo/index.html',shell]]) {
+        if (!path.endsWith('.html')) continue;
+        const head = String(bytes).split('</head>')[0];
+        const links = [...head.matchAll(/<link rel="icon"[^>]* href="\/?([^"]+)"/g)];
+        assert.deepEqual(links.map(m=>m[1]),icons,path);
+        if (illustrated) assert.doesNotMatch(String(bytes), /v17\.4|v174-chain-reader|测试网|testnet/i, path);
+      }
+      const mark = String(tree.get('mark.svg'));
+      assert.match(mark, /<rect [^>]*rx="\d+" fill="#04090C"\/>[\s\S]*<path fill="#31F92E"/);
+      assert.doesNotMatch(String(tree.get('style.css')), /mask:[^;{}]*mark\.svg|\.brand img\{filter:/);
+
       const official = network === 'mainnet' && surface === 'web';
       const siteFiles = official ? ['sitemap.xml','share/a9-mainnet-1200x630.png'] : [];
       const paperFiles = illustrated ? ['greenpaper/reader.js','greenpaper/steps.csv',
@@ -85,7 +99,8 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
       assert.doesNotMatch(index, /bundle\/|demo|preview|mode=|runtime-config/i);
       for (const [,path] of index.matchAll(/(?:src|href)="([^"]+)"/g)) {
         if (/^https?:/.test(path)) continue;
-        assert.ok(tree.has(path.replace(/^\.\//,'')),path);
+        const asset = icons.find(icon=>path==='/'+icon);
+        assert.ok(tree.has(asset ? asset.split('?')[0] : path.replace(/^\.\//,'')),path);
       }
       assert.deepEqual([...tree.keys()].sort(), [...releaseAssets,...extra,...paperFiles,...siteFiles,'_worker.js'].sort());
       assert.equal(String(tree.get('_worker.js')),releaseWorker(network, surface));

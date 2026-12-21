@@ -1,5 +1,5 @@
 import {installImages, installHead, manifest} from './pwa.mjs';
-import {reader, withReadingLinks} from './reader.mjs';
+import {reader, withReadingLinks, iconLinks} from './reader.mjs';
 import {policyPage} from './policy.mjs';
 import {addIllustratedPaper, illustratedAssets} from './illustrated/build.mjs';
 import {mainnetDocument} from './c-docs.mjs';
@@ -40,6 +40,7 @@ export function assetsFor(network, surface) {
 const notFound = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>A9 · 404</title>
+${iconLinks}
 <style>body{background:#0a0e11;color:#f4f7f5;font:18px system-ui;text-align:center;padding:15vh 1rem}a{color:#78ee82}</style>
 </head><body><h1>404</h1><p>页面不存在 · Page not found</p><a href="/">A9 首页 · Home</a></body></html>\n`;
 const early = readFileSync(new URL('./js/early-read.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
@@ -151,7 +152,7 @@ function page(html,network,surface='mini') {
 <meta http-equiv="Content-Security-Policy" content="${policy}">
 <script>${early}</script>
 <title>${official ? officialTitle : 'A9 · Pulse'}</title>
-<link rel="icon" href="./mark.svg">
+${iconLinks}
 ${official ? officialHead() + '\n' : ''}${installHead(network)}
 <link rel="preload" href="./fonts/rubik-ui.woff2" as="font" type="font/woff2" crossorigin>
 ${['style', 'market', 'account', 'live', 'live-market'].map(name => '<link rel="stylesheet" href="./' + name + '.css">').join('\n')}

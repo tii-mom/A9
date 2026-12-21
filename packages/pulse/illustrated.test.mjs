@@ -84,7 +84,10 @@ test('illustrated mainnet exports under Pages CSP, including reader links and al
       assert.equal(await page.locator('html').getAttribute('lang'),en?'en':'zh-CN');
       assert.equal(await page.locator('html').getAttribute('class'),light?'light':'');
       assert.match(await page.locator('meta[name="description"]').getAttribute('content'),en?/Greenpaper/:/绿皮书/);
-      assert.equal(await page.locator('link[rel="icon"][href="/mark.svg"]').count(),1);
+      assert.equal(await page.title(),en?'A9 · Greenpaper · v17.5':'A9 · 绿皮书 · v17.5');
+      assert.equal(await page.locator('head link[rel="icon"][href^="/mark.svg?v="]').count(),1);
+      assert.equal(await page.locator('head link[rel="icon"][href^="/favicon.ico?v="]').count(),1);
+      assert.match(await page.locator('.hero small').first().textContent(),/v17\.5/);
       const riskText = (await page.innerText('body')).replace(/\s+/g,' ');
       if(en){
         assert.match(riskText,/Each stake is tiered by when it was credited after the round opened: credited less than 6 hours after opening is early; credited at hour 6 or later \(including exactly at hour 6\) is late\./);

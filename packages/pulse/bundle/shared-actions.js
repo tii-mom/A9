@@ -177,7 +177,7 @@ label.card-source:after{content:"";position:absolute;right:12px;top:calc(50% - 6
 .phase[aria-current] strong,.phase[aria-current] b{color:var(--accent)}
 .stub{background:linear-gradient(115deg,#4cf449 14%,#34e332 68%,#8cff70);color:#09140b;mask:radial-gradient(circle at 0 calc(100% - 45px),transparent 7px,#000 7.6px) intersect,radial-gradient(circle at 100% calc(100% - 45px),transparent 7px,#000 7.6px);border-radius:21px;padding:19px 21px 0;overflow:hidden;position:relative;isolation:isolate;font-size:14px}
 .stub:after{content:"";z-index:-1;position:absolute;inset:0;background:repeating-radial-gradient(ellipse 52% 24% at 34% 43%,#061d0a48 0 1px,transparent 1.4px 6px);mask-image:linear-gradient(100deg,transparent 22%,#000);transform:rotate(-24deg) scale(1.6)}
-.ticket-logo{display:block;width:28px;height:28px;mask:url(mark.svg) center/contain no-repeat;background:#071b0e}
+.ticket-logo{display:block;width:28px;height:28px;background:url(mark.svg) center/contain no-repeat}
 .stub strong{display:block;margin:15px 0;font-size:clamp(27px,7.5vw,34px);letter-spacing:-.045em;line-height:1.16;overflow-wrap:anywhere}
 .stub small{font-size:.6em;letter-spacing:-.02em}
 .serial{height:45px;display:flex;align-items:center;justify-content:space-between;letter-spacing:.055em;font-size:13px;font-weight:550;border-top:1px dashed #08140969}
