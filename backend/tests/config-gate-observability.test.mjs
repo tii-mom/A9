@@ -44,3 +44,17 @@ test('candidate rejection is uncacheable without exporting candidate diagnostics
   assert.equal(res.headers.get('cache-control'), 'no-store');
   assert.deepEqual(JSON.parse(warnings.mock.calls[0].arguments[0]).detail, { code: body.error.code });
 });
+
+test('origin rejection does not persist private path, query, header, IP or body', async t => {
+  const warnings = t.mock.method(console, 'warn', () => {});
+  const res = await worker.fetch(new Request(origin + '/api/orders/' + marker + '?ref=' + marker, {
+    method: 'POST', body: marker, headers: {
+      origin: 'https://untrusted.example', authorization: 'Bearer ' + marker, 'cf-connecting-ip':'192.0.2.123',
+    },
+  }), { A9_ALLOWED_ORIGINS: origin });
+  assert.equal(res.status,403);
+  const [raw] = warnings.mock.calls.at(-1).arguments;
+  assert.equal(JSON.parse(raw).path,null);
+  assert.equal(JSON.parse(raw).action,'edge.origin_forbidden');
+  assert.doesNotMatch(raw,/192\.0\.2\.123|synthetic-private-marker|untrusted\.example/);
+});

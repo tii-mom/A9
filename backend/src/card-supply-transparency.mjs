@@ -64,16 +64,33 @@ async function readChestReferralQuotas(engine) {
   return null;
 }
 
-export async function readTransparency(engine, roundId, { persistCache = true } = {}) {
-  let revision = null;
-  if (engine.db) {
-    try {
-      revision = await engine.db.prepare(`SELECT network,payload_sha256 AS payloadSha256,chain_tx_hash AS chainTxHash,
-        signer_address AS signerAddress,anchored_at AS anchoredAt FROM quest_card_supply_cap_revisions WHERE batch_id='batch_1'`).first();
-    } catch (error) {
-      if (!/no such table/i.test(String(error))) throw error;
-    }
+async function readRevision(engine) {
+  if (!engine.db) return null;
+  try {
+    return await engine.db.prepare(`SELECT network,payload_sha256 AS payloadSha256,chain_tx_hash AS chainTxHash,
+      signer_address AS signerAddress,anchored_at AS anchoredAt FROM quest_card_supply_cap_revisions WHERE batch_id='batch_1'`).first();
+  } catch (error) {
+    if (!/no such table/i.test(String(error))) throw error;
+    return null;
   }
+}
+
+export async function readTransparency(engine, roundId, { persistCache = true, publicRead = false } = {}) {
+  // Overlap independent reads only for the public projection. Admin anchor
+  // verification retains the original order, including its final quota reads.
+  const state = async () => engine.db.prepare(
+    "SELECT ledger_seq, cached_seq, cached_json FROM quest_card_transparency_state WHERE batch_id = 'batch_1' LIMIT 1"
+  ).first();
+  const parallel = publicRead && engine.db;
+  const [revision, prefetched, quotas, capsRead] = parallel ? await Promise.all([
+    readRevision(engine),
+    state().catch(error => {
+      if (!/no such table: .*quest_card_transparency_state/i.test(String(error))) throw error;
+      return null;
+    }),
+    readChestReferralQuotas(engine),
+    roundId ? engine.getRoundSupplyStatus(roundId) : null,
+  ]) : [await readRevision(engine)];
   const activeCaps = revision ? revisedBatchCaps() : caps;
   const { pools: limits, ...batch } = activeCaps;
   if (revision) batch.capRevision = revision;
@@ -81,16 +98,14 @@ export async function readTransparency(engine, roundId, { persistCache = true } 
   let seqAtBatch = null;
   if (engine.db) {
     try {
-      const stateRow = await engine.db
-        .prepare("SELECT ledger_seq, cached_seq, cached_json FROM quest_card_transparency_state WHERE batch_id = 'batch_1' LIMIT 1")
-        .first();
+      const stateRow = parallel ? prefetched : await state();
       if (stateRow) {
         cacheTableAvailable = true;
         if (stateRow.cached_json && Number(stateRow.cached_seq) === Number(stateRow.ledger_seq)) {
           try {
             const cached = JSON.parse(stateRow.cached_json);
             if (cached && Array.isArray(cached.pools) && cached.pools.every(p => Number.isSafeInteger(p.reservedCount)) && cached.conservation && typeof cached.currentMerkleRoot === 'string') {
-              const roundSupplyCaps = roundId ? await engine.getRoundSupplyStatus(roundId) : null;
+              const roundSupplyCaps = parallel ? capsRead : roundId ? await engine.getRoundSupplyStatus(roundId) : null;
               const snapshot = {
                 batch,
                 pools: cached.pools,
@@ -103,7 +118,7 @@ export async function readTransparency(engine, roundId, { persistCache = true } 
                 ...snapshot,
                 liveSnapshotDigest: await sha256(canonicalJson(snapshot)),
                 anchors: Array.isArray(cached.anchors) ? cached.anchors : [],
-                chestReferralQuotas: await readChestReferralQuotas(engine),
+                chestReferralQuotas: parallel ? quotas : await readChestReferralQuotas(engine),
                 migrationRequired: false,
               };
             }
@@ -295,13 +310,13 @@ export async function readTransparency(engine, roundId, { persistCache = true } 
       .run()
       .catch(() => {});
   }
-  const roundSupplyCaps = roundId ? await engine.getRoundSupplyStatus(roundId) : null;
+  const roundSupplyCaps = parallel ? capsRead : roundId ? await engine.getRoundSupplyStatus(roundId) : null;
   const snapshot = { batch, pools, otherBound, conservation, currentMerkleRoot, roundSupplyCaps };
   return {
     ...snapshot,
     liveSnapshotDigest: await sha256(canonicalJson(snapshot)),
     anchors,
-    chestReferralQuotas: await readChestReferralQuotas(engine),
+    chestReferralQuotas: parallel ? quotas : await readChestReferralQuotas(engine),
     migrationRequired: false,
   };
 }

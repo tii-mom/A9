@@ -53,7 +53,7 @@ test('V4 · supply requires batch 1, counts net of holds, verified totals, five 
   const data={migrationRequired:false,batch:{batchId:'batch_1'},pools,
     conservation:{tradableMaxSupplyCards:500,tradableOriginalMintedCards:350,tradableRemainingCards:150}};
   assert.deepEqual(verifiedPools({...data,pools:[{tradable:false},...pools]}),pools);
-  for (const patch of [{migrationRequired:true},{batch:{batchId:'other'}},{conservation:{}},
+  for (const patch of [{stale:true},{degraded:true},{migrationRequired:true},{batch:{batchId:'other'}},{conservation:{}},
     {batch:{batchId:'batch_1',capRevision:{network:'testnet'}}},{pools:pools.slice(1)},{pools:pools.concat(pools[0])}]){
     assert.equal(verifiedPools({...data,...patch}),null);
   }

@@ -17,7 +17,7 @@ export async function handleQuestCardsRoutes(ctx) {
   if (method === 'GET' && pathname === '/api/cards/supply-transparency') {
     if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine unavailable', 503);
     return ok(await readTransparency(questCardEngine, stateStore?.getProtocolState?.()?.currentRoundId,
-      { persistCache: env.A9_PUBLIC_READ_ONLY !== '1' }));
+      { persistCache: env.A9_PUBLIC_READ_ONLY !== '1', publicRead: env.A9_PROTOCOL_VERSION === 'v17.5' }));
   }
 
   if (method === 'POST' && pathname === '/api/cards/claim-newbie') {

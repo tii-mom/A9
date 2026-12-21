@@ -1,7 +1,7 @@
 import {num} from '../js/money.js';
 
 export function verifiedPools(data) {
-  if (data?.migrationRequired!==false || data.batch?.batchId!=='batch_1' ||
+  if (data?.stale || data?.degraded || data?.migrationRequired!==false || data.batch?.batchId!=='batch_1' ||
       (data.batch.capRevision && data.batch.capRevision.network!=='mainnet') ||
       !Array.isArray(data.pools)) return null;
   const pools=data.pools.filter(p=>p?.tradable===true);
@@ -29,7 +29,7 @@ async function readPools() {
     });
     if (!res.ok) return null;
     const body=await res.json();
-    return body?.ok===true ? verifiedPools(body.data) : null;
+    return body?.ok===true && !body.stale && !body.degraded ? verifiedPools(body.data) : null;
   })().catch(()=>null).then(rows=>{
     inflight=null;
     snapshot=rows;
@@ -54,7 +54,8 @@ export function supplyPanel(host,t) {
     reading=true;
     const rows=await readPools();
     reading=false;
-    if(!panel.isConnected || !rows || Date.now()>=validUntil)return;
+    if(!panel.isConnected)return;
+    if(!rows || Date.now()>=validUntil){panel.replaceChildren();return;}
     clearTimeout(timer);
     panel.innerHTML='<header><strong>'+t('首批可交易卡','Batch 1 · Tradable cards')+'</strong><span>'+
       t('可用 / 上限 · 已扣预留','Available / cap · Excludes reserves')+'</span></header><div>'+

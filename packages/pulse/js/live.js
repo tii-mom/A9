@@ -569,7 +569,7 @@ async function refresh(reset = false, manual = false) {
     retries = transient || stale ? Math.min(3,retries+1) : 0;
     const wait = Math.max(delay,err.retryAfterMs || 0);
     refreshAt = Date.now() + wait;
-    if (err.code === 'RATE_LIMITED') retryUntil = refreshAt;
+    if (err.code === 'RATE_LIMITED' || err.retryAfterMs > 0) retryUntil = refreshAt;
     // Keep the original expiry timer. Never extend validity or reuse data after a validation failure.
     if (transient && data && Date.now() < expiresAt && !onTeam) {
       retrying = true;

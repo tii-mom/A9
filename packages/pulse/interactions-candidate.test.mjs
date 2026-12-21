@@ -124,7 +124,7 @@ function apiResponse(route,data,status=200) {
     body:JSON.stringify(status<400?{ok:true,data}:{ok:false,error:data})});
 }
 
-async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},embedded=false,supply}={}) {
+async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},embedded=false,deferNavigation=false,supply}={}) {
   const dir=await mkdtemp(join(tmpdir(),'a9-candidate-ui-'));
   const out=join(dir,surface);
   const browser=await chromium.launch({
@@ -381,7 +381,7 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       frame.contentWindow?.location.href.startsWith(origin+'/?')),origin);
     view=page.frames().find(frame=>frame.url().startsWith(origin+'/?'));
     await view.waitForLoadState();
-  } else await page.goto(origin+'/?lang=en&theme=dark#/market');
+  } else if (!deferNavigation) await page.goto(origin+'/?lang=en&theme=dark#/market');
   const button=name=>view.getByRole('button',{name,exact:true});
   const login=async()=>{
     try {await view.locator('[data-chest]').first().waitFor();}
@@ -757,7 +757,7 @@ test('signed vault · true amounts, private display, tier detail and fusion rout
 for (const surface of ['web','mini']) test(surface+' · referral, assist, welcome claim and six chest shares stay separate from checkout',async t=>{
   const mini=surface==='mini';
   const {page,origin,state,errors,expectNoOverflow}=await openCandidate(t,surface,{
-    viewport:mini?{width:390,height:844}:{width:1380,height:900},
+    deferNavigation:true,viewport:mini?{width:390,height:844}:{width:1380,height:900},
   });
   const calls=path=>state.requests.filter(r=>r.path===path);
   state.freeChests=[activeChest(),{...activeChest(),status:'READY',chestId:'ch_ffffffffffff'}];
@@ -808,6 +808,10 @@ for (const surface of ['web','mini']) test(surface+' · referral, assist, welcom
   await page.evaluate(()=>location.hash='/market');
   await page.locator('.chest-offer').first().waitFor();
   assert.equal(await page.locator('.chest-offer').count(),6);
+  // The supply read starts only on intersection. Finish it in this document
+  // before changing documents, keeping requestfailed and HTTP errors observable.
+  await page.locator('.supply').scrollIntoViewIfNeeded();
+  await page.waitForFunction(()=>performance.getEntriesByType('resource').some(r=>r.name.endsWith('/api/cards/supply-transparency')));
   const bronze=page.locator('[data-sku="chest_bronze"]');
   assert.equal(await bronze.locator('.referral-strip strong').innerText(),'T3 × 6');
   await bronze.locator('.share-action').click();
@@ -826,7 +830,7 @@ for (const surface of ['web','mini']) test(surface+' · referral, assist, welcom
 });
 
 test('guest and signed-in links · safe copy fallback, inactive wallet, first referral and self guards',async t=>{
-  const {page,state,origin,errors}=await openCandidate(t,'web',{viewport:{width:390,height:844}});
+  const {page,state,origin,errors}=await openCandidate(t,'web',{deferNavigation:true,viewport:{width:390,height:844}});
   state.config.questCards.chestReferralDrops=CHEST_REFERRAL_CARD_REWARDS;
   state.assistError='WALLET_NOT_ACTIVE';
   state.freeChests=[activeChest()];
@@ -965,12 +969,14 @@ test('V4 · supply is a separate anonymous read, optional and shared between ren
   await panel.scrollIntoViewIfNeeded();
   await panel.locator('progress').first().waitFor();
   assert.equal(reads().length,before);
-  state.supply={migrationRequired:true};
-  await page.reload();
-  await panel.scrollIntoViewIfNeeded();
-  await page.waitForFunction(()=>performance.getEntriesByType('resource').some(r=>r.name.endsWith('/api/cards/supply-transparency')));
-  assert.equal(await panel.innerText(),'');
-  assert.equal(await page.locator('[data-chest]').count(),6);
+  for (const response of [{migrationRequired:true},{...supply,stale:true,degraded:true,ageSec:18}]) {
+    state.supply=response;
+    await page.reload();
+    await panel.scrollIntoViewIfNeeded();
+    await page.waitForFunction(()=>performance.getEntriesByType('resource').some(r=>r.name.endsWith('/api/cards/supply-transparency')));
+    assert.equal(await panel.innerText(),'');
+    assert.equal(await page.locator('[data-chest]').count(),6);
+  }
   assert.deepEqual(errors,[]);
 });
 

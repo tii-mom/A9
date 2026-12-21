@@ -118,7 +118,7 @@ export class AuditLog {
       this.failures += 1;
       const code = /no such table|does not exist|no such column/i.test(message) ? 'AUDIT_TABLE_MISSING' : 'AUDIT_WRITE_FAILED';
       // 审计失败只在服务端可见，绝不改变已成功的业务响应语义。
-      console.error(`[a9-audit] ${code}: ${message}`);
+      console.error(`[a9-audit] ${code}`);
       return { ok: false, code };
     }
   }

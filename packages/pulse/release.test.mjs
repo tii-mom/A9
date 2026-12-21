@@ -272,7 +272,7 @@ test('Pages forwards exactly the two fixed public GETs to the selected origin, o
       assert.equal(response.headers.has('x-canary'), false);
       assert.equal(response.headers.get('cache-control'),'no-store');
       const sent = seen.at(-1);
-      assert.equal(sent.url, origin+path);
+      assert.equal(sent.url, origin+path+'?fresh=1');
       assert.equal(sent.redirect,'manual');
       assert.equal(sent.method,'GET');
       assert.deepEqual(Object.fromEntries(sent.headers),{accept:'application/json'});
@@ -318,6 +318,25 @@ test('Pages forwards exactly the two fixed public GETs to the selected origin, o
       assert.equal(limited.headers.has('x-canary'),false);
       assert.deepEqual(await limited.json(),{ok:false});
     }
+    const policy='public, max-age=5, s-maxage=10, must-revalidate';
+    const guest=path=>worker.fetch(new Request('https://site.invalid'+path),env);
+    answer=()=>Response.json({ok:true,data:[]},{headers:{'cache-control':policy,age:'3'}});
+    const hot=await guest('/api/rounds');
+    assert.equal(hot.headers.get('cache-control'),policy);
+    assert.equal(hot.headers.get('age'),'3');
+    assert.equal(seen.at(-1).url,origin+'/api/rounds');
+    assert.equal((await call('/api/config')).headers.get('cache-control'),'no-store');
+    assert.equal((await guest('/api/config?fresh=1')).headers.get('cache-control'),'no-store');
+    assert.equal(seen.at(-1).url,origin+'/api/config?fresh=1');
+    for (const extra of [{'set-cookie':'redacted'},{'cache-control':'public, max-age=31536000, immutable'}]) {
+      answer=()=>Response.json({ok:true},{headers:{'cache-control':policy,...extra}});
+      assert.equal((await guest('/api/config')).headers.get('cache-control'),'no-store');
+    }
+    answer=()=>new Response('hidden',{status:503,headers:{'cache-control':policy,'retry-after':'2'}});
+    const unavailable=await guest('/api/config');
+    assert.equal(unavailable.status,503);
+    assert.equal(unavailable.headers.get('retry-after'),'2');
+    assert.equal(unavailable.headers.get('cache-control'),'no-store');
     stub.mock.restore();
   }
 });

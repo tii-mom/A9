@@ -292,13 +292,17 @@ async function serve(request, env) {
   }
   if (request.method !== 'GET') return fail(405);
   if (path === '/api/config' || path === '/api/rounds') {
-    if (url.href !== url.origin + path) return fail(400);
+    const fresh = url.href === url.origin + path + '?fresh=1';
+    if (!fresh && url.href !== url.origin + path) return fail(400);
+    const privateHeaders = ['cookie','authorization','proxy-authorization','x-a9-session','x-telegram-init-data',
+      'x-a9-admin-token','x-a9-admin-session','x-api-key','x-telegram-bot-api-secret-token'];
+    const bypass = fresh || privateHeaders.some(name=>request.headers.has(name));
     try {
-      const remote = await fetch(UPSTREAM + path, {
+      const remote = await fetch(UPSTREAM + path + (bypass ? '?fresh=1' : ''), {
         method: 'GET', headers: { accept: 'application/json' }, redirect: 'manual',
         signal: AbortSignal.timeout(8000),
       });
-      if (remote.status === 429) {
+      if (remote.status === 429 || remote.status === 503) {
         const wait = remote.headers.get('retry-after')?.trim();
         const date = new Date(wait);
         if (wait && (/^[0-9]+$/.test(wait) && Number.isSafeInteger(Number(wait)*1000) ||
@@ -307,6 +311,16 @@ async function serve(request, env) {
       if (!remote.ok || remote.status !== 200 || remote.redirected ||
           !/^application\/json(?:\s*;|$)/i.test(remote.headers.get('content-type') || '')) {
         return fail(remote.status >= 400 && remote.status <= 599 ? remote.status : 502);
+      }
+      // Only accept the bounded public policy issued by this API. No Set-Cookie,
+      // auth headers or arbitrary upstream cache directives can cross the proxy.
+      const policy = remote.headers.get('cache-control');
+      if (!bypass && !remote.headers.has('set-cookie') &&
+          policy === 'public, max-age=5, s-maxage=10, must-revalidate') {
+        headers['cache-control'] = policy;
+        headers.vary = privateHeaders.join(', ');
+        const age = remote.headers.get('age');
+        if (age && /^\d+$/.test(age)) headers.age = age;
       }
       return new Response(remote.body, { status: 200, headers });
     } catch {

@@ -1,7 +1,8 @@
 // Public v17.5 reads only. Never emit URLs, headers, payloads, exceptions or cache keys.
 const lastWarning = new Map();
 
-function failureKind(stage, error, trace) {
+export function failureKind(stage, error, trace) {
+  if (stage === 'supply') return 'SUPPLY_READ';
   if (stage === 'source') return 'SOURCE_MISSING';
   if (stage === 'd1') return 'D1_CACHE_READ';
   if (stage === 'init') return 'READER_INIT';
@@ -23,7 +24,7 @@ function failureKind(stage, error, trace) {
 
 export function publicReadTrace(pathname) {
   const trace = {
-    route: ['/api/rounds','/api/config','/api/health'].includes(pathname) ? pathname : 'detail',
+    route: ['/api/rounds','/api/config','/api/health','/api/cards/supply-transparency'].includes(pathname) ? pathname : 'detail',
     stage: 'source', started: Date.now(), attempts: 0, timeout: false, d1Failed: false,
     async fetch(url, options) {
       trace.attempts++;
@@ -38,17 +39,18 @@ export function publicReadTrace(pathname) {
   return trace;
 }
 
-export function warnPublicRead(trace, stage, error, shared = false, route = trace?.route) {
+export function warnPublicRead(trace, stage, error, shared = false, route = trace?.route, outcome = 'unavailable') {
   try {
     const reason = failureKind(stage,error,trace);
     const now = Date.now();
     // Bounded by internal enums, independent of the number of visitors/rounds.
-    const bucket = [route,stage,reason,shared].join(':');
+    const bucket = [route,stage,reason,shared,outcome].join(':');
     const previous = lastWarning.get(bucket);
     if (previous != null && now >= previous && now - previous < 30000) return;
     lastWarning.set(bucket,now);
     console.warn(JSON.stringify({
       event:'public_chain_read', route, stage, reason, shared,
+      outcome:stage==='d1' ? 'cache-miss' : outcome, cacheSource:trace?.cacheSource ?? null,
       refresh:trace?.sequence ?? null, elapsedMs:trace ? Math.max(0,now-trace.started) : null,
       // The waiter's request may have issued zero calls even when the job retried.
       rpcAttempts:trace?.attempts ?? null, ownRpcAttempts:shared ? 0 : trace?.attempts ?? null,

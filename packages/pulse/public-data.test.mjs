@@ -410,9 +410,24 @@ test('startup and regular reads respect the longest Retry-After, including HTTP 
     ? new Response(null,{status:other,headers:{'retry-after':'45'}})
     : new Response(null,{status:429,headers:{'retry-after':new Date(ms+27000).toUTCString()}}));
   start();
-  await assert.rejects(loadPublicData(),{code:'RATE_LIMITED',retryAfterMs:27000});
+  // Both the 503 and 429 now supply a valid floor. Honor the longer one.
+  await assert.rejects(loadPublicData(),{code:'RATE_LIMITED',retryAfterMs:45000});
   other=429;
   await assert.rejects(loadPublicData(),{code:'RATE_LIMITED',retryAfterMs:45000});
   globalThis.fetch.mock.mockImplementation(async()=>new Response(null,{status:429,headers:{'retry-after':'unexpected'}}));
   await assert.rejects(loadPublicData(),{code:'RATE_LIMITED',retryAfterMs:15000});
+});
+
+test('display-only fallback never becomes transaction data, including an empty rounds list',async t=>{
+  const {config,rounds}=mockPublic(t);
+  for (const path of ['/api/config','/api/rounds']) {
+    globalThis.fetch.mock.mockImplementation(async url=>Response.json({
+      ok:true,data:url==='/api/config'?config:rounds,...(url===path?{degraded:true,stale:true}:{}),
+    }));
+    await assert.rejects(loadPublicData(),{code:'SERVICE_NOT_READY',transient:true});
+  }
+  globalThis.fetch.mock.mockImplementation(async url=>new Response('',{
+    status:503,headers:{'retry-after':url==='/api/config'?'2':'4'},
+  }));
+  await assert.rejects(loadPublicData(),{code:'SERVICE_NOT_READY',transient:true,retryAfterMs:4000});
 });
