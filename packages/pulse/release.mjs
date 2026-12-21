@@ -234,12 +234,15 @@ export function readerView(html, variant) {
 }
 
 // Serialized into the Pages advanced-mode module. Only new, uncredentialed requests reach the upstream.
-function assetCache(path, type = '') {
-  // Code and documents always revalidate so a returning visitor cannot mix versions.
+function assetCache(path, type, search, status) {
+  // Never pin an error, HTML fallback, arbitrary query or a different release.
   // Aliases such as /privacy have no extension, so the response type decides.
   // no-transform keeps the edge from injecting its analytics beacon into HTML;
   // the strict CSP would block that injected script and log a console error.
   if (/text\/html/.test(type)) return 'public, max-age=0, must-revalidate, no-transform';
+  if (status !== 200) return 'no-store';
+  if (Object.hasOwn(VERSIONS,path) && search === '?v='+VERSIONS[path])
+    return 'public, max-age=31536000, immutable';
   if (/javascript|text\/css|application\/manifest\+json/.test(type)) {
     return 'public, max-age=0, must-revalidate';
   }
@@ -331,7 +334,7 @@ async function serve(request, env) {
   for (const key of ['content-security-policy', 'referrer-policy', 'x-content-type-options']) {
     response.headers.set(key, headers[key]);
   }
-  response.headers.set('cache-control', assetCache(path, response.headers.get('content-type') || ''));
+  response.headers.set('cache-control', assetCache(path, response.headers.get('content-type') || '', url.search, response.status));
   response.headers.set('strict-transport-security', 'max-age=31536000');
   response.headers.set('permissions-policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   return response;
@@ -351,7 +354,39 @@ async function serveMainnetMini(request, env) {
   return response;
 }
 
-export function releaseWorker(network, surface = 'web') {
+// Called only after the transaction graph and its dependency checks complete.
+// Fingerprint leaves first so CSS and JS hashes cover their final nested URLs.
+export function versionAssets(files) {
+  const versions = Object.create(null);
+  const record = name => {
+    versions['/'+name] = createHash('sha256').update(files.get(name)).digest('hex').slice(0,16);
+  };
+  for (const name of files.keys()) {
+    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|wallet\.js)$/.test(name)) record(name);
+  }
+  // Keep external metadata and URLs with their own query strings untouched.
+  const stamp = text => text.replace(/(url\(["']?|(?:src|srcset|href|data-art)=["']|import\(["'])(\.\/|\/)?([\w./-]+)(?=["')])/g,
+    (match, prefix, base, path) => versions['/'+path] ? match+'?v='+versions['/'+path] : match);
+  for (const name of ['style.css','market.css','account.css','live.css','live-market.css','live.js']) {
+    files.set(name,stamp(String(files.get(name))));
+    record(name);
+  }
+  if (!files.get('live.js').includes('import("./wallet.js?v='+versions['/wallet.js']+'")'))
+    throw Error('Review lazy wallet URL');
+  for (const [name,bytes] of files) {
+    if (!name.endsWith('.html')) continue;
+    let html = String(bytes);
+    if (name === 'index.html') {
+      html = html.replace('<script>','<script data-art="./foil/round.avif">')
+        .replace('<link rel="stylesheet"', '<link rel="preload" as="style" href="./live.css">\n'+
+          '<link rel="modulepreload" href="./live.js">\n<link rel="stylesheet"');
+    }
+    files.set(name,stamp(html));
+  }
+  return versions;
+}
+
+export function releaseWorker(network, surface = 'web', versions = {}) {
   if (!Object.hasOwn(upstreams, network)) throw new Error('Unknown release network');
   if (!['mini', 'web'].includes(surface)) throw new Error('Unknown release surface');
   const assets = assetsFor(network, surface);
@@ -362,6 +397,7 @@ export function releaseWorker(network, surface = 'web') {
       + serve.toString() + '\nexport default { fetch: ' + serveMainnetMini.toString() + ' };\n'
     : 'export default { fetch: ' + serve.toString() + ' };\n';
   return 'const NOT_FOUND = ' + JSON.stringify(notFound) + ';\nconst CANONICAL = ' + JSON.stringify(canonical)
+    + ';\nconst VERSIONS = ' + JSON.stringify(versions)
     + ';\nconst PUBLIC = new Set(' + JSON.stringify(paths) + ');\nconst CSP = ' + JSON.stringify(policy)
     + ';\nconst UPSTREAM = ' + JSON.stringify(upstreams[network]) + ';\n' + readerView.toString() + '\n'
     + assetCache.toString() + '\n' + handler;

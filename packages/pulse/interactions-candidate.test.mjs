@@ -698,3 +698,35 @@ test('candidate web requires a top-level window for new payments while existing 
   assert.equal(state.signingActions.includes('card_market'),false);
   assert.deepEqual(errors,[]);
 });
+
+
+test('signed vault · true amounts, private display, tier detail and fusion route are read-only',async t=>{
+  const {page,state,login,expectNoOverflow,errors}=await openCandidate(t,'web');
+  await login();
+  await page.locator('header nav a[href="#/rewards"]').click();
+  const amount=page.locator('.member-amount');
+  await amount.waitFor();
+  assert.equal(await amount.innerText(),'1,100 A9');
+  assert.equal(await page.locator('.member-dial b').textContent(),'100%');
+  await page.locator('.member-wallet .privacy').click();
+  assert.doesNotMatch(await amount.textContent(),/1,100/);
+  assert.equal(await page.locator('.member-dial b').textContent(),'—');
+  await page.locator('.member-wallet .privacy').click();
+  assert.match(await amount.textContent(),/1,100/);
+  const tiers=page.locator('.member-tier');
+  await tiers.first().waitFor();
+  assert.equal(await tiers.count(),5);
+  assert.match(await tiers.first().textContent(),/Owned × 10/);
+  assert.match(await tiers.last().textContent(),/None/);
+  for(const width of [320,375,390,760,820,1380]){
+    await page.setViewportSize({width,height:844});
+    await expectNoOverflow('vault '+width);
+    assert.equal(await tiers.evaluateAll(nodes=>new Set(nodes.map(n=>n.getBoundingClientRect().y)).size),1);
+  }
+  await tiers.first().click();
+  await tiers.first().locator('.tier-detail').waitFor();
+  await page.locator('.member-assets a[href="#/market?tab=fusion"]').click();
+  await page.locator('.m-tabs a[aria-current][href$="tab=fusion"]').waitFor();
+  assert.equal(state.submissions.length,0);
+  assert.deepEqual(errors,[]);
+});

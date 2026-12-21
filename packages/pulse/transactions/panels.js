@@ -10,6 +10,55 @@ export const face = tier => {
   return /^T[1-5]$/.test(tier) ? cardFace(tier,faces[i]*scale) : '';
 };
 
+export function walletArt(team) {
+  return team
+    ? '<picture><source type="image/avif" srcset="foil/crest.avif"><img class="crest" alt="" src="foil/crest.webp"></picture>'
+    : '<picture><source type="image/avif" srcset="foil/mint.avif"><img class="mint" alt="" src="foil/mint.webp"></picture>';
+}
+
+// Display only. Aggregate the returned successful tickets by A9 amount,
+// including past claims. Never infer release progress from time or the 20% rule.
+export function rewardProgress(user) {
+  if (user?.ticketsAvailable !== true || !Array.isArray(user.tickets)) return null;
+  let unlocked = 0n, total = 0n;
+  for (const ticket of user.tickets) {
+    if (typeof ticket?.roundState !== 'string') return null;
+    if (ticket.roundState !== 'SUCCEEDED' || ticket.exited) continue;
+    const parts = [ticket.rewardClaimedRaw, ticket.claimableRewardRaw, ticket.lockedRemainingRaw];
+    if (ticket.pending || !parts.every(n=>typeof n==='string' && /^(0|[1-9]\d{0,36})$/.test(n))) return null;
+    const [received, ready, locked] = parts.map(BigInt);
+    unlocked += received + ready;
+    total += received + ready + locked;
+  }
+  return total ? Number(unlocked * 100n / total) : null;
+}
+
+export function rewardDial(t, progress) {
+  const value = progress == null ? '—' : progress+'%';
+  return `<div class="dial member-dial">
+    <svg viewBox="0 0 100 100" aria-hidden="true">
+      <circle cx="50" cy="50" r="41" pathLength="100" stroke-dasharray="1.6 .4"/>
+      ${progress ? `<circle cx="50" cy="50" r="41" pathLength="100" stroke-dasharray="${progress} 100"/>` : ''}
+    </svg><b>${value}</b><span>${t('奖金解锁','Unlocked')}</span></div>`;
+}
+
+export function inventoryTiles(t, summary) {
+  return faces.map((limit,i)=>{
+    const tier = 'T'+(i+1);
+    const n = summary?.[tier]?.owned;
+    const known = Number.isSafeInteger(n) && n>=0;
+    const count = !known ? t('待核实','Unknown') : n ? t('持有','Owned')+' × '+n : t('未持有','None');
+    const layers = known ? Math.min(3, Math.max(0,n-1)) : 0;
+    return `<button type="button" class="member-tier collectible panel" data-tier="${tier}" aria-expanded="false">
+      <span class="preview-card${n && known?'':' dim'}" data-layers="${layers}">
+        ${'<i aria-hidden="true"></i>'.repeat(layers)}${face(tier)}
+      </span>
+      <span class="between">${count}${icon('upRight',17)}</span>
+      <span class="tier-detail">${t('单卡额度','Per card')} · ${raw(limit*scale)} A9</span>
+    </button>`;
+  }).join('');
+}
+
 function vaultGuide(t) {
   return `<section class="panel guide-unlock">
     <h2>${icon('timer')}${t('奖金解锁规则','Reward schedule')}</h2>
@@ -40,8 +89,7 @@ export function privateView(t, team, connected) {
   const back = team ? `<a href="#/round" class="circle" aria-label="${t('返回冲关','Back to Quest')}">${icon('arrowLeft')}</a>` : '';
   const link = team ? ['rewards','vault',t('金库','Vault')] : ['team','team',t('战队','Squad')];
   const content = connected ? '' : `<section class="panel guest-card ${team?'squad-funds':'funds'}">
-      <picture><source type="image/avif" srcset="foil/${team?'crest':'mint'}.avif">
-        <img class="${team?'crest':'mint'}" alt="" src="foil/${team?'crest':'mint'}.webp"></picture>
+      ${walletArt(team)}
       <h2>${icon(team?'team':'wallet',22)} ${team?t('战队与邀请','Squad and invites'):t('钱包资产','Wallet assets')}</h2>
       <strong>${team?t('邀请好友一起冲关','Quest with friends'):t('查看我的资产','View my assets')}</strong>
       <p>${team?t('连接后查看成员、邀请记录和绑定状态。','Connect to see members, referrals and link status.'):t('连接后查看余额、冲关卡与宝箱订单。','Connect to see your balance, cards and orders.')}</p>
@@ -71,14 +119,15 @@ export function catalogSummary(skus,t) {
     <b>${html(raw(sku.totalPayNano))} GRAM</b>${icon('chevronRight',15)}</button>`).join('')}</div>`;
 }
 
-export function mountCatalog(app, t, skus, mini) {
+export function mountCatalog(app, t, skus) {
   const page = app.querySelector('.m-live');
   if (!page) return;
-  if (mini) page.classList.add('m-phone');
+  page.classList.add('m-phone');
   const grid = page.querySelector('.m-grid');
   if (!grid) return;
-  if (mini) grid.insertAdjacentHTML('afterend',detailButton('chest-info','bag',t('宝箱详情','Chest details')));
+  grid.insertAdjacentHTML('afterend',detailButton('chest-info','bag',t('宝箱详情','Chest details')));
   const layout = page.querySelector('.m-layout');
+  page.querySelector('.m-caption').append(page.querySelector('.m-balance'));
   layout.onclick = () => {
     layout.setAttribute('aria-pressed',String(page.classList.toggle('m-compact')));
     if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -103,5 +152,5 @@ export function mountCatalog(app, t, skus, mini) {
     };
     filters.append(button);
   }
-  page.querySelector('.m-caption').append(filters);
+  layout.before(filters);
 }

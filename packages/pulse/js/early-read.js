@@ -4,9 +4,11 @@
   if (document.hidden || key in document) return;
   // Squad is static. The full router still decides which view to open.
   if (/^#\/(?:team|squad|leaderboard)(?:[/?#]|$)/.test(window.location?.hash)) return;
-  if (document.head) {
+  // Prioritize the fan atlas only on Quest. Other tabs use different art.
+  if (document.head && /^(?:#\/?(?:round(?:[/?].*)?)?)?$/.test(window.location?.hash || '')) {
     const art = document.createElement('link');
-    Object.assign(art, {rel:'preload', as:'image', type:'image/avif', fetchPriority:'low', href:'./foil/round.avif'});
+    Object.assign(art, {rel:'preload', as:'image', type:'image/avif', fetchPriority:'high',
+      href:document.currentScript?.dataset.art || './foil/round.avif'});
     document.head.append(art);
   }
   const controller = new AbortController();

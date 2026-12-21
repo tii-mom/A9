@@ -10,7 +10,7 @@ import {icon} from '../js/primitives.js';
 import {dashboard, priceStatus} from './dashboard.js';
 import {practice} from './practice.js';
 import {about, reference} from './verification.js';
-import {privateView, marketTools, mountCatalog, catalogSummary, face} from './panels.js';
+import {privateView, marketTools, mountCatalog, catalogSummary, walletArt, inventoryTiles, rewardDial, rewardProgress} from './panels.js';
 
 const surface = __A9_SURFACE__;
 const mini = surface === 'mini';
@@ -499,7 +499,7 @@ function personal(host,wallet,query,team) {
     const group = box(t('战队与邀请','Squad and invitations'),host);
     const profile = box(t('战队概览','Squad overview'),host);
     profile.classList.add('squad-funds','member-squad');
-    profile.insertAdjacentHTML('afterbegin','<img class="crest" alt="" src="foil/crest.webp">');
+    profile.insertAdjacentHTML('afterbegin',walletArt(true));
     header.before(profile,invite);
     fill(profile,async ()=>{
       const team = await client.get('/api/team/'+encodeURIComponent(wallet));
@@ -518,11 +518,23 @@ function personal(host,wallet,query,team) {
   }
   const balance = box(t('钱包余额','Wallet balance'),host);
   balance.classList.add('funds','member-wallet');
-  balance.insertAdjacentHTML('afterbegin','<img class="mint" alt="" src="foil/mint.webp">');
+  balance.insertAdjacentHTML('afterbegin',walletArt(false));
+  const address = el('div','wallet-line between');
+  address.append(el('span','',t('主网钱包','Mainnet wallet')),el('b','address',wallet.slice(0,6)+'…'+wallet.slice(-6)));
+  balance.append(address);
   const locked = box(t('锁仓与领取','Stakes and claims'),host);
-  locked.classList.add('member-locked');
+  locked.classList.add('member-locked','claim');
+  const overview = el('div','stake-summary');
+  const quest = el('a','inline',t('查看锁仓票据','View tickets'));
+  quest.href = '#/round';
+  quest.insertAdjacentHTML('beforeend',icon('upRight',17));
+  locked.append(overview,quest);
   const assets = box(t('我的冲关卡','My cards'),host);
   assets.classList.add('member-assets');
+  const fusion = el('a','btn',t('合成','Fusion'));
+  fusion.href = '#/market?tab=fusion';
+  fusion.insertAdjacentHTML('afterbegin',icon('layers',18));
+  assets.querySelector('h2').append(fusion);
   header.before(balance,locked,assets);
   let holdingsVersion = 0;
   const loadBalance = version => fill(balance, async ()=>{
@@ -530,38 +542,42 @@ function personal(host,wallet,query,team) {
     if (version !== holdingsVersion || !balance.isConnected) return;
     balance.querySelector('.member-amount')?.remove();
     balance.querySelector('.privacy')?.remove();
-    for (const r of locked.querySelectorAll('.bill-row')) r.remove();
-    const amount = el('strong','member-amount',raw(u.a9BalanceRaw)+' A9');
-    balance.append(amount);
-    row(locked,t('可领取','Claimable'),u.ticketsAvailable ? raw(u.claimableRaw)+' A9' : '—');
-    row(locked,t('锁仓','Locked'),u.ticketsAvailable ? raw(u.lockedRaw)+' A9' : '—');
+    const amount = el('strong','member-amount');
     const eye = el('button','privacy circle');
+    const progress = rewardProgress(u);
     const mask = hidden => {
       masked = hidden;
-      eye.setAttribute('aria-label', hidden ? t('显示余额','Show balance') : t('隐藏余额','Hide balance'));
+      eye.setAttribute('aria-label',hidden ? t('显示余额','Show balance') : t('隐藏余额','Hide balance'));
       eye.innerHTML = icon(hidden ? 'concealed' : 'eye',18);
-      amount.textContent = hidden ? '•••••• A9' : raw(u.a9BalanceRaw)+' A9';
+      const format = n => hidden ? '••••••' : raw(n);
+      const text = format(u.a9BalanceRaw);
+      amount.textContent = text;
+      amount.append(el('small','',' A9'));
+      amount.classList.toggle('long',text.length>10);
+      const values = el('div','stake-values');
+      const total = n => u.ticketsAvailable && n!=null ? format(n)+' A9' : '—';
+      row(values,t('可领取','Claimable'),total(u.claimableRaw));
+      row(values,t('锁仓','Staked'),total(u.lockedRaw));
+      overview.replaceChildren(values);
+      overview.insertAdjacentHTML('beforeend',rewardDial(t,hidden ? null : progress));
       eye.onclick = ()=>mask(!hidden);
     };
     mask(masked);
     balance.querySelector('h2').append(eye);
+    address.before(amount);
   });
   locked.append(el('p','',t('通关后本金和 20% 奖金可领，其余 80% 奖金在 14 天内逐秒解锁。','Claim principal and 20% of your reward on a pass. The other 80% unlocks every second over 14 days.')));
-  const quest = el('a','inline',t('前往冲关查看票据','View tickets in Quest'));
-  quest.href = '#/round';
-  locked.append(quest);
   const loadCards = version => fill(assets,async ()=>{
     const mine = await client.get('/api/cards/mine');
     if (version !== holdingsVersion || !assets.isConnected) return;
     requireThat(Array.isArray(mine.cards));
     assets.replaceChildren(assets.querySelector('h2'));
     const inventory = el('div','member-tiers');
-    for (const [tier,summary] of Object.entries(mine.summaryByTier)) {
-      const item = el('div','member-tier');
-      item.innerHTML = face(tier);
-      item.append(el('strong','',tier+' × '+(summary.owned ?? '—')));
-      inventory.append(item);
-    }
+    inventory.innerHTML = inventoryTiles(t,mine.summaryByTier);
+    inventory.onclick = e=>{
+      const tile = e.target.closest('.member-tier');
+      if (tile) tile.setAttribute('aria-expanded',String(tile.getAttribute('aria-expanded')!=='true'));
+    };
     assets.append(inventory);
     // D-12 (d12-newbie contract): reflect starter-card quota when the server
     // sends it; older payloads keep the existing claim button unchanged.
@@ -641,7 +657,7 @@ function mount({app,match,data,render:paint}) {
   if (!data || !['/market','/market/history','/round'].includes(r.path)) return;
   const host = el('div','tx-list');
   const market = r.tab === 'market';
-  if (market) mountCatalog(app,t,data.skus,mini);
+  if (market) mountCatalog(app,t,data.skus);
   if (!market && !wallet) return;
   const tab = r.path === '/market/history' ? 'trade' : query.tab === 'fuse' ? 'fusion' : query.tab;
   if (market && !['fusion','trade'].includes(tab)) return;
@@ -687,5 +703,5 @@ export const experience = {
   account:()=>'<button data-wallet class="account">'+(me ? me.walletKey.slice(0,5)+'…'+me.walletKey.slice(-4) : t('连接钱包','Connect wallet'))+
     '<span class="account-icon">'+icon('wallet',18)+'</span></button>',
   vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest,
-  dashboard:(options,details)=>dashboard(options,mini,!!me,details),practice,marketTools,catalogSummary,priceStatus,about,
+  dashboard:(options,details)=>dashboard(options,!!me,details),practice,marketTools,catalogSummary,priceStatus,about,
 };

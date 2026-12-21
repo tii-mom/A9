@@ -344,3 +344,44 @@ test('early public reads match the release CSP policy and stay separate from the
   assert.ok(page.includes(token) && releaseWorker('testnet').includes(token));
   assert.doesNotMatch(page + String(await readFile(join(out,'live.js'))),/TON_CONNECT_UI|tonconnect-ui|\/api\/auth|\/api\/vault|data-account=/);
 });
+
+test('transaction assets · exact content hashes only, with lazy wallet and unchanged CSP boundary',async t=>{
+  const {transactions}=await import('./transactions.mjs');
+  const dir=await tmp(t);
+  for(const surface of ['web','mini']){
+    const out=join(dir,surface);
+    await transactions({out,surface});
+    const files=await snapshot(out);
+    const {default:worker}=await import('data:text/javascript;base64,'+files.get('_worker.js').toString('base64'));
+    const html=String(files.get('index.html'));
+    const version=path=>createHash('sha256').update(files.get(path)).digest('hex').slice(0,16);
+    const get=async (path,type='text/javascript',status=200)=>{
+      const url=new URL(path,'https://local.invalid/');
+      return worker.fetch(new Request(url),{ASSETS:{fetch:request=>{
+        assert.equal(new URL(request.url).search,'');
+        return new Response('local',{status,headers:{'content-type':type}});
+      }}});
+    };
+    const home=await get('/','text/html');
+    const early=html.match(/<script data-art="[^"]+">([\s\S]+?)<\/script>/)[1];
+    const hash=createHash('sha256').update(early).digest('base64');
+    const script="script-src 'self' 'sha256-"+hash+"';";
+    assert.ok(html.includes(script) && home.headers.get('content-security-policy').includes(script));
+    assert.doesNotMatch(html,/wallet\.js/);
+    assert.ok(String(files.get('live.js')).includes('import("./wallet.js?v='+version('wallet.js')+'")'));
+    const bundle=[html,...['live.js','style.css','market.css','account.css','live.css','live-market.css'].map(p=>String(files.get(p)))].join('\n');
+    for (const path of ['live.js','wallet.js','style.css','market.css','account.css','live.css','live-market.css',
+      'fonts/rubik-ui.woff2',...['foil/round','foil/levels','foil/crest','foil/mint','chests/cases'].flatMap(p=>[p+'.avif',p+'.webp'])]) {
+      const query='?v='+version(path);
+      assert.ok(bundle.includes(path+query),path);
+      assert.equal((await get(path+query)).headers.get('cache-control'),'public, max-age=31536000, immutable');
+      for(const other of ['', '?v=0000000000000000',query+'&x=1',query+'&'+query.slice(1)])
+        assert.doesNotMatch((await get(path+other)).headers.get('cache-control'),/immutable|31536000/);
+    }
+    const query='?v='+version('live.js');
+    for(const path of ['/','index.html','a9.json','tonconnect-manifest.json','/api/config','/api/rounds','privacy.html','mark.svg'])
+      assert.doesNotMatch((await get(path+query,path.endsWith('json')?'application/json':'text/html')).headers.get('cache-control'),/immutable|31536000/);
+    assert.doesNotMatch((await get('live.js'+query,'text/html')).headers.get('cache-control'),/immutable/);
+    assert.doesNotMatch((await get('live.js'+query,'text/javascript',503)).headers.get('cache-control'),/immutable/);
+  }
+});

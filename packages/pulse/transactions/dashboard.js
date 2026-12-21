@@ -1,4 +1,4 @@
-import {icon, questHeading, ticketArt} from '../js/primitives.js';
+import {icon, questHeading} from '../js/primitives.js';
 import {raw, usd} from '../js/money.js';
 
 export function detailButton(action, symbol, name) {
@@ -15,14 +15,14 @@ export function priceStatus(t, r) {
 
 // There is no ordered price feed in the public API. Do not reinterpret an
 // opening average, a count of qualifying hours, or practice tiles as prices.
-function pricePanel(t, r, mini) {
+function pricePanel(t, r) {
   const wait = t('待真实行情接入','Awaiting live prices');
   const target = t('目标价','Target');
   return `<section class="chart panel price-wait">
     <button type="button" class="chart-toggle" data-action="expand-price" aria-expanded="false" aria-controls="price-slot">
       <span class="chart-label">${t('行情','Chart')}</span>${icon('chevronRight',17)}</button>
     <div class="chart-head"><h2><i aria-hidden="true"></i>A9 <span>/ USD</span></h2>
-      <span class="price-state">${mini?`<span class="mini-pair">${icon('target',17)} A9 / USD</span>`:''}${wait}</span>
+      <span class="price-state"><span class="mini-pair">${icon('target',17)} A9 / USD</span>${wait}</span>
       <span class="price-target">${icon('target',17)} ${target} <b>${usd(r.targetPriceUsdE8)}</b></span>
     </div>
     <div class="quote"><strong>—</strong>
@@ -37,11 +37,11 @@ function pricePanel(t, r, mini) {
       <strong>${t('行情尚未开放','Price feed pending')}</strong><span>${t('开轮后启用达标与锁仓统计','Round statistics appear when staking opens')}</span>
     </div>
     <div class="pass-goal"><div>${t('冲价 12 小时，至少 <b>8 个小时</b>均价达标','<b>8</b> of <b>12</b> hourly averages to pass')}</div>
-      ${mini?'':`<button data-action="refresh">${t('刷新','Refresh')}</button>`}</div>
+      <button data-action="refresh">${t('刷新','Refresh')}</button></div>
   </section>`;
 }
 
-function entry(t, mini, r, signedIn) {
+function entry(t, r, signedIn) {
   const open = r.state === 'STAKING_OPEN';
   const terms = t('自备等额 A9 和 GRAM 网络费','Match in A9 + GRAM network fees');
   const risk = `<button class="entry-risk" data-action="rules" aria-haspopup="dialog">
@@ -57,30 +57,27 @@ function entry(t, mini, r, signedIn) {
     : go(open ? t('查看冲关卡与锁仓','View cards & stakes') : t('查看锁仓票据','View stakes'),'data-action="my-stakes"');
   const info = `<div class="entry-info"><strong>${icon('cards',19)}${t('每轮限一次','Once per round')}
     <button class="entry-limit" data-action="rules">${t('查看规则与风险','Rules and risks')} ${icon('chevronRight',14)}</button>
-    </strong>${mini?'':terms}</div>`;
+    </strong></div>`;
   return `<section class="participate quest-entry">${info}
-    ${mini ? `${action}<div id="entry-terms"><span>${terms}</span>${risk}</div>` : risk+action}
+    ${action}<div id="entry-terms"><span>${terms}</span>${risk}</div>
     </section>`;
 }
 
-export function dashboard({t, data:r, fan, roundName, label, clock, chart, historyRows}, mini, signedIn, details) {
+export function dashboard({t, data:r, fan, roundName, label, clock, chart, historyRows}, signedIn, details) {
   const name = r.roundId ? roundName(r.roundId) : label('NO_ROUND');
   const active = ['STAKING_OPEN','OBSERVING'].includes(r.state);
-  const caption = r.state === 'STAKING_OPEN' ? t('锁仓剩余','Staking ends in') : t('冲价剩余','Time left');
   const tryIt = `<button class="try-round" data-practice="start" aria-haspopup="dialog">
     <span>${icon('play',14)}${t('30 秒试玩','Try 30s')}</span></button>`;
-  const heading = questHeading(t,name,tryIt+(mini ? detailButton('round-info','trophy',t('本轮详情','Round details')) : ''));
+  const heading = questHeading(t,name,tryIt+detailButton('round-info','trophy',t('本轮详情','Round details')));
   const phase = r.roundId ? label(r.state) : t('主网','Mainnet');
   const more = r.roundId ? `data-round="${r.roundId}"` : 'data-action="rules"';
   const time = active ? clock(r) : '';
-  const art = mini
-    ? `<div class="round-timing"><button class="ticket-info status" ${more} aria-haspopup="dialog">
+  const art = `<div class="round-timing"><button class="ticket-info status" ${more} aria-haspopup="dialog">
         <strong>${name}</strong><span class="ticket-phase"><i></i>${phase}${time?`<b id="timer">${time}</b>`:''}${icon('chevronRight',15)}</span>
-      </button></div><div class="ticket-hero quest-art quest-stage" aria-hidden="true">${fan()}</div>`
-    : ticketArt(name,phase,caption,time,more,fan());
+      </button></div><div class="ticket-hero quest-art quest-stage" aria-hidden="true">${fan()}</div>`;
   const tile = (key,title,value) => `<button class="tile" ${more} aria-haspopup="dialog">
-    ${mini?`<i class="instrument ${key}" aria-hidden="true"></i>`:''}
-    <span>${title}${mini?icon('chevronRight',15):''}</span>
+    <i class="instrument ${key}" aria-hidden="true"></i>
+    <span>${title}${icon('chevronRight',15)}</span>
     <span><strong>${value}</strong></span></button>`;
   const stats = `<section class="quest-facts" aria-label="${t('本轮数据','Round data')}">
     ${tile('trophy',t('未分配奖池','Unallocated pool'),raw(r.poolRemainingRaw)+' A9')}
@@ -93,7 +90,7 @@ export function dashboard({t, data:r, fan, roundName, label, clock, chart, histo
     ${previous.length ? historyRows(previous.slice(0,3)) : `<div class="empty-reports">${icon('flag',22)}
       <div>${t('暂无已核验的往期战报','No verified reports yet')}<small>${t('轮次结算后可查看达标次数和锁仓量','Qualifying intervals and stakes appear after settlement')}</small></div></div>`}</section>`;
   if (details) return `<div class="quest-grid mini-round round-info">${questHeading(t,name,tryIt,true)}${stats}${past}</div>`;
-  return `${mini?'':heading}<div class="quest-grid tx-quest${mini?' mini-round':''}">
-    ${art}${r.roundId?chart(r):pricePanel(t,r,mini)}${entry(t,mini,r,signedIn)}
-    ${mini?heading:''}${stats}${past}</div>`;
+  return `<div class="quest-grid tx-quest mini-round">
+    ${art}${r.roundId?chart(r):pricePanel(t,r)}${entry(t,r,signedIn)}
+    ${heading}${stats}${past}</div>`;
 }

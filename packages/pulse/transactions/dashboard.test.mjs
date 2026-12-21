@@ -76,16 +76,40 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   await find('dialog .verify-project a[href="https://x.com/A9_Ton"]').waitFor();
   await page.keyboard.press('Escape');
   await fits();
-  if(mini){
-    assert.ok(await find('.entry-limit').evaluate(node=>parseFloat(getComputedStyle(node,'::before').marginInlineEnd)>=8));
-    await find('[data-action=round-info]').click();
-    await find('dialog .round-info .quest-facts').waitFor();
-    await page.keyboard.press('Escape');
-    await find('.price-wait .chart-toggle').click();
-    await find('.price-wait.expanded .ranges').waitFor();
-    await find('.price-wait .chart-toggle').click();
+  for (const [width,height] of [[1380,900],[820,900],[761,900],[760,900],[390,844],[375,812],[320,568]]) {
+    await page.setViewportSize({width,height});
+    await fits();
+    const bounds = await page.evaluate(()=>{
+      const rect = s=>document.querySelector(s).getBoundingClientRect();
+      return {nav:rect('header nav'),entry:rect('.quest-entry'),fan:rect('.quest-stage .fan'),
+        chart:rect('.price-wait'),links:rect('.quest-heading'),facts:rect('.quest-facts'),
+        fixed:getComputedStyle(document.querySelector('header nav')).position};
+    });
+    if(width<=760) {
+      assert.equal(bounds.fixed,'fixed');
+      assert.ok(Math.abs(bounds.fan.x+bounds.fan.width/2-width/2)<2);
+      assert.ok(bounds.links.bottom<=bounds.nav.top, surface+' '+width+' actions above navigation');
+      assert.ok(bounds.links.y>=bounds.entry.bottom-1);
+    } else {
+      assert.ok(bounds.chart.right<=bounds.facts.left && bounds.entry.left>=bounds.chart.right);
+      assert.equal(await find('.quest-facts .instrument:visible').count(),2);
+    }
   }
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await find('.entry-limit').evaluate(node=>parseFloat(getComputedStyle(node,'::before').marginInlineEnd)>=8));
+  await find('[data-action=round-info]').click();
+  await find('dialog .round-info .quest-facts').waitFor();
+  await page.keyboard.press('Escape');
+  await find('.price-wait .chart-toggle').click();
+  await find('.price-wait.expanded .ranges').waitFor();
+  await find('.price-wait .chart-toggle').click();
+  if(!mini) await page.setViewportSize({width:1380,height:900});
   await page.evaluate(()=>document.fonts.ready);
+  assert.equal(await find('link[rel=modulepreload]').getAttribute('href'),await find('script[type=module]').getAttribute('src'));
+  assert.equal(await find('link[rel=preload][as=image]').getAttribute('fetchpriority'),'high');
+  for (const path of ['/live.js','/live.css','/fonts/rubik-ui.woff2','/foil/round.avif']) {
+    assert.equal(requests.filter(p=>p===path).length,1,path);
+  }
   const baseline=[...requests];
   await find('main .try-round').click();
   assert.equal(await find('.practice-hours i').count(),12);
@@ -102,6 +126,7 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   await find('.quest-entry a[href="#/market"]').click();
   await find('.m-sku').first().waitFor();
   assert.equal(await find('.m-sku').count(),6);
+  assert.equal(await find('.m-caption .m-balance').getAttribute('href'),'#/rewards?view=orders');
   await find('.catalog-filter button').filter({hasText:'T4'}).click();
   assert.equal(await find('.m-sku:visible').count(),2);
   await find('.m-layout').click();
@@ -139,4 +164,25 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   await find('.quest-notice').waitFor();
   assert.equal(await find('.tx-quest,#timer,.m-sku').count(),0);
   assert.deepEqual(errors,[]);
+});
+
+test('vault progress uses paid plus available rewards and treats missing data as unknown',async()=>{
+  const {rewardProgress,inventoryTiles}=await import('./panels.js');
+  const ticket={roundState:'SUCCEEDED',rewardClaimedRaw:'30',claimableRewardRaw:'11',lockedRemainingRaw:'59'};
+  const result=(...tickets)=>rewardProgress({ticketsAvailable:true,tickets});
+  assert.equal(rewardProgress({ticketsAvailable:false,tickets:[ticket]}),null);
+  assert.equal(result(),null);
+  assert.equal(result({...ticket,roundState:'STAKING_OPEN'}),null);
+  assert.equal(result({...ticket,lockedRemainingRaw:undefined}),null);
+  assert.equal(result({...ticket,claimableRewardRaw:'-1'}),null);
+  assert.equal(result({...ticket,pending:true}),null);
+  assert.equal(result(ticket),41);
+  assert.equal(result(ticket,{...ticket,lockedRemainingRaw:'0'}),58);
+  assert.equal(result({...ticket,lockedRemainingRaw:'0'}),100);
+  assert.equal(result({...ticket,rewardClaimedRaw:'0',claimableRewardRaw:'0'}),0);
+  const cards=inventoryTiles(zh=>zh,{T1:{owned:0},T2:{owned:2},T3:{owned:68},T4:{owned:'<svg onload=1>'}});
+  assert.equal(cards.match(/data-tier=/g).length,5);
+  assert.deepEqual([...cards.matchAll(/data-layers="(\d)"/g)].map(m=>m[1]),['0','1','3','0','0']);
+  assert.match(cards,/未持有[\s\S]*持有 × 2[\s\S]*持有 × 68[\s\S]*待核实/);
+  assert.doesNotMatch(cards,/onload=/);
 });

@@ -64,19 +64,36 @@
 .tx-member h2:before{content:"";width:5px;height:20px;border-radius:3px;background:var(--accent)}
 .tx-member :is(.member-assets,.member-id,#chest-orders:first-child){grid-column:1/-1}
 .tx-member :is(.member-wallet,.member-squad){grid-column:auto;align-content:center;min-height:212px}
-.tx-member .member-wallet{--footer:0px}
+.tx-private .member-wallet{--footer:58px;display:flex;justify-content:space-between;min-height:238px;padding-bottom:0}
 .tx-member .member-wallet p{color:#123d21}
-.tx-member .member-wallet h2:before{display:none}
-.member-wallet .member-amount{max-width:72%;font-size:clamp(22px,6.4cqw,38px);letter-spacing:-.035em;line-height:1.18;font-weight:550;overflow-wrap:anywhere}
-.member-locked .inline{color:var(--accent);font-size:14px;min-height:40px;order:2}
-.member-locked p{order:1}
-.member-locked .bill-row:first-of-type strong{color:var(--accent);font-size:22px}
+.tx-private .member-wallet .privacy{border:none;box-shadow:none;background:transparent}
+.tx-member .member-wallet h2:before,.tx-member .member-locked h2:before,.tx-member .member-assets h2:before{display:none}
+.tx-member :is(.member-wallet,.member-locked) h2{font-size:clamp(14px,4cqw,17px);gap:1px}
+.member-wallet .mint{top:5%;height:calc(90% - var(--footer));right:4%;width:31%}
+.member-wallet .member-amount{align-self:flex-start;max-width:67%;font-size:clamp(25px,10.5cqw,56px);letter-spacing:-.04em;line-height:1.12;font-weight:600;overflow-wrap:anywhere}
+.member-amount.long{font-size:clamp(17px,6.6cqw,36px)}
+.member-amount small{font-size:.5em;letter-spacing:0;white-space:nowrap}
+.member-wallet .wallet-line{order:2;font-size:clamp(13px,4cqw,15px)}
+.member-wallet .address{letter-spacing:0}
+.tx-private .member-locked{grid-template-columns:1fr auto;gap:6px 12px;align-content:center}
+.member-locked .inline{grid-area:1/2;align-self:center;justify-self:end;gap:4px;min-height:38px;color:var(--accent);font-size:14px}
+.member-locked p,.stake-summary{grid-column:1/-1}
+.tx-member .member-locked p{border-top:1px solid var(--line);padding-top:11px;margin:3px 0 0;text-wrap:pretty}
+.stake-summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}
+.tx-private .stake-values .bill-row{min-height:0;padding:0;border:0;justify-content:start;gap:7px;flex-wrap:wrap}
+.stake-values .bill-row:first-child{flex-direction:column;align-items:start;gap:3px;margin-bottom:10px}
+.tx-private .stake-values .bill-row strong{max-width:100%;text-align:left}
+.stake-values .bill-row:first-child strong{font-size:clamp(19px,8cqw,38px);font-weight:550;line-height:1.14;letter-spacing:-.035em}
+.member-dial{text-align:center;width:clamp(73px,28cqw,115px)}
+.member-dial span{color:var(--muted)}
+.member-dial svg circle+circle{stroke-linecap:butt}
+.member-dial:before{content:"";position:absolute;inset:0;border-radius:50%;background:repeating-conic-gradient(transparent 0deg 6.1deg,var(--panel) 6.1deg 7.2deg);mask:radial-gradient(closest-side,transparent 74%,black 75% 89%,transparent 90%);z-index:1}
 .member-squad .bill-row{max-width:66%}
 .member-squad .bill-row strong{letter-spacing:-.01em}
 .member-squad .bill-row:first-of-type strong{font-size:21px;color:var(--accent)}
 .tx-private .member-squad .crest{width:30%}
 .tx-private .member-wallet .privacy{color:inherit}
-.tx-private .member-wallet .privacy:hover{color:inherit}
+.tx-private .member-wallet .privacy:hover{background:#00190412}
 .tx-private .member-wallet .member-amount{font-variant-numeric:tabular-nums}
 .tx-list:has(>.tx-list:empty){display:none}
 .mini-pair,.tx-quest .quest-heading .mini-info,.m-live .mini-info{display:none}
@@ -84,9 +101,20 @@
 .chest-info button span:nth-child(2){overflow-wrap:anywhere}
 .chest-info button{font-size:14px}
 
-.member-tier{background:var(--quiet);border-radius:18px}
-.member-tier .pass{width:min(76%,88px)}
-.member-tier strong{font-size:14px}
+.tx-private .member-assets{background:none;padding:6px 0;box-shadow:none}
+.member-assets h2{justify-content:space-between}
+.member-assets h2 a{gap:8px;font-size:15px;min-height:44px;padding-inline:18px}
+.member-tier.collectible{align-content:start;gap:12px;padding:18px;min-width:0;container-type:inline-size}
+.member-tier .preview-card{width:min(72%,124px);margin:3px auto 5px}
+.member-tier .preview-card>i{position:absolute;inset:0;z-index:-1;border-radius:10% / 7%;background:linear-gradient(130deg,var(--tint),var(--panel));box-shadow:inset 0 0 0 1px #fff5;transform:translateX(-3%) rotate(-3deg)}
+.member-tier .preview-card>i:nth-child(2){transform:translateX(-6%) rotate(-6deg);z-index:-2}
+.member-tier .preview-card>i:nth-child(3){transform:translateX(-9%) rotate(-9deg);z-index:-3}
+.member-tier .pass{width:100%}
+.tx-private .member-tier .between{width:100%;gap:2px;font-weight:500}
+.member-tier .tier-detail{display:none;font-size:13px;color:var(--muted)}
+.member-tier[aria-expanded=true] .tier-detail{display:block}
+.member-tier[aria-expanded=true]{box-shadow:inset 0 0 0 1px var(--accent)}
+.member-tier[aria-expanded=true] .preview-card{transform:translateY(-4px)}
 .tx-private .tx-item{padding:16px;border:1px solid var(--line);border-radius:18px;background:var(--well)}
 .tx-private .bill-row{font-size:15px;line-height:1.45}
 .tx-private .tx-actions{gap:8px}
@@ -94,7 +122,7 @@
 .tx-private .tx-block{gap:14px}
 .tx-private .tx-actions .btn{min-height:44px}
 .m-live .m-wallet{margin-left:auto}
-.m-live .m-wallet .m-balance{font-size:14px;gap:6px;color:var(--ink)}
+.m-live .m-caption .m-balance{margin-left:auto;padding:0;min-height:44px;gap:6px;border:0;font-size:14px}
 .m-live .m-layout[aria-pressed=true]{background:var(--limebg);color:var(--accent)}
 .m-live .m-caption{justify-content:start}
 .catalog-filter{gap:4px;margin-left:auto}
@@ -144,24 +172,46 @@
  .tx-quest .verified-prices{font-size:12px}
  .tx-quest.mini-round .public-chart .public-bars{display:flex}
  .tx-quest.mini-round>:is(.quest-facts,.past),.tx-quest.mini-round>.quest-heading>[data-action=rules]{display:none}
- .tx-quest.mini-round>.quest-heading{justify-content:space-between;gap:4px}
+ /* Leave room for the full-bleed halo without making the page scroll sideways. */
+ .tx-quest.mini-round{margin-inline:-18px;padding-inline:18px}
+ .tx-quest.mini-round>.quest-heading{display:grid;grid-template-columns:1fr auto 1fr;gap:4px}
  .tx-quest.mini-round .quest-heading .mini-info,.m-live.m-phone .mini-info{display:flex}
  .m-live.m-phone .mini-info{margin:16px auto 0}
  .tx-quest.mini-round .quest-heading .mini-info{gap:5px;font-size:13px}
- .tx-quest.mini-round .quest-heading .try-round{margin:0}
+ .tx-quest.mini-round .quest-heading .try-round{margin:0;justify-self:start}
  .tx-quest.mini-round .quest-heading .try-round:lang(en) span{font-size:13px}
  .tx-quest.mini-round .quest-heading .mini-info:lang(en){font-size:12px}
  .tx-quest.mini-round .quest-heading :is(button,a){font-size:13px}
  .tx-quest.mini-round #entry-terms{row-gap:6px}
- .tx-quest.mini-round .quest-heading a{margin-left:8px}
+ .tx-quest.mini-round .quest-heading a{justify-self:end}
  .tx-member :is(.member-wallet,.member-squad){min-height:170px}
- .tx-member .member-wallet .member-amount{font-size:clamp(20px,6.4vw,28px)}
+ .tx-private .member-wallet{min-height:188px;--footer:49px;padding-bottom:0}
+ .tx-private .member-locked{gap:6px}
+ .tx-member .member-locked .inline{font-size:13px}
+ .tx-private .member-assets h2{font-size:19px}
+ .member-tiers .member-tier.collectible{grid-column:auto;padding:11px 3px;gap:5px;border-radius:12px}
+ .member-tier .preview-card{width:78%;margin:0 auto}
+ .member-tier .between{flex-wrap:wrap;justify-content:center;gap:0 2px;font-size:11px;line-height:1.45}
+ .member-tier .between svg{display:block;width:12px;height:12px}
+ .member-tier .tier-detail{font-size:11px}
+ .tx-quest .price-wait:not(.expanded) .pass-goal button{display:none}
+ .tx-quest .price-wait.expanded .pass-goal{justify-content:space-between}
+ .tx-quest .quest-heading{margin-bottom:0}
+ .tx-quest+.verify-project.panel{margin-top:clamp(36px,100svh - 755px,64px)}
+ .tx-quest.mini-round .quest-entry .btn.primary{margin-top:9px}
+ .tx-quest.mini-round .public-chart .verified-prices{flex-direction:column;align-items:center}
+ .tx-quest.mini-round .public-chart .verified-prices span+span{font-size:16px;flex-wrap:wrap;justify-content:center}
+ .tx-quest.mini-round .public-chart .verified-prices b{font-size:clamp(22px,7vw,32px);color:var(--ink)}
+ main:has(.tx-private){padding-top:8px}
+ .tx-private{gap:12px}
+ .tx-private .guide-invite{gap:12px}
+ .tx-private .guide-invite p{margin-top:1px}
+ .tx-private .member-squad .crest{width:30%;right:3%}
  .tx-member .member-wallet .privacy{min-height:44px}
  .round-info .quest-facts strong{font-size:18px}
  .round-info .empty-reports{font-size:14px}
  .m-live.m-phone .m-caption{display:flex;justify-content:space-between}
  .m-live.m-phone .m-caption p{font-size:12px}
- .m-live.m-phone .m-caption .catalog-filter{margin:0}
  .tx-quest.mini-round .quest-facts strong{font-size:clamp(16px,5vw,22px)}
  .tx-quest.mini-round .entry-limit{font-size:13px;gap:2px}
  .tx-quest.mini-round .entry-limit:before{margin-inline-end:10px}
@@ -173,25 +223,49 @@
  .tx-private .guide-unlock{gap:10px}
  .unlock-rule{margin:0}
  .tier-gallery,.member-tiers{gap:4px}
- .tier-gallery .panel,.member-tier{padding:10px 2px;border-radius:12px}
- .tier-gallery .pass,.member-tier .pass{width:92%}
+ .tier-gallery .panel{padding:10px 2px;border-radius:12px}
+ .tier-gallery .pass{width:92%}
  .tier-gallery .pass b,.member-tier .pass b{display:none}
- .member-tier strong{font-size:11px}
  .m-live .m-caption{display:flex;align-items:center;gap:4px}
  .m-live .m-caption p:first-child{display:none}
  .m-live .m-caption p+p{font-size:12px}
- .m-live .m-wallet .m-balance{font-size:12px;min-height:38px;padding:0 10px}
+ .m-live .m-caption .m-balance{font-size:13px;gap:4px}
+ .m-live .m-caption .m-balance svg{display:block}
+ .m-live .catalog-filter{gap:0}
+ .m-live .catalog-filter button{min-width:34px;min-height:38px;font-size:12px}
+ .m-live .m-caption:lang(en) p+p{flex:1}
+ .m-live .m-wallet{gap:5px}
  .m-live .m-wallet .m-layout{min-height:38px;min-width:38px}
- .catalog-filter{gap:0}
- .catalog-filter button{min-width:34px;font-size:12px}
 }
 @media(max-width:380px){
  .account-icon{display:none}
  .top .tools .account{padding:5px 8px}
  .tx-quest .price-wait:not(.expanded) .chart-head{gap:2px}
- .tx-quest:not(.mini-round) .price-wait:not(.expanded) .price-state{max-width:108px}
  .tx-quest .entry-info strong{font-size:13px}
  .tx-quest .entry-info .entry-limit{font-size:12px}
+}
+
+@media(min-width:761px){
+ .tx-quest .quest-facts .tile strong{font-size:clamp(17px,5.7cqw,27px)}
+ .tx-quest .quest-facts .tile span+span{margin-inline:0}
+ .tx-quest .price-wait .pass-goal button{color:var(--accent)}
+ [data-surface=web] .tx-quest .ticket-phase{order:-1}
+ [data-surface=web] .tx-quest .quest-entry .primary{order:1}
+ [data-surface=web] .tx-quest #entry-terms{text-align:left;gap:12px}
+}
+@media(max-width:760px) and (max-height:735px){
+ .tx-quest.mini-round .quest-stage{height:clamp(93px,100svh - 473px - env(safe-area-inset-top) - env(safe-area-inset-bottom),205px)}
+ .tx-quest.mini-round .price-wait:not(.expanded){padding-top:2px}
+ .tx-quest.mini-round #entry-terms{row-gap:0}
+ .tx-quest.mini-round .quest-entry .btn.primary{margin-block:6px}
+ .tx-quest.mini-round .price-state .mini-pair{margin-bottom:0}
+}
+@media(max-width:365px){
+ .tx-quest.mini-round .quest-heading .mini-info{padding-inline:4px 6px;gap:2px}
+ .tx-quest.mini-round .quest-heading .try-round:lang(en) span{font-size:12px}
+ .tx-private .member-tier .between{flex-direction:column;gap:1px}
+ .m-live .catalog-filter button{min-width:31px}
+ .tx-private .member-locked .inline{font-size:12px}
 }
 
 /* The public contract record remains available before sign-in. */

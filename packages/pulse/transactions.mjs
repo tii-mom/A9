@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
-import {collectAssets,compactStyle,writeTree} from './release.mjs';
+import {collectAssets,compactStyle,releaseWorker,versionAssets,writeTree} from './release.mjs';
 import { writeReleaseManifest } from './release-manifest.mjs';
 const root = fileURLToPath(new URL('.',import.meta.url));
 const deps = resolve(root,'../../.github/ci-tools/node_modules');
@@ -61,11 +61,15 @@ export async function transactions({surface,out}) {
   files.set('live.js',compiled);
   files.set('wallet.js',await compile(surface,'transactions/wallet.js'));
   // Only local visual layers. No extra public paths, imports or CSP sources.
-  const styles = [...(surface==='mini' ? ['quest-mini.css','mini-pages.css'] : []),
-    'js/practice.css','transactions/style.css','transactions/dashboard.css'];
-  const css = await Promise.all(styles.map(path=>readFile(resolve(root,path),'utf8')));
-  files.set('live.css',files.get('live.css')+await compactStyle(css.join('\n')));
   const web = surface==='web';
+  const styles = ['quest-mini.css','mini-pages.css',
+    'js/practice.css','transactions/style.css','transactions/dashboard.css'];
+  const css = await Promise.all(styles.map(async path=>{
+    const text = await readFile(resolve(root,path),'utf8');
+    // Web shares the phone controls, not Mini's short desktop header and grid rules.
+    return web && path==='mini-pages.css' ? `@media(max-width:760px){${text}}` : text;
+  }));
+  files.set('live.css',files.get('live.css')+await compactStyle(css.join('\n')));
   if (web) {
     const manifest=JSON.parse(await readFile(resolve(root,'../protocol/tonconnect-manifest.json'),'utf8'));
     const url='https://a9.lat';
@@ -74,7 +78,8 @@ export async function transactions({surface,out}) {
   const connect="connect-src 'self' https://api.a9.lat https://config.ton.org https://raw.githubusercontent.com https://bridge.tonapi.io https://bridge.ton.space https://bridge.tonkeeper.com";
   const policy = s=>s.replace("connect-src 'self'",connect).replace("img-src 'self' data:", "img-src 'self' data: https:");
   files.set('index.html',policy(files.get('index.html')));
-  const worker=policy(files.get('_worker.js'))
+  const versions = versionAssets(files);
+  const worker=policy(releaseWorker(network,surface,versions))
     .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/wallet.js",'+(web?'"/tonconnect-manifest.json",':''))
     .replace("object-src 'none'", "object-src 'none'; frame-ancestors "+(web?"'none'":"https://web.telegram.org https://*.telegram.org"));
   if(!worker.includes('"/wallet.js"') || !worker.includes('frame-ancestors') || !worker.includes(connect)) throw Error('Review Pages policy');
