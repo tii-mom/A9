@@ -50,3 +50,5 @@ Thumbs.db
 /operations/config/mainnet.json
 /backend/wrangler.production.toml
 /backend/db/release/
+/backend/wrangler.public.toml
+/operations/config/mainnet.public.json
