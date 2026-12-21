@@ -980,6 +980,41 @@ test('V4 · supply is a separate anonymous read, optional and shared between ren
   assert.deepEqual(errors,[]);
 });
 
+for (const surface of ['web','mini']) test(surface+' · genesis proof reuses the public read, copy and explorer',async t=>{
+  const pools=Array.from({length:5},(_,i)=>({tier:'T'+(i+1),poolKey:'T'+(i+1)+'_TRADABLE',
+    tradable:true,maxSupply:100,mintedCount:0,reservedCount:0,remainingCount:100,availableCount:100}));
+  const anchor={anchorKind:'GENESIS_CAP_COMMITMENT',batchId:'batch_1',snapshotSeq:0,roundId:null,
+    merkleRoot:'0'.repeat(64),anchoredAt:100,chainTxHash:'ab'.repeat(32),
+    anchorAddress:'EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv',
+    payloadSha256:'8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05'};
+  const supply={migrationRequired:false,batch:{batchId:'batch_1'},pools,anchors:[anchor],conservation:{
+    tradableMaxSupplyCards:500,tradableOriginalMintedCards:0,tradableRemainingCards:500}};
+  const {page,state,errors,origin,expectNoOverflow}=await openCandidate(t,surface,{supply,deferNavigation:true});
+  Object.assign(state.config.contracts,{roundController:'EQDS2JL7UTzLH7DBcWoOugjY83IATPoQa3fcGt-3a-fdiK4J',
+    jettonMaster:'EQD5ERoni3ivh1NENIOFB7LqvkCZxCukHEnMxDJQvGabgDmT',adminRenounced:true});
+  for(const round of state.rounds) round.controller=state.config.contracts.roundController;
+  await page.goto(origin+'/?lang=en&theme=dark#/round');
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:text=>window.copied=text}}));
+  const proof=page.locator('main .verify-project .genesis');
+  for (const label of ['Genesis issuance cap','创世发行上限']) {
+    await page.locator('main .supply').scrollIntoViewIfNeeded();
+    await proof.waitFor();
+    assert.ok((await proof.innerText()).includes(label+' · batch_1'));
+    assert.equal(await proof.locator('a').getAttribute('href'),'https://tonviewer.com/transaction/'+anchor.chainTxHash);
+    for (const id of [anchor.payloadSha256,anchor.chainTxHash]) {
+      await proof.locator('[data-copy-ref="'+id+'"]').click();
+      assert.equal(await page.evaluate(()=>window.copied),id);
+    }
+    await expectNoOverflow('genesis');
+    if (label.startsWith('Genesis')) {
+      await page.locator('header [data-action=theme]').first().click();
+      await page.locator('[data-action=language]').first().click();
+    }
+  }
+  assert.equal(state.requests.filter(r=>r.path==='/api/cards/supply-transparency').length,1);
+  assert.deepEqual(errors,[]);
+});
+
 test('V4 · private reads, exact balance privacy, squad guidance and copying the full original stake ID without submission',async t=>{
   const {page,state,login,errors,expectNoOverflow}=await openCandidate(t,'web',{viewport:{width:390,height:844}});
   const go=route=>page.evaluate(p=>location.hash='/'+p,route);

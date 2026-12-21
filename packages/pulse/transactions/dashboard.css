@@ -489,6 +489,9 @@ dialog .referral-strip .make-poster{width:100%;font-size:14px}
 }
 @media(prefers-reduced-motion:reduce){dialog.moment[open],dialog.moment[open] *{animation:none;transition:none}}
 .supply{width:100%;grid-column:1/-1;margin-top:20px;padding-top:16px;border-top:1px solid var(--line);text-align:left;font-size:14px}
+.genesis{border-top:1px solid var(--line);margin-top:18px;padding-top:16px;color:var(--ink)}
+.genesis .verify-tools b{color:var(--ink);margin:0}
+.genesis>strong{color:var(--accent);display:block;margin-bottom:4px}
 .supply:empty{margin:0;padding:0;border:none;height:1px}
 .supply header{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
 .supply header span,.supply small{font-size:12px;color:var(--muted)}

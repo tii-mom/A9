@@ -89,11 +89,9 @@ export async function handleAdminRoutes(ctx) {
   if (method === 'POST' && pathname === '/api/admin/cards/supply-anchors') {
     const admin = await authorizeAdmin(headers, env);
     if (!admin.authorized) return err('UNAUTHORIZED', 'invalid or missing admin write token', 401);
+    if (admin.scope !== 'admin:write') return err('UNAUTHORIZED', 'admin write scope required', 401);
+    if (expectedChainId(env) !== '-239') return err('NETWORK_MISMATCH', '仅限主网存证', 400);
     if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine unavailable', 503);
-    const strictEnv = env.A9_ENVIRONMENT === 'production'
-      || env.A9_ENVIRONMENT === 'candidate'
-      || String(env.A9_NETWORK || '').trim().toLowerCase() === 'mainnet'
-      || Boolean(env.TONCENTER_API_BASE);
     return ok(await registerAnchor(
       questCardEngine,
       body,
@@ -101,7 +99,6 @@ export async function handleAdminRoutes(ctx) {
       nowSec,
       {
         anchorVerifier: ctx.supplyAnchorVerifier || null,
-        requireOnchainVerification: Boolean(ctx.supplyAnchorVerifier || strictEnv || questCardEngine.requireOnchainVerification),
       },
     ));
   }
