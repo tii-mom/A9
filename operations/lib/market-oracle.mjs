@@ -2918,12 +2918,15 @@ export async function verifyProposal({
   const result = (extra = {}) => {
     const reasonCodes = reasons.map((r) => r.code);
     const ok = reasons.length === 0;
-    return {
+    // Reserve the verdict keys in their original JSON positions, then seal their values.
+    const output = {
       ok, valid: ok, reasons, reasonCodes,
       readOnly: true, authorized: false, manualReviewRequired: true,
       ...extra,
-      ok, valid: ok,
     };
+    output.ok = ok;
+    output.valid = ok;
+    return output;
   };
   if (!isPlainObject(proposal) || proposal.schema !== PROPOSAL_SCHEMA) {
     add('PROPOSAL_SCHEMA_INVALID', `proposal.schema must be "${PROPOSAL_SCHEMA}"`);
@@ -3364,7 +3367,8 @@ export async function verifyReceipt({
   const finish = (extra = {}) => {
     const reasonCodes = reasons.map((r) => r.code);
     const ok = reasons.length === 0;
-    return {
+    // Reserve the verdict keys in their original JSON positions, then seal their values.
+    const output = {
       schema: RECEIPT_SCHEMA,
       ok,
       readOnly: true,
@@ -3374,8 +3378,9 @@ export async function verifyReceipt({
       reasons,
       reasonCodes,
       ...extra,
-      ok,
     };
+    output.ok = ok;
+    return output;
   };
   if (!isPlainObject(proposal) || proposal.schema !== PROPOSAL_SCHEMA) {
     add('PROPOSAL_SCHEMA_INVALID', `proposal.schema must be "${PROPOSAL_SCHEMA}"`);
@@ -4710,7 +4715,7 @@ export async function buildReviewReport({ preview, proposal = null, extra = null
     chain: chainSummary,
     reasons,
     reasonCodes,
-    settlement,
+    settlement: settlement ? { ...settlement } : null,
     openRound,
     hashes,
     hashChecks,
@@ -4724,7 +4729,6 @@ export async function buildReviewReport({ preview, proposal = null, extra = null
       requirePreviousRoundSucceeded: policy.requirePreviousRoundSucceeded ?? null,
     },
     policyRows: buildPolicyRows(policy),
-    settlement: settlement ? { ...settlement } : null,
     checklist,
     operatorSteps,
     warnings,
