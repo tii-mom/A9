@@ -17,7 +17,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
-      - name: Setup Acton 1.1.0
+      - &setup-acton
+        name: Setup Acton 1.1.0
         run: |
           mkdir -p "$RUNNER_TEMP/acton"
           curl -fsSL "https://github.com/ton-blockchain/acton/releases/download/v1.1.0/acton-x86_64-unknown-linux-gnu.tar.gz" -o "$RUNNER_TEMP/acton/acton.tgz"
@@ -67,6 +68,7 @@ jobs:
         run: |
           node packages/pulse/build.mjs
           node packages/pulse/build.mjs --check
+          mkdir -p output
           node packages/pulse/demo.mjs mini output/pulse-demo-mini
           node packages/pulse/demo.mjs web output/pulse-demo-web
           node packages/pulse/release.mjs --network mainnet --surface mini --out output/pulse-mainnet-mini
@@ -77,6 +79,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
       - uses: pnpm/action-setup@v4
@@ -84,6 +88,24 @@ jobs:
           package_json_file: .github/ci-tools/package.json
       - name: Install test tools
         run: pnpm --dir .github/ci-tools install --frozen-lockfile --ignore-scripts
+      - &release-sql
+        name: Reproduce and verify frozen SQL inputs for offline tests
+        run: |
+          # The current baseline already includes the increments. Recreate the original 0001.
+          mkdir backend/db/release
+          first=backend/db/release/0001_a9_v175_bootstrap.sql
+          git show 0729b7ee7c39aeeeba50eece0b197906b99c4559:backend/db/baseline.sql > "$first"
+          printf '\n' >> "$first"
+          cat backend/db/seed.sql >> "$first"
+          node backend/db/init-local.mjs --prepare
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          import { RELEASE_MIGRATIONS } from './operations/lib/production-env.mjs';
+          for (const {path, sha256} of RELEASE_MIGRATIONS) {
+            if (createHash('sha256').update(readFileSync(path)).digest('hex') !== sha256) throw Error(path);
+          }
+          NODE
       - name: Worker syntax + baseline schema + backend tests
         env:
           NODE_PATH: ${{ github.workspace }}/.github/ci-tools/node_modules
@@ -111,6 +133,19 @@ jobs:
           package_json_file: .github/ci-tools/package.json
       - name: Install pinned ops test tools (@ton/ton, @ton/crypto for offline signer tests)
         run: pnpm --dir .github/ci-tools install --frozen-lockfile --ignore-scripts
+      - *setup-acton
+      - *release-sql
+      - name: Prepare disposable operations input using public addresses only
+        run: |
+          node <<'NODE'
+          const cfg = require('./operations/config/mainnet.example.json');
+          const {roles, multisig} = require('./operations/config/mainnet.roles.v175.json');
+          for (const [name, role] of Object.entries(cfg.roles)) {
+            Object.assign(role, {address: roles[name], placeholder: false});
+          }
+          cfg.roles.multisig.signers = multisig.signers;
+          require('node:fs').writeFileSync('operations/config/mainnet.json', JSON.stringify(cfg), {flag: 'wx', mode: 0o600});
+          NODE
       - name: Preflight, ops/runner tests, secret scan
         env:
           NODE_PATH: ${{ github.workspace }}/.github/ci-tools/node_modules
