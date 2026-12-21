@@ -204,3 +204,74 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
   assert.deepEqual(errors,[]);
   await writeFile(join(evidence,'transactions.json'),JSON.stringify(manifest,null,2)+'\n');
 });
+
+// Exercise the real bundled wallet picker. Intercept every request and wallet
+// link locally. Do not log a link, complete a connection or submit a transaction.
+test('Tonkeeper · original app return, Safari guidance and Telegram launch privacy',async t=>{
+  const temp=await mkdtemp(join(tmpdir(),'a9-return-'));
+  const browser=await chromium.launch({args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
+  t.after(async()=>{await browser.close();await rm(temp,{recursive:true,force:true});});
+  for(const surface of ['web','mini']) await transactions({surface,out:join(temp,surface)});
+  const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 ';
+  const safari=iphone+'Version/18.2 Mobile/15E148 Safari/604.1';
+  const chrome='Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36';
+  for(const [surface,userAgent,platform,expected] of [
+    ['web',safari,'','none'],['web',iphone+'CriOS/131.0 Mobile/15E148 Safari/604.1','','googlechrome://'],
+    ['web',chrome,'','googlechrome://'],['mini',iphone+'Mobile/15E148','ios','tg://resolve'],
+    ['mini',chrome,'android','tg://resolve'],['mini',chrome,'','tg://resolve'],
+    ['mini',safari,'weba','none'],['mini',safari,'web','none'],
+  ]){
+    const origin=surface==='web'?'https://a9.lat':'https://app.a9.lat';
+    const page=await browser.newPage({userAgent,isMobile:true,hasTouch:true,viewport:{width:390,height:844},serviceWorkers:'block'});
+    page.setDefaultTimeout(6000);
+    await page.route('**/*',async route=>{
+      const req=route.request(),{origin:site,pathname:path}=new URL(req.url());
+      if(path.endsWith('/wallets-v2.json')) return route.fulfill({headers:{'access-control-allow-origin':'*'},json:[{
+        app_name:'tonkeeper',name:'Keeper',image:'https://tonkeeper.com/icon.png',about_url:'https://tonkeeper.com',
+        universal_url:'https://app.tonkeeper.com/ton-connect',bridge:[{type:'sse',url:'https://bridge.tonapi.io/bridge'}],
+        platforms:['android','ios','chrome','macos'],features:[{name:'SendTransaction',maxMessages:4}],
+      }]});
+      if(site==='https://api.a9.lat' && path==='/api/auth/ton-proof/payload'){
+        const headers={'access-control-allow-origin':origin,'access-control-allow-credentials':'true',
+          'access-control-allow-methods':'POST,OPTIONS','access-control-allow-headers':'content-type'};
+        if(req.method()==='OPTIONS') return route.fulfill({status:204,headers});
+        return route.fulfill({headers,json:{ok:true,data:{payload:'offline',attemptToken:req.postDataJSON().attempt,
+          expiresAt:Math.floor(Date.now()/1000)+60}}});
+      }
+      if(site!==origin || req.method()!=='GET') return route.abort();
+      const file=path==='/'?'index.html':path.slice(1);
+      try {await route.fulfill({contentType:mime[file.split('.').at(-1)],body:await readFile(join(temp,surface,file))});}
+      catch {await route.abort();}
+    });
+    await page.addInitScript(expected=>{
+      const legacy='ton-connect-session_storage_launchParams';
+      sessionStorage.setItem(legacy,JSON.stringify({tgWebAppPlatform:'ios',tgWebAppData:'canaryOld'}));
+      sessionStorage.setItem('unrelated','keep');
+      const unsafe=value=>/canary|tgWebApp(Data|StartParam)|startapp=/i.test(value);
+      const set=Storage.prototype.setItem;
+      window.leaked=false;
+      Storage.prototype.setItem=function(key,value){
+        if(unsafe(key)||unsafe(value)) window.leaked=true;
+        return set.call(this,key,value);
+      };
+      window.open=url=>{
+        const u=new URL(url);
+        window.safeLink=!unsafe(url) && u.hostname==='app.tonkeeper.com' && !u.hash &&
+          u.searchParams.getAll('ret').length===1 && u.searchParams.get('ret')===expected &&
+          u.searchParams.get('r')?.includes('ton_proof') && !sessionStorage.getItem(legacy) &&
+          sessionStorage.getItem('unrelated')==='keep';
+        return null;
+      };
+    },expected);
+    await page.goto(origin+'/?startapp=canaryQuery#/rewards'+(platform?
+      '?tgWebAppPlatform='+platform+'&tgWebAppVersion=8.0&tgWebAppData=canaryHash&tgWebAppStartParam=canaryStart':''));
+    await page.locator('[data-wallet]').click();
+    const keeper=page.getByText('Keeper',{exact:true}).first();
+    await keeper.waitFor();
+    assert.equal(await page.locator('.tx-status').filter({hasText:'返回 Safari'}).isVisible(),surface==='web'&&userAgent===safari);
+    await keeper.click();
+    await page.waitForFunction(()=>window.safeLink!==undefined);
+    assert.ok(await page.evaluate(()=>window.safeLink&&!window.leaked),surface+' '+(platform||'browser')+' '+expected);
+    await page.close();
+  }
+});

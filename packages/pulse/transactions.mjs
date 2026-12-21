@@ -10,11 +10,40 @@ import { writeReleaseManifest } from './release-manifest.mjs';
 const root = fileURLToPath(new URL('.',import.meta.url));
 const deps = resolve(root,'../../.github/ci-tools/node_modules');
 const {build} = createRequire(import.meta.url)(deps+'/esbuild');
+
+// @tonconnect/ui 6.2.1 can expand 'back' to the entire launch URL. Its SDK
+// 5.1.2 also caches the raw Telegram fragment outside the connector's storage.
+// Only adapt these two sites in the wallet bundle. Fail closed on SDK drift.
+function privateWalletLinks(b) {
+  let ui = false, sdk = false;
+  b.onLoad({filter:/\/@tonconnect\/ui\/lib\/index\.mjs$/},async ({path})=>{
+    const source = await readFile(path,'utf8');
+    const fallback = 'options.returnStrategy = location.href;';
+    const contents = source.replaceAll(fallback,"options.returnStrategy = 'none';");
+    if (source.split(fallback).length-1 !== 9 || contents.includes('location.href')) throw Error('Review TonConnect return URLs');
+    ui = true;
+    return {contents,loader:'js'};
+  });
+  b.onLoad({filter:/\/@tonconnect\/sdk\/lib\/esm\/index\.mjs$/},async ({path})=>{
+    const source = await readFile(path,'utf8');
+    // Keep live Telegram detection and its in-memory cache. Do not read or
+    // persist the SDK's legacy session copy, or touch Telegram-owned keys.
+    const read = 'sessionStorageGet(LAUNCH_PARAMS_STORAGE_KEY)';
+    const write = '.setItem(LAUNCH_PARAMS_STORAGE_KEY, JSON.stringify(initParams))';
+    if (source.split(read).length !== 2 || source.split(write).length !== 2 ||
+        source.split('LAUNCH_PARAMS_STORAGE_KEY').length !== 4) throw Error('Review TonConnect launch storage');
+    const contents = source.replace(read,'null').replace(write,'.removeItem(LAUNCH_PARAMS_STORAGE_KEY)');
+    sdk = true;
+    return {contents,loader:'js'};
+  });
+  b.onEnd(()=>{ if (!ui || !sdk) throw Error('Missing TonConnect privacy checks'); });
+}
 async function compile(surface,entry) {
   const result = await build({absWorkingDir:root,entryPoints:[entry],nodePaths:[deps],write:false,bundle:true,
     format:'esm',platform:'browser',minify:true,metafile:true,charset:'utf8',target:'es2022',
     define:{__A9_NETWORK__:'"mainnet"',__A9_SURFACE__:JSON.stringify(surface)},
     plugins:[{name:'candidate-only',setup(b){
+      if (entry === 'transactions/wallet.js') privateWalletLinks(b);
       b.onResolve({filter:/^\.\/experience\.js$/},()=>({path:resolve(root,'transactions/experience.js')}));
       b.onResolve({filter:/^\.\/wallet\.js$/},args=>args.importer===resolve(root,'transactions/experience.js') ? {path:'./wallet.js',external:true} : undefined);
     }}]});

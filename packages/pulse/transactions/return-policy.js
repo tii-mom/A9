@@ -1,17 +1,16 @@
-// Never pass the launch query, Telegram fragment or an arbitrary URL to a wallet.
-const routes = new Set(['#/round','#/market','#/market/history','#/rewards','#/team',
-  '#/profile','#/records','#/settings','#/rules','#/team/invite','#/team/bind-tg']);
-
-export function walletReturn(surface, {origin,hash}) {
+// Resume the originating app rather than opening a new tab without our session.
+export function walletReturn(surface, {origin}, platform) {
   if (surface === 'mini' && origin === 'https://app.a9.lat') {
-    // The SDK uses tg://resolve for native mobile Telegram. Pin it even
-    // when Telegram launch detection is unavailable after a route change.
-    return {returnStrategy:'tg://resolve',twaReturnUrl:'https://t.me/A9_TonBot'};
+    // Navigation can replace the launch fragment before the lazy SDK loads.
+    // Without a platform, do not let it mistake a WebView for standalone Chrome.
+    return {returnStrategy:platform === 'unknown' ? 'tg://resolve' : 'back',twaReturnUrl:'https://t.me/A9_TonBot'};
   }
-  if (surface === 'web' && origin === 'https://a9.lat') {
-    const route = String(hash).split('?',1)[0];
-    return {returnStrategy:'https://a9.lat/' + (routes.has(route) ? route : '#/round')};
-  }
+  if (surface === 'web' && origin === 'https://a9.lat') return {returnStrategy:'back'};
   // Local previews have no redirect target. The client independently denies login.
   return {returnStrategy:'none'};
+}
+
+export function manualSafariReturn(surface, ua) {
+  return surface === 'web' && /iPhone/i.test(ua) && /Version\/\S+.*Safari\//i.test(ua)
+    && !/(CriOS|FxiOS|EdgiOS|OPiOS|Telegram|GSA)\//i.test(ua);
 }

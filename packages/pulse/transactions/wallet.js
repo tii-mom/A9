@@ -1,4 +1,4 @@
-import {TonConnect, TonConnectUI} from '@tonconnect/ui';
+import {TonConnect, TonConnectUI, getTmaPlatform} from '@tonconnect/ui';
 import {walletReturn} from './return-policy.js';
 
 // Created only on a deliberate sign-in click. Never restore credentials from storage.
@@ -11,7 +11,7 @@ export function walletProvider(onChange) {
   };
   const analytics = {mode:'off'};
   const connector = new TonConnect({manifestUrl:location.origin+'/tonconnect-manifest.json',storage,analytics});
-  const actions = () => walletReturn(__A9_SURFACE__,location);
+  const actions = () => walletReturn(__A9_SURFACE__,location,__A9_SURFACE__ === 'mini' ? getTmaPlatform() : undefined);
   const ui = new TonConnectUI({connector,restoreConnection:false,analytics,actionsConfiguration:actions()});
   ui.onStatusChange(wallet => onChange(wallet?.account));
   return {

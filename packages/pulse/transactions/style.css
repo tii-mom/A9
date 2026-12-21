@@ -10,6 +10,7 @@
 .tx-dialog{color:var(--ink);background:var(--panel);border-radius:24px;padding:0;border:1px solid var(--edge);width:min(92vw,550px);max-height:90dvh;overflow-y:auto;margin:auto}
 .tx-dialog::backdrop{background:#000b;backdrop-filter:blur(6px)}
 .tx-status:not(:empty){position:fixed;bottom:max(20px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);z-index:99;width:max-content;max-width:90%;background:var(--tile);color:var(--ink);border:1px solid var(--edge);padding:14px 20px;border-radius:18px;box-shadow:0 8px 32px #0005;pointer-events:none;overflow-wrap:anywhere}
+.tx-status.safari-return:not(:empty){top:max(12px,env(safe-area-inset-top));bottom:auto;z-index:2147483647}
 .tx-list h2{font-size:21px}
 .tx-list button{max-width:100%;overflow-wrap:anywhere}
 @media(min-width:840px){.tx-private{grid-template-columns:repeat(2,minmax(0,1fr))}}

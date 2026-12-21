@@ -3,6 +3,7 @@ import {reviewOrder, ordersPath, orderState, deliveryStep, checkoutAvailable} fr
 import {renderCards} from './cards.js';
 import {renderRound} from './round.js';
 import {failureNotice} from './notices.js';
+import {manualSafariReturn} from './return-policy.js';
 import {readTelegramInitData, readLaunchReferral, buildInviteLinks} from './launch.js';
 import {raw} from '../js/money.js';
 import {icon} from '../js/primitives.js';
@@ -23,7 +24,12 @@ let pendingReferral = readLaunchReferral(undefined, mini ? initData : '');
 let referralAttemptedWallet = null, referralStatus = '', attributionBusy = false;
 let settings = null;
 const t = (zh,en) => document.documentElement.lang === 'en' ? en : zh;
-const returnNote = () => t('完成确认后将尝试返回 A9；若手机系统刷新页面导致连接断开，请重新连接后到金库查单，切勿重复付款。',
+const safari = manualSafariReturn(surface,navigator.userAgent);
+const safariHint = () => t('确认后请点左上角「返回 Safari」，或手动切回原来的 A9 标签页。',
+  'After confirming, tap Back to Safari at the top left or switch to your original A9 tab.');
+const returnNote = () => safari ? safariHint()+t('若页面刷新导致连接断开，请重新连接后到金库查单，切勿重复付款。',
+  ' If the page reloads, reconnect and check Vault orders. Never pay twice.') :
+  t('完成确认后将尝试返回 A9；若手机系统刷新页面导致连接断开，请重新连接后到金库查单，切勿重复付款。',
   'After confirmation, your wallet will try to return to A9. If your phone reloads the page, reconnect and check Vault orders. Never pay twice.');
 let me, sdk, render, busy = false, dialog;
 let suspended = document.hidden, resumeVersion = 0, checkingSession = false;
@@ -59,8 +65,9 @@ document.body.append(message);
 let noticeTimer;
 function say(text='') {
   clearTimeout(noticeTimer);
+  message.classList.toggle('safari-return',safari && text === safariHint());
   message.textContent = text;
-  if (text.includes(returnNote())) noticeTimer = setTimeout(()=>{ message.textContent = ''; },16000);
+  if (text.includes(returnNote()) || text === safariHint()) noticeTimer = setTimeout(()=>say(),16000);
 }
 function failure(e) {
   const code = String(e?.code||'');
@@ -264,8 +271,10 @@ async function signIn() {
   // lose it. Only fill an initially missing value from still-current sources
   // (e.g. a late-injected window.Telegram.WebApp.initData).
   if (mini && !initData) initData = readTelegramInitData();
-  say(returnNote());
-  const user = await client.login(sdk.connect);
+  const user = await client.login(payload=>{
+    say(safari ? safariHint() : returnNote());
+    return sdk.connect(payload);
+  });
   const account = sdk.current();
   requireThat(account?.chain === '-239' && account.address === user.walletKey,'SESSION_CHANGED');
   me = user;

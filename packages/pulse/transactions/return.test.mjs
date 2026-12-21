@@ -3,7 +3,7 @@ import test from 'node:test';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {runInNewContext} from 'node:vm';
-import {walletReturn} from './return-policy.js';
+import {walletReturn, manualSafariReturn} from './return-policy.js';
 import {about,explorer,reference} from './verification.js';
 import {catalogSummary} from './panels.js';
 import {deliveryStep} from './checkout.js';
@@ -15,23 +15,35 @@ const bot = 'https://t.me/A9_TonBot';
 const hash = 'a1'.repeat(32), raw = '0:'+hash;
 const actions = (surface,origin,hash)=>walletReturn(surface,{origin,hash});
 
-test('Web returns only to official pages, without launch parameters or arbitrary fragments',()=>{
-  for (const route of ['#/market','#/rewards','#/round','#/market/history','#/team']) {
-    assert.deepEqual(actions('web',web,route+'?ref=external'),{returnStrategy:web+'/'+route});
-  }
-  for (const invalid of ['#//other.invalid','#/market#x','#/market%3Fxxx','#tgWebAppData=x','#/round/../../','']) {
-    assert.deepEqual(actions('web',web,invalid),{returnStrategy:web+'/#/round'});
+test('Web resumes the original tab without passing any route or launch parameters',()=>{
+  for (const route of ['#/market','#/rewards','#/round','#/market/history','#/team',
+    '#//other.invalid','#/market#x','#/market%3Fxxx','#tgWebAppData=x','#/round/../../','']) {
+    assert.deepEqual(actions('web',web,route+'?ref=external'),{returnStrategy:'back'});
   }
 });
 test('Mini returns to Telegram, and mismatched origins or previews never emit a return URL',()=>{
-  assert.deepEqual(actions('mini',mini,'#/market?redirect=other'),{returnStrategy:'tg://resolve',twaReturnUrl:bot});
+  for (const platform of ['ios','android','macos','tdesktop','web','weba']) {
+    assert.deepEqual(walletReturn('mini',{origin:mini,hash:'#/market?redirect=other'},platform),{returnStrategy:'back',twaReturnUrl:bot});
+  }
+  assert.deepEqual(walletReturn('mini',{origin:mini},'unknown'),{returnStrategy:'tg://resolve',twaReturnUrl:bot});
   for (const [surface,origin] of [['mini',web],['web',mini],['unknown',web],['web',web+'.invalid'],
     ['mini',mini+':8080'],['mini','http://app.a9.lat'],['web','http://127.0.0.1:14422'],['mini','http://127.0.0.1:14423']]) {
     assert.deepEqual(actions(surface,origin,'#/market'),{returnStrategy:'none'});
   }
 });
 
-for (const [surface,origin] of [['web',web],['mini',mini]]) test(surface+' · SDK connect and subsequent send use the current route',async()=>{
+test('only iPhone Safari on Web needs the manual return hint',()=>{
+  const mobile = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 ';
+  const safari = mobile+'Version/18.2 Mobile/15E148 Safari/604.1';
+  assert.equal(manualSafariReturn('web',safari),true);
+  assert.equal(manualSafariReturn('mini',safari),false);
+  for (const ua of [mobile+'Mobile/15E148',safari.replaceAll('iPhone','Android'),
+    ...['CriOS','FxiOS','EdgiOS','OPiOS','Telegram'].map(name=>safari.replace('Version/',name+'/1 Version/'))]) {
+    assert.equal(manualSafariReturn('web',ua),false);
+  }
+});
+
+for (const [surface,origin] of [['web',web],['mini',mini]]) test(surface+' · connect and send use back across route changes',async()=>{
   const {build} = createRequire(import.meta.url)('../../../.github/ci-tools/node_modules/esbuild');
   const compiled = await build({entryPoints:[new URL('./wallet.js',import.meta.url).pathname],format:'cjs',bundle:true,
     external:['@tonconnect/ui'],define:{__A9_SURFACE__:JSON.stringify(surface)},write:false});
@@ -47,7 +59,7 @@ for (const [surface,origin] of [['web',web],['mini',mini]]) test(surface+' · SD
   const module = {};
   runInNewContext(compiled.outputFiles[0].text,{module,location,require(name){
     assert.equal(name,'@tonconnect/ui');
-    return {TonConnect:class {},TonConnectUI};
+    return {TonConnect:class {},TonConnectUI,getTmaPlatform:()=>'ios'};
   }});
   const provider = module.exports.walletProvider(()=>{});
   location.hash = '#/rewards';
