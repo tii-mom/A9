@@ -1,10 +1,15 @@
 import {privateClient, reviewAndSend, requireThat, mainnetKey} from './client.js';
-import {reviewOrder, ordersPath, orderState, checkoutAvailable} from './checkout.js';
+import {reviewOrder, ordersPath, orderState, deliveryStep, checkoutAvailable} from './checkout.js';
 import {renderCards} from './cards.js';
 import {renderRound} from './round.js';
 import {failureNotice} from './notices.js';
 import {readTelegramInitData, readLaunchReferral, buildInviteLinks} from './launch.js';
 import {raw} from '../js/money.js';
+import {icon} from '../js/primitives.js';
+import {dashboard, priceStatus} from './dashboard.js';
+import {practice} from './practice.js';
+import {about, reference} from './verification.js';
+import {privateView, marketTools, mountCatalog, catalogSummary, face} from './panels.js';
 
 const surface = __A9_SURFACE__;
 const mini = surface === 'mini';
@@ -18,7 +23,11 @@ let pendingReferral = readLaunchReferral(undefined, mini ? initData : '');
 let referralAttemptedWallet = null, referralStatus = '', attributionBusy = false;
 let settings = null;
 const t = (zh,en) => document.documentElement.lang === 'en' ? en : zh;
+const returnNote = () => t('完成确认后将尝试返回 A9；若手机系统刷新页面导致连接断开，请重新连接后到金库查单，切勿重复付款。',
+  'After confirmation, your wallet will try to return to A9. If your phone reloads the page, reconnect and check Vault orders. Never pay twice.');
 let me, sdk, render, busy = false, dialog;
+let suspended = document.hidden, resumeVersion = 0, checkingSession = false;
+let orderVersion = 0, orderTimer, submittedId, masked = false;
 const client = privateClient({surface, origin:location.origin, expired:reset, telegramInitData:()=>initData});
 const canPay = config => (mini || window.top === window) && checkoutAvailable(config, channel);
 const el = (tag,name,text) => {
@@ -47,7 +56,12 @@ const row = (host,name,text) => {
 const message = el('div','tx-status');
 message.setAttribute('role','status');
 document.body.append(message);
-function say(text='') { message.textContent = text; }
+let noticeTimer;
+function say(text='') {
+  clearTimeout(noticeTimer);
+  message.textContent = text;
+  if (text.includes(returnNote())) noticeTimer = setTimeout(()=>{ message.textContent = ''; },16000);
+}
 function failure(e) {
   const code = String(e?.code||'');
   const shared = failureNotice(e, t);
@@ -64,6 +78,12 @@ async function run(fn) {
   finally { busy = false; }
 }
 function reset() {
+  stopOrders();
+  resumeVersion++;
+  checkingSession = false;
+  suspended = document.hidden;
+  submittedId = null;
+  masked = false;
   client.clear();
   me = null;
   referralAttemptedWallet = null;
@@ -137,13 +157,25 @@ async function copyText(value) {
     area.setAttribute('readonly','');
     area.style.position = 'fixed';
     area.style.opacity = '0';
-    document.body.append(area);
+    (document.querySelector('dialog[open]') || document.body).append(area);
     area.select();
-    const ok = document.execCommand?.('copy') === true;
-    area.remove();
-    return ok;
+    try { return document.execCommand?.('copy') === true; }
+    finally { area.remove(); }
   } catch { return false; }
 }
+document.addEventListener('click',async event=>{
+  const button = event.target.closest('button[data-copy-ref]');
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  const ok = await copyText(button.dataset.copyRef);
+  button.innerHTML = ok ? icon('check',17) : icon('help',17);
+  button.setAttribute('aria-label',ok ? t('已复制','Copied') : t('复制失败','Copy failed'));
+  setTimeout(()=>{
+    button.disabled = false;
+    button.innerHTML = icon('copy',16);
+    button.setAttribute('aria-label',button.title);
+  },1500);
+});
 async function shareInvite(link) {
   const message = t('我在 A9 发现了宝箱与冲关挑战，一起看看：','Join me on A9:');
   if (typeof navigator.share === 'function') {
@@ -232,6 +264,7 @@ async function signIn() {
   // lose it. Only fill an initially missing value from still-current sources
   // (e.g. a late-injected window.Telegram.WebApp.initData).
   if (mini && !initData) initData = readTelegramInitData();
+  say(returnNote());
   const user = await client.login(sdk.connect);
   const account = sdk.current();
   requireThat(account?.chain === '-239' && account.address === user.walletKey,'SESSION_CHANGED');
@@ -262,6 +295,7 @@ function present({title,rows,prepare,after,existing=false,config}) {
   body.append(el('h2','',title));
   row(body,t('付款钱包','Your wallet'),wallet);
   for (const [name,text] of rows) row(body,name,text);
+  body.append(el('p','return-note',returnNote()));
   const close = btn(t('返回','Back'),()=>review.close());
   const submit = btn(t('复核并打开钱包','Verify and open wallet'),async ()=>{
     submit.disabled = true;
@@ -269,11 +303,17 @@ function present({title,rows,prepare,after,existing=false,config}) {
     verifyConnected(wallet);
     await client.check(wallet);
     const intent = await prepare();
+    say(returnNote());
     await reviewAndSend({client,wallet,current:sdk.current,send:sdk.send,intent});
-    say(t('钱包已提交，正在查单…','Submitted. Checking records…'));
+    say(t('钱包已提交，正在查单…','Submitted. Checking records…')+' '+returnNote());
     verifyConnected(wallet);
+    if (intent.action === 'presale') submittedId = intent.refId;
     const state = await after?.();
-    return t('钱包已提交。','Wallet submitted. ')+(state || t('请核对链上回执。','Check chain receipts.'));
+    if (intent.action === 'presale' && !suspended && !document.hidden && me?.walletKey === wallet) {
+      if (document.querySelector('#chest-orders')) render();
+      else watchOrders(wallet);
+    }
+    return t('钱包已提交。','Wallet submitted. ')+(state || t('请核对链上回执。','Check chain receipts.'))+' '+returnNote();
   },'primary wide');
   body.append(submit,close);
   review.append(body);
@@ -282,16 +322,124 @@ function present({title,rows,prepare,after,existing=false,config}) {
   review.showModal();
   close.focus();
 }
+function stopOrders() {
+  clearTimeout(orderTimer);
+  orderVersion++;
+}
+async function readBalance(wallet) {
+  const u = await client.get('/api/user/'+encodeURIComponent(wallet));
+  requireThat(u.privateDataVisible && mainnetKey(u.walletAddress)===wallet && u.balanceAvailable === true);
+  return u;
+}
+// One read-only observer. Old responses cannot revive a timer after a route,
+// visibility or account change. Never resend an intent or a payment here.
+function watchOrders(wallet,host,refreshHoldings) {
+  stopOrders();
+  const version = orderVersion;
+  const active = () => version === orderVersion && !document.hidden && !suspended &&
+    me?.walletKey === wallet && (!host || host.isConnected);
+  const status = el('p','',t('正在读取…','Loading…'));
+  host?.append(status);
+  let watching = false;
+  async function update() {
+    if (!active()) return;
+    try {
+      verifyConnected(wallet);
+      if (watching) await client.check(wallet);
+      if (!active()) return;
+      const list = await client.get(ordersPath(wallet));
+      if (!active()) return;
+      requireThat(Array.isArray(list) && list.every(o=>mainnetKey(o.walletAddress)===wallet));
+      const submitted = submittedId && list.find(o=>o.orderId === submittedId);
+      const pending = list.some(o=>[1,2].includes(deliveryStep(o))) ||
+        (submitted && submitted.status === 'PENDING_PAYMENT' && submitted.expiresAt*1000>Date.now());
+      if (submitted && !pending) submittedId = null;
+      if (host) {
+        const contents = document.createDocumentFragment();
+        if (!list.length) contents.append(el('p','',t('暂无订单','No orders yet')));
+        for (const o of list) orderActions(contents,o,wallet);
+        host.replaceChildren(host.querySelector('h2'),contents);
+        if (watching && !pending) refreshHoldings();
+      } else if (watching && !pending) {
+        await readBalance(wallet);
+        if (active() && !busy) say(t('订单状态已更新，请到金库核对。','Order updated. Check your Vault.'));
+      }
+      if (!pending) return;
+      watching = true;
+    } catch (error) {
+      if (!active()) return;
+      status.textContent = t('查单暂不可用，请到金库刷新。切勿重复付款。','Check Vault again shortly. Never pay twice.');
+      if (host) host.append(status);
+      else if (!busy) say(status.textContent);
+      if (!watching || !['TIMEOUT','API_UNAVAILABLE'].includes(error?.code)) return;
+    }
+    if (active()) orderTimer = setTimeout(update,9000);
+  }
+  void update();
+}
+function suspend() {
+  suspended = true;
+  checkingSession = false;
+  resumeVersion++;
+  stopOrders();
+}
+async function resume() {
+  if (!suspended || checkingSession || document.hidden) return;
+  const wallet = me?.walletKey;
+  if (!wallet) { suspended = false; return; }
+  const version = ++resumeVersion;
+  checkingSession = true;
+  try {
+    verifyConnected(wallet);
+    await client.check(wallet);
+    if (version !== resumeVersion || document.hidden || me?.walletKey !== wallet) return;
+    suspended = false;
+    render();
+    if (!document.querySelector('#chest-orders')) {
+      watchOrders(wallet);
+      await readBalance(wallet);
+    }
+  } catch (error) {
+    if (version !== resumeVersion) return;
+    if (error?.code === 'SESSION_CHANGED') reset();
+    if (!busy) say(failure(error));
+  } finally {
+    if (version === resumeVersion) {
+      checkingSession = false;
+      if (suspended && !document.hidden) render();
+    }
+  }
+}
+document.addEventListener('visibilitychange',()=>document.hidden ? suspend() : resume());
+window.addEventListener('pagehide',suspend);
+window.addEventListener('pageshow',event=>{ if (event.persisted) void resume(); });
+window.addEventListener('hashchange',()=>{
+  stopOrders();
+  if (message.textContent.includes(returnNote())) say();
+});
+
 function orderActions(host,o,wallet) {
   const item = el('article','tx-item');
   item.append(el('h3','',orderState(o,t)));
-  row(item,t('订单','Order'),o.orderId);
+  const step = deliveryStep(o);
+  if (step) {
+    const bar = el('ol','delivery-steps');
+    bar.setAttribute('aria-label',t('发货进度','Delivery progress'));
+    [t('已收款','Paid'),t('发货中','Dispatch'),t('已入库发卡','Cards issued')].forEach((label,i)=>{
+      const stage = el('li',i<step?'reached':'',label);
+      if (step===i+1) stage.setAttribute('aria-current','step');
+      bar.append(stage);
+    });
+    item.append(bar);
+  }
+  const ref = (label,kind,id) => item.insertAdjacentHTML('beforeend',reference(t,label,kind,id));
+  ref(t('订单号','Order ID'),'order',o.orderId);
   // 收款地址以订单报价快照 payTo 为准（新订单=teamWallet，旧单可能=presaleHotWallet）。
-  if (o.status === 'PENDING_PAYMENT' && !o.inboundTxHash && o.payTo) row(item,t('收款地址','Recipient'),o.payTo);
+  if (o.payTo) ref(t('收款地址','Recipient'),'address',o.payTo);
   row(item,t('应付','Amount due'),raw(o.payTonNano)+' GRAM');
   row(item,t('预期实收','Expected'),raw(o.totalA9Raw)+' A9');
-  if (o.inboundTxHash) row(item,t('付款回执','Payment receipt'),o.inboundTxHash);
-  if (o.payoutTxHash) row(item,t('发货回执','Payout receipt'),o.payoutTxHash);
+  if (o.inboundTxHash) ref(t('付款回执','Payment receipt'),'tx',o.inboundTxHash);
+  if (o.payoutTxHash) ref(t('发货回执','Payout receipt'),'tx',o.payoutTxHash);
   if (o.refundTonNano !== '0') row(item,t('退回金额','Refund amount'),raw(o.refundTonNano)+' GRAM');
   if (o.status === 'PENDING_PAYMENT' && !o.inboundTxHash) {
     item.append(btn(t('确认未付款并撤单','I have not paid · Cancel'),async ()=>{
@@ -330,22 +478,27 @@ function personal(host,wallet,query,team) {
     render();
     return t('服务已受理，请核对最新记录。','Accepted. Check the latest records.');
   };
-  const header = box(team ? t('我的战队','My squad') : t('我的金库','My vault'),host);
-  row(header,t('主网钱包','Mainnet wallet'),wallet);
+  const header = box(t('账户信息','Account details'),host);
+  header.classList.add('member-id');
+  header.insertAdjacentHTML('beforeend',reference(t,t('主网钱包','Mainnet wallet'),'address',wallet));
   row(header,t('邀请码','Invite code'),me.referralCode);
   const actions = el('div','tx-actions');
   actions.append(btn(t('刷新记录','Refresh records'),()=>render()),btn(t('断开连接','Disconnect'),logout));
   header.append(actions);
-  invitePanel(host, query, write);
+  const invite = invitePanel(host, query, write);
   if (team) {
     const group = box(t('战队与邀请','Squad and invitations'),host);
-    fill(group,async ()=>{
+    const profile = box(t('战队概览','Squad overview'),host);
+    profile.classList.add('squad-funds','member-squad');
+    profile.insertAdjacentHTML('afterbegin','<img class="crest" alt="" src="foil/crest.webp">');
+    header.before(profile,invite);
+    fill(profile,async ()=>{
       const team = await client.get('/api/team/'+encodeURIComponent(wallet));
-      row(group,t('战队','Squad'),team?.name);
+      row(profile,t('战队','Squad'),team?.name);
       if (team) {
-        row(group,'ID',team.teamId);
-        row(group,t('成员','Members'),team.memberCount);
-        row(group,t('群绑定','Group link'),team.bindStatus);
+        row(profile,'ID',team.teamId);
+        row(profile,t('成员','Members'),team.memberCount);
+        row(profile,t('群绑定','Group link'),team.bindStatus);
         if (mainnetKey(team.captainWallet) === wallet)
           group.append(btn(t('核实群管理员','Verify admins'),()=>write('/api/team/verify-tg',{teamId:team.teamId})));
       }
@@ -354,18 +507,53 @@ function personal(host,wallet,query,team) {
     form(group,t('队长申请绑定','Request captain verification'),[['name',t('战队名','Squad name')],['tgGroupHandle','@group'],['tgChatId',t('群 ID','Group ID')]],body=>write('/api/team/bind-tg',body));
     return;
   }
-  const assets = box(t('余额与卡片','Balance and cards'),host);
-  fill(assets, async ()=>{
-    const u = await client.get('/api/user/'+encodeURIComponent(wallet));
-    requireThat(u.privateDataVisible && mainnetKey(u.walletAddress)===wallet && u.balanceAvailable === true);
-    row(assets,t('钱包余额','Wallet balance'),raw(u.a9BalanceRaw)+' A9');
-    row(assets,t('锁仓','Locked'),u.ticketsAvailable ? raw(u.lockedRaw)+' A9' : '—');
-    row(assets,t('可领取','Claimable'),u.ticketsAvailable ? raw(u.claimableRaw)+' A9' : '—');
+  const balance = box(t('钱包余额','Wallet balance'),host);
+  balance.classList.add('funds','member-wallet');
+  balance.insertAdjacentHTML('afterbegin','<img class="mint" alt="" src="foil/mint.webp">');
+  const locked = box(t('锁仓与领取','Stakes and claims'),host);
+  locked.classList.add('member-locked');
+  const assets = box(t('我的冲关卡','My cards'),host);
+  assets.classList.add('member-assets');
+  header.before(balance,locked,assets);
+  let holdingsVersion = 0;
+  const loadBalance = version => fill(balance, async ()=>{
+    const u = await readBalance(wallet);
+    if (version !== holdingsVersion || !balance.isConnected) return;
+    balance.querySelector('.member-amount')?.remove();
+    balance.querySelector('.privacy')?.remove();
+    for (const r of locked.querySelectorAll('.bill-row')) r.remove();
+    const amount = el('strong','member-amount',raw(u.a9BalanceRaw)+' A9');
+    balance.append(amount);
+    row(locked,t('可领取','Claimable'),u.ticketsAvailable ? raw(u.claimableRaw)+' A9' : '—');
+    row(locked,t('锁仓','Locked'),u.ticketsAvailable ? raw(u.lockedRaw)+' A9' : '—');
+    const eye = el('button','privacy circle');
+    const mask = hidden => {
+      masked = hidden;
+      eye.setAttribute('aria-label', hidden ? t('显示余额','Show balance') : t('隐藏余额','Hide balance'));
+      eye.innerHTML = icon(hidden ? 'concealed' : 'eye',18);
+      amount.textContent = hidden ? '•••••• A9' : raw(u.a9BalanceRaw)+' A9';
+      eye.onclick = ()=>mask(!hidden);
+    };
+    mask(masked);
+    balance.querySelector('h2').append(eye);
   });
-  fill(assets,async ()=>{
+  locked.append(el('p','',t('通关后本金和 20% 奖金可领，其余 80% 奖金在 14 天内逐秒解锁。','Claim principal and 20% of your reward on a pass. The other 80% unlocks every second over 14 days.')));
+  const quest = el('a','inline',t('前往冲关查看票据','View tickets in Quest'));
+  quest.href = '#/round';
+  locked.append(quest);
+  const loadCards = version => fill(assets,async ()=>{
     const mine = await client.get('/api/cards/mine');
+    if (version !== holdingsVersion || !assets.isConnected) return;
     requireThat(Array.isArray(mine.cards));
-    for (const [tier,summary] of Object.entries(mine.summaryByTier)) row(assets,tier,summary.owned);
+    assets.replaceChildren(assets.querySelector('h2'));
+    const inventory = el('div','member-tiers');
+    for (const [tier,summary] of Object.entries(mine.summaryByTier)) {
+      const item = el('div','member-tier');
+      item.innerHTML = face(tier);
+      item.append(el('strong','',tier+' × '+(summary.owned ?? '—')));
+      inventory.append(item);
+    }
+    assets.append(inventory);
     // D-12 (d12-newbie contract): reflect starter-card quota when the server
     // sends it; older payloads keep the existing claim button unchanged.
     const quota = mine.newbieQuota;
@@ -385,13 +573,20 @@ function personal(host,wallet,query,team) {
       }));
     }
   });
+  const refreshHoldings = () => {
+    holdingsVersion++;
+    loadBalance(holdingsVersion);
+    loadCards(holdingsVersion);
+  };
+  refreshHoldings();
   const orders = box(t('宝箱订单','Chest orders'),host);
-  fill(orders,async ()=>{
-    const list = await client.get(ordersPath(wallet));
-    requireThat(Array.isArray(list) && list.every(o=>mainnetKey(o.walletAddress)===wallet));
-    if (!list.length) orders.append(el('p','',t('暂无订单','No orders yet')));
-    for (const o of list) orderActions(orders,o,wallet);
-  });
+  orders.id = 'chest-orders';
+  if (query.view === 'orders') {
+    host.prepend(orders);
+    orders.tabIndex = -1;
+    requestAnimationFrame(()=>{ if (orders.isConnected) orders.focus(); });
+  }
+  watchOrders(wallet,orders,refreshHoldings);
   const free = box(t('免费宝箱与助力','Free chests and assists'),host);
   free.append(btn(t('领取新手箱','Get starter chests'),()=>write('/api/chests/starter',{})));
   fill(free,async ()=>{
@@ -421,21 +616,28 @@ function personal(host,wallet,query,team) {
 function mount({app,match,data,render:paint}) {
   render = paint;
   if (data?.config) settings = data.config;
-  document.querySelector('[data-wallet]').onclick = ()=>run(me ? logout : signIn);
-  const wallet = me?.walletKey;
+  for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
+  const wallet = suspended || document.hidden ? null : me?.walletKey;
   const {route:r,query} = match;
   const outlet = app.querySelector('.tx-list');
   if (outlet) {
     if (wallet) personal(outlet,wallet,query,r.tab==='team');
-    else box(t('登录后查看个人记录','Sign in to see your records'),outlet).append(btn(t('连接钱包','Connect wallet'),signIn,'primary'));
+    else if (me && !document.hidden) {
+      const retry = box(t('核对钱包会话','Verify wallet session'),outlet);
+      if (checkingSession) retry.append(el('p','',t('正在核对…','Checking…')));
+      else retry.append(btn(t('重新核对','Retry verification'),resume));
+    }
     return;
   }
   if (!data || !['/market','/market/history','/round'].includes(r.path)) return;
   const host = el('div','tx-list');
   const market = r.tab === 'market';
+  if (market) mountCatalog(app,t,data.skus,mini);
+  if (!market && !wallet) return;
   const tab = r.path === '/market/history' ? 'trade' : query.tab === 'fuse' ? 'fusion' : query.tab;
   if (market && !['fusion','trade'].includes(tab)) return;
-  app.querySelector('.links').before(host);
+  app.querySelector('.verify-project, .links').before(host);
+  if (!market) host.tabIndex = -1;
   if (!wallet) {
     box(t('登录后查看个人记录','Sign in to see your records'),host).append(btn(t('连接钱包','Connect wallet'),signIn,'primary'));
     return;
@@ -468,8 +670,13 @@ function chest({sku,modal,data}) {
   },'primary wide');
   target.replaceWith(button);
 }
-const privateView = ()=>'<div class="tx-list tx-private"></div>';
+// Theme changes rebuild the header without remounting the current page.
+document.querySelector('#header').addEventListener('click',event=>{
+  if (event.target.closest('[data-wallet]')) run(me ? logout : signIn);
+});
 export const experience = {
-  account:()=>'<button data-wallet class="account">'+(me ? me.walletKey.slice(0,5)+'…'+me.walletKey.slice(-4) : t('连接钱包','Connect'))+'</button>',
-  vault:privateView,team:privateView,mount,chest,
+  account:()=>'<button data-wallet class="account">'+(me ? me.walletKey.slice(0,5)+'…'+me.walletKey.slice(-4) : t('连接钱包','Connect wallet'))+
+    '<span class="account-icon">'+icon('wallet',18)+'</span></button>',
+  vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest,
+  dashboard:(options,details)=>dashboard(options,mini,!!me,details),practice,marketTools,catalogSummary,priceStatus,about,
 };

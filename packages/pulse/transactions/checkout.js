@@ -108,8 +108,14 @@ export function verifyOrder(o,sku,config,wallet,channel = 'web') {
   return o;
 }
 
+export function deliveryStep(o) {
+  if (o.status === 'PAYMENT_CONFIRMED') return 1;
+  if (o.status === 'PAYOUT_PENDING' || o.status === 'PAYOUT_SENT') return 2;
+  return o.status === 'COMPLETED' && o.inboundTxHash && o.payoutTxHash && o.cardDeliveryStatus === 'DONE' ? 3 : 0;
+}
+
 export function orderState(o,t) {
-  const confirmed = o.inboundTxHash && o.payoutTxHash && o.cardDeliveryStatus === 'DONE';
+  const confirmed = deliveryStep(o) === 3;
   return ({
     PENDING_PAYMENT:t('待核对付款，请勿重复支付','Checking payment. Do not pay twice.'),
     PAYMENT_CONFIRMED:t('已收款，等待发货','Paid · Awaiting dispatch'),

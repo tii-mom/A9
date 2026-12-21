@@ -153,7 +153,9 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     if (!orders || !Array.isArray(data.cards)) root.append(note(t('卡片和原单暂不可用，请稍后刷新。','Cards and orders are unavailable. Refresh later.')));
     for (const order of orders || []) if (orderId.test(order?.intentId) && order.walletKey === wallet) recovery(order);
     if (!validId || !validUser(portfolio) || portfolio.ticketRange.fromRound !== from || portfolio.ticketRange.toRound !== to) {
-      root.append(note(t('票据状态暂不可用。请稍后刷新。','Tickets are unavailable. Refresh later.')));
+      // No ticket range exists before Round 1. Preserve recovery and any read errors.
+      if (id === 0 && orders?.length === 0 && Array.isArray(data.cards)) root.replaceChildren();
+      else root.append(note(t('票据状态暂不可用。请稍后刷新。','Tickets are unavailable. Refresh later.')));
       return;
     }
     const tickets = portfolio.tickets;

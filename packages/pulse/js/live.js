@@ -116,6 +116,7 @@ function chart(r) {
     ? `<b>${t('12 段中至少 8 段','8 of 12 needed')}</b><small>${t('均价达到目标价','with averages at or above target')}</small>`
     : `${formatted(r)} <small>${counts ? '/ 12' : 'A9'}</small>`;
   return `<section class="chart panel public-chart">
+    ${experience ? experience.priceStatus(t,r) : ''}
     <div class="between"><h2>${aborted ? t('成绩不适用','Score N/A') : waiting ? phase : counts ? t('达标次数','Qualifying intervals') : t('各轮锁仓','Stake by round')}</h2>
     <div class="ranges">${[['qualified',t('达标','Hits')],['stake',t('锁仓','Stake')]].map(([mode,text])=>
       `<button data-chart="${mode}" aria-pressed="${chartMode === mode}">${text}</button>`).join('')}</div></div>
@@ -157,8 +158,9 @@ function loadingQuest() {
     </div>`;
 }
 
-function quest() {
+function quest(details=false) {
   const r = data;
+  if (experience) return experience.dashboard({t,data,fan,roundName,label,clock,chart,historyRows},details);
   if (!r.roundId) return questNotice(t('等待开轮','Waiting for a round'),
     t('新一轮开放后，这里会显示锁仓信息。','Staking details will appear here.'),true);
   const previous = r.rounds.slice(0,-1).reverse();
@@ -305,11 +307,13 @@ function render() {
   const netSuffix = network === 'testnet' ? t(' · 测试网',' · Testnet') : '';
   document.title = `A9 · ${name} · ${t('涨价解锁协议','Price-Unlock on TON')}${netSuffix}`;
   // Retain the already decoded art and the focused rules button during the first public read.
-  const pendingRules = data?.roundId && app.querySelector('[data-pending] .public-rules');
+  const pendingRules = !experience && data?.roundId && app.querySelector('[data-pending] .public-rules');
   const pendingFan = pendingRules && app.querySelector('[data-pending] .fan');
   const restoreFocus = pendingRules && pendingRules.contains(document.activeElement);
-  app.innerHTML = body(match) + `<footer class="links">
+  const about = experience && match.route.path === '/round' ? experience.about(t,data?.config) : '';
+  app.innerHTML = body(match) + about + `<footer class="links">
     <a href="${paperPath(t)}">${t('绿皮书','Greenpaper')}</a>${policyLinks(t)}
+    ${experience ? `<button data-action="about">${t('关于 A9 · 公开核验','About A9 · Verify')}</button>` : ''}
     <button data-action="network">${icon('eye',16)} ${t('数据来源','Data source')}</button>
   </footer>`;
   experience?.mount({app,match,t,data,render});
@@ -379,6 +383,24 @@ document.addEventListener('click',e=>{
   const button = e.target.closest('button');
   if (!button) return;
   const {action,chart:mode,round,chest,restore} = button.dataset;
+  if (experience && action === 'about') {
+    show(t('关于 A9 · 公开核验','About A9 · Verify'),experience.about(t,data?.config,true));
+    return;
+  }
+  if (experience && button.dataset.practice) {
+    show(...experience.practice(t,button.dataset.practice));
+    return;
+  }
+  if (experience && action === 'expand-price') {
+    const expanded = button.closest('.price-wait').classList.toggle('expanded');
+    button.setAttribute('aria-expanded',String(expanded));
+    button.querySelector('.chart-label').textContent = expanded ? t('收起','Hide') : t('行情','Chart');
+    return;
+  }
+  if (experience && action === 'my-stakes') {
+    app.querySelector('.tx-list')?.focus();
+    return;
+  }
   if (action === 'close') modal.close();
   if (action === 'language') { root.lang = t('en','zh-CN'); render(); header.querySelector('[data-action=language]').focus({preventScroll:true}); }
   if (action === 'theme') {
@@ -416,6 +438,8 @@ document.addEventListener('click',e=>{
   }
   if (action === 'refresh') { modal.close(); refresh(true); }
   if (!data) return;
+  if (experience && action === 'round-info') show(t('冲关详情','Round details'),quest(true));
+  if (experience && action === 'chest-info') show(t('宝箱详情','Chest details'),experience.catalogSummary(data.skus,t));
   if (mode && mode !== chartMode) {
     chartMode = mode;
     button.closest('.public-chart').outerHTML=chart(data);
@@ -438,6 +462,9 @@ document.addEventListener('click',e=>{
   }
 });
 
+// Vault orders and balances use the authenticated session. Expiry or refresh
+// of the public round snapshot must not restart their observer or reset forms.
+const activeVault = () => experience && !document.hidden && app.querySelector('.tx-vault.tx-member');
 function clear(code) {
   clearTimeout(expiry);
   data = null;
@@ -446,9 +473,14 @@ function clear(code) {
     modal.querySelector('[data-read]').textContent = t('待核验','Pending');
     return;
   }
+  if (code === 'STALE_ROUND' && modal.open && modal.querySelector('.practice')) {
+    // Expire the public snapshot even when the rules-only sheet is still open.
+    render();
+    return;
+  }
   if (modal.open) modal.close();
   modal.replaceChildren();
-  if (!onTeam) render();
+  if (!onTeam && !activeVault()) render();
 }
 function stop() {
   clearTimeout(nextRead);
@@ -458,6 +490,10 @@ function stop() {
 async function refresh(reset = false, manual = false) {
   if (document.hidden || (onTeam && !manual)) return;
   clearTimeout(nextRead);
+  if (!reset && !manual && modal.open && modal.querySelector('.practice')) {
+    nextRead = setTimeout(refresh,1000);
+    return;
+  }
   pending?.abort();
   const current = pending = new AbortController();
   if (reset) clear();
@@ -475,13 +511,13 @@ async function refresh(reset = false, manual = false) {
     received = performance.now() - update.roundAgeMs;
     error = null;
     if (changed && !onTeam) {
-      if (!modal.open || !modal.querySelector('.public-copy')) {
+      if (!modal.open || !modal.querySelector('.public-copy,.practice')) {
         modal.close();
         modal.replaceChildren();
       }
       const timing = modal.querySelector('.test-periods');
       if (timing) timing.innerHTML = testPeriods();
-      render();
+      if (!activeVault()) render();
     } else if (modal.open && modal.querySelector('[data-action=refresh]')) {
       modal.querySelector('[data-read]').textContent = date(data.chainReadAt)+' UTC+8';
     }

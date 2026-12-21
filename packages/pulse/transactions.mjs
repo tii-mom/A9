@@ -31,7 +31,11 @@ export async function transactions({surface,out}) {
   if (!compiled.includes('/api/wallet/signing-review') || !compiled.includes('/api/auth/ton-proof/verify')) throw Error('Missing client');
   files.set('live.js',compiled);
   files.set('wallet.js',await compile(surface,'transactions/wallet.js'));
-  files.set('live.css',files.get('live.css')+await compactStyle(await readFile(resolve(root,'transactions/style.css'),'utf8')));
+  // Only local visual layers. No extra public paths, imports or CSP sources.
+  const styles = [...(surface==='mini' ? ['quest-mini.css','mini-pages.css'] : []),
+    'js/practice.css','transactions/style.css','transactions/dashboard.css'];
+  const css = await Promise.all(styles.map(path=>readFile(resolve(root,path),'utf8')));
+  files.set('live.css',files.get('live.css')+await compactStyle(css.join('\n')));
   const web = surface==='web';
   if (web) {
     const manifest=JSON.parse(await readFile(resolve(root,'../protocol/tonconnect-manifest.json'),'utf8'));
