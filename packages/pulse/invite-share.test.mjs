@@ -141,7 +141,7 @@ test('mini invite launch: initData->login, startapp auto-attribution once, invit
 
     // Invite code, Telegram invite link, copy and share controls are visible.
     await page.getByRole('heading',{name:'Invite friends'}).waitFor();
-    await page.getByText('Inviter linked. First attribution is fixed by the server.').waitFor();
+    await page.getByText('Your inviter is now linked and cannot be changed.').waitFor();
     assert.equal(await page.locator('.tx-list input[readonly]').inputValue(), INVITE);
     const widthOk=await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth
       && document.body.scrollWidth<=innerWidth);

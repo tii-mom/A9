@@ -93,20 +93,23 @@ test('six public offers keep exact fees, compact A9 amounts and escaped cards in
 async function checkLoginEdges(page,origin,state) {
   const detail=page.locator('#modal[open] .m-live-detail');
   const account=page.locator('[data-wallet]');
-  const connected=account.filter({hasText:'0:'});
+  const connected=account.filter({hasText:/UQ[\w-]{2}…[\w-]{4}/});
   const connect=()=>detail.locator('.btn.primary.wide').click();
+  state.loggedIn=false;
   await page.goto(origin+'/?sku=chest_silver');
   await detail.waitFor();
   await page.evaluate(()=>{window.cancelLogin=true;});
   await connect();
-  await page.locator('.tx-status').filter({hasText:/本次未下单|No order was placed/}).waitFor();
+  await page.locator('.tx-status').filter({hasText:/已取消连接|Connection cancelled/}).waitFor();
   assert.equal(state.intents,1); // Only the earlier, explicitly requested review.
   await page.evaluate(()=>{window.cancelLogin=false;});
   await account.click();
   await connected.waitFor();
   assert.equal(await detail.count(),0);
   await account.click();
+  await page.locator('.wallet-menu .disconnect').click();
   await connected.waitFor({state:'hidden'});
+  state.loggedIn=false;
   await page.goto(origin+'/?lang=en#/market?sku=chest_gold');
   await connect();
   await connected.waitFor();
@@ -115,6 +118,7 @@ async function checkLoginEdges(page,origin,state) {
   assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
   await page.keyboard.press('Escape');
   await account.click();
+  await page.locator('.wallet-menu .disconnect').click();
   await connected.waitFor({state:'hidden'});
   state.code=null;
   await account.click();
@@ -123,6 +127,7 @@ async function checkLoginEdges(page,origin,state) {
   await page.locator('.m-balance').click();
   await page.locator('.order-share a[href="#/team"]').waitFor();
   assert.equal(await page.locator('.order-share button').count(),0);
+  state.loggedIn=false;
   await page.goto(origin+'/?lang=zh#/market?sku=chest_bronze');
   await page.evaluate(()=>{window.pauseLogin=true;});
   await connect();
@@ -132,6 +137,7 @@ async function checkLoginEdges(page,origin,state) {
   await page.evaluate(()=>window.finishLogin());
   await connected.waitFor();
   assert.equal(await detail.count(),0);
+  state.loggedIn=false;
   await page.goto(origin+'/?lang=en#/market');
   await page.locator('[data-chest=chest_bronze]').click();
   await page.evaluate(()=>{window.pauseLogin=true;});
@@ -176,7 +182,7 @@ async function scenario(browser,out,surface,width,lang,theme) {
         if (path==='/api/config') return reply({...state.config,syncedAt:Date.now()});
         if (path==='/api/rounds') return reply([]);
         if (path==='/api/cards/supply-transparency') return reply({});
-        if (path==='/api/auth/session') return reply({...user,authenticated:true});
+        if (path==='/api/auth/session') return reply({...user,authenticated:!!state.loggedIn});
         if (path==='/api/me') return reply({...user,purpose:transport,referralCode:state.code});
         if (path==='/api/presale/orders/'+encodeURIComponent(wallet)) return reply(state.orders);
         if (path==='/api/user/'+encodeURIComponent(wallet)) return reply({privateDataVisible:true,walletAddress:wallet,
@@ -188,8 +194,11 @@ async function scenario(browser,out,surface,width,lang,theme) {
       if (req.method()==='POST') {
         const expiresAt=Math.floor(Date.now()/1000)+600;
         if (path==='/api/auth/ton-proof/payload') return reply({payload:'offline',attemptToken:req.postDataJSON().attempt,expiresAt});
-        if (path==='/api/auth/ton-proof/verify') return reply({...user,expiresAt,...(mini?{bearerToken:randomBytes(32).toString('hex')}:{})});
-        if (path==='/api/auth/logout') return reply({});
+        if (path==='/api/auth/ton-proof/verify') {
+          state.loggedIn=true;
+          return reply({...user,expiresAt,...(mini?{bearerToken:randomBytes(32).toString('hex')}:{})});
+        }
+        if (path==='/api/auth/logout') { state.loggedIn=false; return reply({}); }
         if (path==='/api/presale/intent') { state.intents++; return reply(order(false)); }
       }
       return refuse();
@@ -234,7 +243,7 @@ async function scenario(browser,out,surface,width,lang,theme) {
     assert.deepEqual(overflow,[],prefix+' '+name);
     assert.equal(await page.evaluate(()=>window.violations),0);
     if (shots) await page.screenshot({path:join(evidence,prefix+'-'+name+'.png'),animations:'disabled',
-      maskColor:'#81918e',mask:name==='poster'?[]:[loc('[data-wallet]').filter({hasText:'0:'}),
+      maskColor:'#81918e',mask:name==='poster'?[]:[loc('[data-wallet]').filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}),
         loc('.tx-dialog .bill-row strong').filter({hasText:/0:|a3a3a3/}),loc('.verify-tools b')]});
   };
   try {
@@ -245,7 +254,7 @@ async function scenario(browser,out,surface,width,lang,theme) {
     await capture('guest');
     assert.equal(state.intents,0);
     await detail.locator('.btn.primary.wide').click();
-    await loc('[data-wallet]').filter({hasText:'0:'}).waitFor();
+    await loc('[data-wallet]').filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();
     await detail.waitFor();
     assert.equal(state.intents,0);
     assert.equal(await loc('#modal-title').innerText(),bronze[lang]);

@@ -118,7 +118,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     if (error?.code === 'INSUFFICIENT_A9') return t('钱包中的 A9 不足，请减少选卡。','Insufficient A9. Select fewer cards.');
     if (error?.code === 'ROUND_ALREADY_PARTICIPATED') return t('本轮已有参与记录。','You already entered this round. ') + retry;
     if (error?.code === 'WALLET_CHANGED') return t('请重新登录原钱包。','Sign in with the original wallet.');
-    return t('暂时无法确认结果。','Result unavailable. ') + retry;
+    return t('暂时无法确认结果，请稍后查看记录。','Result pending. Check your records shortly.');
   }
 
   function button(label, handle, primary = false) {
@@ -313,7 +313,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       title:t('确认插卡锁仓','Confirm stake'),
       rows:[[t('轮次','Round'),String(id)], [t('消耗冲关卡','Cards consumed'),chosen.map(c => c.tier + ' · ' + c.cardId).join(', ')],
         [t('从钱包锁仓','Stake from wallet'),...a9Line(value)],[attached,'0.30 GRAM'],
-        [t('我的 A9 钱包','My A9 wallet'),portfolio.jettonWallet],[t('锁仓合约','Controller'),config.contracts.roundController],
+        [t('我的 A9 钱包','My A9 wallet'),portfolio.jettonWallet,null,'wallet'],[t('锁仓合约','Controller'),config.contracts.roundController],
         [t('未通关','Failed round'), t('按入账时段损失 5% 或 10%','Lose 5% or 10% depending on deposit time')],
         [t('提前解押','Early exit'),t('退还 85%，销毁 15%，本轮不可重入','85% returned, 15% burned. No re-entry.')]],
       async prepare() {

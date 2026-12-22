@@ -398,7 +398,7 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       }),{cause:error});
     }
     await view.locator('[data-wallet]').click();
-    try {await view.locator('[data-wallet]').filter({hasText:/0:333…3333/}).waitFor();}
+    try {await view.locator('[data-wallet]').filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();}
     catch (error) {
       throw new Error('Candidate wallet did not sign in: '+JSON.stringify({
         text:await view.locator('[data-wallet]').innerText(),message:await view.locator('.tx-status').innerText(),
@@ -778,7 +778,7 @@ for (const surface of ['web','mini']) test(surface+' · referral, assist, welcom
   },mini);
   await page.goto(origin+'/?lang=zh'+(mini?'#tgWebAppStartParam=assist_ch_123456789abc_ABC123':'#/rewards?chestId=ch_123456789abc&ref=ABC123'));
   await page.locator('.tx-vault').waitFor();
-  assert.equal(state.requests.some(r=>r.method!=='GET'||!['/api/config','/api/rounds','/api/cards/supply-transparency'].includes(r.path)),false);
+  assert.equal(state.requests.some(r=>r.method!=='GET'||!['/api/config','/api/rounds','/api/cards/supply-transparency','/api/auth/session'].includes(r.path)),false);
   await page.locator('[data-wallet]').click();
   await page.locator('.gift-banner.newbie').waitFor();
   const assist='/api/chests/ch_123456789abc/assist';
@@ -843,7 +843,7 @@ test('guest and signed-in links · safe copy fallback, inactive wallet, first re
   state.newbie={newbieClaimed:false,newbieQuota:{claimable:false,perUserCount:20,remainingCount:1}};
   await page.goto(origin+'/?lang=zh#/team?ref=FIRST1');
   await page.locator('.drop-row').first().waitFor();
-  const publicOnly=state.requests.filter(r=>r.path!=='/api/cards/supply-transparency');
+  const publicOnly=state.requests.filter(r=>!['/api/cards/supply-transparency','/api/auth/session'].includes(r.path));
   assert.deepEqual([...new Set(publicOnly.map(r=>r.path))].sort(),['/api/config','/api/rounds']);
   assert.ok(state.requests.every(r=>r.method==='GET' && !r.headers.authorization && !r.headers.cookie));
   await page.evaluate(()=>{
@@ -990,7 +990,7 @@ for (const surface of ['web','mini']) test(surface+' · genesis proof reuses the
   const pools=Array.from({length:5},(_,i)=>({tier:'T'+(i+1),poolKey:'T'+(i+1)+'_TRADABLE',
     tradable:true,maxSupply:100,mintedCount:0,reservedCount:0,remainingCount:100,availableCount:100}));
   const anchor={anchorKind:'GENESIS_CAP_COMMITMENT',batchId:'batch_1',snapshotSeq:0,roundId:null,
-    merkleRoot:'0'.repeat(64),anchoredAt:100,chainTxHash:'ab'.repeat(32),
+    merkleRoot:'0'.repeat(64),anchoredAt:100,chainTxHash:'a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f',
     anchorAddress:'EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv',
     payloadSha256:'8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05'};
   const supply={migrationRequired:false,batch:{batchId:'batch_1'},pools,anchors:[anchor],conservation:{
@@ -1001,9 +1001,11 @@ for (const surface of ['web','mini']) test(surface+' · genesis proof reuses the
   for(const round of state.rounds) round.controller=state.config.contracts.roundController;
   await page.goto(origin+'/?lang=en&theme=dark#/round');
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:text=>window.copied=text}}));
-  const proof=page.locator('main .verify-project .genesis');
+  const proof=page.locator('dialog .verify-project .genesis');
   for (const label of ['Genesis issuance cap','创世发行上限']) {
-    await page.locator('main .supply').scrollIntoViewIfNeeded();
+    assert.equal(await page.locator('main .verify-project').count(),0);
+    await page.locator('.links [data-action=about]').click();
+    await proof.locator('[data-match=true]').waitFor();
     await proof.waitFor();
     assert.ok((await proof.innerText()).includes(label+' · batch_1'));
     assert.equal(await proof.locator('a').getAttribute('href'),'https://tonviewer.com/transaction/'+anchor.chainTxHash);
@@ -1012,6 +1014,7 @@ for (const surface of ['web','mini']) test(surface+' · genesis proof reuses the
       assert.equal(await page.evaluate(()=>window.copied),id);
     }
     await expectNoOverflow('genesis');
+    await page.keyboard.press('Escape');
     if (label.startsWith('Genesis')) {
       await page.locator('header [data-action=theme]').first().click();
       await page.locator('[data-action=language]').first().click();

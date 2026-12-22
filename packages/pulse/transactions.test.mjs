@@ -32,7 +32,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
     const page=await browser.newPage({viewport:web?{width:1380,height:900}:{width:390,height:844},hasTouch:!web,
       reducedMotion:'reduce',serviceWorkers:'block'});
     page.setDefaultTimeout(6000);
-    let phase,reads=0,balances=0,sessions=0;
+    let phase,reads=0,balances=0,sessions=0,proofs=0,reconnects=0;
     const captured=new Map();
     const startup=[];
     await page.clock.install();
@@ -52,7 +52,15 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
     };
     page.on('pageerror',err=>errors.push(err.message));
     page.on('console',msg=>{if(msg.type()==='error') t.diagnostic(msg.text().slice(0,240));});
-    await page.exposeFunction('issueProof',api.connect(origin));
+    const issue=api.connect(origin);
+    await page.exposeFunction('issueProof',payload=>{
+      if (payload===null) {
+        reconnects++;
+        return {account:{address:api.wallet,chain:'-239'}};
+      }
+      proofs++;
+      return issue(payload);
+    });
     await page.exposeFunction('submitTest',tx=>{
       assert.equal(web,true);assert.equal(tx.from,api.wallet);assert.equal(tx.network,'-239');
       assert.equal(tx.messages[0].amount,'1050000000');assert.equal(++submissions,1);
@@ -68,7 +76,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
         const headers=await req.allHeaders();
         const pub=url.origin===origin;
         if(pub) assert.ok(req.method()==='GET' && ['/api/rounds','/api/config'].includes(path));
-        if(startup.length<4) {
+        if(pub && startup.length<4) {
           startup.push(req.method()+' '+path);
           if(path==='/api/rounds' && startup.length<=2) return route.fulfill({status:503,json:{ok:false}});
         }
@@ -103,7 +111,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       }
       const file=path==='/'?'index.html':path.slice(1);
       if (file==='wallet.js') return route.fulfill({contentType:'text/javascript',body:
-        'export function walletProvider(){let account;return {connect:async p=>{const r=await window.issueProof(p);account=r.account;return r},current:()=>account,send:window.submitTest,disconnect:async()=>{account=null}}}'});
+        'export function walletProvider(){let account;return {connect:async p=>{const r=await window.issueProof(p??null);account=r.account;return r},current:()=>account,send:window.submitTest,disconnect:async()=>{account=null}}}'});
       try {await route.fulfill({contentType:mime[file.split('.').at(-1)]||'application/octet-stream',body:await built(file)});}
       catch {await route.abort().catch(()=>{});}
     });
@@ -117,7 +125,19 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       assert.deepEqual(startup.sort(),['GET /api/config','GET /api/config','GET /api/rounds','GET /api/rounds']);
       assert.equal(await page.locator('[data-chest]').count(),6);
       await account.press('Enter');
-      await account.filter({hasText:'0:'}).waitFor();
+      await account.filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();
+      if (web) {
+        const cookie = (await page.context().cookies('https://api.a9.lat')).find(c=>c.name==='__Host-a9_session');
+        assert.ok(cookie?.secure && cookie.httpOnly && cookie.sameSite==='Lax' && cookie.path==='/' &&
+          cookie.domain==='api.a9.lat' && Math.abs(cookie.expires-Date.now()/1000-7*86400)<60);
+        assert.equal(await page.evaluate(()=>document.cookie.includes('__Host-a9_session')),false);
+        await page.reload();
+        await account.filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();
+        await chest.waitFor();
+        assert.equal(proofs,1);
+        assert.equal(reconnects,0);
+        assert.equal(submissions,0);
+      }
       await snap('catalog');
       await chest.click();
       if(web){
@@ -125,12 +145,14 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
         const review=page.locator('.tx-dialog');
         await review.waitFor();
         assert.ok((await review.innerText()).includes('1.05 GRAM'));
-        assert.match(await review.innerText(),/请重新连接后到金库查单，切勿重复付款/);
+        assert.doesNotMatch(await review.innerText(),/重复付|重复支付/);
         await snap('review');
         await review.getByRole('button',{name:'复核并打开钱包'}).click();
-        await page.locator('.tx-status').filter({hasText:'请勿重复支付'}).waitFor();
+        await page.locator('.tx-status').filter({hasText:'钱包已提交'}).waitFor();
         assert.match(await page.locator('.tx-status').innerText(),/切勿重复付款/);
         assert.equal(submissions,1);
+        assert.equal(reconnects,1);
+        assert.equal(proofs,1);
         await api.settle(order);
       } else {
         await page.getByText('Ordering unavailable. Do not send funds.').waitFor();
@@ -251,23 +273,38 @@ test('Tonkeeper · original app return, Safari guidance and Telegram launch priv
     const origin=surface==='web'?'https://a9.lat':'https://app.a9.lat';
     const page=await browser.newPage({userAgent,isMobile:true,hasTouch:true,viewport:{width:390,height:844},serviceWorkers:'block'});
     page.setDefaultTimeout(6000);
+    const csp=JSON.parse((await readFile(join(temp,surface,'_worker.js'),'utf8')).match(/^const CSP = (".*");$/m)[1]);
+    assert.ok(csp.includes("font-src 'self';") && !csp.includes("script-src 'self' 'unsafe-inline'"));
+    await page.addInitScript(()=>{
+      window.violations=0;
+      addEventListener('securitypolicyviolation',()=>window.violations++);
+    });
+    let release;
+    const stalled=new Promise(resolve=>{release=resolve;});
     await page.route('**/*',async route=>{
       const req=route.request(),{origin:site,pathname:path}=new URL(req.url());
+      if(site==='https://tonkeeper.com' && path==='/icon.png')
+        return route.fulfill({contentType:'image/png',body:await readFile(new URL('./icon.png',import.meta.url))});
       if(path.endsWith('/wallets-v2.json')) return route.fulfill({headers:{'access-control-allow-origin':'*'},json:[{
         app_name:'tonkeeper',name:'Keeper',image:'https://tonkeeper.com/icon.png',about_url:'https://tonkeeper.com',
         universal_url:'https://app.tonkeeper.com/ton-connect',bridge:[{type:'sse',url:'https://bridge.tonapi.io/bridge'}],
         platforms:['android','ios','chrome','macos'],features:[{name:'SendTransaction',maxMessages:4}],
       }]});
+      if(site==='https://api.a9.lat' && path==='/api/auth/session') return route.fulfill({
+        headers:{'access-control-allow-origin':origin,'access-control-allow-credentials':'true'},
+        json:{ok:true,data:{authenticated:false}}});
       if(site==='https://api.a9.lat' && path==='/api/auth/ton-proof/payload'){
         const headers={'access-control-allow-origin':origin,'access-control-allow-credentials':'true',
           'access-control-allow-methods':'POST,OPTIONS','access-control-allow-headers':'content-type'};
         if(req.method()==='OPTIONS') return route.fulfill({status:204,headers});
+        await stalled;
         return route.fulfill({headers,json:{ok:true,data:{payload:'offline',attemptToken:req.postDataJSON().attempt,
           expiresAt:Math.floor(Date.now()/1000)+60}}});
       }
       if(site!==origin || req.method()!=='GET') return route.abort();
       const file=path==='/'?'index.html':path.slice(1);
-      try {await route.fulfill({contentType:mime[file.split('.').at(-1)],body:await readFile(join(temp,surface,file))});}
+      try {await route.fulfill({contentType:mime[file.split('.').at(-1)],body:await readFile(join(temp,surface,file)),
+        headers:path==='/'?{'content-security-policy':csp}:{}});}
       catch {await route.abort();}
     });
     await page.addInitScript(expected=>{
@@ -293,11 +330,22 @@ test('Tonkeeper · original app return, Safari guidance and Telegram launch priv
     await page.goto(origin+'/?startapp=canaryQuery#/rewards'+(platform?
       '?tgWebAppPlatform='+platform+'&tgWebAppVersion=8.0&tgWebAppData=canaryHash&tgWebAppStartParam=canaryStart':''));
     await page.locator('[data-wallet]').click();
+    // No proof response yet. The real picker must already be interactive.
+    try {
+      await page.locator('[data-tc-modal]').first().waitFor();
+      assert.doesNotMatch(await page.locator('.tx-status').innerText(),/核对中|重复付款|Checking|pay twice/i);
+    } finally { release(); }
     const keeper=page.getByText('Keeper',{exact:true}).first();
     await keeper.waitFor();
-    assert.equal(await page.locator('.tx-status').filter({hasText:'返回 Safari'}).isVisible(),surface==='web'&&userAgent===safari);
+    assert.equal(await page.locator('.tx-status').filter({hasText:'iPhone Safari'}).isVisible(),surface==='web'&&userAgent===safari);
+    if (surface==='web' && userAgent===safari) {
+      await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text;}}}));
+      await page.locator('.safari-return .url-copy').click();
+      assert.equal(await page.evaluate(()=>window.copied),origin+'/#/rewards');
+    }
     await keeper.click();
     await page.waitForFunction(()=>window.safeLink!==undefined);
+    assert.equal(await page.evaluate(()=>window.violations),0);
     assert.ok(await page.evaluate(()=>window.safeLink&&!window.leaked),surface+' '+(platform||'browser')+' '+expected);
     await page.close();
   }

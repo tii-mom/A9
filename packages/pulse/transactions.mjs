@@ -13,13 +13,20 @@ const {build} = createRequire(import.meta.url)(deps+'/esbuild');
 
 // @tonconnect/ui 6.2.1 can expand 'back' to the entire launch URL. Its SDK
 // 5.1.2 also caches the raw Telegram fragment outside the connector's storage.
-// Only adapt these two sites in the wallet bundle. Fail closed on SDK drift.
+// Apply narrow, version-checked substitutions only in the wallet bundle.
 function privateWalletLinks(b) {
   let ui = false, sdk = false;
   b.onLoad({filter:/\/@tonconnect\/ui\/lib\/index\.mjs$/},async ({path})=>{
     const source = await readFile(path,'utf8');
     const fallback = 'options.returnStrategy = location.href;';
-    const contents = source.replaceAll(fallback,"options.returnStrategy = 'none';");
+    // The SDK injects data: fonts and an inline event attribute. Keep the
+    // existing self-only policy and Safari tap feedback without either.
+    const fonts = '  injectFontFaces();';
+    const touch = 'document.body.setAttribute("ontouchstart", "");';
+    if ([fonts,touch].some(snippet=>source.split(snippet).length !== 2)) throw Error('Review TonConnect CSP compatibility');
+    const contents = source.replaceAll(fallback,"options.returnStrategy = 'none';")
+      .replace(fonts,'')
+      .replace(touch,'document.body.addEventListener("touchstart",()=>{},{passive:true});');
     if (source.split(fallback).length-1 !== 9 || contents.includes('location.href')) throw Error('Review TonConnect return URLs');
     ui = true;
     return {contents,loader:'js'};

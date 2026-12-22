@@ -69,11 +69,11 @@ test('only a unique, registered batch_1 genesis execution is shown',async()=>{
   const {encodeAnchor,genesisPayload}=await import('../../../backend/src/card-supply-anchor.mjs');
   const payload=genesisPayload();
   const {payloadSha256,destination}=await encodeAnchor(payload);
-  const row={...payload,payloadSha256,anchorAddress:destination,anchoredAt:100,chainTxHash:'ab'.repeat(32)};
+  const row={...payload,payloadSha256,anchorAddress:destination,anchoredAt:100,chainTxHash:'a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f'};
   const render=(anchors,extra)=>genesisReference({batch:{batchId:'batch_1'},anchors,...extra},(_,en)=>en);
   assert.match(render([row]),/Genesis issuance cap/);
   for(const anchors of [[],null,[row,row],[null]]) assert.equal(render(anchors),'');
-  for(const patch of [{batchId:'batch_2'},{anchorKind:'SUPPLY_SNAPSHOT'},{chainTxHash:'javascript:bad'},
+  for(const patch of [{batchId:'batch_2'},{anchorKind:'SUPPLY_SNAPSHOT'},{chainTxHash:'javascript:bad'},{chainTxHash:'ab'.repeat(32)},
     {snapshotSeq:1},{anchorAddress:'other'},{payloadSha256:'b'.repeat(64)},{anchoredAt:0},{roundId:1}])
     assert.equal(render([{...row,...patch}]),'');
   for(const extra of [{stale:true},{degraded:true},{batch:{batchId:'batch_2'}}]) assert.equal(render([row],extra),'');

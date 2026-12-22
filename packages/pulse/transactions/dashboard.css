@@ -385,7 +385,7 @@ dialog .referral-strip>div{flex:1;min-width:115px}
  .gift-text small,.invite-drops .muted{font-size:12px}
  .gift-art{width:36px}
  .gift-art .pass{width:27px}
- .gift-banner .btn{font-size:13px;max-width:88px;padding:7px 11px}
+ .gift-banner .btn{font-size:13px;padding:7px 11px}
  [data-welcome]:not(:empty){margin-bottom:6px}
  .welcome-slot:not(:empty)+.tx-quest.mini-round .quest-stage{height:clamp(93px,55svh - 270px - env(safe-area-inset-bottom),211px)}
  .chest-offer .referral-strip{padding:7px 9px;gap:3px;border-radius:0 0 15px 15px}
@@ -575,4 +575,63 @@ dialog .supply>div{grid-template-columns:1fr}
   .buy-line span{flex-shrink:0}
   .buy-review .sheet{padding-inline:14px}
   .sheet .buy-summary p{margin-top:9px;padding-top:8px}
+}
+
+/* Keep actions comfortable even on the narrowest supported phones. */
+.gift-banner .btn,.starter-inline{white-space:nowrap;flex:none;max-width:none}
+.gift-text{min-width:0;text-wrap:pretty}
+.wallet-menu .sheet{display:grid;grid-template-columns:minmax(0,1fr);gap:5px}
+.wallet-menu .sheet h2{font-size:21px;letter-spacing:-.03em}
+.full-wallet,.wallet-option,.wallet-copy,.wallet-line .address,.guide-risk,.start-guide h2{
+ display:flex;align-items:center;gap:10px
+}
+.full-wallet{background:var(--tile);border-radius:16px;padding:14px 10px 14px 16px;margin:10px 0 5px}
+.full-wallet b{overflow-wrap:anywhere;font:500 14px/1.55 ui-monospace,monospace;direction:ltr;user-select:all}
+.wallet-copy{color:var(--accent);flex:none;justify-content:center;width:42px;height:42px;background:var(--limebg);border-radius:50%}
+.wallet-option{min-height:50px;border-bottom:1px solid var(--line);font-weight:550}
+.wallet-option svg:last-child{margin-left:auto;color:var(--muted)}
+.wallet-menu .sheet .disconnect{margin-top:4px;background:transparent}
+button.btn.disconnect{color:#ff8383}
+[data-theme=light] button.btn.disconnect{color:#b42336}
+.wallet-line .address{font-weight:600;min-height:40px;gap:6px}
+.wallet-line .address svg{color:currentColor}
+.url-copy,.ledger-status button{color:var(--accent);font-weight:600;padding:6px 0;white-space:nowrap}
+.tx-status .url-copy{display:block;pointer-events:auto}
+.start-guide{margin-top:var(--space);display:grid;grid-template-columns:1fr 1fr;gap:var(--space)}
+.start-guide article{padding:clamp(18px,2.5vw,32px);display:flex;flex-direction:column}
+.start-guide h2{font-size:clamp(19px,1.7vw,24px);line-height:1.25;letter-spacing:-.035em;text-wrap:balance}
+.start-guide h2 svg{flex:none;color:var(--accent)}
+.start-guide ol{list-style:none;margin:22px 0;padding:0;display:grid;gap:18px;flex:1}
+.start-guide li{display:flex;gap:12px;line-height:1.4;position:relative}
+.start-guide li:not(:last-child)::before{content:"";position:absolute;top:32px;bottom:-14px;left:14px;width:1px;background:var(--line)}
+.start-guide li>span{flex:none;border-radius:50%;background:var(--limebg);color:var(--accent);font-weight:650;width:29px;height:29px;display:grid;place-items:center;font-size:14px}
+.start-guide strong{display:block;font-size:16px;padding-top:2px;letter-spacing:-.02em;font-weight:600}
+.start-guide small{display:block;color:var(--muted);font-size:14px;margin-top:3px;line-height:1.5;text-wrap:pretty}
+.guide-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.guide-actions .btn{padding-inline:8px;white-space:nowrap}
+.guide-risk{grid-column:1/-1;justify-content:center;color:var(--muted);min-height:36px;font-size:14px;text-align:left}
+.guide-risk svg{flex:none}
+.ledger-status{font-size:13px;color:var(--muted);margin-top:8px}
+.ledger-status[data-match=true]{color:var(--accent)}
+.ledger-status button{margin-left:8px}
+.genesis>small{color:var(--muted);font-size:12px;line-height:1.5}
+@media(max-width:800px){
+ .start-guide{grid-template-columns:minmax(0,1fr);gap:14px}
+ .start-guide ol{margin:18px 0;gap:15px}
+ .start-guide small{font-size:13px}
+ .start-guide strong{font-size:15px}
+ .guide-risk{font-size:12px;gap:6px}
+}
+@media(max-width:600px){
+ .wallet-menu{width:100%;max-width:none;margin:auto 0 0;border-radius:24px 24px 0 0}
+ .wallet-menu .sheet{padding:20px 20px calc(18px + env(safe-area-inset-bottom))}
+ .guide-actions .btn{font-size:14px;gap:6px}
+ .tx-status.safari-return:not(:empty){font-size:13px;line-height:1.4;padding:9px 14px}
+}
+@media(max-width:360px){
+ .gift-banner .gift-art{display:none}
+ .start-guide article{padding:16px 14px}
+ .start-guide h2{font-size:17px;gap:8px}
+ .guide-actions .btn{font-size:13px;padding-inline:6px}
+ .start-guide li{gap:9px}
 }

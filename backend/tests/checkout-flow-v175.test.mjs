@@ -65,7 +65,7 @@ test(tier+' Pulse → E1 Worker → same D1 → isolated delivery → cards and 
   await assert.rejects(reviewAndSend(args),/PAYOUT_RUNNER_OFFLINE/);
   await DB.prepare("UPDATE runner_heartbeats SET last_seen_at=unixepoch('now')").run();
   await reviewAndSend(args);
-  assert.match(await draft.after(),/Checking payment/);
+  assert.equal(await draft.after(),'Awaiting payment confirmation');
   await assert.rejects(reviewAndSend(args),/SIGNING_ORDER_RECHECK_REQUIRED/);
   assert.equal(sent,1);
   await api.settle(order);
@@ -106,7 +106,7 @@ test('Telegram GRAM checkout stays closed by default and uses only the approved 
     assert.equal(tx.messages[0].amount,String(sku.totalPayNano));sent++;return {boc:'isolated-gram'};
   }});
   assert.equal(sent,1);
-  assert.match(await draft.after(),/Checking payment/);
+  assert.equal(await draft.after(),'Awaiting payment confirmation');
   await api.settle(order);
   assert.match(await draft.after(),/Cards issued/);
   assert.equal((await mini.get('/api/cards/mine')).cards.length,3);
