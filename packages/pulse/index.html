@@ -12,6 +12,24 @@
   <link rel="modulepreload" href="./bundle/boot.js">
   <link rel="preload" href="./fonts/rubik-ui.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css?v=9">
+  <!-- Demo-only styles. The transaction build uses a separate head. -->
+  <style>
+.quest-heading:has(.try-round) h1{margin-right:0}
+.quest-heading .try-round{margin-right:auto;color:var(--accent)}
+.try-round span{display:inline-flex;align-items:center;gap:5px;border-radius:22px;background:var(--limebg);
+  padding:7px 14px 7px 11px;font-weight:550;white-space:nowrap}
+@media(max-width:760px){
+ .quest-heading:has(.try-round){gap:12px}
+ .try-round span{padding:5px 10px 5px 7px;gap:3px;font-size:13px}
+}
+@media(max-width:374px){
+ .quest-heading:has(.try-round){gap:8px}
+ .quest-heading:has(.try-round) :is(button,a){gap:3px;font-size:13px}
+ .quest-heading:has(.try-round) h1{font-size:21px}
+}
+ .mini-round .try-round span{font:inherit;padding:0;gap:5px;background:none}
+.round-tools .try-round span{font:inherit;background:none;padding:0}
+  </style>
   <link rel="modulepreload" href="./bundle/main.js">
   <link rel="modulepreload" href="./bundle/shared-chunk.js">
 </head>

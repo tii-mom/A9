@@ -1,5 +1,6 @@
 import { a9Line, raw, scale } from '../js/money.js';
-import { cardFace } from '../js/primitives.js';
+import {workbench} from './workbench.js';
+import { cardFace, icon } from '../js/primitives.js';
 import { reference } from './verification.js';
 import { failureNotice } from './notices.js';
 import {
@@ -18,7 +19,15 @@ const a9 = value => amount(value) ? a9Line(value) : ['—'];
 const gas = count => raw(BigInt(V15_GAS.A9_JETTON_TRANSFER_NANO) * count) + ' GRAM';
 const fee = (value, bps) => (BigInt(value) * BigInt(bps) / 10000n).toString();
 const randomId = () => (crypto.getRandomValues(new BigUint64Array(1))[0] || 1n).toString();
-const time = sec => new Date(sec * 1000).toLocaleString();
+// Keep the device time zone. The UI language, not the browser locale, selects the format.
+function time(sec,t) {
+  const date=new Date(sec*1000);
+  if(!Number.isFinite(date.getTime()))return '—';
+  if(t('zh','en')==='en')return date.toLocaleString('en-US');
+  const two=n=>String(n).padStart(2,'0');
+  return [date.getFullYear(),two(date.getMonth()+1),two(date.getDate())].join('-')+' '+
+    [date.getHours(),date.getMinutes(),date.getSeconds()].map(two).join(':');
+}
 
 function check(ok, code = 'CARD_ORDER_MISMATCH') {
   if (!ok) throw Object.assign(Error(code), { code });
@@ -112,8 +121,8 @@ function panel(title, spec) {
   return el;
 }
 
-export async function renderCards({ host, t, client, config, tab, view, wallet, canPay, present, onFusion }) {
-  const root = node('div', 'tx-list');
+export async function renderCards({ host, t, client, config, tab, view, wallet, canPay, present, onFusion, onChange, tier:filter }) {
+  const root = node('div', 'tx-list exchange');
   host.replaceChildren(root);
   const settings = config?.questCards || {};
   const team = address(settings.teamWalletAddress);
@@ -220,6 +229,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const matched = res?.listing;
     check(matched?.status === 'FILLED' && matched.listingId === id && matched.orderMemo === memo &&
       address(matched.buyerWalletAddress) === wallet, 'ONCHAIN_TX_PENDING');
+    onChange?.();
     return t('两笔收款已核实，卡片已成交。','Both payments verified. Trade completed.');
   }
 
@@ -230,8 +240,9 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const card = kind === 'FUSE' ? res?.outputCard : res?.card;
     check(cardId.test(card?.cardId) && card.tier === (kind === 'FUSE' ? tiers[tiers.indexOf(tier)+1] : tier),
       'ONCHAIN_TX_PENDING');
+    onChange?.();
     if (kind==='FUSE' && active() && card.ownerWalletKey===wallet && card.status==='OWNED') onFusion?.(card);
-    return t('已核验并发卡 ','Verified and issued ') + card.tier + ' · ' + card.cardId;
+    return t('已核验并发卡 ','Verified and issued ') + card.tier;
   }
 
   function cardReview({ title, tier, total, ids, bound }) {
@@ -263,18 +274,95 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     });
   }
 
-  function purchase(item) {
-    const card = panel(tierName(item), item);
-    card.append(row(t('标价','Price'),...a9(item.askA9Raw)),row(t('卡片','Card'),item.cardId));
-    const seller = address(item.sellerWalletAddress);
-    if (seller === wallet) {
-      card.append(note(t('自己的挂单，可在订单中改价或撤单。','Your listing. Edit or cancel it in Orders.')));
+  function details(block,label,kind,value) {
+    const refs=node('details','refs');
+    refs.append(node('summary','',label));
+    refs.insertAdjacentHTML('beforeend',reference(t,label,kind,value));
+    block.append(refs);
+    return refs;
+  }
+  function countdown(block,end) {
+    if(!Number.isSafeInteger(end))return;
+    const remaining=node('b','clock');
+    block.append(remaining);
+    const tick=()=>{
+      const diff=Math.max(0,end-now());
+      remaining.textContent=diff?t('剩余 ','Time left ')+Math.floor(diff/60)+':'+String(diff%60).padStart(2,'0'):
+        t('已到期 · 核验原单','Expired · Verify original order');
+      if(diff>0) setTimeout(()=>{if(active() && block.isConnected)tick();},1000);
+    };
+    tick();
+  }
+  const art=item=>{
+    const image=node('div','small-face');
+    image.innerHTML=cardFace(item.tier,item.faceValueRaw);
+    return image;
+  };
+  function manage(block,item,changed) {
+    const controls=node('div','manage');
+    if(enabled('marketEnabled')) controls.append(button(t('改价','Edit price'),()=>{
+      const sheet=workbench(root,t,tierName(item));
+      priceEditor(sheet,item,item.listingId,changed);
+    }));
+    controls.append(button(t('撤单','Cancel listing'),()=>{
+      const sheet=workbench(root,t,t('确认撤单','Cancel this listing?'));
+      sheet.append(row(item.tier,...a9(item.askA9Raw)));
+      details(sheet,t('卡号明细','Card ID'),'id',item.cardId);
+      sheet.append(button(t('确认撤单','Confirm cancellation'),async()=>{
+        connected();
+        check(item.sellerWalletKey===wallet && item.status==='OPEN' && listingId.test(item.listingId));
+        const res=await client.post(market+'/'+item.listingId+'/cancel',{});
+        check(res?.listingId===item.listingId && res.status==='CANCELLED');
+        if(!active()) return;
+        sheet.closest('dialog').close();
+        block.replaceChildren(note(t('已撤单','Cancelled')));
+        item.status='CANCELLED';
+        onChange?.();
+      },true));
+    }));
+    block.append(controls);
+  }
+
+  function purchase(item,index,changed) {
+    const card=node('article','listing panel');
+    const head=node('div','between');
+    const serial=Number.isSafeInteger(item.serialNo) && item.serialNo>0;
+    const number=node('b','',item.tier+' · '+(serial?'#'+item.serialNo:t('序 ','No. ')+(index+1)));
+    const id=button('',()=>{
+      const sheet=workbench(root,t,tierName(item));
+      sheet.append(art(item),row(t('卡面额度','Face value'),...a9(item.faceValueRaw)),row(t('标价','Price'),...a9(item.askA9Raw)));
+      details(sheet,t('卡号明细','Card ID'),'id',item.cardId);
+    });
+    id.className='listing-info';
+    id.innerHTML=icon('help',16);
+    id.setAttribute('aria-label',t('卡号明细','Card ID'));
+    head.append(number,id);
+    const face=node('div','listing-face');
+    const pct=BigInt(item.askA9Raw)*10000n/BigInt(item.faceValueRaw);
+    const desc=node('span','');
+    const [value,exact]=a9(item.faceValueRaw);
+    const limit=node('small','',value);
+    limit.title=exact;
+    const badge=node('b','ratio',(pct?raw(pct,2):'<0.01')+t('% 面额','% of face'));
+    desc.append(badge,limit);
+    face.append(art(item),desc);
+    const [priceText,precise]=a9(item.askA9Raw);
+    const ask=node('strong','ask',priceText);
+    ask.title=precise;
+    card.append(head,face,ask);
+    const seller=address(item.sellerWalletAddress);
+    if (seller===wallet && seller===item.sellerWalletKey) {
+      manage(card,item,changed);
     } else if (enabled('marketEnabled') && seller && seller === item.sellerWalletKey && seller !== team &&
         listingId.test(item.listingId) && cardId.test(item.cardId) && tiers.includes(item.tier) &&
         item.status === 'OPEN' && amount(item.askA9Raw) && BigInt(item.askA9Raw) >= scale &&
         amount(item.faceValueRaw) && item.faceValueRaw === settings.tiers?.[item.tier]?.faceValueRaw) {
       let key;
-      card.append(button(t('锁定并核对','Reserve and review'), async el => {
+      card.append(button(t('购买','Buy'),buy=>{
+        const sheet=workbench(root,t,t('确认购买','Confirm purchase'));
+        sheet.append(art(item),row(item.tier,...a9(item.faceValueRaw)),row(t('标价','Price'),...a9(item.askA9Raw)),note(allowance));
+        details(sheet,t('卡号明细','Card ID'),'id',item.cardId);
+        sheet.append(button(t('锁定并核对','Reserve and review'),async el=>{
         allowed('marketEnabled');
         key ||= crypto.randomUUID();
         const path = market + '/' + item.listingId;
@@ -282,7 +370,11 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         const { seller, team, memo, deadline, lockUntil } = lockedPlan(item,result,wallet,settings);
         const { to:sellerAddress, a9AmountRaw:sellerA9Raw } = seller;
         const { to:teamWallet, a9AmountRaw:teamFeeA9Raw } = team;
-        el.replaceWith(note(t('已锁单，可在订单中查看。','Reserved. Check Orders for updates.')));
+        connected();
+        item.status='LOCKED';
+        buy.replaceWith(note(t('已锁单，可在订单中查看。','Reserved. Check Orders for updates.')));
+        if(!el.isConnected || !sheet.closest('dialog')?.open) return;
+        sheet.closest('dialog').close();
         return review({
           title:t('核对两笔转账','Review both transfers'), total:item.askA9Raw, gate:'marketEnabled',
           rows:[
@@ -293,7 +385,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
             [t('市场服务费','Market fee'),...a9(teamFeeA9Raw)],
             [t('团队收款地址','Team wallet'),teamWallet,null,'wallet'],
             [t('合计','Total'),...a9(item.askA9Raw)], [networkFee,gas(2n)],
-            [t('请在此时间前确认','Confirm by'), time(deadline)],
+            [t('请在此时间前确认','Confirm by'), time(deadline,t)],
             [t('若只到账一笔','If only one transfer arrives'),retry],
           ],
           async prepare(shared) {
@@ -307,12 +399,13 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
           },
           confirm:id => confirmMarket(id,memo,true),
         });
+        },true));
       },true));
-    }
+    } else card.append(note(t('仅查看','View only')));
     return card;
   }
 
-  function official(tier) {
+  function official(parent,tier) {
     const spec = settings.tiers?.[tier];
     const total = spec?.officialCapPriceRaw;
     if (spec?.tier !== tier || !amount(total) || !amount(spec.faceValueRaw)) return;
@@ -322,44 +415,76 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     if (enabled('officialCapEnabled')) {
       card.append(button(t('核对购卡','Review purchase'),()=>cardReview({ title,tier,total,bound:true }),true));
     } else card.append(note(readOnly));
-    root.append(card);
+    parent.append(card);
   }
 
-  function priceEditor(block, item, current = null) {
-    const form = node('div','tx-actions');
-    const input = node('input');
-    input.inputMode = 'decimal';
-    input.dataset.draft = 'price:'+item.cardId+':'+(current || 'new');
-    input.placeholder = t('标价，至少 1 A9','Price, minimum 1 A9');
+  function priceEditor(block,item,current=null,changed) {
+    const form=node('div','set-price');
+    const input=node('input');
+    input.inputMode='decimal';
+    input.dataset.draft='price:'+item.cardId+':'+(current||'new');
+    input.placeholder=t('标价，至少 1 A9','Price, minimum 1 A9');
     input.setAttribute('aria-label',input.placeholder);
-    const info = node('div');
-    input.addEventListener('input',()=>info.replaceChildren());
-    const preview = button(current ? t('改价','Edit price') : t('预览寄售','Preview listing'),()=>{
-      const value = price(input.value);
-      if (!value) {
+    const chips=node('div','price-chips');
+    const info=node('div','proceeds');
+    const format=n=>raw(n).replaceAll(',','');
+    const presets=[10,20,30].map(pct=>format(BigInt(item.faceValueRaw)*BigInt(pct)/100n));
+    for (const [i,label] of ['10%','20%','30%',t('自定义','Custom')].entries()){
+      const chip=node('button','',label);
+      chip.onclick=()=>{
+        if(input.disabled)return;
+        input.value=presets[i]||'';
+        update();
+        if(i===3)input.focus();
+      };
+      chips.append(chip);
+    }
+    let quoted=null,key;
+    const submit=button(current?t('确认改价','Confirm new price'):t('确认上架','Confirm listing'),async()=>{
+      allowed('marketEnabled');
+      const value=price(input.value);
+      check(value && value===quoted && cardId.test(item.cardId) &&
+        (current ? current===item.listingId && item.sellerWalletKey===wallet && item.status==='OPEN':
+          item.tradable===true && item.status==='OWNED'));
+      key ||= crypto.randomUUID();
+      input.disabled=true;
+      try {
+        const order=current?await client.patch(market+'/'+current,{askA9Raw:value}):
+          await client.post(market,{walletAddress:wallet,cardId:item.cardId,askA9Raw:value},key);
+        check(order?.status==='OPEN' && order.cardId===item.cardId && order.askA9Raw===value &&
+          listingId.test(order.listingId) && (!current || current===order.listingId) && order.sellerWalletKey===wallet);
+        if(!active())return;
+        onChange?.();
+        if(current){
+          item.askA9Raw=value;
+          block.closest('dialog')?.close();
+          changed();
+        } else {
+          block.replaceChildren(row(t('已上架','Listed'),...a9(value)));
+          details(block,t('订单明细','Order details'),'order',order.listingId);
+          block.append(button(t('继续上架','List another'),changed));
+        }
+      } finally {input.disabled=false;}
+    },true);
+    function update(){
+      const value=price(input.value);
+      if(quoted!==value)key=null;
+      quoted=value;
+      submit.disabled=!value;
+      [...chips.children].forEach((c,i)=>c.setAttribute('aria-pressed',String(i===3?!presets.includes(input.value):presets[i]===input.value)));
+      if(!value){
         info.replaceChildren(note(t('请输入至少 1 A9 的金额，最多 9 位小数。','Enter at least 1 A9 with up to 9 decimal places.')));
         return;
       }
-      const cost = fee(value,settings.marketFeeBps);
-      const id = crypto.randomUUID();
-      const submit = button(current ? t('确认改价','Confirm new price') : t('确认寄售','Confirm listing'),async()=>{
-        allowed('marketEnabled');
-        check(price(input.value) === value);
-        preview.disabled = input.disabled = true;
-        try {
-          const order = current ? await client.patch(market + '/' + current, {askA9Raw:value})
-            : await client.post(market, {walletAddress:wallet,cardId:item.cardId,askA9Raw:value},id);
-          check(order?.status === 'OPEN' && order.cardId === item.cardId && order.askA9Raw === value &&
-            listingId.test(order.listingId) && (!current || current === order.listingId) && order.sellerWalletKey === wallet);
-          block.replaceChildren(row(t('已上架','Listed'),...a9(value)),row(t('订单','Order'),order.listingId));
-        } finally { preview.disabled = input.disabled = false; }
-      },true);
-      info.replaceChildren(row(t('标价','Price'),...a9(value)),row(t('预计市场费','Est. fee'),...a9(cost)),
-        row(t('预计实收','Est. proceeds'),...a9((BigInt(value)-BigInt(cost)).toString())),
-        note(t('折扣以买家锁单时为准。','Discounts apply at reservation.')),submit);
-    });
-    form.append(input,preview);
-    block.append(form,info);
+      const cost=fee(value,fees.feeBps);
+      info.replaceChildren(row(t('预计手续费','Est. fee'),...a9Line(cost)),
+        row(t('预计实收','Est. proceeds'),...a9Line((BigInt(value)-BigInt(cost)).toString())));
+    }
+    input.oninput=update;
+    if(current) input.value=format(item.askA9Raw);
+    update();
+    form.append(chips,input,info,note(t('按标准费率估算，折扣以锁单时为准。','Standard fee estimate. Discounts apply at reservation.')),submit);
+    block.append(form);
   }
 
   function order(item) {
@@ -369,21 +494,17 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       OPEN:t('在售','Listed'), LOCKED:t('已锁单','Reserved'), FILLED:t('已成交','Filled'), CANCELLED:t('已撤单','Cancelled'),
     }[item.status] || t('待核对','Under review');
     const block = panel((seller ? t('卖出','Sell') : t('买入','Buy')) + ' · ' + item.tier + ' · ' + state,item);
-    block.append(row(t('订单','Order'),id),row(t('标价','Price'),...a9(item.askA9Raw)));
+    block.append(row(t('标价','Price'),...a9(item.askA9Raw)));
+    const refs=details(block,t('订单明细','Order details'),'order',id);
     if (!listingId.test(id)) return block;
     if (item.status === 'FILLED') {
-      if (item.buyTxHash) block.append(row(t('卖家收款记录','Seller receipt'),item.buyTxHash));
-      if (item.feeTxHash) block.append(row(t('市场费收款记录','Fee receipt'),item.feeTxHash));
-    } else if (item.status === 'OPEN' && seller && item.sellerWalletKey === wallet) {
-      if (enabled('marketEnabled')) priceEditor(block,item,id);
-      block.append(button(t('撤单','Cancel listing'),async()=>{
-        connected();
-        const res = await client.post(market + '/' + id + '/cancel',{});
-        check(res?.listingId === id && res.status === 'CANCELLED');
-        block.replaceChildren(row(t('已撤单','Cancelled'),id));
-      }));
+      for(const hash of [item.buyTxHash,item.feeTxHash]) if(hash)
+        refs.insertAdjacentHTML('beforeend',reference(t,t('收款回执','Receipt'),'tx',hash));
+    } else if (item.status==='OPEN' && seller && item.sellerWalletKey===wallet) {
+      manage(block,item,()=>block.replaceWith(order(item)));
     } else if (item.status === 'LOCKED') {
-      if (item.lockUntil) block.append(row(t('锁单截止','Lock expires'),time(item.lockUntil)));
+      countdown(block,item.lockUntil);
+      if (item.lockUntil) block.append(row(t('锁单截止','Lock expires'),time(item.lockUntil,t)));
       if (item.reconcileStatus === 'PARTIAL_PAYMENT') block.append(note(failure({code:'PARTIAL_PAYMENT_DETECTED'})));
       else if (item.reconcileStatus === 'REFUND_REVIEW') block.append(note(t('退款审核中，请勿重复付款。','Refund under review. Do not pay again.')));
       else if (!seller) block.append(note(retry));
@@ -399,31 +520,42 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   function pending(item) {
     const {kind,tier,intentId:id} = item;
     const block = panel((kind === 'FUSE' ? t('合成','Fusion') : t('官方购卡','Official card')) + ' · ' + tier);
-    block.insertAdjacentHTML('beforeend',reference(t,t('付款单','Payment order'),'intent',id));
+    details(block,t('付款单','Payment order'),'intent',id);
+    countdown(block,item.expiresAt);
     block.append(row(t('金额','Amount'),...a9(item.amountRaw)));
     if (item.status === 'REVIEW') block.append(note(t('等待人工审核。','Awaiting manual review.')));
     block.append(note(retry));
     if (intentId.test(id) && tiers.includes(tier) && ['FUSE','OFFICIAL_CAP'].includes(kind)) {
-      block.append(button(t('核验发卡','Check card delivery'),async el=>{
+      block.append(button(t('核验原单','Check original order'),async el=>{
         el.replaceWith(note(await confirmCard(id,kind,tier)));
       }));
     }
     return block;
   }
 
-  function pages(parent,path,draw,empty,cursor) {
-    return load(parent,async()=>{
-      const result = await client.get(path + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
-      const items = result.items.map(draw);
-      if (!items.length) items.push(note(empty));
-      if (result.nextCursor && result.nextCursor !== cursor) {
-        items.push(button(t('加载更多','Load more'),async el=>{
-          el.remove();
-          await pages(parent,path,draw,empty,result.nextCursor);
-        }));
+  // Preserve cursors, sorting and the selected filter when appending another page.
+  async function collection(parent,paths,draw) {
+    const lists=paths.map(()=>[]);
+    const content=node('div','collection');
+    parent.append(content);
+    const paint=()=>draw(content,lists,paint);
+    await Promise.all(paths.map(async(path,i)=>{
+      const more=button(t('加载更多','Load more'),next);
+      let cursor;
+      async function next(){
+        const result=await client.get(path+(cursor?'?cursor='+encodeURIComponent(cursor):''));
+        if(!active())return;
+        check(Array.isArray(result?.items));
+        lists[i].push(...result.items);
+        if(result.nextCursor && result.nextCursor!==cursor){
+          cursor=result.nextCursor;
+          parent.append(more);
+        } else more.remove();
+        paint();
       }
-      return items;
-    });
+      try {await next();}
+      catch {parent.append(note(t('暂时无法读取，请稍后重试。','Could not load. Retry shortly.')),more);}
+    }));
   }
 
   function fusion(cards) {
@@ -436,11 +568,36 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       for (const bound of tier === 'T1' ? [false,true] : [false]) {
         const group = cards.filter(c=>c.tier === tier && c.fusable === true && c.tradable === !bound &&
           (!bound || c.sourceKind === 'NEWBIE_FREE'));
-        const title = tier + ' × ' + requiredCount + ' → ' + toTier + (bound ? t(' · 新人绑定',' · Newbie bound') : t(' · 可交易',' · Tradable'));
-        const block = panel(title,settings.tiers?.[toTier]);
-        block.append(row(t('合成费','Fusion fee'),...a9(total)),row(t('可使用','Available'),group.length + ' / ' + requiredCount));
+        const title=tier+' → '+toTier;
+        const ready=group.length>=requiredCount;
+        const block=node('article','panel forge-row'+(ready?' ready':''));
+        const track=node('progress');
+        track.max=requiredCount;
+        track.value=Math.min(group.length,requiredCount);
+        track.setAttribute('aria-label',title);
+        const desc=node('div','forge-info');
+        const name=node('b','',title);
+        name.append(node('small','',bound?t('新人绑定','Starter'):t('可交易','Tradable')));
+        const [cost,exact]=a9(total);
+        const sub=node('small','',group.length+'/10 · '+t('费 ','Fee ')+cost);
+        sub.title=exact;
+        desc.append(name,track,sub);
+        block.append(art(settings.tiers[tier]),desc);
         blocks.push(block);
-        if (!enabled('fuseEnabled') || group.length < requiredCount) continue;
+        if(!ready){
+          const missing=requiredCount-group.length;
+          if(!bound){
+            const link=node('a','btn',t('去买卡 · 差 '+missing,'Buy · '+missing+' short'));
+            link.href='#/market?tab=trade&view=buy&tier='+tier;
+            block.append(link);
+          }else block.append(note(t('还差 ','Need ')+missing));
+          continue;
+        }
+        if(!enabled('fuseEnabled')){block.append(note(t('未开放','Paused')));continue;}
+        block.append(button(t('立即合成','Fuse now'),()=>{
+        const sheet=workbench(root,t,title);
+        sheet.append(art(settings.tiers[toTier]),row(t('合成费','Fusion fee'),...a9(total)),
+          note(bound?t('新人绑定卡合成后仍为绑定卡。','Fused starter cards stay bound.'):t('消耗 10 张可交易卡。','Consumes 10 tradable cards.')));
         const details = node('details');
         const summary = node('summary');
         const boxes = [];
@@ -448,6 +605,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         const submit = button(t('核对合成','Review fusion'),()=>{
           const ids = selected();
           check(ids.length === requiredCount && new Set(ids).size === requiredCount);
+          sheet.closest('dialog').close();
           return cardReview({ title,tier,total,ids,bound });
         },true);
         function update() {
@@ -467,51 +625,100 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
           details.append(label);
           boxes.push(box);
         }
-        block.append(button(t('选择前 10 张','Select first 10'),()=>{
-          boxes.forEach((box,i)=>{ box.checked = i < requiredCount; });
-          update();
-        }),details,submit);
+        boxes.forEach((box,i)=>{box.checked=i<requiredCount;});
+        sheet.append(details,submit);
         update();
+        },true));
       }
     }
-    return blocks.length ? blocks : [note(readOnly)];
+    return blocks.length ? blocks.sort((a,b)=>Number(b.classList.contains('ready'))-Number(a.classList.contains('ready'))) : [note(readOnly)];
   }
 
-  if (tab==='fusion') root.append(node('p','fusion-hint',t('每轮最多带 3 张卡 · 合成后单卡额度翻 10 倍','Up to 3 cards per round · Fuse for 10× the limit per card')));
-  if (!signedIn) { root.append(note(login)); return; }
-  if (tab === 'trade' && view === 'orders') {
-    const sales = panel(t('市场订单','Market orders'));
-    const paid = panel(t('待核验的合成与官方购卡','Pending fusion and official cards'));
-    root.append(sales,paid);
-    await Promise.all([
-      pages(sales,'/api/market/orders/mine',order,t('暂无市场订单。','No market orders.')),
-      pages(paid,intents,pending,t('暂无待核验的付款单。','No pending payments.')),
-    ]);
-    return;
-  }
-  root.append(note(allowance));
-  if (tab === 'trade' && view === 'buy') {
-    if (!enabled('marketEnabled')) root.append(note(readOnly));
-    const offers = panel(t('在售冲关卡','Pass cards for sale'));
-    root.append(offers);
-    official('T4');
-    official('T5');
-    await pages(offers,market,purchase,t('暂无挂单。','No listings.'));
-    return;
-  }
-  if (tab !== 'fusion' && (tab !== 'trade' || view !== 'sell')) return;
-  if (!enabled(tab === 'fusion' ? 'fuseEnabled' : 'marketEnabled')) root.append(note(readOnly));
-  await load(root,async()=>{
-    const res = await client.get('/api/cards/mine');
-    const cards = res.cards.filter(c=>c.status === 'OWNED' && tiers.includes(c.tier) && cardId.test(c.cardId) &&
-      (!c.ownerWalletKey || c.ownerWalletKey === wallet));
-    if (tab === 'fusion') return fusion(cards);
-    const sale = cards.filter(c=>c.tradable === true).map(c=>{
-      const block = panel(tierName(c),c);
-      block.append(row(t('卡片','Card'),c.cardId));
-      if (enabled('marketEnabled')) priceEditor(block,c);
-      return block;
+  if(tab==='fusion') root.append(node('p','fusion-hint',t('每轮最多带 3 张卡 · 合成后单卡额度翻 10 倍','Up to 3 cards per round · Fuse for 10× the limit per card')));
+  if(!signedIn){root.append(note(login));return;}
+  if(tab==='trade' && view==='orders'){
+    let mode=0;
+    const tabs=node('nav','segments');
+    root.append(tabs);
+    await collection(root,['/api/market/orders/mine',intents],(content,[sales,paid],paint)=>{
+      tabs.replaceChildren();
+      [t('进行中','Active'),t('我的挂单','My listings'),t('历史成交','History')].forEach((label,i)=>{
+        const tab=node('button','',label);
+        tab.setAttribute('aria-pressed',String(i===mode));
+        tab.onclick=()=>{mode=i;paint();};
+        tabs.append(tab);
+      });
+      const rows=mode===0 ? [...sales.filter(o=>o.status==='LOCKED').map(order),...paid.map(pending)]:
+        sales.filter(o=>mode===1 ? o.status==='OPEN':!['OPEN','LOCKED'].includes(o.status)).map(order);
+      content.replaceChildren(...(rows.length?rows:[note(t('暂无订单','No orders yet'))]));
     });
-    return sale.length ? sale : [note(t('暂无可寄售的卡片。','No tradable cards available.'))];
+    return;
+  }
+  if(tab==='trade' && view==='buy'){
+    if(!enabled('marketEnabled'))root.append(note(readOnly));
+    const controls=node('div','buy-controls');
+    const choices=node('div','tier-filter');
+    const sort=node('select');
+    sort.setAttribute('aria-label',t('排序','Sort'));
+    for(const label of [t('最低价','Lowest price'),t('最低面额折扣','Lowest ratio'),t('最新','Newest')])sort.append(node('option','',label));
+    controls.append(choices,sort);
+    root.append(controls);
+    let selected=tiers.includes(filter)?filter:'';
+    await collection(root,[market],(content,[items],paint)=>{
+      choices.replaceChildren();
+      for(const tier of ['',...tiers]){
+        const chip=node('button','',tier||t('全部','All'));
+        chip.setAttribute('aria-pressed',String(tier===selected));
+        chip.onclick=()=>{selected=tier;paint();};
+        choices.append(chip);
+      }
+      sort.onchange=paint;
+      const matching=items.filter(o=>o.status==='OPEN' && (!selected||o.tier===selected) && tiers.includes(o.tier) &&
+        cardId.test(o.cardId) && listingId.test(o.listingId) && amount(o.askA9Raw) && amount(o.faceValueRaw));
+      matching.sort((a,b)=>{
+        if(sort.selectedIndex===2)return b.createdAt-a.createdAt;
+        const ratio=sort.selectedIndex===1;
+        const delta=BigInt(a.askA9Raw)*(ratio?BigInt(b.faceValueRaw):1n)-BigInt(b.askA9Raw)*(ratio?BigInt(a.faceValueRaw):1n);
+        return delta<0n?-1:delta>0n?1:0;
+      });
+      const grid=node('div','offer-grid');
+      grid.append(...matching.map((item,i)=>purchase(item,i,paint)));
+      content.replaceChildren(matching.length?grid:note(t('暂无挂单。','No listings.')));
+    });
+    const caps=node('details','caps panel');
+    caps.append(node('summary','',t('官方直购 · T4 / T5 绑定卡','Official · Bound T4 / T5')));
+    official(caps,'T4');
+    official(caps,'T5');
+    root.append(caps,note(allowance));
+    return;
+  }
+  if(tab!=='fusion' && (tab!=='trade' || view!=='sell'))return;
+  if(!enabled(tab==='fusion'?'fuseEnabled':'marketEnabled')) root.append(note(readOnly));
+  await load(root,async()=>{
+    const [res,offers]=await Promise.all([client.get('/api/cards/mine'),tab==='fusion'?null:client.get(market).catch(()=>null)]);
+    const cards=res.cards.filter(c=>c.status==='OWNED' && tiers.includes(c.tier) && cardId.test(c.cardId) &&
+      (!c.ownerWalletKey || c.ownerWalletKey===wallet));
+    if(tab==='fusion')return fusion(cards);
+    const groups=tiers.flatMap(tier=>{
+      const inventory=cards.filter(c=>c.tier===tier && c.tradable===true && amount(c.faceValueRaw) &&
+        c.faceValueRaw===settings.tiers?.[tier]?.faceValueRaw);
+      const item=inventory[0];
+      if(!item)return [];
+      const block=panel(tier+t(' 可交易 × ',' tradable × ')+inventory.length,item);
+      block.classList.add('sale-card');
+      block.append(row(t('单卡额度','Face value'),...a9(item.faceValueRaw)));
+      const floor=offers?.floorByTier?.[tier]?.floorA9Raw || offers?.items?.find(o=>o.tier===tier && o.status==='OPEN')?.askA9Raw;
+      if(amount(floor))block.append(row(t('参考地板价','Floor price'),...a9(floor)));
+      const ids=details(block,t('卡号明细','Card ID'),'id',item.cardId);
+      ids.prepend(node('small','',t('本次上架 1 张','Listing one card')));
+      if(enabled('marketEnabled'))priceEditor(block,item,null,()=>renderCards({host,t,client,config,tab,view,wallet,canPay,present,onFusion,onChange,tier}));
+      return [{tier,block}];
+    });
+    if(!groups.length){
+      const link=node('a','btn',t('暂无可交易卡 · 去开宝箱','No tradable cards · Browse chests'));
+      link.href='#/market';
+      return [link];
+    }
+    return groups.sort((a,b)=>Number(b.tier===filter)-Number(a.tier===filter)).map(o=>o.block);
   });
 }

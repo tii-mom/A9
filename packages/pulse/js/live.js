@@ -150,18 +150,6 @@ function participation(loading=false) {
   </section>`;
 }
 
-function loadingQuest() {
-  return `${questHeading(t,'')}
-    <div class="quest-grid public-grid" data-pending>
-      ${participation(true)}
-      <section class="chart panel public-chart awaiting" role="status">
-        <h2>${t('正在核对本轮数据','Checking round data')}</h2>
-        <p>${t('确认后显示轮次和锁仓量。可先查看规则与风险。','Round and stake figures will appear after verification. You can read the rules now.')}</p>
-      </section>
-      <section class="panel past"><h2>${t('往期战报','Past rounds')}</h2></section>
-    </div>`;
-}
-
 function quest(details=false) {
   const r = data;
   if (experience) return experience.dashboard({t,data,fan,roundName,label,clock,chart,historyRows},details);
@@ -291,7 +279,8 @@ function body({route:r,query}) {
     const view = errorView(error);
     return r.path === '/round' ? questNotice(view.title,view.details,false,view.prep) : message(view.title,view.details,true);
   }
-  if (!data && r.path === '/round') return loadingQuest();
+  if (!data && r.path === '/round') return experience ? experience.questFrame(t) :
+    `${questHeading(t,'')}<div class="quest-grid public-grid" data-pending>${participation(true)}</div>`;
   if (!data) return `<div class="loading" role="status" aria-label="${t('读取中','Loading')}"><i></i><i></i><i></i></div>`;
   if (r.tab === 'market') return market(data,t,r.path === '/market/history' ? {tab:'trade',view:'orders'} : query, experience);
   return quest();
@@ -325,12 +314,7 @@ function render(repaint = false) {
   const pendingRules = !experience && data?.roundId && app.querySelector('[data-pending] .public-rules');
   const pendingFan = pendingRules && app.querySelector('[data-pending] .fan');
   const restoreFocus = pendingRules && pendingRules.contains(document.activeElement);
-  const guide = experience && match.route.path === '/round' ? experience.guide(t) : '';
-  app.innerHTML = body(match) + guide + `<footer class="links">
-    <a href="${paperPath(t)}">${t('绿皮书','Greenpaper')}</a>${policyLinks(t)}
-    ${experience ? `<button data-action="about">${t('链上核验','Verify on chain')}</button>` : ''}
-    <button data-action="network">${icon('eye',16)} ${t('数据来源','Data source')}</button>
-  </footer>`;
+  app.innerHTML = body(match);
   experience?.mount({app,match,t,data,render,restore,openChest});
   if (preserve && document.activeElement === document.body) window.scrollTo(0,top);
   showReadStatus();
@@ -413,18 +397,20 @@ document.addEventListener('click',e=>{
     experience.supplyPanel(modal.querySelector('.verify-project'),t);
     return;
   }
-  if (experience && button.dataset.practice) {
-    show(...experience.practice(t,button.dataset.practice));
+  if (experience && action === 'guide') return show(t('玩法指南','Guide'),experience.guide(t));
+  if (experience && button.dataset.guide) {
+    const guide=button.closest('.start-guide');
+    for (const tab of guide.querySelectorAll('[data-guide]')) tab.setAttribute('aria-pressed',String(tab===button));
+    guide.querySelectorAll('article').forEach((article,i)=>article.hidden=i!==Number(button.dataset.guide));
     return;
   }
-  if (experience && action === 'expand-price') {
-    const expanded = button.closest('.price-wait').classList.toggle('expanded');
-    button.setAttribute('aria-expanded',String(expanded));
-    button.querySelector('.chart-label').textContent = expanded ? t('收起','Hide') : t('行情','Chart');
+  if (experience && action === 'expand-price' && data) {
+    show(t('行情','Prices'),experience.pricePanel(t,data)+(data.roundId ? chart(data) :
+      `<p class="price-explain">${t('参考价仅用于说明首轮目标，不是成交报价。12 小时内至少 8 个小时均价达标才通关。','The reference illustrates the first target. It is not a trade quote. At least 8 of 12 hourly averages must reach the target.')}</p>`));
     return;
   }
   if (experience && action === 'my-stakes') {
-    app.querySelector('.tx-list')?.focus();
+    location.hash='/round?view=stakes';
     return;
   }
   if (action === 'close') modal.close();
@@ -462,7 +448,7 @@ document.addEventListener('click',e=>{
     },{once:true});
   }
   if (action === 'network') show(t('数据来源','Data source'),
-    row(t('网络','Network'), 'TON · '+network) + row(t('最近读链','Chain read'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
+    (experience?'':policyLinks(t)) + row(t('网络','Network'), 'TON · '+network) + row(t('最近读链','Chain read'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
     `<p class="live-note">${experience ? t('数据来自 A9 服务与链上回执。钱包提交后请查单确认。','Check your order for the final receipt after submission.') : t('本页仅展示已核验的公开数据，不连接钱包或提交交易。','Public data only. Wallet connection and transactions are disabled.')}</p>
       <button class="btn wide" data-action="refresh">${t('刷新','Refresh')}</button>${installGuide(t)}`);
   if (onTeam && (action === 'refresh' || (action === 'network' && !data))) {
@@ -476,7 +462,7 @@ document.addEventListener('click',e=>{
   if (mode && mode !== chartMode) {
     chartMode = mode;
     button.closest('.public-chart').outerHTML=chart(data);
-    app.querySelector('[data-chart][aria-pressed=true]').focus({preventScroll:true});
+    document.querySelector('[data-chart][aria-pressed=true]').focus({preventScroll:true});
   }
   if (action === 'history') {
     show(t('往期战报','Past rounds'),historyRows(data.rounds.slice(0,-1).reverse()));
@@ -491,7 +477,7 @@ document.addEventListener('click',e=>{
 
 // Vault orders and balances use the authenticated session. Expiry or refresh
 // of the public round snapshot must not restart their observer or reset forms.
-const activeVault = () => experience && !document.hidden && app.querySelector('.tx-vault.tx-member');
+const activeVault = () => experience && app.querySelector('.tx-vault.tx-member');
 function clear(code) {
   expiresAt = 0;
   retrying = false;
@@ -502,11 +488,6 @@ function clear(code) {
   error = code;
   if (code && onTeam && modal.open && modal.querySelector('[data-read]')) {
     modal.querySelector('[data-read]').textContent = t('待核验','Pending');
-    return;
-  }
-  if (code === 'STALE_ROUND' && modal.open && modal.querySelector('.practice')) {
-    // Expire the public snapshot even when the rules-only sheet is still open.
-    render();
     return;
   }
   // The historical certificate stays readable if the round feed goes offline.
@@ -523,6 +504,7 @@ function stop() {
 }
 function transactionView({config}) {
   return JSON.stringify([config.checkoutChannels,config.presaleHotWallet,config.presaleSaleWallet,
+    config.p0UsdE8,config.targetMultiplierBps,config.estimatedTargetPriceUsdE8,config.chestMall?.openEnabled,
     config.questCards?.enabled,config.questCards?.chestReferralDrops]);
 }
 async function refresh(reset = false, manual = false) {
@@ -533,10 +515,6 @@ async function refresh(reset = false, manual = false) {
   if (cooldown > 0) {
     if (!data && !onTeam) clear('RATE_LIMITED');
     if (!onTeam) nextRead = setTimeout(refresh,Math.min(cooldown,2147483647));
-    return;
-  }
-  if (!reset && !manual && modal.open && modal.querySelector('.practice')) {
-    nextRead = setTimeout(refresh,1000);
     return;
   }
   pending?.abort();
@@ -575,7 +553,7 @@ async function refresh(reset = false, manual = false) {
           block.outerHTML=html;
           experience.supplyPanel(modal.querySelector('.verify-project'),t);
         }
-      } else if (!modal.open || !modal.querySelector('.public-copy,.practice')) {
+      } else if (!modal.open || !modal.querySelector('.public-copy,.start-guide')) {
         modal.close();
         modal.replaceChildren();
       }
@@ -642,7 +620,6 @@ window.addEventListener('hashchange',()=>{
   }
   render();
   glide?.();
-  openPracticeLink();
   window.scrollTo(0,0);
 });
 document.addEventListener('visibilitychange',()=>document.hidden ? stop() : refresh(true));
@@ -659,8 +636,3 @@ setInterval(()=>{
 },500);
 render();
 refresh();
-openPracticeLink();
-function openPracticeLink() {
-  const {route:r,query}=route();
-  if (experience && r.path==='/round' && query.practice==='1') show(...experience.practice(t,'start'));
-}

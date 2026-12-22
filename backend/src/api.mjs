@@ -855,6 +855,13 @@ export function createApiRouter({
       if (method === 'GET' && pathname === '/api/config') {
         const ps = stateStore.getProtocolState();
         const base = buildV15ConfigPayload(env, ps);
+        // Frozen launch reference only. Never a live quote or a staking input.
+        if (env.A9_PROTOCOL_VERSION === 'v17.5') {
+          const p0 = 116000n, multiplier = 15000n;
+          base.p0UsdE8 = p0.toString();
+          base.targetMultiplierBps = Number(multiplier);
+          base.estimatedTargetPriceUsdE8 = (p0 * multiplier / 10000n).toString();
+        }
         const bronzeLaunchOnly = env.A9_BRONZE_LAUNCH_ONLY === '1' || presaleEngine?.bronzeLaunchOnly === true;
         const allowedSkus = bronzeLaunchOnly ? [...BRONZE_LAUNCH_ALLOWED_SKUS] : Object.keys(CHEST_MALL_CATALOG);
         if (env.A9_PROTOCOL_VERSION === 'v17.5') base.checkoutChannels = checkoutPolicy(env);
@@ -1498,6 +1505,7 @@ export function createApiRouter({
         if (userReader) {
           try {
             const read = await userReader(wallet, {
+              ...(view && query.fresh === '1' ? {fresh:true} : {}),
               fromRound: range.fromRound,
               toRound: range.toRound,
               roundIds: range.roundIds,
@@ -1628,8 +1636,12 @@ export function createApiRouter({
             a9BalanceRaw: onchain.a9BalanceRaw ?? null,
             ticketsAvailable: onchain.ticketsAvailable === true && Array.isArray(onchain.tickets),
           };
+          const gramNano = onchain.gramBalanceAvailable === true && typeof onchain.gramNano === 'string' &&
+            /^(0|[1-9]\d*)$/.test(onchain.gramNano) ? onchain.gramNano : null;
           if (view === 'balance') return ok({
             ...base,
+            gramNano,
+            gramBalanceAvailable: gramNano !== null,
             // The vault dial consumes only these reward fields.
             tickets: enrichedTickets.map(({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw}) =>
               ({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw})),
@@ -1688,9 +1700,11 @@ export function createApiRouter({
           }
         }
         const team = sanitizeTeamView(rawTeam, viewerKey, captainBonusStatus);
+        // Native balance is exposed only by the authenticated balance projection.
+        const {gramNano, gramBalanceAvailable, ...legacyPortfolio} = onchain;
         return ok({
           walletAddress: wallet,
-          ...onchain,
+          ...legacyPortfolio,
           tickets: enrichedTickets,
           claimableRaw: totalsKnown ? totalClaimableRaw.toString() : null,
           lockedRaw: totalsKnown ? totalLockedRaw.toString() : null,

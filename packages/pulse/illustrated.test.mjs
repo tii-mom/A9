@@ -134,7 +134,7 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
         await item.locator('[data-copy]').click();
         assert.equal(await page.evaluate(()=>window.copiedAddress),address);
       }
-      for(const hash of ['#/rewards','#/round?practice=1','#/market']){
+      for(const hash of ['#/rewards','#/round','#/market']){
         assert.equal(await page.locator('a.cta[href$="'+hash+'"]').count(),1);
       }
       for(const width of [320,360,375,390,430,760,820,1280,1380,1440]){
@@ -231,7 +231,7 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
       await page.locator('.public-info h1').waitFor();
       assert.equal(await page.locator('html').getAttribute('lang'),en?'en':'zh-CN');
       assert.equal(await page.locator('html').getAttribute('data-theme'),light?'light':'dark');
-      await page.click('footer a[href="/greenpaper/'+suffix+'"]');
+      await page.click('header .book-link[href="/greenpaper/'+suffix+'"]');
       assert.equal(page.url(),book);
       await page.click('header nav a:first-child');
       await page.locator('#header .book-link').waitFor();

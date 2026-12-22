@@ -167,3 +167,82 @@ export function showFusion(t,output,remaining) {
   });
   return dialog;
 }
+
+// These moments are only called from authenticated, user-initiated claims.
+function giftActions(dialog,t,share) {
+  const link=(text,path,primary=false)=>{
+    const a=node('a','btn wide'+(primary?' primary':''),text);
+    a.href=path;
+    a.onclick=()=>dialog.close();
+    return a;
+  };
+  dialog.append(link(dialog.classList.contains('newbie-result')?t('去合成升级 T2','Fuse into T2'):t('去合成','Fuse cards'),'#/market?tab=fusion',true),
+    share || link(t('去宝箱商城','Browse chests'),'#/market'),
+    link(t('查看金库','View vault'),'#/rewards'),node('div','share-feedback'));
+  dialog.showModal();
+}
+
+export function newbieReceipt(result,wallet) {
+  const cards=result?.cards;
+  if (result?.claimed!==true || result.alreadyClaimed || !Array.isArray(cards) || !cards.length ||
+      (result.count!=null && cards.length!==result.count) ||
+      !cards.every(c=>c?.tier==='T1' && /^qc_[a-f0-9]{12}$/.test(c.cardId) && c.status==='OWNED' &&
+        (!c.ownerWalletKey || c.ownerWalletKey===wallet) && c.faceValueRaw==='100000000000') ||
+      new Set(cards.map(c=>c.cardId)).size!==cards.length) return null;
+  return {count:cards.length,limit:a9Display(BigInt(cards.length)*BigInt(cards[0].faceValueRaw))};
+}
+
+export function showNewbie(t,{count,limit}) {
+  const title=t('新人冲关卡已入库','Starter cards delivered');
+  const dialog=panel(t,title,'gift-result newbie-result');
+  const art=node('div','moment-art');
+  art.setAttribute('aria-hidden','true');
+  art.innerHTML='<div class="moment-orbit"></div><div class="moment-rays"></div>';
+  const n=Math.min(count,20);
+  for(let i=0;i<n;i++){
+    const tile=node('div','gift-card');
+    tile.innerHTML=face('T1');
+    tile.style.setProperty('--turn',((i-(n-1)/2)*5)+'deg');
+    tile.style.setProperty('--delay',i*28+'ms');
+    art.append(tile);
+  }
+  const qty=node('h2','');
+  const roll=node('span','gift-roll');
+  const track=node('span','');
+  for(let i=0;i<=n;i++) track.append(node('b','','+'+Math.floor(count*i/n)));
+  roll.append(track);
+  qty.append(roll,node('small','',t(' 张 T1 冲关卡',' T1 cards')));
+  qty.setAttribute('aria-label','+'+count+' T1');
+  const quota=node('strong','moment-factor',limit.text+t(' A9 额度',' A9 capacity'));
+  quota.title=limit.exact;
+  dialog.append(node('div','moment-label',title),art,qty,quota,
+    node('p','moment-next',t('10 张新人卡可合成 1 张绑定 T2','Fuse 10 starter cards into one bound T2')));
+  giftActions(dialog,t);
+}
+
+export function chestReceipt(result,id,wallet) {
+  const c=result?.chest;
+  if (c?.chestId!==id || c.status!=='OPENED' || (c.ownerWalletKey && c.ownerWalletKey!==wallet) ||
+      !/^(0|[1-9]\d{0,36})$/.test(result.rewardA9Raw) || typeof result.rewardA9Raw!=='string' ||
+      !Array.isArray(result.issuedCards)) return null;
+  const counts=new Map();
+  for (const card of result.issuedCards) {
+    if (!tierId.test(card?.tier) || (card.ownerWalletKey && card.ownerWalletKey!==wallet)) return null;
+    counts.set(card.tier,(counts.get(card.tier)||0)+1);
+  }
+  return {amount:a9Display(result.rewardA9Raw),counts};
+}
+
+export function showFreeChest(t,receipt,chest,share) {
+  const title=t('宝箱已开启','Chest opened');
+  const dialog=panel(t,title,'delivery gift-result');
+  const cardsOnly=receipt.amount.text==='0';
+  const total=[...receipt.counts.values()].reduce((n,q)=>n+q,0);
+  const qty=node('h2','',cardsOnly?'+'+total+t(' 张冲关卡',' cards'):'+'+receipt.amount.text+' A9');
+  const line=node('div','moment-receipt',cardsOnly?'':t('获得冲关卡','Cards received'));
+  if (!cardsOnly) qty.title=receipt.amount.exact;
+  if (!receipt.counts.size && !cardsOnly) line.append(node('b','','0'));
+  for (const [tier,n] of receipt.counts) line.append(node('b','',tier+' × '+n));
+  dialog.append(node('div','moment-label',title),stage([...receipt.counts.keys()].slice(0,3),chest.tier),qty,line);
+  giftActions(dialog,t,share);
+}

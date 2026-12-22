@@ -253,7 +253,7 @@ test('legacy links open the intended read-only view, including direct orders and
     await open(hash);
     await find(selector).filter({ hasText:text }).waitFor();
   }
-  await click('footer a[href="/greenpaper/"]');
+  await click('header a[href="/greenpaper/"]');
   await visible('#principal-risk');
   assert.equal(await find('script, form, input').count(), 0);
 });
@@ -441,7 +441,7 @@ test('web: reading order and Greenpaper remain usable on short screens and deskt
     }
   }
   await click('header [data-action=theme]');
-  assert.equal(await find('footer a').first().getAttribute('href'),'/greenpaper/en-light/');
+  assert.equal(await find('header .book-link').first().getAttribute('href'),'/greenpaper/en-light/');
   await click('header .book-link');
   await visible('.paper-toc');
   assert.equal(await find('.language[open],.light[open]').count(),2);
@@ -484,7 +484,7 @@ test('Greenpaper keeps large amounts on one line, has usable tap targets and pre
     if (en) await click('header [data-action=language]');
     if (light) await click('header [data-action=theme]');
     const path = '/greenpaper/' + (en ? light ? 'en-light/' : 'en/' : light ? 'light/' : '');
-    for(const link of ['header .book-link','.public-copy a','footer a:first-child']) {
+    for(const link of ['header .book-link','.public-copy a']) {
       assert.equal(await find(link).getAttribute('href'),path);
     }
     await click('.public-copy a');
@@ -643,7 +643,7 @@ for(const surface of ['mini','web']){
 }
 
 for (const surface of ['mini','web']) {
-  test(surface+': terms, privacy and Greenpaper carry language and theme through the footer', async t=>{
+  test(surface+': terms, privacy and Greenpaper carry language and theme through navigation', async t=>{
     const {page,find,open,click,visible}=await fixture(t,surface);
     await open('?source=local#/round');
     await visible('#timer');
@@ -652,7 +652,8 @@ for (const surface of ['mini','web']) {
     assert.equal(new URL(page.url()).searchParams.get('source'),'local');
     assert.equal(new URL(page.url()).hash,'#/round');
     await page.reload();
-    await click('footer [data-document=terms][href="/terms/en-light/"]');
+    await click('header [data-action=network]');
+    await click('dialog [data-document=terms][href="/terms/en-light/"]');
     await visible('.policy-index');
     assert.equal(await find('h1').innerText(),'Terms of Use');
     assert.equal(await find('script,form,input').count(),0);

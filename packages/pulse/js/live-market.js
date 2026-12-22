@@ -68,7 +68,7 @@ export function market(data, t, query = {}, experience = null) {
     <div class="m-top">
       <h1>${t('市场','Market')}</h1>
       ${choices(tabs, tab, '#/market?tab=', t('市场分类','Market categories'), 'm-tabs')}
-      ${experience && tab === 'chests' ? experience.marketTools(t) : ''}
+      ${experience ? experience.marketTools(t) : ''}
       ${!experience && tab === 'chests' ? `<div class="m-wallet">${icon('eye',18)} ${t('暂不能下单','Ordering unavailable')}</div>` : ''}
     </div>
     ${tab === 'chests' ? chests(data.skus,t) : tab === 'trade' ? trade(query.view,t,experience) : experience ? '' :

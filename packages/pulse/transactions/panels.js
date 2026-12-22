@@ -38,7 +38,7 @@ export function rewardDial(t, progress) {
   return `<div class="dial member-dial">
     <svg viewBox="0 0 100 100" aria-hidden="true">
       <circle cx="50" cy="50" r="41" pathLength="100" stroke-dasharray="1.6 .4"/>
-      ${progress ? `<circle cx="50" cy="50" r="41" pathLength="100" stroke-dasharray="${progress} 100"/>` : ''}
+      <circle cx="50" cy="50" r="41" pathLength="100" stroke-dasharray="${progress??0} 100"/>
     </svg><b>${value}</b><span>${t('奖金解锁','Unlocked')}</span></div>`;
 }
 
@@ -49,11 +49,11 @@ export function inventoryTiles(t, summary) {
     const known = Number.isSafeInteger(n) && n>=0;
     const count = !known ? t('待核实','Unknown') : n ? t('持有','Owned')+' × '+n : t('未持有','None');
     const layers = known ? Math.min(3, Math.max(0,n-1)) : 0;
-    return `<button type="button" class="member-tier collectible panel" data-tier="${tier}" aria-expanded="false">
+    return `<button type="button" class="member-tier collectible panel" data-tier="${tier}" aria-haspopup="dialog" aria-label="${tier} · ${count}">
       <span class="preview-card${n && known?'':' dim'}" data-layers="${layers}">
         ${'<i aria-hidden="true"></i>'.repeat(layers)}${face(tier)}
       </span>
-      <span class="between">${count}${icon('upRight',17)}</span>
+      <span class="owned-count">${known?'×'+n:'—'}</span>
       <span class="tier-detail">${t('单卡额度','Per card')} · ${a9Markup(limit*scale)} A9</span>
     </button>`;
   }).join('');
@@ -101,13 +101,20 @@ export function privateView(t, team, connected) {
 }
 
 export function marketTools(t) {
-  return `<div class="m-wallet">
-    <a href="#/rewards?view=orders" class="m-balance">${icon('receipt',17)}${t('我的订单','My orders')}</a>
-    <button class="m-layout" type="button" aria-label="${t('紧凑布局','Compact layout')}" aria-pressed="false">
-      <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
-      <rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/>
-      <rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>
-    </button></div>`;
+  return `<div class="m-wallet"><a href="#/rewards?view=orders" class="m-balance" aria-label="${t('宝箱订单','Chest orders')}">${icon('receipt',20)}</a></div>`;
+}
+
+let atlas;
+export function decodeChests() {
+  if(!atlas){
+    const image=new Image();
+    image.src='chests/cases.avif';
+    atlas=image.decode().catch(()=>{
+      image.src='chests/cases.webp';
+      return image.decode();
+    }).then(()=>image).catch(()=>{atlas=null;});
+  }
+  return atlas;
 }
 
 // All text below is validated by public-data.catalog. Reuse the canonical
@@ -126,13 +133,7 @@ export function mountCatalog(app, t, skus) {
   const grid = page.querySelector('.m-grid');
   if (!grid) return;
   grid.insertAdjacentHTML('afterend',detailButton('chest-info','bag',t('宝箱详情','Chest details')));
-  const layout = page.querySelector('.m-layout');
-  page.querySelector('.m-caption').append(page.querySelector('.m-balance'));
-  layout.onclick = () => {
-    layout.setAttribute('aria-pressed',String(page.classList.toggle('m-compact')));
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
-      grid.animate([{opacity:.6,transform:'translateY(5px)'},{opacity:1,transform:'none'}],{duration:185,easing:'ease-out'});
-  };
+  void decodeChests();
   const tiers = ['T2','T3','T4'].filter(tier=>skus.some(s=>s.guaranteedCardsZh?.includes(tier)));
   if (!tiers.length) return;
   const filters = document.createElement('div');
@@ -152,7 +153,7 @@ export function mountCatalog(app, t, skus) {
     };
     filters.append(button);
   }
-  layout.before(filters);
+  page.querySelector('.m-caption').prepend(filters);
 }
 
 // Referral rewards and guaranteed buyer cards come from different ledgers.

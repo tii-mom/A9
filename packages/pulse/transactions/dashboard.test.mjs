@@ -19,6 +19,7 @@ function snapshot(active,ms) {
   const config=buildV15ConfigPayload({A9_NETWORK:'mainnet',A9_PROTOCOL_VERSION:'v17.5',
     A9_ROUND_CONTROLLER_ADDRESS:controller,A9_OBS_SECONDS:'43200'},{
     syncedAt:ms,currentRoundId:active?1:0,poolRemainingRaw:'1234567890123456789'});
+  Object.assign(config,{p0UsdE8:'116000',targetMultiplierBps:15000,estimatedTargetPriceUsdE8:'174000'});
   config.chestMall={skus:Object.values(CHEST_MALL_CATALOG)};
   const now=Math.floor(ms/1000);
   const rounds=active?[{
@@ -62,13 +63,16 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   await page.goto(origin+'/#/round');
   await find('.price-wait').waitFor();
   assert.equal(await find('#timer,.history-item,.public-bars,.growth,canvas,[data-round]').count(),0);
-  assert.equal(await find('.price-wait .ranges button:disabled').count(),5);
+  assert.equal(await find('.hour-track i').count(),12);
+  assert.match(await find('.target-scale').innerText(),/\$0.00116[\s\S]*\$0.00174/);
+  assert.equal(await find('main .start-guide, main .verify-project, main footer, [data-practice]').count(),0);
+  await find('[data-action=round-info]').click();
   assert.match(await find('.quest-facts').textContent(),/≈1,234,567,890\.12 A9/);
   assert.ok(await find('.quest-facts [title="1,234,567,890.123456789 A9"]').count());
-  assert.match(await find('.price-state').textContent(),/待真实行情接入/);
-  assert.equal(await find('main .verify-project').count(),0);
-  assert.equal(await find('main .start-guide li').count(),6);
-  await find('.links [data-action=about]').click();
+  await page.keyboard.press('Escape');
+  await find('[data-action=guide]').click();
+  assert.equal(await find('.start-guide li').count(),6);
+  await find('.start-guide [data-action=about]').click();
   assert.equal(await find('dialog .verify-project a[target="_blank"][rel="noopener noreferrer"]').count(),4);
   await page.evaluate(()=>{
     let copied;
@@ -85,7 +89,7 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
     const bounds = await page.evaluate(()=>{
       const rect = s=>document.querySelector(s).getBoundingClientRect();
       return {nav:rect('header nav'),entry:rect('.quest-entry'),fan:rect('.quest-stage .fan'),
-        chart:rect('.price-wait'),links:rect('.quest-heading'),facts:rect('.quest-facts'),
+        chart:rect('.price-wait'),links:rect('.quest-tools'),stage:rect('.quest-stage'),
         fixed:getComputedStyle(document.querySelector('header nav')).position};
     });
     if(width<=760) {
@@ -94,18 +98,13 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
       assert.ok(bounds.links.bottom<=bounds.nav.top, surface+' '+width+' actions above navigation');
       assert.ok(bounds.links.y>=bounds.entry.bottom-1);
     } else {
-      assert.ok(bounds.chart.right<=bounds.facts.left && bounds.entry.left>=bounds.chart.right);
-      assert.equal(await find('.quest-facts .instrument:visible').count(),2);
+      assert.ok(bounds.chart.left>=bounds.stage.right && bounds.entry.top>=bounds.chart.bottom);
     }
   }
   await page.setViewportSize({width:390,height:844});
-  assert.ok(await find('.entry-limit').evaluate(node=>parseFloat(getComputedStyle(node,'::before').marginInlineEnd)>=8));
-  await find('[data-action=round-info]').click();
-  await find('dialog .round-info .quest-facts').waitFor();
+  await find('[data-action=expand-price]').click();
+  await find('dialog .price-explain').waitFor();
   await page.keyboard.press('Escape');
-  await find('.price-wait .chart-toggle').click();
-  await find('.price-wait.expanded .ranges').waitFor();
-  await find('.price-wait .chart-toggle').click();
   if(!mini) await page.setViewportSize({width:1380,height:900});
   await page.evaluate(()=>document.fonts.ready);
   assert.equal(await find('link[rel=modulepreload]').getAttribute('href'),await find('script[type=module]').getAttribute('src'));
@@ -114,27 +113,18 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
     assert.equal(requests.filter(p=>p===path).length,1,path);
   }
   const baseline=[...requests];
-  await find('main .try-round').click();
-  assert.equal(await find('.practice-hours i').count(),12);
-  assert.equal(await find('.practice-hours .hit').count(),7);
-  assert.match(await find('.practice').innerText(),/模拟练习 · 无需钱包 · 不消耗真实资产 · 不发奖/);
-  for(const key of ['pass','miss','skip']){
-    await find('[data-practice='+key+']').click();
-    assert.equal(await find('.practice-hours .hit').count(),8);
-    assert.match(await find('.practice-refunds').innerText(),/5%[\s\S]*95 A9[\s\S]*10%[\s\S]*90 A9[\s\S]*15%[\s\S]*85 A9/);
-    assert.equal(await find('.practice-shop').getAttribute('href'),'#/market');
-    await find('[data-practice=again]').click();
-  }
+  await find('[data-action=guide]').click();
+  await find('[data-guide="1"]').click();
+  assert.equal(await find('.start-guide article:visible li').count(),3);
   assert.deepEqual(requests,baseline);
   await page.keyboard.press('Escape');
   await find('.quest-entry a[href="#/market"]').click();
   await find('.m-sku').first().waitFor();
   assert.equal(await find('.m-sku').count(),6);
-  assert.equal(await find('.m-caption .m-balance').getAttribute('href'),'#/rewards?view=orders');
+  assert.equal(await find('.m-wallet .m-balance').getAttribute('href'),'#/rewards?view=orders');
   await find('.catalog-filter button').filter({hasText:'T4'}).click();
   assert.equal(await find('.m-sku:visible').count(),2);
-  await find('.m-layout').click();
-  await find('.m-compact').waitFor();
+  assert.equal(await find('.m-layout').count(),0);
   await fits();
   if(mini){
     await find('[data-action=chest-info]').click();
@@ -147,9 +137,12 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   assert.match(await find('.guide-unlock').innerText(),/20%[\s\S]*80%[\s\S]*14/);
   await find('main a[href="#/team"]').click();
   await find('.tx-squad [data-connect]').waitFor();
-  await find('.links [data-action=about]').click();
+  await find('header nav a[href="#/round"]').click();
+  await find('[data-action=guide]').click();
+  await find('.start-guide [data-action=about]').click();
   await find('dialog .verify-project a[href="https://t.me/a9lat"]').waitFor();
   await page.keyboard.press('Escape');
+  await find('main a[href="#/team"]').click();
   await find('[data-action=theme]').click();
   await find('[data-action=language]').click();
   await find('html[data-theme=light][lang=en] .guide-invite').waitFor();
@@ -159,6 +152,7 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   await page.goto(origin+'/?lang=en#/round');
   await find('.tx-quest #timer').waitFor();
   assert.equal(await find('.price-wait,.growth,canvas').count(),0);
+  await find('[data-action=expand-price]').click();
   await find('[data-chart=stake]').click();
   assert.equal(await find('.public-bars button').first().getAttribute('aria-label'),'Round 1 · 91 A9');
   assert.equal(await find('.public-bars button').first().getAttribute('title'),'91.000000000 A9');

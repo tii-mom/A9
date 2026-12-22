@@ -167,10 +167,10 @@ ${[
 <details class="paper-details"><summary>${t('主网预算与费用核验','Mainnet budget and fee checks')}</summary>${illustratedDisclosures()}</details>
 <div class="start">
 <h3>${t('从一张冲关卡开始','Start with a Quest Card')}</h3>
-<p>${t('新人礼限量供应，领取资格与剩余额度以金库核验为准。试玩不消耗资产，不发放奖励。','Welcome gifts are limited. Check eligibility and availability in the vault. Practice uses no assets and pays no rewards.')}</p>
+<p>${t('新人礼限量供应，领取资格与剩余额度以金库核验为准。','Welcome gifts are limited. Check eligibility and availability in the vault.')}</p>
 <div class="row">
 <a class="cta" href="${home}#/rewards">${t('免费领 20 张卡','Claim 20 free cards')} ↗</a>
-<a class="cta" href="${home}#/round?practice=1">${t('30 秒试玩','30s practice')}</a>
+<a class="cta" href="${home}#/round">${t('前往冲关','Go to Quest')}</a>
 <a class="cta" href="${home}#/market">${t('宝箱商城','Chest shop')}</a>
 </div></div>
 </section></article></div><footer><a href="#paper-main">↑ A9</a><a href="${home}#/rules">${t('帮助','Help')}</a><a href="${link('terms')}">${t('条款','Terms')}</a><a href="${link('privacy')}">${t('隐私','Privacy')}</a></footer></main>

@@ -50,12 +50,12 @@
 }
 @media(max-width:760px){
  body:has(main .mini-round){
-   --bg:#060a0c;--panel:#111719;--muted:#a1adae;--line:#e1fff01a;--round:20px;
-   --accent:#71ff65;--risk:#ffc08b;--halo:#3afd782d;--ripple:#95ffba45;--beam:#78ff86aa
+   --round:20px;--risk:#ffc08b;--halo:color-mix(in srgb,var(--green) 18%,transparent);
+   --ripple:color-mix(in srgb,var(--green) 27%,transparent);--beam:color-mix(in srgb,var(--green) 67%,transparent)
  }
  [data-theme=light] body:has(main .mini-round){
-   --bg:#f7faf8;--panel:#fff;--muted:#54635d;--line:#10241c1f;
-   --accent:#08752d;--risk:#924011;--halo:#5af68442;--ripple:#157c483b;--beam:#29b9619c
+   --risk:#924011;--halo:color-mix(in srgb,var(--green) 26%,transparent);
+   --ripple:color-mix(in srgb,var(--accent) 23%,transparent);--beam:color-mix(in srgb,var(--accent) 61%,transparent)
  }
  main:has(.mini-round){width:min(calc(100% - 36px),540px);padding-top:8px}
  .mini-round{
@@ -138,12 +138,11 @@
  .mini-round .entry-risk svg:first-child{color:var(--risk)}
  .mini-round .quest-entry .btn.primary{
    min-height:55px;border-radius:18px;font-size:17px;gap:10px;margin:15px 0 14px;
-   background:linear-gradient(108deg,#94ff72,#46fc4c 75%,#3df065);box-shadow:inset 0 1px 1px #ffffff8c
+   background:var(--green);color:var(--on-green);box-shadow:inset 0 1px 1px #ffffff8c
  }
  .mini-round .quest-heading{justify-content:center;margin:6px 0 0}
  .mini-round .quest-heading h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 
- .mini-round .try-round span{font:inherit;padding:0;gap:5px;background:none}
  .mini-round .quest-facts{
    border:1px solid var(--line);border-radius:var(--round);padding:0 var(--inset);
    background:radial-gradient(ellipse 49% 122% at 100% 0%,var(--halo),transparent 100%),var(--panel)

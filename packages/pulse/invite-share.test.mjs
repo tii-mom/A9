@@ -127,7 +127,7 @@ test('mini invite launch: initData->login, startapp auto-attribution once, invit
   await page.goto(launch);
   // The Telegram launch fragment is treated as /round; wait for the loaded round,
   // then use the real in-app link to the squad/invite page.
-  await page.locator('.quest-heading a[href="#/team"]').click();
+  await page.locator('.quest-tools a[href="#/team"]').click();
   await page.locator('[data-wallet]').click();
   await page.getByRole('heading',{name:'My squad'}).waitFor();
 
@@ -143,6 +143,7 @@ test('mini invite launch: initData->login, startapp auto-attribution once, invit
     await page.getByRole('heading',{name:'Invite friends'}).waitFor();
     await page.getByText('Your inviter is now linked and cannot be changed.').waitFor();
     assert.equal(await page.locator('.tx-list input[readonly]').inputValue(), INVITE);
+    assert.equal(await page.locator('.tx-squad input[readonly]').evaluate(n=>getComputedStyle(n).textOverflow),'ellipsis');
     const widthOk=await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth
       && document.body.scrollWidth<=innerWidth);
     assert.equal(widthOk,true,'invite panel must not overflow at 320px');

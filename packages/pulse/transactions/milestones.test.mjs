@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {receiptTracker,nextFusion} from './milestones.js';
+import {receiptTracker,nextFusion,newbieReceipt,chestReceipt} from './milestones.js';
 import {verifiedPools} from './supply.js';
 
 const pending={network:'mainnet',orderId:'90'.repeat(16),skuId:'chest_bronze',status:'PAYOUT_PENDING'};
@@ -77,4 +77,26 @@ test('only a unique, registered batch_1 genesis execution is shown',async()=>{
     {snapshotSeq:1},{anchorAddress:'other'},{payloadSha256:'b'.repeat(64)},{anchoredAt:0},{roundId:1}])
     assert.equal(render([{...row,...patch}]),'');
   for(const extra of [{stale:true},{degraded:true},{batch:{batchId:'batch_2'}}]) assert.equal(render([row],extra),'');
+});
+
+test('newbie receipt rejects stale, duplicate, partial and foreign cards',()=>{
+  const card={tier:'T1',status:'OWNED',ownerWalletKey:'owner',faceValueRaw:'100000000000'};
+  const cards=Array.from({length:20},(_,i)=>({...card,cardId:'qc_'+String(i).padStart(12,'0')}));
+  const data={claimed:true,count:20,cards};
+  assert.deepEqual(newbieReceipt(data,'owner'),{count:20,limit:{text:'2,000',exact:'2,000.000000000 A9'}});
+  for(const result of [null,{}, {...data,alreadyClaimed:true},{...data,count:21},{...data,claimed:false},
+    {...data,cards:cards.map(()=>cards[0])}])assert.equal(newbieReceipt(result,'owner'),null);
+  assert.equal(newbieReceipt(data,'other'),null);
+});
+
+test('starter receipt binds chest and wallet and requires actual amounts',()=>{
+  const result={chest:{chestId:'ch_000000000011',status:'OPENED',ownerWalletKey:'owner'},
+    issuedCards:[{tier:'T1'},{tier:'T1'}],rewardA9Raw:'0'};
+  const read=r=>chestReceipt(r,result.chest.chestId,'owner');
+  assert.equal(read(result).counts.get('T1'),2);
+  assert.equal(read({...result,rewardA9Raw:'1000000001'}).amount.exact,'1.000000001 A9');
+  for(const r of [null,{}, {...result,rewardA9Raw:null},{...result,issuedCards:null},
+    {...result,chest:{...result.chest,status:'READY'}},{...result,issuedCards:[{tier:'T7'}]}])assert.equal(read(r),null);
+  assert.equal(chestReceipt(result,'other','owner'),null);
+  assert.equal(chestReceipt(result,result.chest.chestId,'other'),null);
 });

@@ -70,7 +70,7 @@ export async function transactions({surface,out}) {
   // Only local visual layers. No extra public paths, imports or CSP sources.
   const web = surface==='web';
   const styles = ['quest-mini.css','mini-pages.css',
-    'js/practice.css','transactions/style.css','transactions/dashboard.css'];
+    'transactions/style.css','transactions/dashboard.css','transactions/flagship.css'];
   const css = await Promise.all(styles.map(async path=>{
     const text = await readFile(resolve(root,path),'utf8');
     // Web shares the phone controls, not Mini's short desktop header and grid rules.
@@ -84,7 +84,11 @@ export async function transactions({surface,out}) {
   }
   const connect="connect-src 'self' https://api.a9.lat https://config.ton.org https://raw.githubusercontent.com https://bridge.tonapi.io https://bridge.ton.space https://bridge.tonkeeper.com";
   const policy = s=>s.replace("connect-src 'self'",connect).replace("img-src 'self' data:", "img-src 'self' data: https:");
-  files.set('index.html',policy(files.get('index.html')));
+  // Render the transaction shell before the first module, using the same geometry as the live view.
+  const {questFrame}=await import('./transactions/dashboard.js');
+  files.set('index.html',policy(files.get('index.html')).replace('<head>', '<head><style>html{background:#03090c}</style>')
+    .replace(/<main id="app"[^>]*>.*?<\/main>/,'<main id="app" tabindex="-1">'+questFrame(zh=>zh)+'</main>'));
+
   const versions = versionAssets(files);
   const worker=policy(releaseWorker(network,surface,versions))
     .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/wallet.js",'+(web?'"/tonconnect-manifest.json",':''))
