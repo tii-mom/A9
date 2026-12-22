@@ -41,6 +41,7 @@ import { D1IdentityStore, MemoryIdentityStore } from './auth.mjs';
 import { TelegramBroadcaster, D1BroadcastLog, MemoryBroadcastLog } from './tg-broadcaster.mjs';
 import { addressKey, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { PILOT_ALLOWLIST_VAR, validatePilotAllowlistConfig } from './pilot-allowlist.mjs';
+import { runDailyOpsReport } from './ops-report.mjs';
 import { acquireCronLease, releaseCronLease, runCronStage } from './cron-coordinator.mjs';
 import { knownStakeCount, knownStakeRaw, knownRoundScore } from './round-stake-count.mjs';
 import { readRoundsInBatchesSettled } from './round-reads.mjs';
@@ -780,6 +781,12 @@ function extractClientIp(request, env = {}) {
 }
 
 export async function checkEdgeRateLimitAsync(method, pathname, clientIp, nowSec, env = {}, request = null) {
+  if (method === 'GET' && pathname === '/api/admin/ops-dashboard') {
+    // Additional local budget for lifetime aggregates. The shared admin check still applies.
+    const local = checkEdgeRateLimit(method, pathname, clientIp, nowSec, env,
+      { method, prefix: pathname, limit: 6, windowSec: 60 });
+    if (!local.allowed) return local;
+  }
   const group = classifyRateLimitRoute(method, pathname);
   const rule = RATE_LIMIT_GROUPS[group] || RATE_LIMIT_GROUPS.general;
   if (env.A9_PUBLIC_READ_ONLY === '1') {
@@ -2417,6 +2424,16 @@ export default {
     await runAlertStage(roundSync.detail?.synced ?? [], oracleRounds);
     } finally {
       if (globalLease) await releaseCronLease(env.DB, globalLease, Math.floor(Date.now() / 1000));
+      // Separate from alert delivery, after releasing the main cron lease.
+      if (env.A9_DAILY_OPS_REPORT_ENABLED === '1' && executionCtx?.waitUntil && env.DB) {
+        try {
+          executionCtx.waitUntil(runDailyOpsReport({
+            env, nowSec: Math.floor(Date.now() / 1000), broadcaster: buildBroadcaster(env, { hasD1: true }),
+          }));
+        } catch {
+          console.error('OPS_DAILY_SCHEDULE_FAILED');
+        }
+      }
     }
   },
 };

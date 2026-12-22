@@ -203,7 +203,7 @@ export function assessInventory(chain, network, nowMs, settings, obligations, ne
 // Structurally validate a heartbeat inventory snapshot. This is independent of
 // `status`/`inventory.ok` so the dashboard can still show WHY the runner
 // stopped admitting new orders (e.g. a refund-reserve shortfall).
-function readRunnerPresaleSnapshot(check, source, network, nowSec, maxAgeSec) {
+export function readRunnerPresaleSnapshot(check, source, network, nowSec, maxAgeSec) {
   const p = check.meta?.inventory?.presale;
   const address = v => network === 'mainnet' && parseTonAddress(v)?.testOnly ? null : normalizeTonAddress(v);
   const same = (a,b) => address(a) && address(a) === address(b);
