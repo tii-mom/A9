@@ -1481,8 +1481,19 @@ export function createApiRouter({
         if (strictWalletCheck && !normalizeTonAddress(wallet)) {
           return err('BAD_REQUEST', 'invalid TON wallet address', 400);
         }
+        const view = query.view;
+        if (view !== undefined && view !== 'balance' && view !== 'tickets') {
+          return err('BAD_REQUEST', 'unsupported wallet view', 400);
+        }
         const range = resolveTicketRoundRange(query, stateStore);
         if (range.error) return err('BAD_REQUEST', range.error, 400);
+        // Session-bound views never fall back to the anonymous legacy response.
+        if (view) {
+          const parsed = parseTonAddress(wallet);
+          if (!parsed || (env.A9_NETWORK === 'mainnet' && parsed.testOnly))
+            return err('BAD_REQUEST', 'invalid wallet for network', 400);
+          await walletAccount(wallet);
+        }
         let onchain = { jettonWallet: null, a9BalanceRaw: null, balanceAvailable: false, tickets: [], ticketsAvailable: false, onchainAvailable: false };
         if (userReader) {
           try {
@@ -1608,6 +1619,41 @@ export function createApiRouter({
               };
             })
           : [];
+        if (view) {
+          // Project after ticket enrichment. The existing cache stores only the original chain read.
+          const base = {
+            walletAddress: wallet,
+            privateDataVisible: true,
+            balanceAvailable: onchain.balanceAvailable === true,
+            a9BalanceRaw: onchain.a9BalanceRaw ?? null,
+            ticketsAvailable: onchain.ticketsAvailable === true && Array.isArray(onchain.tickets),
+          };
+          if (view === 'balance') return ok({
+            ...base,
+            // The vault dial consumes only these reward fields.
+            tickets: enrichedTickets.map(({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw}) =>
+              ({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw})),
+            claimableRaw: totalsKnown ? totalClaimableRaw.toString() : null,
+            lockedRaw: totalsKnown ? totalLockedRaw.toString() : null,
+          });
+          // Include the identity and quote inputs checked again by the review UI.
+          const fields = [
+            'roundId','roundState','amountRaw','owner','rc','protocolVersion','ticketAddress','ticketAddressRaw',
+            'pending','exited','principalDone','rewardClaimedRaw','canEarlyExit','earlyExitRefundRaw','earlyExitBurnRaw',
+            'canClaim','claimablePrincipalRaw','claimableRewardRaw','claimableTotalRaw','actionableClaimRaw','lockedRemainingRaw',
+          ];
+          return ok({
+            ...base,
+            protocolVersion: onchain.protocolVersion,
+            jettonWallet: onchain.jettonWallet ?? null,
+            tickets: enrichedTickets.map(ticket => Object.fromEntries(
+              fields.filter(key => Object.hasOwn(ticket,key)).map(key => [key,ticket[key]]))),
+            ticketRange: {
+              fromRound: range.fromRound, toRound: range.toRound,
+              currentRoundId: currentKnown ? range.currentRoundId : null,
+            },
+          });
+        }
         let owner = false;
         let viewerKey = null;
         try {

@@ -148,3 +148,77 @@ test('owner-only user enrichment isolates concurrent wallets and fails closed on
   assert.ok(failure.status>=500);
   assert.equal(failure.body.data,undefined);
 });
+
+test('balance and tickets are session-only projections, independent of team and alias reads',async()=>{
+  const {createApiRouter}=await import('../src/api.mjs');
+  const {formatTonAddress,parseTonAddress,normalizeTonAddress}=await import('../src/ton-address.mjs');
+  const friendly=formatTonAddress(0,parseTonAddress(alice).hash);
+  for(const role of ['none','member','captain']){
+    for(const wallet of [alice,friendly]){
+      let calls=0, lookups=0;
+      const route=createApiRouter({
+        env:{A9_NETWORK:'mainnet'},stateStore:{getProtocolState:()=>({currentRoundId:0})},
+        walletSessions:{get:async()=>({walletKey:alice,walletAddress:alice,accountId:alice})},
+        userReader:async owner=>{
+          assert.equal(normalizeTonAddress(owner),alice);lookups++;
+          return {protocolVersion:'v17.5',ticketsAvailable:true,tickets:[],balanceAvailable:true,a9BalanceRaw:'12',extra:'internal'};
+        },
+        promoEngine:{getBalance:async()=>{calls++;return {};}},
+        presaleEngine:{getQuota:async()=>{calls++;return {};}},
+        socialStore:{getTeamByWallet:async()=>{calls++;return role==='none'?null:{teamId:'demo',captainWallet:role==='member'?bob:alice};}},
+        chestEngine:{getCaptainFoundingBonusStatus:async()=>{calls++;return {paid:true};}},
+      });
+      const get=(key,view)=>route({method:'GET',pathname:'/api/user/'+encodeURIComponent(key),query:{view}});
+      const [balance,tickets,denied]=await Promise.all([get(wallet,'balance'),get(wallet,'tickets'),get(bob,'tickets')]);
+      assert.equal(denied.status,403);
+      assert.equal((await get(wallet,'other')).status,400);
+      for(const {body:{data}} of [balance,tickets]){
+        assert.equal(data.privateDataVisible,true);
+        assert.equal(data.a9BalanceRaw,'12');
+        for(const key of ['team','promo','presaleQuota','extra'])assert.ok(!Object.hasOwn(data,key));
+      }
+      assert.equal(balance.body.data.lockedRaw,'0');
+      assert.deepEqual(balance.body.data.tickets,[]);
+      const otherNetwork=formatTonAddress(0,parseTonAddress(alice).hash,{testOnly:true});
+      assert.equal((await get(otherNetwork,'balance')).status,400);
+      assert.deepEqual(tickets.body.data.tickets,[]);
+      assert.equal(tickets.body.data.ticketRange.currentRoundId,0);
+      assert.equal(lookups,2);
+      assert.equal(calls,0);
+      const full=await get(wallet);
+      assert.equal(full.body.data.team?.role??'none',role);
+      assert.equal(calls,role==='captain'?4:3);
+    }
+  }
+});
+test('expired wallet projection cannot read chain, invalid ticket arrays cannot imply zero',async()=>{
+  const {createApiRouter}=await import('../src/api.mjs');
+  let active=false,reads=0;
+  const route=createApiRouter({env:{A9_NETWORK:'mainnet'},stateStore:{getProtocolState:()=>({currentRoundId:0})},
+    walletSessions:{get:async()=>active?{walletKey:alice}:null},
+    userReader:async()=>{reads++;return {ticketsAvailable:true,tickets:{},balanceAvailable:false};}});
+  const get=()=>route({method:'GET',pathname:'/api/user/'+encodeURIComponent(alice),query:{view:'balance'}});
+  assert.equal((await get()).status,401);
+  assert.equal(reads,0);
+  active=true;
+  const {body:{data}}=await get();
+  assert.equal(data.ticketsAvailable,false);
+  assert.equal(data.lockedRaw,null);
+  assert.equal(data.claimableRaw,null);
+});
+
+test('ticket projection includes identity for rechecks and strips unconsumed ticket fields',async()=>{
+  const {createApiRouter}=await import('../src/api.mjs');
+  const route=createApiRouter({env:{A9_NETWORK:'mainnet',A9_PROTOCOL_VERSION:'v17.5'},
+    stateStore:{getProtocolState:()=>({currentRoundId:1})},
+    walletSessions:{get:async()=>({walletKey:alice})},
+    userReader:async()=>({ticketsAvailable:true,tickets:[{roundId:1,owner:alice,amountRaw:'50',
+      pending:false,exited:false,principalDone:false,rewardClaimedRaw:'0',internalField:'omit'}]})});
+  const get=async view=>(await route({method:'GET',pathname:'/api/user/'+encodeURIComponent(alice),query:{view}})).body.data.tickets[0];
+  const ticket=await get('tickets');
+  assert.equal(ticket.owner,alice);
+  assert.equal(ticket.amountRaw,'50');
+  assert.equal(ticket.canClaim,false);
+  assert.ok(!Object.hasOwn(ticket,'internalField'));
+  assert.deepEqual(Object.keys(await get('balance')),['roundState','exited','pending','rewardClaimedRaw','claimableRewardRaw','lockedRemainingRaw']);
+});
