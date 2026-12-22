@@ -537,3 +537,42 @@ dialog .supply>div{grid-template-columns:1fr}
  .btn.primary{transition:scale .19s cubic-bezier(.2,.8,.2,1)}
  .btn.primary:not(:disabled):active{scale:.975;transition-duration:80ms}
 }
+
+/* Same three amounts in the chest detail and wallet review. */
+.sheet .buy-summary{
+  min-width:0;padding:15px 17px;border-radius:19px;border:1px solid var(--line);
+  background:radial-gradient(ellipse 45% 58% at 4% 0%,color-mix(in srgb,var(--metal) 21%,transparent),transparent),var(--well);
+  font-size:14px;line-height:1.45;overflow-wrap:anywhere;font-variant-numeric:tabular-nums
+}
+.buy-total{display:flex;gap:16px;align-items:center;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.buy-total .m-chest-art{width:30%;max-width:106px;flex-shrink:0}
+.buy-total>div{min-width:0;display:grid;gap:1px}
+.buy-total span,.buy-line span{color:var(--muted)}
+.buy-total strong{font-size:clamp(19px,5.65vw,26px);font-weight:650;color:var(--accent);letter-spacing:-.035em;line-height:1.25}
+.buy-total small{font-size:12px;color:var(--muted)}
+.buy-line{display:flex;gap:10px;align-items:baseline;justify-content:space-between;margin-top:9px}
+.buy-line strong{color:var(--ink);font-weight:600;text-align:right;text-wrap:balance}
+.sheet .buy-summary p{margin:12px 0 0;border-top:1px solid var(--line);padding-top:10px;color:var(--muted);font-size:13px;line-height:1.5;text-wrap:pretty}
+.buy-summary p span{display:block;color:var(--ink);margin-top:3px;text-wrap:pretty}
+.sheet .buy-breakdown .bill-row{padding:7px 0;min-height:0;font-size:14px}
+.sheet .buy-breakdown+.m-note{margin:9px 0 0;line-height:1.45;text-wrap:pretty}
+.buy-review .sheet{gap:10px;grid-template-columns:minmax(0,1fr)}
+.buy-review h2{outline:none}
+.buy-review .sheet .bill-row{padding-block:7px;min-height:0}
+.buy-review .bill-row strong{word-break:break-word}
+.order-status{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 8px}
+.order-tier{font-size:13px;font-weight:500;color:var(--muted)}
+.order-share:empty{display:none}
+.order-share{display:flex;flex-wrap:wrap;gap:8px;min-width:0;width:min(100%,420px);margin:0 auto 6px;justify-content:center}
+.order-share .btn:is(.make-poster,.share-action){flex:1 1 94px;min-width:0;gap:5px;min-height:42px;padding:7px 5px;font-size:13px;justify-content:center;border-radius:14px}
+.order-share .btn svg{flex:none}
+.order-share a{font-size:14px;color:var(--accent)}
+@media(max-width:390px){
+  .order-share .btn:is(.make-poster,.share-action){font-size:12px;gap:4px}
+  .sheet .buy-summary{padding:12px;font-size:13px}
+  .buy-total{gap:10px;padding-bottom:9px}
+  .buy-line{margin-top:7px}
+  .buy-line span{flex-shrink:0}
+  .buy-review .sheet{padding-inline:14px}
+  .sheet .buy-summary p{margin-top:9px;padding-top:8px}
+}

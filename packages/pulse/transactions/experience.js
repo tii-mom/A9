@@ -1,8 +1,9 @@
-import {receiptTracker,showFusion,showReceipt,nextFusion} from './milestones.js';
+import {receiptTracker,showFusion,showReceipt,nextFusion,shareableSku} from './milestones.js';
+import {buySummary} from '../js/live-market.js';
 import {openPoster} from './poster.js';
 import {supplyPanel} from './supply.js';
 import {privateClient, reviewAndSend, requireThat, mainnetKey} from './client.js';
-import {reviewOrder, ordersPath, orderState, deliveryStep, checkoutAvailable} from './checkout.js';
+import {reviewOrder, ordersPath, orderState, deliveryStep, checkoutAvailable, checkoutPricing} from './checkout.js';
 import {renderCards} from './cards.js';
 import {renderRound} from './round.js';
 import {failureNotice} from './notices.js';
@@ -27,10 +28,16 @@ let pendingReferral = readLaunchReferral(undefined, mini ? initData : '');
 let target = readChestLaunch(undefined, mini ? initData : '');
 let pendingChest = target?.chestId;
 let pendingSku = target?.skuId;
+let visit = 0, returnSku = null;
+function forgetSelection() {
+  visit++;
+  pendingSku = returnSku = null;
+}
 let referralAttemptedWallet = null, referralStatus = '', attributionBusy = false;
 // A link opened in an existing tab may change only the fragment. Never replace
 // an earlier referral or write an attribution merely on hash navigation.
 window.addEventListener('hashchange',()=>{
+  forgetSelection();
   const next = readChestLaunch({hash:location.hash});
   if (!next) return;
   target = next;
@@ -100,6 +107,7 @@ async function run(fn) {
   finally { busy = false; }
 }
 function reset() {
+  forgetSelection();
   celebrations.length=0;
   for (const popup of document.querySelectorAll('dialog.moment[open]')) popup.close();
   stopOrders();
@@ -233,14 +241,16 @@ async function shareInvite(link, message = t('我在 A9 发现了宝箱与冲关
     : t('长按复制链接 ','Long-press to copy ')+link;
 }
 function shareButton(target, label, message) {
+  const owner=me;
   const link = chestLink({surface,code:me?.referralCode,...target});
   const title = !me ? t('登录分享','Sign in to share') : link ? label : t('邀请码待核实','No invite code');
   const button = btn(title,async ()=>{
     if (!me) {
       button.closest('dialog')?.close();
-      return signIn();
+      return signIn(target.skuId);
     }
-    if (!link || suspended || !button.isConnected || link !== chestLink({surface,code:me.referralCode,...target})) return;
+    if (!link || me!==owner || suspended || document.hidden || !button.isConnected ||
+        link !== chestLink({surface,code:me.referralCode,...target})) return;
     const result = await shareInvite(link,message);
     const feedback = button.closest('dialog')?.querySelector('.share-feedback');
     if (feedback) { feedback.textContent = result; return; }
@@ -252,16 +262,17 @@ function shareButton(target, label, message) {
   return button;
 }
 
-function posterButton(sku) {
+function posterButton(sku,label=t('生成邀请海报','Create poster')) {
   const code=String(me?.referralCode || '').toUpperCase();
   const links=buildInviteLinks({code,botHandle:'A9_TonBot'});
   if (!links) return null;
   const wallet=me.walletKey;
   const link=sku ? chestLink({surface,code,skuId:sku.skuId}) : mini ? links.telegram : links.web;
   if (!link) return null;
-  const valid=()=>me?.walletKey===wallet && !suspended && !document.hidden && button.isConnected && !busy &&
+  const valid=()=>me?.walletKey===wallet && code===String(me.referralCode||'').toUpperCase() &&
+    !suspended && !document.hidden && button.isConnected && !busy &&
     (!document.querySelector('dialog[open]') || button.closest('dialog[open]'));
-  const button=el('button','btn make-poster',t('生成邀请海报','Create poster'));
+  const button=el('button','btn make-poster',label);
   button.type='button';
   button.insertAdjacentHTML('afterbegin',icon('download',16));
   button.onclick=async ()=>{
@@ -320,7 +331,7 @@ function referralStrip(sku,config,detail=false) {
   if (!reward) return null;
   const line = el('div','referral-strip');
   const text = el('div','');
-  text.append(el('span','',detail ? t('邀请好友购此箱，你可得冲关卡','Invite a friend to buy this chest and earn cards')
+  text.append(el('span','',detail ? t('好友购箱 · 邀请奖励','Referral reward')
     : t('邀购奖励','Invite reward')),el('strong','',reward));
   line.append(text,skuShare(sku));
   if (detail) {
@@ -354,9 +365,9 @@ function teamRewards(app,data) {
   if (grid.childElementCount) panel.append(el('h2','',t('邀好友购箱，得冲关卡','Earn cards from chest referrals')),grid,el('p','muted',rewardTerms()));
 }
 
-function catalogInvites(app,data) {
+function catalogInvites(app,data,openChest) {
   const grid = app.querySelector('.m-live .m-grid');
-  if (!grid) return;
+  if (!grid) { forgetSelection(); return; }
   for (const card of [...grid.children]) {
     const sku = data.skus.find(s=>s.skuId===card.dataset.chest);
     const strip = sku && referralStrip(sku,data.config);
@@ -368,11 +379,15 @@ function catalogInvites(app,data) {
     card.replaceWith(item);
     item.append(card,strip);
   }
-  if (pendingSku) {
-    const picked = [...grid.querySelectorAll('[data-chest]')].find(el=>el.dataset.chest===pendingSku);
-    pendingSku = null;
-    if (picked) queueMicrotask(()=>{ if (picked.isConnected) picked.click(); });
-  }
+  if (document.hidden || suspended) return;
+  const resume = returnSku;
+  const id = resume?.id || pendingSku;
+  if (!id) return;
+  const sku = data.skus.find(s=>s.skuId===id);
+  forgetSelection();
+  if (!sku || document.querySelector('dialog[open]')) return;
+  if (resume && (!me || Date.now()>=resume.until || !available(sku,data.config))) return;
+  openChest(id);
 }
 
 function invitePanel(host, query, write) {
@@ -422,7 +437,10 @@ function invitePanel(host, query, write) {
     }));
   return section;
 }
-async function signIn() {
+async function signIn(skuId) {
+  // Local to this single login attempt. No retained order, quote or payment callback.
+  const here = visit;
+  const until = Date.now()+300000;
   if (!sdk) {
     const {walletProvider} = await import('./wallet.js');
     sdk = walletProvider(account=>{
@@ -438,13 +456,21 @@ async function signIn() {
   // lose it. Only fill an initially missing value from still-current sources
   // (e.g. a late-injected window.Telegram.WebApp.initData).
   if (mini && !initData) initData = readTelegramInitData();
-  const user = await client.login(payload=>{
-    say(safari ? safariHint() : returnNote());
-    return sdk.connect(payload);
-  });
+  let user;
+  try {
+    user = await client.login(payload=>{
+      say(safari ? safariHint() : returnNote());
+      return sdk.connect(payload);
+    });
+  } catch (error) {
+    // No order request exists at this point. Keep specific identity and network errors.
+    if (!skuId || failureNotice(error,t)) throw error;
+    return t('钱包登录未完成，本次未下单。','Sign-in was not completed. No order was placed.');
+  }
   const account = sdk.current();
   requireThat(account?.chain === '-239' && account.address === user.walletKey,'SESSION_CHANGED');
   me = user;
+  if (skuId && here===visit && Date.now()<until) returnSku={id:skuId,until};
   render();
   // Referral attribution never delays or blocks sign-in: submit once in the
   // background and repaint when the status is known.
@@ -461,7 +487,7 @@ function verifyConnected(wallet) {
   const current = sdk?.current();
   requireThat(wallet && me?.walletKey === wallet && current?.chain === '-239' && current.address === wallet,'SESSION_CHANGED');
 }
-function present({title,rows,prepare,after,existing=false,config}) {
+function present({title,rows,prepare,after,existing=false,config,purchase}) {
   const wallet = me?.walletKey;
   verifyConnected(wallet);
   requireThat((existing || canPay(config)) && !dialog?.open,'CHECKOUT_CHANNEL_CLOSED');
@@ -469,6 +495,12 @@ function present({title,rows,prepare,after,existing=false,config}) {
   review.setAttribute('aria-label',title);
   const body = el('div','sheet tx-block');
   body.append(el('h2','',title));
+  if (purchase) {
+    review.classList.add('buy-review');
+    const {sku,total,received}=purchase;
+    body.insertAdjacentHTML('beforeend',buySummary(sku,t,config,total,received));
+    body.firstElementChild.tabIndex=-1;
+  }
   row(body,t('付款钱包','Your wallet'),wallet);
   for (const pair of rows) row(body,...pair);
   body.append(el('p','return-note',returnNote()));
@@ -496,9 +528,18 @@ function present({title,rows,prepare,after,existing=false,config}) {
   review.onclose = ()=>review.remove();
   document.body.append(review);
   review.showModal();
-  close.focus();
+  if (purchase) {
+    review.scrollTop=0;
+    body.firstElementChild.focus({preventScroll:true});
+  } else close.focus();
+}
+let offers, repaintShares;
+function updateOffers(data) {
+  offers=data;
+  repaintShares?.();
 }
 function stopOrders() {
+  repaintShares=null;
   clearTimeout(orderTimer);
   orderVersion++;
 }
@@ -535,8 +576,10 @@ function watchOrders(wallet,host,refreshHoldings) {
       if (host) {
         const contents = document.createDocumentFragment();
         if (!list.length) contents.append(el('p','',t('暂无订单','No orders yet')));
-        for (const o of list) orderActions(contents,o,wallet);
+        const actions=list.map(o=>orderActions(contents,o,wallet)).filter(Boolean);
         host.replaceChildren(host.querySelector('h2'),contents);
+        repaintShares=()=>{ if (active()) for (const paint of actions) paint(); };
+        repaintShares();
         if (watching && !pending) refreshHoldings();
       } else if (watching && !pending) {
         if (active() && !busy) say(t('订单状态已更新，请到金库核对。','Order updated. Check your Vault.'));
@@ -598,7 +641,8 @@ window.addEventListener('hashchange',()=>{
 
 function orderActions(host,o,wallet) {
   const item = el('article','tx-item');
-  item.append(el('h3','',orderState(o,t)));
+  const heading = el('h3','order-status',orderState(o,t));
+  item.append(heading);
   const step = deliveryStep(o);
   if (step) {
     const bar = el('ol','delivery-steps');
@@ -627,6 +671,30 @@ function orderActions(host,o,wallet) {
     }));
   }
   host.append(item);
+  if (step!==3) return;
+  const slot=el('div','order-share');
+  const tier=el('small','order-tier');
+  item.querySelector('.delivery-steps').after(slot);
+  return ()=>{
+    tier.remove();
+    slot.replaceChildren();
+    const sku=shareableSku(o,wallet,offers);
+    if (!sku) return;
+    const name=t(sku.zh,sku.en);
+    tier.textContent=name;
+    heading.append(tier);
+    const link=chestLink({surface,code:me?.referralCode,skuId:sku.skuId});
+    const poster=link && posterButton(sku,t('生成海报','Make poster'));
+    if (!poster) {
+      const help=el('a','inline',t('邀请码待核实，去战队查看','Check your invite code in Squad'));
+      help.href='#/team';
+      slot.append(help);
+      return;
+    }
+    const share=shareButton({skuId:sku.skuId},t('分享同款','Share chest'),t('一起看看 A9 的','Explore A9 · ')+name);
+    for (const button of [share,poster]) button.setAttribute('aria-label',button.textContent+' · '+name);
+    slot.append(share,poster);
+  };
 }
 function form(host,label,fields,send) {
   const form = el('form','tx-actions');
@@ -980,7 +1048,7 @@ function captureDraft(app) {
     }
   };
 }
-function mount({app,match,data,render:paint,restore}) {
+function mount({app,match,data,render:paint,restore,openChest}) {
   render = paint;
   if (data?.config) settings = data.config;
   for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
@@ -1012,7 +1080,7 @@ function mount({app,match,data,render:paint,restore}) {
   const market = r.tab === 'market';
   if (market) {
     mountCatalog(app,t,data.skus);
-    catalogInvites(app,data);
+    catalogInvites(app,data,openChest);
     if (data.config.network==='mainnet') supplyPanel(app.querySelector('.m-live:has(.m-grid)'),t);
   }
   if (!market && !wallet) return;
@@ -1047,18 +1115,25 @@ function mount({app,match,data,render:paint,restore}) {
     restore?.(host);
   });
 }
+function available(sku,config) {
+  const hot=config.presaleHotWallet;
+  if (!canPay(config) || hot?.enabled!==true || hot.open!==true || !Array.isArray(hot.allowedSkus) ||
+      !hot.allowedSkus.includes(sku.skuId) || sku.chestRewardVersion!=='fixed-2x-v1') return false;
+  try { return checkoutPricing(config,sku).totalPayNano===sku.totalPayNano; }
+  catch { return false; } // An incomplete or inconsistent fee schedule is view-only.
+}
 function chest({sku,modal,data}) {
+  forgetSelection();
   const target = modal.querySelector('.m-final');
   const config = data.config;
   const reward = referralStrip(sku,config,true);
-  if (reward) target.before(reward);
+  if (reward) target.after(reward);
   if (data?.config) settings = data.config;
-  if (!canPay(config) || !config.presaleHotWallet?.open || !config.presaleHotWallet.allowedSkus?.includes(sku.skuId) ||
-      sku.chestRewardVersion !== 'fixed-2x-v1') return;
+  if (!available(sku,config)) return;
   const wallet = me?.walletKey;
   const button = btn(wallet ? t('创建订单','Create order') : t('连接钱包','Connect wallet'),async ()=>{
     modal.close();
-    if (!wallet) return signIn();
+    if (!wallet) return signIn(sku.skuId);
     verifyConnected(wallet);
     await client.check(wallet);
     requireThat(canPay(config),'QUOTE_CHANGED');
@@ -1081,9 +1156,9 @@ document.querySelector('#header').addEventListener('click',event=>{
   if (event.target.closest('[data-wallet]')) run(me ? logout : signIn);
 });
 export const experience = {
-  captureDraft,
+  captureDraft,updateOffers,
   // Keep Telegram's original launch fragment in memory for wallet login.
-  launchHash: mini && target ? (target.chestId ? '#/rewards' : '#/market') : null,
+  launchHash: target?.skuId ? '#/market' : mini && target?.chestId ? '#/rewards' : null,
   teamRewards,supplyPanel,
   account:()=>'<button data-wallet class="account">'+(me ? me.walletKey.slice(0,5)+'…'+me.walletKey.slice(-4) : t('连接钱包','Connect wallet'))+
     '<span class="account-icon">'+icon('wallet',18)+'</span></button>',

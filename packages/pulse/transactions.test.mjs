@@ -147,6 +147,13 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       const orders=page.locator('#chest-orders');
       const stage=n=>orders.locator('li:nth-child('+n+')[aria-current=step]').waitFor();
       await stage(3);
+      // A historical receipt from the isolated Worker must remain shareable
+      // even though its one-time delivery celebration is no longer visible.
+      await orders.locator('.order-share .share-action').waitFor();
+      await orders.locator('.order-share .make-poster').waitFor();
+      // Replay both snapshots at a time the browser accepted them together.
+      // The config can precede the round snapshot by more than the allowed clock skew.
+      const verifiedAt=await page.evaluate(()=>Date.now());
       phase='PAYMENT_CONFIRMED';
       await visible(true);
       const before=[reads,balances,sessions];
@@ -154,6 +161,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       assert.deepEqual([reads,balances,sessions],before);
       await visible(false);
       await stage(1);
+      assert.equal(await orders.locator('.order-share').count(),0);
       await page.locator('.member-amount').waitFor();
       assert.ok(reads>before[0] && balances>before[1] && sessions>before[2]);
       const initial=reads;
@@ -195,6 +203,12 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       assert.match(await delivery.locator('.moment-receipt').innerText(),/T2 × 3/);
       await delivery.locator('.moment-close').click();
       const completed=reads;
+      // The virtual payment clock has outrun the active round's 15s TTL.
+      // No catalog sharing until public data passes verification again.
+      assert.equal(await orders.locator('.order-share button').count(),0);
+      await page.clock.setFixedTime(new Date(verifiedAt));
+      await page.evaluate(()=>dispatchEvent(new Event('online')));
+      await orders.locator('.order-share .make-poster').waitFor();
       await page.clock.fastForward(10000);
       assert.equal(reads,completed);
       phase=undefined;

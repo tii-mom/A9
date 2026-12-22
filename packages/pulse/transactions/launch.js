@@ -231,7 +231,12 @@ export function readChestLaunch(env, initDataOverride) {
   const source = env || browserEnv();
   const start = readTelegramStartParam(source,initDataOverride);
   if (start) return chestTarget(start);
-  const match = /^#\/(rewards|market)\?([^#]+)$/.exec(text(source.hash));
+  const hash = text(source.hash);
+  const match = /^#\/(rewards|market)\?([^#]+)$/.exec(hash);
+  if (!match && (!hash.startsWith('#/') || hash==='#/market')) {
+    const ids = new URLSearchParams(text(source.search)).getAll('sku');
+    if (ids.length===1 && skuPattern.test(ids[0])) return {skuId:ids[0],ref:null};
+  }
   if (!match) return null;
   const params = new URLSearchParams(match[2]);
   const key = match[1] === 'rewards' ? 'chestId' : 'sku';

@@ -331,7 +331,7 @@ function render(repaint = false) {
     ${experience ? `<button data-action="about">${t('关于 A9 · 公开核验','About A9 · Verify')}</button>` : ''}
     <button data-action="network">${icon('eye',16)} ${t('数据来源','Data source')}</button>
   </footer>`;
-  experience?.mount({app,match,t,data,render,restore});
+  experience?.mount({app,match,t,data,render,restore,openChest});
   if (preserve && document.activeElement === document.body) window.scrollTo(0,top);
   showReadStatus();
   if (focused) {
@@ -394,6 +394,14 @@ function report(r,fromList) {
     `</div><section class="round-times"><h3 class="between">${t('轮次时间线','Timeline')}<small>UTC+8</small></h3>
     ${events.map(([name,ms])=>`<div class="between${ms && ms<=at?' elapsed':''}"><span>${name}</span><b>${date(ms)}</b></div>`).join('')}</section>
     <p class="live-note">${t('开轮基准价仅供对照，暂无实时行情。','The opening price is a reference. Live pricing is unavailable.')}</p>`,fromList ? r.roundId : '');
+}
+
+// A launch or login return can only open this read-only detail sheet.
+function openChest(id) {
+  const sku = data?.skus.find(s=>s.skuId === id);
+  if (!sku) return;
+  show(t(sku.zh,sku.en),chestDetail(sku,t,experience && data.config));
+  experience?.chest({sku,t,modal,data,render});
 }
 
 document.addEventListener('click',e=>{
@@ -478,13 +486,7 @@ document.addEventListener('click',e=>{
     const item = data.rounds.find(r=>String(r.roundId) === round);
     if (item) report(item.roundId === data.roundId ? data : item,modal.contains(button));
   }
-  if (chest) {
-    const sku = data.skus.find(s=>s.skuId === chest);
-    if (sku) {
-      show(t(sku.zh,sku.en),chestDetail(sku,t));
-      experience?.chest({sku,t,modal,data,render});
-    }
-  }
+  if (chest) openChest(chest);
 });
 
 // Vault orders and balances use the authenticated session. Expiry or refresh
@@ -495,6 +497,7 @@ function clear(code) {
   retrying = false;
   clearTimeout(expiry);
   data = null;
+  experience?.updateOffers(null);
   experience?.teamRewards(app,null);
   error = code;
   if (code && onTeam && modal.open && modal.querySelector('[data-read]')) {
@@ -516,7 +519,8 @@ function stop() {
   clear();
 }
 function transactionView({config}) {
-  return JSON.stringify([config.checkoutChannels,config.questCards?.enabled,config.questCards?.chestReferralDrops]);
+  return JSON.stringify([config.checkoutChannels,config.presaleHotWallet,config.presaleSaleWallet,
+    config.questCards?.enabled,config.questCards?.chestReferralDrops]);
 }
 async function refresh(reset = false, manual = false) {
   if (document.hidden || (onTeam && !manual)) return;
@@ -552,6 +556,7 @@ async function refresh(reset = false, manual = false) {
     expiresAt = deadline;
     showReadStatus();
     data = update;
+    if (changed) experience?.updateOffers(data);
     received = performance.now() - update.roundAgeMs;
     error = null;
     if (experience && app.querySelector('.tx-squad')) {
