@@ -117,7 +117,7 @@ export function deliveryStep(o) {
 export function orderState(o,t) {
   const confirmed = deliveryStep(o) === 3;
   return ({
-    PENDING_PAYMENT:t('待核对付款，请勿重复支付','Checking payment. Do not pay twice.'),
+    PENDING_PAYMENT:t('等待确认付款','Awaiting payment confirmation'),
     PAYMENT_CONFIRMED:t('已收款，等待发货','Paid · Awaiting dispatch'),
     PAYOUT_PENDING:t('等待发货','Delivery queued'),
     PAYOUT_SENT:t('已发货，待确认实收','Sent · Receipt pending'),
@@ -125,7 +125,7 @@ export function orderState(o,t) {
     REFUND_PENDING:t('退款排队中','Refund queued'),REFUND_SENT:t('退款已发出，待核实','Refund sent · Verifying'),
     REFUNDED:t('系统已登记退款，请核对钱包','Refund recorded · Check your wallet'),
     CANCELLED:t('已撤单','Cancelled'),EXPIRED:t('已过期','Expired'),
-  })[o.status] || t('待人工核对，请勿重付','Under review. Do not pay again.');
+  })[o.status] || t('等待人工核实','Under review.');
 }
 
 export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web',observePending}) {
@@ -135,12 +135,12 @@ export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web',ob
   return {
     title:t('核对付款','Review payment'),
     purchase:{sku,total:o.payTonNano,received:o.totalA9Raw},
-    rows:[[t('订单','Order'),o.orderId],[t('收款地址','Recipient'),o.payTo],
+    rows:[[t('订单','Order'),o.orderId],[t('收款地址','Recipient'),o.payTo,null,'wallet'],
       [t('箱价','Chest'),gram(o.tonNano)],[t('配送费','Delivery'),gram(o.deliveryFeeNano)],
       [t('被动退款扣费','Return fee'),gram(o.refundFeeNano)],
       ...(o.userFaultFeeNano === null ? [] : [[t('用户原因扣费','User error fee'),gram(o.userFaultFeeNano)]]),
       [t('付款时限','Expires'),new Date(o.expiresAt*1000).toISOString()],
-      [t('风险','Risk'),t('自动开箱。链上转账不可撤销，请勿重复支付。','Opens automatically. Transfers are final. Never pay twice.')]],
+      [t('风险','Risk'),t('付款后自动开箱，链上转账不可撤销。','Opens after payment. Transfers are final.')]],
     async prepare() {
       const checked = verifyOrder(await find(),sku,config,wallet,channel);
       requireThat(['payTo','expiresAt','userFaultFeeNano','memo'].every(k=>o[k]===checked[k]),'QUOTE_CHANGED');

@@ -279,14 +279,14 @@ test('D-09/D-13 failureNotice maps channel/quote/auth errors to actionable Chine
   for (const code of ['CHECKOUT_CHANNEL_CLOSED','LIVE_FUNDS_DISABLED']) {
     const message = failureNotice({code}, t);
     assert.match(message, /新支付/);
-    assert.match(message, /切勿重复付款/);
+    assert.doesNotMatch(message, /重复付款/);
   }
   const requires = failureNotice({code:'TELEGRAM_CHANNEL_REQUIRES_INIT_DATA'}, t);
   assert.match(requires, /Telegram/);
   assert.match(requires, /网页渠道/);
   assert.match(failureNotice({code:'TELEGRAM_INIT_DATA_INVALID'}, t), /Telegram.*过期|Telegram 启动身份/);
   assert.match(failureNotice({code:'TELEGRAM_LINK_CONFLICT'}, t), /其他 Telegram 账号/);
-  assert.match(failureNotice({code:'QUOTE_CHANGED'}, t), /切勿重复付款/);
+  assert.match(failureNotice({code:'QUOTE_CHANGED'}, t), /重新查看订单/);
   assert.match(failureNotice({code:'AUTH_REQUIRED'}, t), /重新连接钱包/);
   assert.match(failureNotice({code:'SESSION_CHANGED'}, t), /重新连接钱包/);
   assert.match(failureNotice({code:'API_UNAVAILABLE'}, t), /网络或服务/);
@@ -300,7 +300,7 @@ test('D-09/D-13 failureNotice maps channel/quote/auth errors to actionable Chine
   // English copy is available too (language toggle uses t(zh,en)).
   const en = failureNotice({code:'TELEGRAM_CHANNEL_REQUIRES_INIT_DATA'}, (zh, english) => english);
   assert.match(en, /Telegram/);
-  assert.match(en, /web channel/);
+  assert.match(en, /website/);
 });
 
 test('chest links keep only a validated target and referral across both launch transports',()=>{

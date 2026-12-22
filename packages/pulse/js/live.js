@@ -325,10 +325,10 @@ function render(repaint = false) {
   const pendingRules = !experience && data?.roundId && app.querySelector('[data-pending] .public-rules');
   const pendingFan = pendingRules && app.querySelector('[data-pending] .fan');
   const restoreFocus = pendingRules && pendingRules.contains(document.activeElement);
-  const about = experience && match.route.path === '/round' ? experience.about(t,data?.config) : '';
-  app.innerHTML = body(match) + about + `<footer class="links">
+  const guide = experience && match.route.path === '/round' ? experience.guide(t) : '';
+  app.innerHTML = body(match) + guide + `<footer class="links">
     <a href="${paperPath(t)}">${t('绿皮书','Greenpaper')}</a>${policyLinks(t)}
-    ${experience ? `<button data-action="about">${t('关于 A9 · 公开核验','About A9 · Verify')}</button>` : ''}
+    ${experience ? `<button data-action="about">${t('链上核验','Verify on chain')}</button>` : ''}
     <button data-action="network">${icon('eye',16)} ${t('数据来源','Data source')}</button>
   </footer>`;
   experience?.mount({app,match,t,data,render,restore,openChest});
@@ -409,8 +409,8 @@ document.addEventListener('click',e=>{
   if (!button) return;
   const {action,chart:mode,round,chest,restore} = button.dataset;
   if (experience && action === 'about') {
-    show(t('关于 A9 · 公开核验','About A9 · Verify'),experience.about(t,data?.config,true));
-    if (data?.config?.network==='mainnet') experience.supplyPanel(modal.querySelector('.verify-project:not(:has(.verify-warning))'),t);
+    show(t('安全与链上核验','Safety & verification'),experience.about(t,data?.config,true));
+    experience.supplyPanel(modal.querySelector('.verify-project'),t);
     return;
   }
   if (experience && button.dataset.practice) {
@@ -509,8 +509,11 @@ function clear(code) {
     render();
     return;
   }
-  if (modal.open) modal.close();
-  modal.replaceChildren();
+  // The historical certificate stays readable if the round feed goes offline.
+  if (!modal.open || !modal.querySelector('.verify-project')) {
+    if (modal.open) modal.close();
+    modal.replaceChildren();
+  }
   if (!onTeam && !activeVault() && !app.querySelector('.tx-squad')) render();
 }
 function stop() {
@@ -564,7 +567,15 @@ async function refresh(reset = false, manual = false) {
       const read = modal.querySelector('[data-read]');
       if (read) read.textContent = date(data.chainReadAt)+' UTC+8';
     } else if (changed && !onTeam) {
-      if (!modal.open || !modal.querySelector('.public-copy,.practice')) {
+      if (modal.open && modal.querySelector('.verify-project')) {
+        const block=modal.querySelector('.verify-project');
+        const html=experience.about(t,data.config,true);
+        // A fresh config can invalidate a provisional verification view.
+        if (Boolean(block.querySelector('.verify-warning'))!==html.includes('verify-warning')) {
+          block.outerHTML=html;
+          experience.supplyPanel(modal.querySelector('.verify-project'),t);
+        }
+      } else if (!modal.open || !modal.querySelector('.public-copy,.practice')) {
         modal.close();
         modal.replaceChildren();
       }

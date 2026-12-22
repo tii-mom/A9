@@ -1,6 +1,6 @@
 import {html} from '../js/live-market.js';
 import {icon} from '../js/primitives.js';
-import {mainnetKey} from './client.js';
+import {mainnetKey, friendlyWallet, shortWallet} from './client.js';
 
 // Verified deployment identities. Config may confirm them but never supplies a URL.
 const master = 'EQD5ERoni3ivh1NENIOFB7LqvkCZxCukHEnMxDJQvGabgDmT';
@@ -18,9 +18,14 @@ export function explorer(kind,value) {
 }
 
 export function reference(t,label,kind,value,contract=false) {
-  const id = String(value ?? '');
+  const wallet = kind === 'address' && !contract;
+  let id = String(value ?? '');
+  if (wallet) {
+    try { id = friendlyWallet(id); }
+    catch { id = ''; } // Never offer an unverified address for copying.
+  }
   const url = explorer(kind,id);
-  const short = id.length > (kind==='intent'?12:16) ? id.slice(0,6)+'…'+id.slice(-6) : id;
+  const short = wallet && id ? shortWallet(id) : id.length > (kind==='intent'?12:16) ? id.slice(0,6)+'…'+id.slice(-6) : id;
   const copy = html(t('复制','Copy ')+label);
   return `<div class="verify-row"><span>${html(label)}</span>
     <div class="verify-tools"><b dir="ltr" title="${html(id)}">${html(short)||'—'}</b>

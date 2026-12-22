@@ -127,7 +127,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   const connected = () => check(signedIn && active(), 'WALLET_CHANGED');
   const allowed = key => check(enabled(key), 'CARD_PAYMENT_DISABLED');
   const readOnly = t('当前仅可查看，暂未开放新交易。','View only. New transactions are unavailable.');
-  const retry = t('请在订单中核验原单，勿重复付款。','Check the original order. Do not pay again.');
+  const retry = t('请先查看原订单的到账情况。','Check the original order for payment updates.');
   const login = t('请先登录钱包查看自己的卡片和订单。','Sign in to view your cards and orders.');
   const allowance = t('卡面额度仅用于冲关，不能当作余额提取。','Card limits apply to rounds only and cannot be withdrawn.');
   const networkFee = t('随交易附带，网络费另计','Attached, plus network fees');
@@ -143,7 +143,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       case 'WALLET_CHANGED': return login;
       case 'CARD_PAYMENT_DISABLED': return readOnly;
       case 'LISTING_UNAVAILABLE': return t('这张卡已被锁定或下架，请刷新列表。','Listing unavailable. Refresh the list.');
-      default: return t('结果暂未确认。','Result pending. ') + retry;
+      default: return t('暂时无法确认结果，请稍后查看记录。','Result pending. Check your records shortly.');
     }
   }
 
@@ -243,7 +243,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         ...(ids ? [[t('将消耗的卡片','Cards to consume'), ids.join(' · ')]] : []),
         [t('获得','Receive'),output + (bound ? t(' · 绑定，不可交易',' · Bound, non-tradable') : t(' · 可交易',' · Tradable'))],
         [ids ? t('合成费','Fusion fee') : t('购卡总额','Card price'), ...a9(total)],
-        [t('团队收款地址','Team wallet'), settings.teamWalletAddress],
+        [t('团队收款地址','Team wallet'), settings.teamWalletAddress,null,'wallet'],
         [networkFee,gas(1n)],
       ],
       async prepare(shared) {
@@ -289,9 +289,9 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
             [t('卡片','Card'),item.tier + ' · ' + item.cardId],
             [t('订单备注','Order memo'),memo],
             [t('卖家实收','Seller receives'),...a9(sellerA9Raw)],
-            [t('卖家地址','Seller wallet'),sellerAddress],
+            [t('卖家地址','Seller wallet'),sellerAddress,null,'wallet'],
             [t('市场服务费','Market fee'),...a9(teamFeeA9Raw)],
-            [t('团队收款地址','Team wallet'),teamWallet],
+            [t('团队收款地址','Team wallet'),teamWallet,null,'wallet'],
             [t('合计','Total'),...a9(item.askA9Raw)], [networkFee,gas(2n)],
             [t('请在此时间前确认','Confirm by'), time(deadline)],
             [t('若只到账一笔','If only one transfer arrives'),retry],

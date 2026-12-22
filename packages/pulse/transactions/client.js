@@ -1,4 +1,4 @@
-import {canonicalWalletKey, parseTonAddress} from '../../../backend/src/vendor/ton-address.js';
+import {canonicalWalletKey, parseTonAddress, formatTonAddress} from '../../../backend/src/vendor/ton-address.js';
 
 export function requireThat(condition, code = 'CHECK_FAILED') {
   if (!condition) throw Object.assign(new Error(code), {code});
@@ -7,6 +7,15 @@ export function mainnetKey(address) {
   const parsed = parseTonAddress(address);
   requireThat(parsed.workchain === 0 && !parsed.testOnly, 'NETWORK_MISMATCH');
   return canonicalWalletKey(address);
+}
+// A display address must round-trip to the same workchain-0 mainnet identity.
+export function friendlyWallet(address) {
+  requireThat(typeof address === 'string' && /^(?:0:[a-fA-F0-9]{64}|[EU]Q[\w-]{46})$/.test(address));
+  return formatTonAddress(mainnetKey(address));
+}
+export function shortWallet(address) {
+  const full = friendlyWallet(address);
+  return full.slice(0,4)+'…'+full.slice(-4);
 }
 const now = () => Math.floor(Date.now()/1000);
 export function privateClient({surface, origin, request = fetch, expired = () => {}, telegramInitData = ''}) {
@@ -83,20 +92,45 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
   const post = (path,body = {},id) => run('POST',path,body,id);
   async function check(wallet) {
     const session = await get('/api/auth/session');
-    if (!session?.authenticated || key !== wallet || session.walletKey !== wallet ||
+    if (session?.authenticated !== true || key !== wallet || session.walletKey !== wallet ||
         session.transport !== transport || session.network !== '-239') {
       expire();
       requireThat(false, 'SESSION_CHANGED');
     }
     return session;
   }
+  // The browser supplies the host-only cookie. Never trust a cached wallet,
+  // issue a proof, bind an invite or extend the expiry during a restore.
+  async function restore() {
+    if (mini || origin !== site || key) return null;
+    const version = generation;
+    const probe = await run('GET','/api/auth/session',null,null,true);
+    if (!probe?.authenticated) return null;
+    const wallet = probe.walletKey;
+    requireThat(probe.authenticated === true && probe.transport === 'cookie' &&
+      probe.network === '-239' && /^0:[a-f0-9]{64}$/.test(wallet) &&
+      mainnetKey(wallet) === wallet && !probe.bearerToken, 'SESSION_CHANGED');
+    requireThat(version === generation, 'SESSION_CHANGED');
+    const user = await run('GET','/api/me',null,null,true);
+    requireThat(version === generation && !key && user?.walletKey === wallet &&
+      user.network === '-239' && user.purpose === 'cookie' && !user.bearerToken, 'SESSION_CHANGED');
+    key = wallet;
+    return user;
+  }
   async function login(connect) {
     clear();
     const attempt = Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');
     const mode = mini ? {transport,attempt} : {};
-    const challenge = await run('POST','/api/auth/ton-proof/payload',mode,null,true);
-    requireThat(challenge?.payload && challenge.expiresAt > now() && (!mini || challenge.attemptToken === attempt));
     const gen = generation;
+    const issue = () => run('POST','/api/auth/ton-proof/payload',mode,null,true);
+    let challenge = await issue();
+    // Only refresh an expired challenge before it has been offered for signing.
+    if (gen === generation && Number.isSafeInteger(challenge?.expiresAt) && challenge.expiresAt <= now()) {
+      challenge = await issue();
+    }
+    requireThat(gen === generation && typeof challenge?.payload === 'string' && challenge.payload &&
+      Number.isSafeInteger(challenge.expiresAt) && challenge.expiresAt > now() &&
+      (!mini || challenge.attemptToken === attempt),'PROOF_INVALID');
     const {account,connectItems} = await connect(challenge.payload);
     requireThat(gen === generation && account.chain === '-239', 'NETWORK_MISMATCH');
     const proof = connectItems?.tonProof?.proof;
@@ -108,7 +142,7 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     const user = await run('POST','/api/auth/ton-proof/verify',{...mode,
       ...(launchInitData ? {telegramInitData:launchInitData} : {}),address:account.address,
       network:account.chain,publicKey:account.publicKey,walletStateInit:account.walletStateInit,proof},null,true);
-    requireThat(user?.walletKey === wallet && user.network === '-239');
+    requireThat(gen === generation && user?.walletKey === wallet && user.network === '-239');
     if (mini) {
       requireThat(user.transport === transport && /^[a-f0-9]{64}$/.test(user.bearerToken)
         && Number.isSafeInteger(user.expiresAt) && user.expiresAt > now() && user.expiresAt <= now()+905);
@@ -127,13 +161,13 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
       if (mini) me.telegramBound = typeof session?.telegramBound === 'boolean'
         ? session.telegramBound : user.telegramBound === true;
       return me;
-    } catch (e) { clear(); throw e; }
+    } catch (e) { if (gen === generation) clear(); throw e; }
   }
   async function logout() {
     try { if (key) await post('/api/auth/logout', {transport}); }
     finally { clear(); }
   }
-  return {revision:()=>revision, get, post, patch:(path,body)=>run('PATCH',path,body),check,login,logout,clear};
+  return {revision:()=>revision, get, post, patch:(path,body)=>run('PATCH',path,body),check,restore,login,logout,clear};
 }
 
 export async function reviewAndSend({client, wallet, current, send, intent}) {
@@ -143,6 +177,7 @@ export async function reviewAndSend({client, wallet, current, send, intent}) {
   };
   assertConnected();
   await client.check(wallet);
+  assertConnected();
   const tx = intent.transaction;
   const payload = JSON.stringify(intent);
   const reviewed = await client.post('/api/wallet/signing-review',intent);

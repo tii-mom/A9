@@ -66,14 +66,16 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   assert.match(await find('.quest-facts').textContent(),/≈1,234,567,890\.12 A9/);
   assert.ok(await find('.quest-facts [title="1,234,567,890.123456789 A9"]').count());
   assert.match(await find('.price-state').textContent(),/待真实行情接入/);
-  assert.equal(await find('main .verify-project a[target="_blank"][rel="noopener noreferrer"]').count(),4);
+  assert.equal(await find('main .verify-project').count(),0);
+  assert.equal(await find('main .start-guide li').count(),6);
+  await find('.links [data-action=about]').click();
+  assert.equal(await find('dialog .verify-project a[target="_blank"][rel="noopener noreferrer"]').count(),4);
   await page.evaluate(()=>{
     let copied;
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async s=>{copied=s;},readText:async()=>copied}});
   });
-  await find('main .verify-project [data-copy-ref]').first().click();
+  await find('dialog .verify-project [data-copy-ref]').first().click();
   assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),'EQD5ERoni3ivh1NENIOFB7LqvkCZxCukHEnMxDJQvGabgDmT');
-  await find('.links [data-action=about]').click();
   await find('dialog .verify-project a[href="https://x.com/A9_Ton"]').waitFor();
   await page.keyboard.press('Escape');
   await fits();

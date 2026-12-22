@@ -20,20 +20,28 @@ export function verifiedPools(data) {
     totals.tradableRemainingCards===sum('remainingCount') ? pools : null;
 }
 
+// Immutable public evidence also printed in Greenpaper chapter 07.
+const digest='8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05';
+const execution='a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f';
+function certificate(t) {
+  return '<section class="genesis"><strong>'+t('创世发行上限','Genesis issuance cap')+' · batch_1</strong>'+
+    '<small>A9_CARD_V1 · '+t('可交易 360,880 张 · 新人 T1 1,000,000 张','360,880 tradable · 1,000,000 starter T1')+'</small>'+
+    reference(t,t('上限摘要','Cap digest')+' · SHA-256','digest',digest)+
+    reference(t,t('执行交易','Execution'),'tx',execution,true)+'</section>';
+}
+
 // The public ledger includes registered executions only. Pin the original
 // commitment independently of any later cap revision or supply snapshot.
 export function genesisReference(data,t) {
-  if (data?.batch?.batchId!=='batch_1' || data.stale || data.degraded || !Array.isArray(data.anchors)) return '';
+  if (data?.batch?.batchId!=='batch_1' || data.stale || data.degraded || data.migrationRequired ||
+      (data.batch.capRevision && data.batch.capRevision.network!=='mainnet') || !Array.isArray(data.anchors)) return '';
   const genesis=data.anchors.filter(a=>a?.anchorKind==='GENESIS_CAP_COMMITMENT');
   const a=genesis[0];
   if (genesis.length!==1 || a.batchId!=='batch_1' || a.snapshotSeq!==0 || a.roundId!==null ||
       a.merkleRoot!=='0'.repeat(64) || !Number.isSafeInteger(a.anchoredAt) || a.anchoredAt<=0 ||
       a.anchorAddress!=='EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv' ||
-      a.payloadSha256!=='8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05' ||
-      typeof a.chainTxHash!=='string' || !/^[a-f0-9]{64}$/.test(a.chainTxHash) || /^0+$/.test(a.chainTxHash)) return '';
-  return '<section class="genesis"><strong>'+t('创世发行上限','Genesis issuance cap')+' · batch_1</strong>'+
-    reference(t,t('上限摘要','Cap digest')+' · SHA-256','digest',a.payloadSha256)+
-    reference(t,t('执行交易','Execution'),'tx',a.chainTxHash,true)+'</section>';
+      a.payloadSha256!==digest || a.chainTxHash!==execution) return '';
+  return certificate(t);
 }
 
 let snapshot,validUntil=0,inflight;
@@ -42,45 +50,86 @@ async function readPools() {
   if (!inflight) inflight=(async()=>{
     const res=await fetch('https://api.a9.lat/api/cards/supply-transparency',{
       priority:'low',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
-      signal:AbortSignal.timeout(5000),
+      signal:AbortSignal.timeout(8500),
     });
     if (!res.ok) return null;
     const body=await res.json();
     if (body?.ok!==true || body.stale || body.degraded) return null;
     const pools=verifiedPools(body.data);
-    return pools ? {pools,batch:body.data.batch,anchors:body.data.anchors} : null;
+    return body.data ? {pools,ledger:body.data} : null;
   })().catch(()=>null).then(rows=>{
     inflight=null;
     snapshot=rows;
-    validUntil=Date.now()+(rows?60000:20000);
+    validUntil=Date.now()+(rows?60000:0);
     return rows;
   });
   return inflight;
 }
 
-// Only ask for the public ledger when visible. Never join or retry the first paint reads.
+// The signed-off reference is independent of inventory and network availability.
+// Never label it a live match until the single registered execution agrees.
+function proofPanel(host,t) {
+  const status=document.createElement('p');
+  status.className='ledger-status';
+  status.setAttribute('role','status');
+  host.insertAdjacentHTML('beforeend',certificate(t));
+  const proof=host.querySelector('.genesis');
+  proof.append(status);
+  const modal=host.closest('dialog');
+  const current=()=>host.isConnected && (!modal || modal.open);
+  let pending=false;
+  async function refresh(){
+    if (!current() || pending) return;
+    pending=true;
+    status.textContent=t('正在比对公开记录…','Comparing public records…');
+    const data=await readPools();
+    pending=false;
+    if (!current()) return;
+    const verified=Boolean(data && genesisReference(data.ledger,t));
+    status.dataset.match=String(verified);
+    status.textContent=verified ? t('与公开登记一致','Matches the public register') :
+      data ? t('与公开登记未能匹配，请核对链上交易。','Register mismatch. Check the transaction.') :
+        t('暂时无法联网核对，以上为绿皮书第 07 章凭证。','Live check unavailable. Reference from Greenpaper 07.');
+    if (!verified) {
+      const retry=document.createElement('button');
+      retry.textContent=t('重新核对','Retry');
+      retry.onclick=()=>{ validUntil=0; void refresh(); };
+      status.append(retry);
+    }
+  }
+  void refresh();
+}
+
+// Inventory is optional and lazy. Opening verification never waits for it.
+
 export function supplyPanel(host,t) {
-  if(!host || !window.IntersectionObserver || !['https://a9.lat','https://app.a9.lat'].includes(location.origin))return;
+  if (!host || !['https://a9.lat','https://app.a9.lat'].includes(location.origin)) return;
+  const verification=host.matches('.verify-project');
+  if (verification && host.querySelector('.verify-warning')) {
+    host.insertAdjacentHTML('beforeend',certificate(t));
+    return;
+  }
+  if (verification) proofPanel(host,t);
+  if (!window.IntersectionObserver) return;
   const panel=document.createElement('section');
   panel.className='supply';
   host.append(panel);
-  let timer,visible=false,reading=false;
+  let timer,visible=false,reading=false,closed=false;
   const low=p=>p.availableCount<=p.maxSupply/10;
   const badge=p=>low(p) ?
     '<em>'+ (p.availableCount ? t('余量 ≤ 10%','≤ 10% left') : t('暂无余量','None available'))+'</em>' : '';
   async function refresh(){
-    if(reading || !visible || !panel.isConnected || document.hidden)return;
+    if(closed || reading || !visible || !panel.isConnected || document.hidden)return;
     reading=true;
     const data=await readPools();
     reading=false;
-    if(!panel.isConnected)return;
-    if(!data || Date.now()>=validUntil){panel.replaceChildren();return;}
+    if(closed || !panel.isConnected)return;
+    if(!data?.pools || Date.now()>=validUntil){panel.replaceChildren();return;}
     clearTimeout(timer);
     panel.innerHTML='<header><strong>'+t('首批可交易卡','Batch 1 · Tradable cards')+'</strong><span>'+
       t('可用 / 上限 · 已扣预留','Available / cap · Excludes reserves')+'</span></header><div>'+
       data.pools.map(p=>'<div'+(low(p)?' class="low"':'')+'><b>'+p.tier+'</b><strong>'+num(p.availableCount)+'</strong><small> / '+num(p.maxSupply)+badge(p)+
-        '</small><progress aria-label="'+p.tier+'" max="'+p.maxSupply+'" value="'+p.availableCount+'"></progress></div>').join('')+'</div>'+
-      (host.matches('.verify-project') ? genesisReference(data,t) : '');
+        '</small><progress aria-label="'+p.tier+'" max="'+p.maxSupply+'" value="'+p.availableCount+'"></progress></div>').join('')+'</div>';
     timer=setTimeout(()=>{panel.replaceChildren();void refresh();},Math.max(0,validUntil-Date.now()));
   }
   const observer=new IntersectionObserver(([entry])=>{
@@ -89,4 +138,9 @@ export function supplyPanel(host,t) {
     if(visible)void refresh();
   });
   observer.observe(panel);
+  host.closest('dialog')?.addEventListener('close',()=>{
+    closed=true;
+    observer.disconnect();
+    clearTimeout(timer);
+  },{once:true});
 }

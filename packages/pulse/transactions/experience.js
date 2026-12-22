@@ -2,7 +2,7 @@ import {receiptTracker,showFusion,showReceipt,nextFusion,shareableSku} from './m
 import {buySummary} from '../js/live-market.js';
 import {openPoster} from './poster.js';
 import {supplyPanel} from './supply.js';
-import {privateClient, reviewAndSend, requireThat, mainnetKey} from './client.js';
+import {privateClient, reviewAndSend, requireThat, mainnetKey, friendlyWallet, shortWallet} from './client.js';
 import {reviewOrder, ordersPath, orderState, deliveryStep, checkoutAvailable, checkoutPricing} from './checkout.js';
 import {renderCards} from './cards.js';
 import {renderRound} from './round.js';
@@ -11,7 +11,7 @@ import {manualSafariReturn} from './return-policy.js';
 import {readTelegramInitData, readLaunchReferral, buildInviteLinks, readChestLaunch, chestLink} from './launch.js';
 import {raw,a9Display,a9Line} from '../js/money.js';
 import {icon} from '../js/primitives.js';
-import {dashboard, priceStatus} from './dashboard.js';
+import {dashboard, priceStatus, guide} from './dashboard.js';
 import {practice} from './practice.js';
 import {about, reference} from './verification.js';
 import {privateView, marketTools, mountCatalog, catalogSummary, walletArt, inventoryTiles, rewardDial, rewardProgress, face, newbieOffer, referralDrops} from './panels.js';
@@ -48,12 +48,23 @@ window.addEventListener('hashchange',()=>{
 let settings = null;
 const t = (zh,en) => document.documentElement.lang === 'en' ? en : zh;
 const safari = manualSafariReturn(surface,navigator.userAgent);
-const safariHint = () => t('确认后请点左上角「返回 Safari」，或手动切回原来的 A9 标签页。',
-  'After confirming, tap Back to Safari at the top left or switch to your original A9 tab.');
-const returnNote = () => safari ? safariHint()+t('若页面刷新导致连接断开，请重新连接后到金库查单，切勿重复付款。',
-  ' If the page reloads, reconnect and check Vault orders. Never pay twice.') :
-  t('完成确认后将尝试返回 A9；若手机系统刷新页面导致连接断开，请重新连接后到金库查单，切勿重复付款。',
-  'After confirmation, your wallet will try to return to A9. If your phone reloads the page, reconnect and check Vault orders. Never pay twice.');
+const safariHint = () => t('iPhone Safari 无法自动返回，请在钱包确认后手动切回本页。',
+  'On iPhone Safari, switch back to this tab after confirming in your wallet.');
+const returnNote = () => safari ? safariHint() :
+  t('在钱包确认后，若未自动返回，请切回本页。','If your wallet doesn’t bring you back, switch to this tab.');
+const paymentNote = () => t('请到金库查看订单，切勿重复付款。','Check your Vault orders. Do not pay twice.');
+function urlButton() {
+  const button = el('button','url-copy',t('复制当前网址','Copy page link'));
+  button.type = 'button';
+  button.onclick = async event=>{
+    // TonConnect dismisses the picker on a click outside its sheet.
+    event.stopPropagation();
+    // Never share launch credentials, invite IDs or unknown URL parameters.
+    const route = location.hash.match(/^#\/(?:round|team|market(?:\/history)?|rewards)(?=\?|$)/)?.[0] || '#/round';
+    button.textContent = await copyText(location.origin+'/'+route) ? t('已复制','Copied') : t('复制失败','Copy failed');
+  };
+  return button;
+}
 let me, sdk, render, busy = false, dialog;
 let suspended = document.hidden, resumeVersion = 0, checkingSession = false;
 let orderVersion = 0, orderTimer, submittedId, masked = false;
@@ -91,17 +102,18 @@ function say(text='') {
   clearTimeout(noticeTimer);
   message.classList.toggle('safari-return',safari && text === safariHint());
   message.textContent = text;
-  if (text.includes(returnNote()) || text === safariHint()) noticeTimer = setTimeout(()=>say(),16000);
+  if (safari && text === safariHint()) message.append(urlButton());
+  if (text) noticeTimer = setTimeout(()=>say(),text.includes(returnNote()) ? 16000 : 8000);
 }
 function failure(e) {
   const shared = failureNotice(e, t);
   if (shared) return shared;
-  return t('未能核实，请到金库查单。切勿重复付款。','Unverified. Check Vault orders before trying again. Do not pay twice.');
+  return t('操作未完成，请稍后重试。','Could not finish. Try again shortly.');
 }
 async function run(fn) {
   if (busy) return;
   busy = true;
-  say(t('核对中…','Checking…'));
+  say();
   try { const result = await fn(); say(typeof result === 'string' ? result : ''); }
   catch(e) { say(failure(e)); }
   finally { busy = false; }
@@ -169,13 +181,13 @@ function pendingReferrer() {
 }
 function referralMessage() {
   switch (referralStatus) {
-    case 'bound': return t('邀请人已绑定，首次归因由服务端锁定，不可更改。','Inviter linked. First attribution is fixed by the server.');
-    case 'existing': return t('该钱包已有首次归因记录，服务端保留原邀请人。','This wallet already has a first attribution; the server keeps the original inviter.');
-    case 'self': return t('不能使用自己的邀请码，未提交归因。','You cannot use your own invite code; nothing was submitted.');
-    case 'invalid': return t('邀请码无效或暂不可用，未提交归因；可核对后重新填写。','Invite code invalid or unavailable; nothing was submitted. Check it and try again.');
-    case 'notbound': return t('未能绑定邀请人（可能为自邀、环路或已有归因）。','Inviter not linked (self/cycle or an existing attribution).');
-    case 'manual': return t('邀请码已提交，首次归因以服务端记录为准。','Invite code submitted. First attribution follows the server record.');
-    case 'failed': return t('邀请归因暂未提交成功；下单时会再携带推荐人，或可手动填写邀请码重试。','Invite attribution was not submitted. The order will carry the referrer again, or enter the code manually.');
+    case 'bound': return t('已绑定邀请人，之后不能更改。','Your inviter is now linked and cannot be changed.');
+    case 'existing': return t('已绑定邀请人，将保留原有绑定。','Your original inviter is already linked.');
+    case 'self': return t('不能填写自己的邀请码。','You can’t use your own code.');
+    case 'invalid': return t('邀请码不可用，请检查后再填。','Check the invite code and try again.');
+    case 'notbound': return t('未绑定成功，请检查邀请码和已有绑定。','Could not link this code. Check your code and existing inviter.');
+    case 'manual': return t('邀请码已提交，请查看绑定结果。','Code submitted. Check your inviter.');
+    case 'failed': return t('暂未绑定，下单时会再试。也可手动填写邀请码。','Not linked yet. We’ll retry at checkout, or you can enter the code.');
     default: return '';
   }
 }
@@ -198,13 +210,14 @@ async function copyText(value) {
 document.addEventListener('click',async event=>{
   const button = event.target.closest('button[data-copy-ref]');
   if (!button || button.disabled) return;
+  const original = button.innerHTML;
   button.disabled = true;
   const ok = await copyText(button.dataset.copyRef);
   button.innerHTML = ok ? icon('check',17) : icon('help',17);
   button.setAttribute('aria-label',ok ? t('已复制','Copied') : t('复制失败','Copy failed'));
   setTimeout(()=>{
     button.disabled = false;
-    button.innerHTML = icon('copy',16);
+    button.innerHTML = original;
     button.setAttribute('aria-label',button.title);
   },1500);
 });
@@ -425,7 +438,7 @@ function invitePanel(host, query, write) {
   } else {
     section.append(btn(t('复制邀请码','Copy code'),copyCode));
   }
-  section.append(el('p','muted',t('好友通过邀请链接进入并登录后自动归因；首次归因不可更改。邀请码不是登录凭据。','Friends are attributed after signing in via the invite link. First attribution is final. An invite code is not a login credential.')));
+  section.append(el('p','muted',t('好友通过链接首次登录后绑定你，绑定后不能更改。邀请码仅用于邀请。','Friends who sign in through your link keep you as their inviter. The code is only for invites.')));
   const status = referralMessage();
   if (status) section.append(el('p','muted',status));
   // Manual invite-code entry remains available (also prefilled from a web ref link).
@@ -437,20 +450,57 @@ function invitePanel(host, query, write) {
     }));
   return section;
 }
+let moduleRead, signingIn = false, reconnecting = false, signedOut = false, leaving = false;
+function preload() {
+  return moduleRead ??= import('./wallet.js').catch(error=>{
+    moduleRead = null;
+    throw error;
+  });
+}
+const official = location.origin === (mini ? 'https://app.a9.lat' : 'https://a9.lat');
+if (official) {
+  const warm = ()=>{
+    if (!document.hidden) void preload().catch(()=>{ /* A click retries the module load. */ });
+  };
+  if (window.requestIdleCallback) window.requestIdleCallback(warm,{timeout:1800});
+  else setTimeout(warm,250);
+}
+async function provider() {
+  if (sdk) return sdk;
+  const {walletProvider} = await preload();
+  return sdk ??= walletProvider(account=>{
+    if (!me || reconnecting || leaving) return;
+    if (account?.chain === '-239' && account.address === me.walletKey) return;
+    // A lost bridge must not silently change the server identity.
+    if (!mini && !account) return;
+    // On an unexpected identity change, revoke the previous session too.
+    void logout().then(error=>say(error || t('钱包已切换，请重新登录。','Wallet changed. Sign in again.')),
+      ()=>say(t('请检查钱包是否已断开。','Check that the wallet is disconnected.')));
+  });
+}
+async function connect(payload) {
+  try { return await sdk.connect(payload); }
+  catch (error) {
+    if (error?.code && failureNotice(error,t)) throw error;
+    if (/timeout/i.test(error?.name || '')) throw Object.assign(new Error('TIMEOUT'),{code:'TIMEOUT'});
+    if (/cancel|reject|not connected|declin/i.test(error?.message || ''))
+      throw Object.assign(new Error('WALLET_CANCELLED'),{code:'WALLET_CANCELLED'});
+    throw error;
+  }
+}
 async function signIn(skuId) {
-  // Local to this single login attempt. No retained order, quote or payment callback.
+  if (me || signingIn || leaving) return;
+  signingIn = true;
+  resumeVersion++;
+  checkingSession = false;
+  client.clear();
+  try { return await login(skuId); }
+  finally { signingIn = false; }
+}
+async function login(skuId) {
   const here = visit;
   const until = Date.now()+300000;
-  if (!sdk) {
-    const {walletProvider} = await import('./wallet.js');
-    sdk = walletProvider(account=>{
-      if (me && (account?.chain !== '-239' || account.address !== me.walletKey)) {
-        client.logout().catch(()=>{});
-        reset();
-        say(t('钱包已切换，请重新登录。','Wallet changed. Sign in again.'));
-      }
-    });
-  }
+  await provider();
   // Keep the initData captured at page load: in-app hash navigation replaces
   // the Telegram launch fragment, so re-reading location.hash at sign-in would
   // lose it. Only fill an initially missing value from still-current sources
@@ -458,38 +508,119 @@ async function signIn(skuId) {
   if (mini && !initData) initData = readTelegramInitData();
   let user;
   try {
-    user = await client.login(payload=>{
-      say(safari ? safariHint() : returnNote());
-      return sdk.connect(payload);
-    });
+    sdk.begin?.();
+    if (safari) say(safariHint());
+    user = await client.login(connect);
   } catch (error) {
-    // No order request exists at this point. Keep specific identity and network errors.
-    if (!skuId || failureNotice(error,t)) throw error;
-    return t('钱包登录未完成，本次未下单。','Sign-in was not completed. No order was placed.');
+    sdk.cancel?.();
+    if (sdk.current()) await sdk.disconnect();
+    if (failureNotice(error,t)) throw error;
+    return skuId ? t('钱包登录未完成，本次未下单。','Sign-in was not completed. No order was placed.') :
+      t('未能连接钱包，请重试。','Could not connect your wallet. Please try again.');
   }
   const account = sdk.current();
-  requireThat(account?.chain === '-239' && account.address === user.walletKey,'SESSION_CHANGED');
+  if (account?.chain !== '-239' || account.address !== user.walletKey) {
+    await logout();
+    requireThat(false,'SESSION_CHANGED');
+  }
+  signedOut = false;
+  suspended = document.hidden;
   me = user;
   if (skuId && here===visit && Date.now()<until) returnSku={id:skuId,until};
   render();
   // Referral attribution never delays or blocks sign-in: submit once in the
   // background and repaint when the status is known.
-  const walletKey = user.walletKey;
-  void attributePendingReferral().then(()=>{ if (me?.walletKey === walletKey) render?.(); }).catch(()=>{});
+  if (pendingReferral) void attributePendingReferral().then(()=>{
+    if (me === user) render?.(true);
+  });
 }
 async function logout() {
-  const revoke = client.logout();
-  reset();
-  const [server,provider] = await Promise.allSettled([revoke,sdk.disconnect()]);
-  if ([server,provider].some(r=>r.status === 'rejected')) return t('已清除本地状态，服务端或钱包断开待核实。','Local state cleared. Check wallet and server logout.');
+  if (leaving) return;
+  leaving = signedOut = true;
+  // Hide the outgoing account immediately. A failed revoke must stop switching.
+  suspend();
+  dialog?.close();
+  document.querySelector('#modal')?.close();
+  render?.();
+  try {
+    const [server,bridge] = await Promise.allSettled([client.logout(),sdk?.disconnect()]);
+    if (server.status==='rejected' || bridge.status==='rejected') {
+      return t('未能确认退出，请联网后重试。','Could not confirm sign-out. Reconnect and try again.');
+    }
+  } finally {
+    reset();
+    leaving = false;
+  }
 }
-function verifyConnected(wallet) {
+function walletMenu() {
+  if (!me || dialog?.open || busy || leaving) return;
+  const full = friendlyWallet(me.walletKey);
+  const menu = dialog = el('dialog','tx-dialog wallet-menu');
+  const sheet = el('div','sheet');
+  const title = t('我的钱包','My wallet');
+  menu.setAttribute('aria-label',title);
+  const close = el('button','circle');
+  close.setAttribute('aria-label',t('关闭','Close'));
+  close.innerHTML = icon('x',20);
+  close.onclick = ()=>menu.close();
+  const head = el('div','between');
+  head.append(el('h2','',title),close);
+  const copy = el('button','wallet-copy');
+  copy.dataset.copyRef = full;
+  copy.title = t('复制钱包地址','Copy wallet address');
+  copy.setAttribute('aria-label',copy.title);
+  copy.innerHTML = icon('copy',18);
+  const line = el('div','full-wallet');
+  line.append(el('b','',full),copy);
+  sheet.append(head,line);
+  for (const [label,href,glyph] of [[t('前往金库','Go to Vault'),'#/rewards','wallet'],
+    [t('我的订单','My orders'),'#/rewards?view=orders','receipt']]) {
+    const link = el('a','wallet-option',label);
+    link.href = href;
+    link.onclick = ()=>{menu.close(); if (location.hash===href) window.scrollTo(0,0);};
+    link.insertAdjacentHTML('afterbegin',icon(glyph,20));
+    link.insertAdjacentHTML('beforeend',icon('chevronRight',16));
+    sheet.append(link);
+  }
+  const change = btn(t('切换钱包','Switch wallet'),async ()=>{
+    const error = await logout();
+    return error || signIn();
+  },'wide primary');
+  const exit = btn(t('断开连接','Disconnect'),logout,'wide disconnect');
+  sheet.append(change,exit);
+  menu.append(sheet);
+  menu.onclose = ()=>menu.remove();
+  menu.onclick = event=>{ if (event.target === menu) menu.close(); };
+  document.body.append(menu);
+  menu.showModal();
+  close.focus({preventScroll:true});
+}
+function verifySession(wallet) {
   const current = sdk?.current();
-  requireThat(wallet && me?.walletKey === wallet && current?.chain === '-239' && current.address === wallet,'SESSION_CHANGED');
+  requireThat(!leaving && wallet && me?.walletKey === wallet &&
+    ((!mini && !current) || (current?.chain === '-239' && current.address === wallet)),'SESSION_CHANGED');
+}
+async function ensureSigner(wallet) {
+  verifySession(wallet);
+  if (!sdk?.current()) {
+    await provider();
+    verifySession(wallet);
+    reconnecting = true;
+    try {
+      say(safari ? safariHint() : t('请连接原钱包继续。','Reconnect the same wallet to continue.'));
+      const {account} = await connect();
+      if (account?.chain !== '-239' || account.address !== wallet) {
+        await sdk.disconnect();
+        requireThat(false,'SESSION_CHANGED');
+      }
+    } finally { reconnecting = false; }
+  }
+  verifySession(wallet);
+  requireThat(sdk.current()?.address === wallet,'SESSION_CHANGED');
 }
 function present({title,rows,prepare,after,existing=false,config,purchase}) {
   const wallet = me?.walletKey;
-  verifyConnected(wallet);
+  verifySession(wallet);
   requireThat((existing || canPay(config)) && !dialog?.open,'CHECKOUT_CHANNEL_CLOSED');
   const review = dialog = el('dialog','tx-dialog');
   review.setAttribute('aria-label',title);
@@ -501,27 +632,45 @@ function present({title,rows,prepare,after,existing=false,config,purchase}) {
     body.insertAdjacentHTML('beforeend',buySummary(sku,t,config,total,received));
     body.firstElementChild.tabIndex=-1;
   }
-  row(body,t('付款钱包','Your wallet'),wallet);
-  for (const pair of rows) row(body,...pair);
+  const walletRow = (label,value)=>body.insertAdjacentHTML('beforeend',reference(t,label,'address',value));
+  walletRow(t('付款钱包','Your wallet'),wallet);
+  for (const [label,value,exact,kind] of rows) {
+    if (kind === 'wallet') walletRow(label,value);
+    else row(body,label,value,exact);
+  }
   body.append(el('p','return-note',returnNote()));
+  if (safari) body.append(urlButton());
   const close = btn(t('返回','Back'),()=>review.close());
   const submit = btn(t('复核并打开钱包','Verify and open wallet'),async ()=>{
     submit.disabled = true;
     review.close();
-    verifyConnected(wallet);
+    await ensureSigner(wallet);
     await client.check(wallet);
+    verifySession(wallet);
+    requireThat(sdk.current()?.address === wallet,'SESSION_CHANGED');
     const intent = await prepare();
-    say(returnNote());
-    await reviewAndSend({client,wallet,current:sdk.current,send:sdk.send,intent});
-    say(t('钱包已提交，正在查单…','Submitted. Checking records…')+' '+returnNote());
-    verifyConnected(wallet);
-    if (intent.action === 'presale') submittedId = intent.refId;
-    const state = await after?.();
+    let attempted = false, state;
+    try {
+      await reviewAndSend({client,wallet,current:sdk.current,intent,send:tx=>{
+        attempted = true;
+        say(returnNote());
+        return sdk.send(tx);
+      }});
+      say(t('已提交，正在更新记录…','Submitted. Updating records…'));
+      verifySession(wallet);
+      if (intent.action === 'presale') submittedId = intent.refId;
+      state = await after?.();
+    } catch (error) {
+      if (!attempted) throw error;
+      return t('暂时无法确认交易结果。','Transaction status is unknown. ')+
+        (intent.action === 'presale' ? paymentNote() : t('请先查看原记录，勿重复签名。','Check your records before signing again.'));
+    }
     if (intent.action === 'presale' && !suspended && !document.hidden && me?.walletKey === wallet) {
       if (document.querySelector('#chest-orders')) render();
       else watchOrders(wallet);
     }
-    return t('钱包已提交。','Wallet submitted. ')+(state || t('请核对链上回执。','Check chain receipts.'))+' '+returnNote();
+    return t('钱包已提交。','Submitted to your wallet. ')+(state || t('请查看链上回执。','Check chain receipts.'))+
+      (intent.action === 'presale' ? ' '+paymentNote() : '');
   },'primary wide');
   body.append(submit,close);
   review.append(body);
@@ -533,9 +682,10 @@ function present({title,rows,prepare,after,existing=false,config,purchase}) {
     body.firstElementChild.focus({preventScroll:true});
   } else close.focus();
 }
-let offers, repaintShares;
+let offers, repaintShares, refreshWelcome;
 function updateOffers(data) {
   offers=data;
+  refreshWelcome?.(data?.config);
   repaintShares?.();
 }
 function stopOrders() {
@@ -561,7 +711,7 @@ function watchOrders(wallet,host,refreshHoldings) {
   async function update() {
     if (!active()) return;
     try {
-      verifyConnected(wallet);
+      verifySession(wallet);
       if (watching) await client.check(wallet);
       if (!active()) return;
       const list = await client.get(ordersPath(wallet));
@@ -589,7 +739,7 @@ function watchOrders(wallet,host,refreshHoldings) {
     } catch (error) {
       if (!active()) return;
       status.classList.remove('loading-sheen');
-      status.textContent = t('查单暂不可用，请到金库刷新。切勿重复付款。','Check Vault again shortly. Never pay twice.');
+      status.textContent = t('订单暂时无法加载，请稍后查看。','Orders are unavailable. Check again shortly.')+(submittedId ? ' '+paymentNote() : '');
       if (host) host.append(status);
       else if (!busy) say(status.textContent);
       if (!watching || !['TIMEOUT','API_UNAVAILABLE'].includes(error?.code)) return;
@@ -599,30 +749,44 @@ function watchOrders(wallet,host,refreshHoldings) {
   void update();
 }
 function suspend() {
+  if (!me && checkingSession) client.clear();
   suspended = true;
   checkingSession = false;
   resumeVersion++;
   stopOrders();
 }
 async function resume() {
-  if (!suspended || checkingSession || document.hidden) return;
+  if (checkingSession || document.hidden || signingIn || leaving || !official) return;
+  if (signedOut) { suspended = false; return; }
   const wallet = me?.walletKey;
-  if (!wallet) { suspended = false; return; }
+  if (!wallet && mini) { suspended = false; return; }
   const version = ++resumeVersion;
   checkingSession = true;
   try {
-    verifyConnected(wallet);
-    await client.check(wallet);
-    if (version !== resumeVersion || document.hidden || me?.walletKey !== wallet) return;
-    suspended = false;
-    render();
+    if (!wallet) {
+      const user = await client.restore();
+      if (version !== resumeVersion || document.hidden || signingIn || me) return;
+      suspended = false;
+      if (!user) return;
+      me = user;
+    } else {
+      verifySession(wallet);
+      await client.check(wallet);
+      if (version !== resumeVersion || document.hidden || me?.walletKey !== wallet) return;
+      suspended = false;
+    }
+    render(true);
     showNext();
-    if (!document.querySelector('#chest-orders')) {
+    if (wallet && !document.querySelector('#chest-orders')) {
       watchOrders(wallet);
+      // No balance is retained off the Vault page.
+      void readBalance(wallet).catch(()=>{ /* Vault always makes its own fresh read. */ });
     }
   } catch (error) {
     if (version !== resumeVersion) return;
+    if (!wallet) { suspended = false; return; }
     if (error?.code === 'SESSION_CHANGED') reset();
+    else suspended = true;
     if (!busy) say(failure(error));
   } finally {
     if (version === resumeVersion) {
@@ -633,7 +797,13 @@ async function resume() {
 }
 document.addEventListener('visibilitychange',()=>document.hidden ? suspend() : resume());
 window.addEventListener('pagehide',suspend);
-window.addEventListener('pageshow',event=>{ if (event.persisted) void resume(); });
+window.addEventListener('online',()=>{ if (suspended || !me) void resume(); });
+let firstShow = true;
+window.addEventListener('pageshow',event=>{
+  if (event.persisted || !firstShow || suspended) void resume();
+  firstShow = false;
+});
+if (!mini && official) void resume();
 window.addEventListener('hashchange',()=>{
   stopOrders();
   if (message.textContent.includes(returnNote())) say();
@@ -739,16 +909,16 @@ async function fill(host,fn) {
   const status = el('p','loading-sheen',t('正在读取…','Loading…'));
   host.append(status);
   try { await fn(); status.remove(); }
-  catch { status.classList.remove('loading-sheen'); status.textContent=t('数据待核实。请刷新重试。','Unavailable. Refresh to retry.'); }
+  catch { status.classList.remove('loading-sheen'); status.textContent=t('暂时无法加载，请稍后重试。','Could not load. Try again shortly.'); }
 }
 // Every action here is a deliberate click. No write runs just because a link was opened.
 async function verifiedPost(wallet,path,body) {
-  verifyConnected(wallet);
+  verifySession(wallet);
   await client.check(wallet);
-  verifyConnected(wallet);
+  verifySession(wallet);
   requireThat(!suspended && !document.hidden,'SESSION_CHANGED');
   const result = await client.post(path,body,crypto.randomUUID());
-  verifyConnected(wallet);
+  verifySession(wallet);
   return result;
 }
 
@@ -791,13 +961,14 @@ function welcome(slot,wallet,config) {
         ()=>claim('/api/cards/claim-newbie',{}),'newbie'));
     } else if (mine && Array.isArray(freeChests) && config?.chestMall?.enabled && !freeChests.length) {
       slot.append(giftBanner(t('免费新手箱','Free starter chest'),
-        t('领取时核验剩余额度','Subject to remaining quota'),t('领取新手箱','Claim chest'),
+        t('限量，领完即止','While supplies last'),t('领取新手箱','Claim chest'),
         ()=>claim('/api/chests/starter',{}),'starter'));
     }
   }
   return {
     mine(value){mine=value;paint();},
     chests(value){freeChests=value;paint();},
+    config(value){config=value;paint();},
   };
 }
 
@@ -846,14 +1017,14 @@ function personal(host,wallet,query,team,config) {
     await verifiedPost(wallet,path,body);
     after?.();
     render();
-    return t('服务已受理，请核对最新记录。','Accepted. Check the latest records.');
+    return t('已提交，请查看最新记录。','Submitted. Check your latest records.');
   };
   const header = box(t('账户信息','Account details'),host);
   header.classList.add('member-id');
   header.insertAdjacentHTML('beforeend',reference(t,t('主网钱包','Mainnet wallet'),'address',wallet));
   row(header,t('邀请码','Invite code'),me.referralCode);
   const actions = el('div','tx-actions');
-  actions.append(btn(t('刷新记录','Refresh records'),()=>render()),btn(t('断开连接','Disconnect'),logout));
+  actions.append(btn(t('刷新记录','Refresh records'),()=>render()),btn(t('断开连接','Disconnect'),logout,'disconnect'));
   header.append(actions);
   const invite = invitePanel(host, query, write);
   if (team) {
@@ -889,7 +1060,12 @@ function personal(host,wallet,query,team,config) {
   balance.classList.add('funds','member-wallet');
   balance.insertAdjacentHTML('afterbegin',walletArt(false));
   const address = el('div','wallet-line between');
-  address.append(el('span','',t('主网钱包','Mainnet wallet')),el('b','address',wallet.slice(0,6)+'…'+wallet.slice(-6)));
+  const copy = el('button','address',shortWallet(wallet));
+  copy.dataset.copyRef = friendlyWallet(wallet);
+  copy.title = t('复制钱包地址','Copy wallet address');
+  copy.setAttribute('aria-label',copy.title);
+  copy.insertAdjacentHTML('beforeend',icon('copy',15));
+  address.append(el('span','',t('主网钱包','Mainnet wallet')),copy);
   balance.append(address);
   const locked = box(t('锁仓与领取','Stakes and claims'),host);
   locked.classList.add('member-locked','claim');
@@ -907,6 +1083,8 @@ function personal(host,wallet,query,team,config) {
   header.before(balance,locked,assets);
   const slot = el('div','welcome-slot');
   const gifts = welcome(slot,wallet,config);
+  // The cookie may return before the public catalog. Refresh only the banner.
+  refreshWelcome = gifts.config;
   host.prepend(slot);
   const id = pendingChest;
   const help = id && target?.ref !== me.referralCode?.toUpperCase() ?
@@ -1050,11 +1228,11 @@ function captureDraft(app) {
 }
 function mount({app,match,data,render:paint,restore,openChest}) {
   render = paint;
+  refreshWelcome = null;
   if (data?.config) settings = data.config;
   for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
   const wallet = suspended || document.hidden ? null : me?.walletKey;
   const {route:r,query} = match;
-  if (data?.config?.network==='mainnet') supplyPanel(app.querySelector('.verify-project:not(:has(.verify-warning))'),t);
   const outlet = app.querySelector('.tx-list');
   if (outlet) {
     if (wallet) {
@@ -1062,9 +1240,9 @@ function mount({app,match,data,render:paint,restore,openChest}) {
       restore?.(outlet);
     }
     else if (me && !document.hidden) {
-      const retry = box(t('核对钱包会话','Verify wallet session'),outlet);
-      if (checkingSession) retry.append(el('p','',t('正在核对…','Checking…')));
-      else retry.append(btn(t('重新核对','Retry verification'),resume));
+      const retry = box(t('恢复登录','Resume sign-in'),outlet);
+      if (checkingSession) retry.append(el('p','',t('正在恢复…','Resuming…')));
+      else retry.append(btn(t('重试','Retry'),resume));
     }
     if (r.tab==='team') {
       const drops = el('section','panel tx-block invite-drops');
@@ -1086,7 +1264,7 @@ function mount({app,match,data,render:paint,restore,openChest}) {
   if (!market && !wallet) return;
   const tab = r.path === '/market/history' ? 'trade' : query.tab === 'fuse' ? 'fusion' : query.tab;
   if (market && !['fusion','trade'].includes(tab)) return;
-  app.querySelector('.verify-project, .links').before(host);
+  app.querySelector('.start-guide, .links').before(host);
   if (!market) host.tabIndex = -1;
   if (!wallet) {
     box(t('登录后查看个人记录','Sign in to see your records'),host).append(btn(t('连接钱包','Connect wallet'),signIn,'primary'));
@@ -1122,7 +1300,7 @@ function available(sku,config) {
   try { return checkoutPricing(config,sku).totalPayNano===sku.totalPayNano; }
   catch { return false; } // An incomplete or inconsistent fee schedule is view-only.
 }
-function chest({sku,modal,data}) {
+function chest({sku,modal,data,render}) {
   forgetSelection();
   const target = modal.querySelector('.m-final');
   const config = data.config;
@@ -1133,8 +1311,11 @@ function chest({sku,modal,data}) {
   const wallet = me?.walletKey;
   const button = btn(wallet ? t('创建订单','Create order') : t('连接钱包','Connect wallet'),async ()=>{
     modal.close();
-    if (!wallet) return signIn(sku.skuId);
-    verifyConnected(wallet);
+    if (!wallet) {
+      if (me) { returnSku={id:sku.skuId,until:Date.now()+300000}; return render(); }
+      return signIn(sku.skuId);
+    }
+    verifySession(wallet);
     await client.check(wallet);
     requireThat(canPay(config),'QUOTE_CHANGED');
     // D-14: carry the launch invite as the existing `referrerId` field when the
@@ -1153,14 +1334,16 @@ function chest({sku,modal,data}) {
 }
 // Theme changes rebuild the header without remounting the current page.
 document.querySelector('#header').addEventListener('click',event=>{
-  if (event.target.closest('[data-wallet]')) run(me ? logout : signIn);
+  if (!event.target.closest('[data-wallet]')) return;
+  if (me) walletMenu();
+  else void run(signIn);
 });
 export const experience = {
   captureDraft,updateOffers,
   // Keep Telegram's original launch fragment in memory for wallet login.
   launchHash: target?.skuId ? '#/market' : mini && target?.chestId ? '#/rewards' : null,
-  teamRewards,supplyPanel,
-  account:()=>'<button data-wallet class="account">'+(me ? me.walletKey.slice(0,5)+'…'+me.walletKey.slice(-4) : t('连接钱包','Connect wallet'))+
+  teamRewards,supplyPanel,guide,
+  account:()=>'<button data-wallet class="account" aria-haspopup="dialog">'+(me && !leaving ? shortWallet(me.walletKey) : t('连接钱包','Connect wallet'))+
     '<span class="account-icon">'+icon('wallet',18)+'</span></button>',
   vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest,
   dashboard:(options,details)=>dashboard(options,!!me,details),practice,marketTools,catalogSummary,priceStatus,about,
