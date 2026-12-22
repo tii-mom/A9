@@ -117,7 +117,17 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
         'EQDS2JL7UTzLH7DBcWoOugjY83IATPoQa3fcGt-3a-fdiK4J',
         'EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv'
       ];
-      assert.deepEqual(await page.locator('.contract code').allTextContents(),deployed);
+      const digest='8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05';
+      const tx='a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f';
+      const proof=page.locator('#verification .genesis-proof');
+      assert.match(await proof.innerText(),/A9_CARD_V1 · batch_1/);
+      assert.deepEqual(await proof.locator('dd').allTextContents(),['360,880','1,000,000']);
+      assert.equal(await proof.locator('a').getAttribute('href'),'https://tonviewer.com/transaction/'+tx);
+      assert.deepEqual(await page.locator('.contract code').allTextContents(),[...deployed,digest,tx]);
+      for(const [i,value] of [digest,tx].entries()){
+        await proof.locator('[data-copy]').nth(i).click();
+        assert.equal(await page.evaluate(()=>window.copiedAddress),value);
+      }
       for(const [i,address] of deployed.entries()){
         const item=page.locator('.contract').nth(i);
         assert.equal(await item.locator('a').getAttribute('href'),'https://tonviewer.com/'+address);
@@ -130,6 +140,11 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
       for(const width of [320,360,375,390,430,760,820,1280,1380,1440]){
         await page.setViewportSize({width,height:880});
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
+        if(process.env.A9_UX_SHOTS && [320,375,390,760,1380].includes(width))
+          await proof.screenshot({path:process.env.A9_UX_SHOTS+'/'+surface+'-paper-'+v+'-'+width+'.png'});
+        assert.ok(await proof.locator('dt,dd,.compact-address').evaluateAll(nodes=>nodes.length===6 &&
+          nodes.every(n=>n.offsetWidth>0 && n.scrollWidth<=n.clientWidth+1 &&
+            n.offsetHeight<=Math.ceil(parseFloat(getComputedStyle(n).lineHeight))+1)),String(width));
         const layout=await page.evaluate(()=>{
           const rect=s=>document.querySelector(s).getBoundingClientRect();
           const [a,b]=document.querySelectorAll('#price table');
