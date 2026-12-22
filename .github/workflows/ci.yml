@@ -53,6 +53,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        # The checkout fixture replays the hash-pinned historical D1 bootstrap.
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
       - uses: pnpm/action-setup@v4
