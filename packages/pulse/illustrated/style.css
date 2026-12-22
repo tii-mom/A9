@@ -313,3 +313,12 @@ html[lang="en"] .paper-details [lang="zh-CN"],html[lang="zh-CN"] .paper-details 
  .contract:not([data-manual]) code{display:none}
  .contract:not([data-manual]) .compact-address{display:block;color:var(--ink);font:14px/1.6 ui-monospace,monospace;grid-column:1/-1;user-select:all}
 }
+
+.genesis-proof{padding-block:16px}
+.genesis-proof>strong{color:var(--lime)}
+.genesis-proof dl{margin:10px 0}
+.genesis-proof dl div{display:flex;justify-content:space-between;gap:6px;font-size:clamp(12px,3.5vw,16px)}
+.genesis-proof dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
+.genesis-proof .contract{border-top:1px solid var(--line)}
+.genesis-proof .contract:not([data-manual]) code{display:none}
+.genesis-proof .contract:not([data-manual]) .compact-address{display:block;grid-column:1;white-space:nowrap;font:14px/1.6 ui-monospace,monospace;color:var(--ink)}

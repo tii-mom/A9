@@ -147,7 +147,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       config.network === 'mainnet' && config.protocolVersion === 'v17.5' &&
       !config.stale && !config.degraded && Array.isArray(rounds) && rounds.length === 0;
     const [mine, user] = await Promise.allSettled([
-      client.get('/api/cards/mine'), unopened ? null : client.get(validId ? ticketQuery(from, to) : userPath),
+      client.get('/api/cards/mine'), unopened ? null : client.get(validId ? ticketQuery(from, to)+'&view=tickets' : userPath+'?view=tickets'),
     ]);
     if (!active() || seq !== revision) return;
     const data = mine.value, portfolio = user.value;
@@ -234,7 +234,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const [c, round] = await Promise.all([client.get('/api/config'), client.get('/api/rounds/' + n)]);
     connected();
     requireState(validConfig(c) && validRound(round,n));
-    const u = await client.get(ticketQuery(n,n));
+    const u = await client.get(ticketQuery(n,n)+'&fresh=1');
     connected();
     requireState(validUser(u) && u.ticketRange.fromRound === n && u.ticketRange.toRound === n &&
       u.tickets.every(ticket => ticket?.roundId === n));

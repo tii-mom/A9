@@ -189,6 +189,12 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
     if (method==='GET'&&path.startsWith('/api/user/')) {
       if (state.balanceGate) await state.balanceGate;
       const params=url.searchParams,from=Number(params.get('fromRound')||1),to=Number(params.get('toRound')||2);
+      if(params.get('view')==='balance') return apiResponse(route,{
+        walletAddress:wallet,privateDataVisible:true,balanceAvailable:true,ticketsAvailable:true,
+        a9BalanceRaw:state.balance||'1100000000000',lockedRaw:'1000000000000',claimableRaw:'1000000000123',
+        tickets:state.tickets.map(({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw})=>
+          ({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw})),
+      });
       return apiResponse(route,{
         walletAddress:wallet,protocolVersion:'v17.5',privateDataVisible:true,balanceAvailable:true,
         ticketsAvailable:true,jettonWallet,a9BalanceRaw:state.balance||'1100000000000',lockedRaw:'1000000000000',
@@ -355,7 +361,7 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
         }});
       }
       const body=request.postData()?JSON.parse(request.postData()):null;
-      state.requests.push({method:request.method(),path,body,headers:request.headers()});
+      state.requests.push({method:request.method(),path,query:url.search,body,headers:request.headers()});
       try {return await responseFor(route,request.method(),path,url,body);}
       catch(error) {return apiResponse(route,{code:'TEST_UNHANDLED',message:error.message},500);}
     }
@@ -1087,5 +1093,50 @@ test('verified pre-round keeps inventory recovery and skips the unused portfolio
   await page.evaluate(()=>location.hash='/round');
   await page.locator('[data-copy-ref="qsi_123456789abc"]').waitFor();
   assert.deepEqual(privatePaths(),['/api/cards/mine']);
+  assert.deepEqual(errors,[]);
+});
+
+for (const surface of ['web','mini']) test(surface+' · repaint keeps unsent drafts, selection and scroll only in this view',async t=>{
+  const {page,state,login,expectNoOverflow,errors}=await openCandidate(t,surface,{channels:{web:true,mini:true},viewport:{width:390,height:844}});
+  await login();
+  const go=p=>page.evaluate(p=>location.hash='/'+p,p);
+  await go('team');
+  const first=page.locator('input[name=teamId]').first();
+  const second=page.locator('input[name=teamId]').last();
+  await second.fill('Captain');
+  await first.fill('Member');
+  await first.evaluate(n=>n.setSelectionRange(1,4));
+  const action=name=>page.locator('#header [data-action='+name+']');
+  for(const width of [320,375,390,760,1380]){
+    await page.setViewportSize({width,height:844});
+    for(const lang of ['zh-CN','en']){
+      await first.evaluate(n=>n.scrollIntoView({block:'center'}));
+      await action('language').click();
+      assert.equal(await page.locator('html').getAttribute('lang'),lang);
+      for(const theme of ['light','dark']){
+        await action('theme').click();
+        assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
+        assert.deepEqual(await first.evaluate(n=>[n.value,n.selectionStart,n.selectionEnd,n===document.activeElement,
+          n.getBoundingClientRect().bottom>0 && n.getBoundingClientRect().top<innerHeight]),['Member',1,4,true,true]);
+        assert.equal(await second.inputValue(),'Captain');
+        await expectNoOverflow(surface+' '+width+' '+lang+' '+theme);
+        if(process.env.A9_UX_SHOTS) await page.screenshot({path:join(process.env.A9_UX_SHOTS,[surface,width,lang,theme].join('-')+'.png')});
+      }
+    }
+  }
+  assert.equal(state.requests.filter(r=>r.path.startsWith('/api/user/')).length,0);
+  await go('market?tab=trade&view=sell');
+  const price=page.locator('input[inputmode=decimal]').first();
+  await price.fill('3.17');
+  await action('language').click();
+  assert.equal(await price.inputValue(),'3.17');
+  await go('team');
+  assert.equal(await first.inputValue(),'');
+  await go('rewards');
+  await page.locator('.member-amount').waitFor();
+  assert.equal(state.requests.filter(r=>r.path.startsWith('/api/user/')).at(-1).query,'?view=balance');
+  await go('round');
+  await waitUntil(()=>state.requests.some(r=>r.path.startsWith('/api/user/')&&r.query.includes('view=tickets')),'ticket projection');
+  assert.deepEqual(state.submissions,[]);
   assert.deepEqual(errors,[]);
 });

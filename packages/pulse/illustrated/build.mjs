@@ -40,6 +40,8 @@ function render(view,integrity){
    ['RoundController','EQDS2JL7UTzLH7DBcWoOugjY83IATPoQa3fcGt-3a-fdiK4J'],
    [t('2-of-3 治理多签','2-of-3 multisig'),'EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv'],
  ]
+ const digest='8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05'
+ const execution='a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f'
  const external=(url,label)=>'<a target="_blank" rel="noopener noreferrer" href="'+url+'">'+label+' '+icon('upRight',15)+'</a>'
  const cards=[1,2,3,4,5].map(n=>cardFace('T'+n,10n**BigInt(n+1)*unit))
  const chapters=t(['发行与分配','通关条件','奖励分配','解锁与领取','目标价推演','本金风险','主网核验'],['Token allocation','Pass conditions','Reward split','Vesting and claims','Target prices','Principal at risk','Verify on TON'])
@@ -141,6 +143,19 @@ ${table([t('情形','Case'),t('退回','Refund'),t('损失','Loss')],[[t('失败
 <div class="contracts">${contracts.map(([name,address])=>`<div class="contract"><strong>${name}</strong><code title="${address}" aria-label="${address}">${address}</code><span class="compact-address" title="${address}" aria-label="${address}">${address.slice(0,8)}…${address.slice(-8)}</span>
 <div><button data-copy aria-label="${t('复制','Copy')} ${name}">${icon('copy',16)}<span aria-live="polite">${t('复制','Copy')}</span></button>
 ${external('https://tonviewer.com/'+address,'Tonviewer')}</div></div>`).join('')}</div>
+<h3>${t('冲关卡创世发行上限','Genesis card caps')}</h3>
+<div class="contracts genesis-proof" aria-label="A9_CARD_V1">
+<strong>A9_CARD_V1 · batch_1</strong>
+<dl>
+<div><dt>${t('可交易冲关卡','Tradable cards')}</dt><dd>360,880</dd></div>
+<div><dt>${t('新人绑定 T1','Bound T1 for newcomers')}</dt><dd>1,000,000</dd></div>
+</dl>
+${[[t('上限摘要','Cap digest')+' · SHA-256',digest],[t('执行交易','Execution'),execution]].map(([label,value])=>`<div class="contract">
+<strong>${label}</strong><code title="${value}" aria-label="${value}">${value}</code>
+<span class="compact-address" title="${value}" aria-label="${value}">${value.slice(0,8)}…${value.slice(-8)}</span>
+<div><button data-copy aria-label="${t('复制','Copy')} ${label}">${icon('copy',16)}<span aria-live="polite">${t('复制','Copy')}</span></button>
+${value===execution?external('https://tonviewer.com/transaction/'+execution,'Tonviewer'):''}</div></div>`).join('')}
+</div>
 <p class="social">${t('官方社群','Official channels')} ${external('https://t.me/a9lat','Telegram')} ${external('https://x.com/A9_Ton','X')}</p>
 
 ${[

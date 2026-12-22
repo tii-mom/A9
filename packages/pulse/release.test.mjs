@@ -177,6 +177,7 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
           if (illustrated && name.startsWith('greenpaper/') && [
             'https://tonviewer.com/EQD5ERoni3ivh1NENIOFB7LqvkCZxCukHEnMxDJQvGabgDmT',
             'https://tonviewer.com/EQDS2JL7UTzLH7DBcWoOugjY83IATPoQa3fcGt-3a-fdiK4J',
+            'https://tonviewer.com/transaction/a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f',
             'https://tonviewer.com/EQDvqsqV4wxrwZlvY1Iwfc5T4bs8zn86xK1r-YdZIvLk1uBv',
             'https://t.me/a9lat','https://x.com/A9_Ton',
           ].includes(link)) {

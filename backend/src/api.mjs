@@ -1,3 +1,4 @@
+import { healthSummary } from './health-summary.mjs';
 import { testnetBotMenu } from './testnet-bot-menu.mjs';
 import { WalletSessions, bearerValue, cookieValue, authCookie, allowedBrowserOrigin, isValidAttemptToken, ATTEMPT_COOKIE, SESSION_COOKIE, REFERRAL_COOKIE, LOGIN_TTL, SESSION_TTL, BEARER_TTL } from './wallet-sessions.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
@@ -729,16 +730,14 @@ export function createApiRouter({
         if (typeof healthChecker === 'function') {
           const checks = await healthChecker({ nowSec });
           const healthy = checks?.ok !== false;
-          const resolvedProtocol = checks?.protocolVersion || env.A9_PROTOCOL_VERSION || 'v17';
-          const resolvedServiceVersion = checks?.serviceVersion || formatServiceProtocolVersion(resolvedProtocol);
+          const summary = healthSummary(env, checks);
           // 公共 /api/health 永不按请求头提权暴露内部数据库报错或堆栈细节（运维诊断请走受审计的 /api/admin/health）
           const safeChecks = {
             ok: healthy,
             ready: checks?.ready === true,
             alive: true,
             network: checks?.network || env.A9_NETWORK || null,
-            protocolVersion: resolvedProtocol,
-            serviceVersion: resolvedServiceVersion,
+            ...summary,
             phase: checks?.phase || null,
             chain: checks?.chain || null,
             runner: checks?.runner || null,
@@ -747,7 +746,6 @@ export function createApiRouter({
             cacheAgeSec: checks?.cacheAgeSec ?? null,
             // D-07：只暴露非敏感布尔/枚举；告警未配置或 Webhook 缺失在公开健康页也可见（不改变 ready）。
             alertsConfigured: checks?.alertsConfigured === true,
-            alertDeliveryDegraded: checks?.alertDeliveryDegraded === true,
             webhookConfigured: checks?.webhookConfigured === true,
             refundReserveStatus: checks?.refundReserve?.status || 'UNKNOWN',
             payouts: checks?.payouts ? {
@@ -772,7 +770,8 @@ export function createApiRouter({
             {
               service: 'a9mini-v15-worker',
               status: healthy ? 'ok' : 'degraded',
-              version: resolvedServiceVersion,
+              version: summary.serviceVersion,
+              ...summary,
               alive: true,
               ready: checks?.ready === true,
               checks: safeChecks,
@@ -1482,8 +1481,19 @@ export function createApiRouter({
         if (strictWalletCheck && !normalizeTonAddress(wallet)) {
           return err('BAD_REQUEST', 'invalid TON wallet address', 400);
         }
+        const view = query.view;
+        if (view !== undefined && view !== 'balance' && view !== 'tickets') {
+          return err('BAD_REQUEST', 'unsupported wallet view', 400);
+        }
         const range = resolveTicketRoundRange(query, stateStore);
         if (range.error) return err('BAD_REQUEST', range.error, 400);
+        // Session-bound views never fall back to the anonymous legacy response.
+        if (view) {
+          const parsed = parseTonAddress(wallet);
+          if (!parsed || (env.A9_NETWORK === 'mainnet' && parsed.testOnly))
+            return err('BAD_REQUEST', 'invalid wallet for network', 400);
+          await walletAccount(wallet);
+        }
         let onchain = { jettonWallet: null, a9BalanceRaw: null, balanceAvailable: false, tickets: [], ticketsAvailable: false, onchainAvailable: false };
         if (userReader) {
           try {
@@ -1609,6 +1619,41 @@ export function createApiRouter({
               };
             })
           : [];
+        if (view) {
+          // Project after ticket enrichment. The existing cache stores only the original chain read.
+          const base = {
+            walletAddress: wallet,
+            privateDataVisible: true,
+            balanceAvailable: onchain.balanceAvailable === true,
+            a9BalanceRaw: onchain.a9BalanceRaw ?? null,
+            ticketsAvailable: onchain.ticketsAvailable === true && Array.isArray(onchain.tickets),
+          };
+          if (view === 'balance') return ok({
+            ...base,
+            // The vault dial consumes only these reward fields.
+            tickets: enrichedTickets.map(({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw}) =>
+              ({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw})),
+            claimableRaw: totalsKnown ? totalClaimableRaw.toString() : null,
+            lockedRaw: totalsKnown ? totalLockedRaw.toString() : null,
+          });
+          // Include the identity and quote inputs checked again by the review UI.
+          const fields = [
+            'roundId','roundState','amountRaw','owner','rc','protocolVersion','ticketAddress','ticketAddressRaw',
+            'pending','exited','principalDone','rewardClaimedRaw','canEarlyExit','earlyExitRefundRaw','earlyExitBurnRaw',
+            'canClaim','claimablePrincipalRaw','claimableRewardRaw','claimableTotalRaw','actionableClaimRaw','lockedRemainingRaw',
+          ];
+          return ok({
+            ...base,
+            protocolVersion: onchain.protocolVersion,
+            jettonWallet: onchain.jettonWallet ?? null,
+            tickets: enrichedTickets.map(ticket => Object.fromEntries(
+              fields.filter(key => Object.hasOwn(ticket,key)).map(key => [key,ticket[key]]))),
+            ticketRange: {
+              fromRound: range.fromRound, toRound: range.toRound,
+              currentRoundId: currentKnown ? range.currentRoundId : null,
+            },
+          });
+        }
         let owner = false;
         let viewerKey = null;
         try {
