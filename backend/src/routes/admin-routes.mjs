@@ -1,4 +1,7 @@
 import { healthSummary } from '../health-summary.mjs';
+import { readOpsDashboard } from '../ops-dashboard.mjs';
+import { parseOpsAssumptions } from '../ops-funds.mjs';
+import { formatOpsReport, formatOpsView } from '../ops-report.mjs';
 import { buildOperatorOverview, defaultOperatorSettings } from '../operator-overview.mjs';
 import { readTestnetReferrals } from '../mainnet-referrals.mjs';
 import { handleMainnetCardReview } from './mainnet-card-review.mjs';
@@ -146,6 +149,25 @@ export async function handleAdminRoutes(ctx) {
     const offset = Number(query?.offset || 0);
     if (!Number.isSafeInteger(offset) || offset < 0) return err('BAD_REQUEST', 'invalid offset', 400);
     return ok({ items: await listCardReviews(questCardEngine.db, { offset }) });
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/ops-dashboard') {
+    const adm = await authorizeAdmin(headers, env, { allowReadOnly: true });
+    if (!adm.authorized) return err('UNAUTHORIZED', 'admin session required', 401);
+    const db = opsDb();
+    if (!db) return err('DATABASE_UNAVAILABLE', 'dashboard unavailable', 503);
+    const { gramUsd, period = 'today' } = query || {};
+    if (!['today', 'yesterday'].includes(period) || Object.keys(query || {}).some(k => !['period', 'gramUsd'].includes(k))) {
+      return err('BAD_REQUEST', 'unsupported dashboard option', 400);
+    }
+    try { parseOpsAssumptions({ gramUsd }); }
+    catch { return err('BAD_REQUEST', 'invalid manual rate', 400); }
+    try {
+      const dashboard = await readOpsDashboard({ db, env, nowSec, previous: period === 'yesterday', gramUsd });
+      return ok({ ...dashboard, dryRun: true, reportText: formatOpsReport(dashboard), viewText: formatOpsView(dashboard) });
+    } catch {
+      return err('OPS_UNAVAILABLE', 'dashboard snapshot unavailable', 503);
+    }
   }
 
   if (method === 'GET' && pathname === '/api/admin/overview') {
