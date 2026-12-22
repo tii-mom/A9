@@ -1,20 +1,21 @@
 // Input: a complete, privately exported Wrangler SQL dump. No Cloudflare credentials or remote writes.
-// node operations/verify-d1-release.mjs <export.sql> <new-private-directory> 0001|0002|0003|0004 [expected-sha256]
+// node operations/verify-d1-release.mjs <export.sql> <new-private-directory> 0001|0002|0003|0004|0005 [expected-sha256]
 import {createHash} from 'node:crypto';
 import {DatabaseSync,constants as C,backup} from 'node:sqlite';
 import {readFileSync,writeFileSync,mkdirSync,realpathSync,lstatSync} from 'node:fs';
 import {resolve,join,dirname,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {RELEASE_MIGRATIONS as releases} from './lib/production-env.mjs';
-import {checkStandaloneD1,STANDALONE_RELEASE_MIGRATIONS} from '../backend/src/v175/database.mjs';
+import {reviewedScripts} from '../backend/db/init-local.mjs';
+import {isD1Metadata,checkStandaloneD1,checkStandaloneSeeds,STANDALONE_RELEASE_MIGRATIONS,ORACLE_MIGRATION} from '../backend/src/v175/database.mjs';
 import {schemaSnapshot,compareSnapshots} from '../backend/db/check-schema.mjs';
 import {reconcile} from './reconcile.mjs';
 
 const root = resolve(import.meta.dirname,'..');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const requireOk = (ok,code) => { if (!ok) throw Error('D1_CHECK_'+code); };
-const series = releases.map(r=>r.name);
-const business = db => schemaSnapshot(db).filter(t=>!['d1_migrations','_cf_KV'].includes(t.name));
+const series = [...releases.map(r=>r.name),ORACLE_MIGRATION];
+const business = db => schemaSnapshot(db).filter(t=>!['d1_migrations','_cf_KV'].includes(t.name) && !isD1Metadata(t));
 const totals = db => ['presale_orders','presale_payouts','presale_inbound_txs','chain_scan_cursors','quest_cards']
   .map(table=>db.prepare('SELECT count(*) n FROM '+table).get().n);
 
@@ -41,7 +42,7 @@ async function verify(db,ref,n) {
   requireOk(compareSnapshots(business(ref),business(db)).equal,'SCHEMA');
   requireOk(db.prepare('PRAGMA integrity_check').get().integrity_check === 'ok'
     && db.prepare('PRAGMA foreign_key_check').all().length===0,'INTEGRITY');
-  const missing = await checkStandaloneD1({prepare(sql){
+  const missing = await (n < 4 ? checkStandaloneSeeds : checkStandaloneD1)({prepare(sql){
     const stmt = db.prepare(sql);
     return {all:()=>({results:stmt.all()}),first:()=>stmt.get()};
   }});
@@ -50,14 +51,15 @@ async function verify(db,ref,n) {
 }
 
 export async function backupAndVerify(source,output,expected,sha) {
-  requireOk(/^000[1-4]$/.test(expected) && releases.length===4
-    && series.join()===STANDALONE_RELEASE_MIGRATIONS.join(),'EXPECTED_VERSION');
+  requireOk(/^000[1-5]$/.test(expected) && releases.length===4
+    && series.slice(0,4).join()===STANDALONE_RELEASE_MIGRATIONS.join(),'EXPECTED_VERSION');
   const n=Number(expected);
   const scripts = releases.map(m=>{
     const bytes=readFileSync(join(root,m.path));
     requireOk(bytes.length===m.bytes && hash(bytes)===m.sha256,'RELEASE_DIGEST');
     return bytes.toString();
   });
+  scripts.push(reviewedScripts(5)[4].sql);
   const stat=lstatSync(source);
   requireOk(stat.isFile() && (stat.mode&0o077)===0,'DUMP_PERMISSIONS');
   const dir=join(realpathSync(dirname(resolve(output))),basename(resolve(output)));
@@ -95,7 +97,7 @@ export async function backupAndVerify(source,output,expected,sha) {
       requireOk(before.join()===totals(db).join(),'DATA_CHANGED');
     }
     const report=reconcile(db,{network:'mainnet'});
-    const result={ok:report.ok,sourceVersion:expected,planned:series.slice(n),rehearsedThrough:'0004',
+    const result={ok:report.ok,sourceVersion:expected,planned:series.slice(n),rehearsedThrough:'0005',
       integrity:'ok',foreignKeyViolations:0,businessTables:business(db).filter(o=>o.type==='table').length,
       dumpSha256:digest,sqliteSha256:hash(readFileSync(target)),counts:before,
       anomalies:report.anomalies?.length,recipientCheck:report.summary?.quotes?.inboundRecipientCheck};

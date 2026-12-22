@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { cp, unlink, mkdir, mkdtemp, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { makeCheckoutQuote } from '../../backend/src/presale-checkout-quote.mjs';
 import { formatTonAddress } from '../../backend/src/ton-address.mjs';
-import { BASELINE_MIGRATION } from '../../backend/src/v175/database.mjs';
+import { STANDALONE_RELEASE_MIGRATIONS } from '../../backend/src/v175/database.mjs';
 import { preflight } from '../preflight.mjs';
 import { reconcile } from '../reconcile.mjs';
 import { APPROVED_ROUTES, REQUIRED_PRODUCTION_SECRET_NAMES, validateConfig } from '../lib/config.mjs';
@@ -144,7 +144,7 @@ test('init-local creates a new SQLite baseline once and --prepare writes baselin
   const before = createHash('sha256').update(await readFile(file)).digest('hex');
   const db = new DatabaseSync(file, { readOnly: true });
   const migrations = db.prepare('SELECT name FROM d1_migrations').all();
-  assert.deepEqual(migrations.map(r => r.name), [BASELINE_MIGRATION]);
+  assert.deepEqual(migrations.map(r => r.name), STANDALONE_RELEASE_MIGRATIONS);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM promo_budget_ledger').get().n, 6);
   db.close();
   const second = run(['backend/db/init-local.mjs', '--out', file]);
@@ -170,13 +170,16 @@ test('init-local creates a new SQLite baseline once and --prepare writes baselin
     await cp(join(REPO, 'backend/migrations', sourceName), join(copyRoot, 'backend/migrations', sourceName));
   }
   await cp(join(REPO, 'backend/src/v175/database.mjs'), join(copyRoot, 'backend/src/v175/database.mjs'));
+  const [BASELINE_MIGRATION] = STANDALONE_RELEASE_MIGRATIONS;
+  await mkdir(join(copyRoot,'backend/db/release'));
+  const frozen = join(REPO,'backend/db/release',BASELINE_MIGRATION);
+  await cp(frozen,join(copyRoot,'backend/db/release',BASELINE_MIGRATION));
   const prepared = run([join(copyRoot, 'backend/db/init-local.mjs'), '--prepare']);
   assert.equal(prepared.status, 0, prepared.stderr);
   const releaseFile = join(copyRoot, 'backend/db/release', BASELINE_MIGRATION);
   assert.ok(existsSync(releaseFile));
   assert.equal(await readFile(releaseFile, 'utf8'),
-    (await readFile(join(REPO, 'backend/db/baseline.sql'), 'utf8')) + '\n'
-      + (await readFile(join(REPO, 'backend/db/seed.sql'), 'utf8')));
+    await readFile(frozen,'utf8'));
   assert.deepEqual((await readdir(join(copyRoot, 'backend/db/release'))).sort(),
     [BASELINE_MIGRATION, ...incrementalSources.map(([releaseName]) => releaseName)].sort());
   for (const [releaseName, sourceName] of incrementalSources) {
@@ -187,6 +190,10 @@ test('init-local creates a new SQLite baseline once and --prepare writes baselin
   const backendEntries = await readdir(join(copyRoot, 'backend'));
   assert.deepEqual(backendEntries.sort(), ['db', 'migrations', 'src']);
   assert.deepEqual((await readdir(join(copyRoot, 'backend/db'))).sort(), ['baseline.sql', 'init-local.mjs', 'release', 'seed.sql']);
+  const extra = join(copyRoot,'backend/db/release/0006_unreviewed.sql');
+  await writeFile(extra,'SELECT 1');
+  assert.notEqual(run([join(copyRoot,'backend/db/init-local.mjs'),'--prepare']).status,0);
+  await unlink(extra);
   // Idempotent when the generated content matches; refuses a modified incremental release file.
   assert.equal(run([join(copyRoot, 'backend/db/init-local.mjs'), '--prepare']).status, 0);
   await writeFile(join(copyRoot, 'backend/db/release', '0002_presale_inbound_to_address.sql'), 'tampered');

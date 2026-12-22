@@ -5,7 +5,7 @@ import {mkdtempSync,readFileSync,rmSync,writeFileSync,statSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {backupAndVerify} from '../verify-d1-release.mjs';
-import {RELEASE_MIGRATIONS} from '../lib/production-env.mjs';
+import {reviewedScripts} from '../../backend/db/init-local.mjs';
 import {preparePublic} from '../prepare-public.mjs';
 import {validateConfig,REQUIRED_GATE_OFF} from '../lib/config.mjs';
 import {validateDeployEnv} from '../../backend/src/cf-worker.mjs';
@@ -14,20 +14,20 @@ import {DATABASE_ID,PRODUCTION} from '../../runner/containers/production.mjs';
 function dump(t,n,tail='') {
   const root=mkdtempSync(join(tmpdir(),'a9-restore-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
-  const sql=RELEASE_MIGRATIONS.slice(0,n).map(m=>readFileSync(new URL('../../'+m.path,import.meta.url),'utf8')
+  const sql=reviewedScripts(5).slice(0,n).map(m=>m.sql
     + "\nINSERT INTO d1_migrations(name) VALUES ('"+m.name+"');").join('\n');
   const src=join(root,'dump.sql');
   writeFileSync(src,'CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL UNIQUE,applied_at TEXT DEFAULT CURRENT_TIMESTAMP);\n'+sql+tail,{mode:0o600});
   return [src,join(root,'private'),String(n).padStart(4,'0')];
 }
 
-for (const n of [1,2,3,4]) test('private backup restores original release '+n+' then rehearses only outstanding increments',async t=>{
+for (const n of [1,2,3,4,5]) test('private backup restores original release '+n+' then rehearses only outstanding increments',async t=>{
   const args=dump(t,n);
   const before=readFileSync(args[0]);
   const result=await backupAndVerify(...args);
   assert.equal(result.ok,true);
-  assert.equal(result.businessTables,80);
-  assert.deepEqual(result.planned,RELEASE_MIGRATIONS.slice(n).map(m=>m.name));
+  assert.equal(result.businessTables,82);
+  assert.deepEqual(result.planned,reviewedScripts(5).slice(n).map(m=>m.name));
   assert.equal(result.foreignKeyViolations,0);
   assert.equal(statSync(args[1]).mode & 0o777,0o700);
   for (const f of ['export.sql','verification.json','restored.sqlite'])

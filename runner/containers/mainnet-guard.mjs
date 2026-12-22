@@ -1,7 +1,7 @@
 import { PRODUCTION as config, DATABASE_ID } from './production.mjs';
 import { normalizeTonAddress, parseTonAddress } from '../../backend/src/ton-address.mjs';
 import { matchesTonChainIdentity } from '../../backend/src/toncenter.mjs';
-import { STANDALONE_RELEASE_MIGRATIONS as releases } from '../../backend/src/v175/database.mjs';
+import { checkStandaloneD1 } from '../../backend/src/v175/database.mjs';
 
 const accounts = [config.A9_PRESALE_HOT_WALLET_ADDRESS,config.A9_TEAM_WALLET_ADDRESS].map(normalizeTonAddress);
 const validHash = value => typeof value === 'string' && /^(?:[a-f0-9]{64}|[a-zA-Z0-9+/]{43}=)$/i.test(value)
@@ -19,9 +19,7 @@ export function mainnetOutbound(request,mode,send=fetch) {
 export async function verifyLedger(env) {
   if (env.LEDGER_ID !== DATABASE_ID || env.A9_NETWORK !== 'mainnet' || env.TONCENTER_TESTNET_API_KEY
       || env.TONCENTER_API_BASE || env.TONCENTER_V3_API_BASE || !env.DB) throw Error('MAINNET_BINDING_INVALID');
-  const {results} = await env.DB.prepare('SELECT name FROM d1_migrations ORDER BY id').all();
-  if (results?.length !== releases.length || !results.every((row,i)=>row.name === releases[i]))
-    throw Error('MAINNET_MIGRATIONS_REQUIRED');
+  if ((await checkStandaloneD1(env.DB)).length) throw Error('MAINNET_MIGRATIONS_REQUIRED');
   const other = await env.DB.prepare("SELECT 1 AS n FROM runner_heartbeats WHERE network!='mainnet' OR runner_id!=? LIMIT 1")
     .bind(config.A9_RUNNER_ID).first();
   if (other) throw Error('FOREIGN_RUNNER');
