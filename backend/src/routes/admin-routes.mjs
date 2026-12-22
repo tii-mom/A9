@@ -1,3 +1,4 @@
+import { healthSummary } from '../health-summary.mjs';
 import { buildOperatorOverview, defaultOperatorSettings } from '../operator-overview.mjs';
 import { readTestnetReferrals } from '../mainnet-referrals.mjs';
 import { handleMainnetCardReview } from './mainnet-card-review.mjs';
@@ -180,10 +181,13 @@ export async function handleAdminRoutes(ctx) {
       return err('UNAUTHORIZED', 'invalid or missing admin token', 401);
     }
     const ops = buildOperationsReadiness(env);
-    const alertState = await readAlertState(nowSec);
+    const raw = typeof healthChecker === 'function' ? await healthChecker({ nowSec }) : null;
+    const alertState = raw?.alerts && Object.hasOwn(raw.alerts,'state')
+      ? raw.alerts.state : await readAlertState(nowSec);
     const opsHealth = buildOpsHealth(ops, alertState);
+    const summary = healthSummary(env, raw ?? opsHealth, alertState);
     if (typeof healthChecker === 'function') {
-      const checks = await healthChecker({ nowSec });
+      const checks = { ...raw, ...summary };
       const healthy = checks?.ok !== false;
       const merged = {
         alertsConfigured: checks?.alertsConfigured ?? opsHealth.alertsConfigured,
@@ -200,7 +204,10 @@ export async function handleAdminRoutes(ctx) {
         {
           service: 'a9mini-v15-worker',
           status: healthy ? 'ok' : 'degraded',
-          version: '17.3.0',
+          version: summary.serviceVersion,
+          ready: checks.ready === true,
+          alive: true,
+          ...summary,
           checks,
           ...merged,
         },
@@ -210,7 +217,8 @@ export async function handleAdminRoutes(ctx) {
     return ok({
       service: 'a9mini-v15-worker',
       status: 'ok',
-      version: '17.3.0',
+      version: summary.serviceVersion,
+      ...summary,
       checks: null,
       ...opsHealth,
       refundReserve: null,

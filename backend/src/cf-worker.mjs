@@ -1756,8 +1756,9 @@ export default {
       if (dbOk && hasD1) {
         try {
           const rows = await env.DB.prepare('SELECT status, last_sent_at, detail_json FROM admin_alert_state').all();
-          alertState = summarizeAdminAlertState(rows?.results || [], Math.floor(Date.now()/1000));
-        } catch { alertState = null; }
+          if (!Array.isArray(rows?.results)) throw new Error('ALERT_STATE_UNKNOWN');
+          alertState = summarizeAdminAlertState(rows.results, Math.floor(Date.now()/1000));
+        } catch { alertState = {unavailable:true}; }
       }
       const payouts = dbOk && hasD1 ? await readPayoutHealth(env.DB) : undefined;
       return {dbOk,dbError,runnerHeartbeats,pendingOrders,missingMigrations,alertState,payouts};
@@ -1770,15 +1771,15 @@ export default {
         : cached?.fetchedAt ? Math.max(0, checkNow - cached.fetchedAt) : null;
       const {dbOk,dbError,runnerHeartbeats,pendingOrders,missingMigrations,alertState,payouts} =
         await (healthProbe ?? readHealthDatabase());
-      const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, missingMigrations, nowSec: checkNow });
+      const readiness = buildReadiness({ env, ps, dbOk, dbBound: hasD1, heartbeats: runnerHeartbeats, pendingOrders, chainError, missingMigrations, alertState, nowSec: checkNow });
       const ops = buildOperationsReadiness(env);
-      const alertDeliveryDegraded = ops.alertDeliveryDegraded || Boolean(alertState && alertState.stuckClaims > 0);
+      const {alertDeliveryDegraded} = readiness;
       return {
         ok: readiness.ready,
         ...readiness,
         alertsConfigured: ops.alertsConfigured,
         alertDeliveryDegraded,
-        alerts: { ...ops.alerts, state: alertState },
+        alerts: { ...ops.alerts, degraded: alertDeliveryDegraded, state: alertState },
         webhook: ops.webhook,
         admin: ops.admin,
         db: { bound: hasD1, ok: dbOk, ...(dbError ? { error: dbError } : {}) },

@@ -296,3 +296,29 @@ test('新增退款准备金告警发送失败时回滚、不消费状态，下�
   assert.equal(row2.status, 'FIRING');
   assert.equal(Number(row2.last_sent_at), NOW + 1);
 });
+
+test('both health surfaces agree on runtime versions and separate recovery from stuck delivery',async()=>{
+  for(const stuckClaims of [0,1]){
+    const state={stuckClaims};
+    const healthChecker=async()=>({ok:true,ready:true,protocolVersion:'v17.5',publicReady:true,
+      alertsConfigured:true,alertDeliveryDegraded:false,alerts:{state}});
+    const {request}=adminFixture({healthChecker});
+    const pub=(await request('GET','/api/health')).body.data;
+    const adm=(await request('GET','/api/admin/health',{headers:{'x-a9-admin-token':READ_TOKEN}})).body.data;
+    for(const data of [pub,adm]){
+      assert.equal(data.ready,true);
+      assert.equal(data.version,'17.5.0');
+      for(const row of [data,data.checks]){
+        assert.equal(row.protocolVersion,'v17.5');
+        assert.equal(row.serviceVersion,'17.5.0');
+        assert.equal(row.alertDeliveryDegraded,!!stuckClaims);
+        assert.equal(row.operationalDegraded,!!stuckClaims);
+        assert.equal(row.publicReady,!stuckClaims);
+      }
+    }
+    assert.ok(!JSON.stringify(pub).includes('stuckClaims'));
+  }
+  const checks=buildReadiness({env:baseEnv(),dbBound:true,dbOk:true,nowSec:NOW,alertState:{stuckClaims:1}});
+  assert.ok(checks.publicBlockers.includes('ALERT_DELIVERY_DEGRADED'));
+  assert.equal(checks.publicReady,false);
+});

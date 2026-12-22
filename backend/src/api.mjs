@@ -1,3 +1,4 @@
+import { healthSummary } from './health-summary.mjs';
 import { testnetBotMenu } from './testnet-bot-menu.mjs';
 import { WalletSessions, bearerValue, cookieValue, authCookie, allowedBrowserOrigin, isValidAttemptToken, ATTEMPT_COOKIE, SESSION_COOKIE, REFERRAL_COOKIE, LOGIN_TTL, SESSION_TTL, BEARER_TTL } from './wallet-sessions.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
@@ -729,16 +730,14 @@ export function createApiRouter({
         if (typeof healthChecker === 'function') {
           const checks = await healthChecker({ nowSec });
           const healthy = checks?.ok !== false;
-          const resolvedProtocol = checks?.protocolVersion || env.A9_PROTOCOL_VERSION || 'v17';
-          const resolvedServiceVersion = checks?.serviceVersion || formatServiceProtocolVersion(resolvedProtocol);
+          const summary = healthSummary(env, checks);
           // 公共 /api/health 永不按请求头提权暴露内部数据库报错或堆栈细节（运维诊断请走受审计的 /api/admin/health）
           const safeChecks = {
             ok: healthy,
             ready: checks?.ready === true,
             alive: true,
             network: checks?.network || env.A9_NETWORK || null,
-            protocolVersion: resolvedProtocol,
-            serviceVersion: resolvedServiceVersion,
+            ...summary,
             phase: checks?.phase || null,
             chain: checks?.chain || null,
             runner: checks?.runner || null,
@@ -747,7 +746,6 @@ export function createApiRouter({
             cacheAgeSec: checks?.cacheAgeSec ?? null,
             // D-07：只暴露非敏感布尔/枚举；告警未配置或 Webhook 缺失在公开健康页也可见（不改变 ready）。
             alertsConfigured: checks?.alertsConfigured === true,
-            alertDeliveryDegraded: checks?.alertDeliveryDegraded === true,
             webhookConfigured: checks?.webhookConfigured === true,
             refundReserveStatus: checks?.refundReserve?.status || 'UNKNOWN',
             payouts: checks?.payouts ? {
@@ -772,7 +770,8 @@ export function createApiRouter({
             {
               service: 'a9mini-v15-worker',
               status: healthy ? 'ok' : 'degraded',
-              version: resolvedServiceVersion,
+              version: summary.serviceVersion,
+              ...summary,
               alive: true,
               ready: checks?.ready === true,
               checks: safeChecks,

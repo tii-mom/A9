@@ -192,6 +192,7 @@ export function buildReadiness({
   pendingOrders = false,
   chainError = false,
   missingMigrations = [],
+  alertState = null,
   nowSec,
 }) {
   const network = String(env.A9_NETWORK || '').toLowerCase();
@@ -243,10 +244,11 @@ export function buildReadiness({
   };
   // D-07/D-10/F-10：不锁死运行时故障恢复（ready 保持原语义），但显式区分「关闭态可部署」与「正式营业就绪」。
   const ops = buildOperationsReadiness(env);
+  const alertDeliveryDegraded = ops.alertDeliveryDegraded || alertState?.unavailable === true || alertState?.stuckClaims > 0;
   const refundReserve = latestRefundReserveState(heartbeats);
   const publicBlockers = [...reasons];
   if (!ops.alertsConfigured) publicBlockers.push('ALERTS_NOT_CONFIGURED');
-  if (ops.alertDeliveryDegraded) publicBlockers.push('ALERT_DELIVERY_DEGRADED');
+  if (alertDeliveryDegraded) publicBlockers.push('ALERT_DELIVERY_DEGRADED');
   if (!ops.webhookConfigured) publicBlockers.push('WEBHOOK_NOT_CONFIGURED');
   if (refundReserve?.status !== 'OK') {
     publicBlockers.push(refundReserve?.status === 'SHORTFALL' ? 'REFUND_RESERVE_SHORTFALL' : 'REFUND_RESERVE_NOT_OK');
@@ -256,7 +258,7 @@ export function buildReadiness({
   const stage = String(env?.A9_LAUNCH_STAGE || '').trim().toLowerCase();
   const readinessTier = publicReady
     ? 'public-ready'
-    : (stage === 'pilot' && reasons.length === 0 && ops.alertsConfigured && ops.webhookConfigured)
+    : (stage === 'pilot' && reasons.length === 0 && ops.alertsConfigured && !alertDeliveryDegraded && ops.webhookConfigured)
       ? 'pilot-ready'
       : (stage === 'closed' || env?.A9_PUBLIC_READ_ONLY === '1') && reasons.length === 0
         ? 'closed-deployable'
@@ -266,7 +268,7 @@ export function buildReadiness({
     chain: chainInfo,
     runner: { required, status: heartbeatOk ? 'READY' : required ? 'UNAVAILABLE' : 'NOT_REQUIRED', maxAgeSec },
     alertsConfigured: ops.alertsConfigured,
-    alertDeliveryDegraded: ops.alertDeliveryDegraded,
+    alertDeliveryDegraded,
     webhookConfigured: ops.webhookConfigured,
     alerts: ops.alerts,
     webhook: ops.webhook,
