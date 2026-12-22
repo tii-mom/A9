@@ -19,7 +19,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { applyMigrations, FROZEN_THROUGH, migrationFiles } from './build-baseline.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkStandaloneD1 } from '../src/v175/database.mjs';
+import { checkStandaloneD1, isD1Metadata } from '../src/v175/database.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const ROOT = resolve(HERE, '..');
@@ -246,7 +246,7 @@ if (isMain) {
         ref.close();
         const actual = schemaSnapshot(db);
         const tracking = actual.find(item => item.type === 'table' && item.name === 'd1_migrations');
-        const diff = compareSnapshots(expected, actual.filter(item => item !== tracking));
+        const diff = compareSnapshots(expected, actual.filter(item => item !== tracking && !isD1Metadata(item)));
         // Wrangler creates its own tracking table. Check its contents independently from the 207 business objects.
         const missing = !tracking ? ['MIGRATION_TRACKING_MISSING'] : await checkStandaloneD1({
           prepare(sql) {

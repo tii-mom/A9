@@ -103,3 +103,15 @@ test('loaders stripping SQL line comments still yield the reviewed catalog', asy
     if (i >= 3) await checkBoth(db,true);
   }
 });
+
+test('workerd metadata must have the reviewed DDL, other _cf_ objects are rejected',async t=>{
+  const db=create(t);
+  db.exec('CREATE TABLE _cf_METADATA ( key INTEGER PRIMARY KEY, value BLOB )');
+  await checkBoth(db,true);
+  apply(db,scripts[4]);
+  await checkBoth(db,true);
+  db.exec('ALTER TABLE _cf_METADATA ADD COLUMN unexpected TEXT');
+  await checkBoth(db,false);
+  db.exec('DROP TABLE _cf_METADATA; CREATE TABLE _cf_other (key TEXT)');
+  await checkBoth(db,false);
+});

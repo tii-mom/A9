@@ -29,6 +29,13 @@ function canonicalDDL(sql) {
     token => token.startsWith('--') ? '' : token);
 }
 
+// workerd adds this internal table to the live catalog but omits it from
+// SQL exports. Exclude only its reviewed definition, never a name prefix.
+export function isD1Metadata({type,name,sql}) {
+  return type === 'table' && name === '_cf_METADATA' &&
+    sql.replace(/\s+/g,' ').trim() === 'CREATE TABLE _cf_METADATA ( key INTEGER PRIMARY KEY, value BLOB )';
+}
+
 // Standard D1 records names, not original SQL bytes. Check bytes BEFORE applying
 // (db/init-local.mjs), and bind the actual DDL to that manifest at runtime.
 // One statement avoids a mixed ledger/catalog snapshot during the cutover.
@@ -44,7 +51,7 @@ export async function checkStandaloneD1(db) {
     return [...missing, 'MIGRATION_LATEST_MISMATCH'];
   }
   const manifest = rows.map(({name},i) => [name, RELEASE_HASHES[i]]);
-  const catalog = results.filter(r => r.part === 1).map(({type,name,sql}) => [type,name,canonicalDDL(sql)]);
+  const catalog = results.filter(r => r.part === 1 && !isD1Metadata(r)).map(({type,name,sql}) => [type,name,canonicalDDL(sql)]);
   const bytes = new TextEncoder().encode(JSON.stringify([manifest,catalog]));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
   const hash = Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');

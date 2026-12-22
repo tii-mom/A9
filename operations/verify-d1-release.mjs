@@ -7,7 +7,7 @@ import {resolve,join,dirname,basename} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {RELEASE_MIGRATIONS as releases} from './lib/production-env.mjs';
 import {reviewedScripts} from '../backend/db/init-local.mjs';
-import {checkStandaloneD1,checkStandaloneSeeds,STANDALONE_RELEASE_MIGRATIONS,ORACLE_MIGRATION} from '../backend/src/v175/database.mjs';
+import {isD1Metadata,checkStandaloneD1,checkStandaloneSeeds,STANDALONE_RELEASE_MIGRATIONS,ORACLE_MIGRATION} from '../backend/src/v175/database.mjs';
 import {schemaSnapshot,compareSnapshots} from '../backend/db/check-schema.mjs';
 import {reconcile} from './reconcile.mjs';
 
@@ -15,7 +15,7 @@ const root = resolve(import.meta.dirname,'..');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const requireOk = (ok,code) => { if (!ok) throw Error('D1_CHECK_'+code); };
 const series = [...releases.map(r=>r.name),ORACLE_MIGRATION];
-const business = db => schemaSnapshot(db).filter(t=>!['d1_migrations','_cf_KV'].includes(t.name));
+const business = db => schemaSnapshot(db).filter(t=>!['d1_migrations','_cf_KV'].includes(t.name) && !isD1Metadata(t));
 const totals = db => ['presale_orders','presale_payouts','presale_inbound_txs','chain_scan_cursors','quest_cards']
   .map(table=>db.prepare('SELECT count(*) n FROM '+table).get().n);
 
