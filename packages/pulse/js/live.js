@@ -309,8 +309,13 @@ function showReadStatus() {
   app.prepend(hint);
 }
 
-function render() {
+let paintedHash;
+function render(repaint = false) {
   const match = route();
+  const preserve = repaint === true && paintedHash === location.hash;
+  const restore = preserve && experience ? experience.captureDraft(app) : undefined;
+  const top = scrollY;
+  paintedHash = location.hash;
   const focused = document.activeElement?.closest('nav a');
   head(match.route.tab);
   const name = navItems().find(([key])=>key === match.route.tab)?.[2] ?? t('战队','Squad');
@@ -326,7 +331,8 @@ function render() {
     ${experience ? `<button data-action="about">${t('关于 A9 · 公开核验','About A9 · Verify')}</button>` : ''}
     <button data-action="network">${icon('eye',16)} ${t('数据来源','Data source')}</button>
   </footer>`;
-  experience?.mount({app,match,t,data,render});
+  experience?.mount({app,match,t,data,render,restore});
+  if (preserve && document.activeElement === document.body) window.scrollTo(0,top);
   showReadStatus();
   if (focused) {
     const group = focused.parentElement.className;
@@ -414,12 +420,19 @@ document.addEventListener('click',e=>{
     return;
   }
   if (action === 'close') modal.close();
-  if (action === 'language') { root.lang = t('en','zh-CN'); render(); header.querySelector('[data-action=language]').focus({preventScroll:true}); }
+  if (action === 'language') {
+    const editing = document.activeElement?.matches('input[data-draft]');
+    root.lang = t('en','zh-CN');
+    render(true);
+    if (!editing) header.querySelector('[data-action=language]').focus({preventScroll:true});
+  }
   if (action === 'theme') {
     root.dataset.theme = root.dataset.theme === 'light' ? 'dark' : 'light';
     head(route().route.tab);
     for(const link of app.querySelectorAll('a[href^="/greenpaper/"],a[data-document]')) link.href=paperPath(t,link.dataset.document);
-    header.querySelector('[data-action=theme]').focus({preventScroll:true});
+    if (document.activeElement?.matches('input[data-draft]'))
+      document.activeElement.scrollIntoView({block:'center',behavior:'instant'});
+    else header.querySelector('[data-action=theme]').focus({preventScroll:true});
   }
   if (action === 'language' || action === 'theme') {
     const url = new URL(location.href);
@@ -552,7 +565,7 @@ async function refresh(reset = false, manual = false) {
       }
       const timing = modal.querySelector('.test-periods');
       if (timing) timing.innerHTML = testPeriods();
-      if (!activeVault()) render();
+      if (!activeVault()) render(true);
     } else if (modal.open && modal.querySelector('[data-action=refresh]')) {
       modal.querySelector('[data-read]').textContent = date(data.chainReadAt)+' UTC+8';
     }
@@ -585,7 +598,12 @@ function signature(key,value) {
   return typeof value === 'bigint' ? value.toString() : value;
 }
 
+header.addEventListener('mousedown',event=>{
+  if (document.activeElement?.matches('input[data-draft]') &&
+      event.target.closest('[data-action=language],[data-action=theme]')) event.preventDefault();
+});
 window.addEventListener('hashchange',()=>{
+  if (paintedHash === location.hash) return;
   const glide = captureNavigation();
   modal.close();
   const wasTeam = onTeam;

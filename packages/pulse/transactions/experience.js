@@ -503,7 +503,7 @@ function stopOrders() {
   orderVersion++;
 }
 async function readBalance(wallet) {
-  const u = await client.get('/api/user/'+encodeURIComponent(wallet));
+  const u = await client.get('/api/user/'+encodeURIComponent(wallet)+'?view=balance');
   requireThat(u.privateDataVisible && mainnetKey(u.walletAddress)===wallet && u.balanceAvailable === true);
   return u;
 }
@@ -539,7 +539,6 @@ function watchOrders(wallet,host,refreshHoldings) {
         host.replaceChildren(host.querySelector('h2'),contents);
         if (watching && !pending) refreshHoldings();
       } else if (watching && !pending) {
-        await readBalance(wallet);
         if (active() && !busy) say(t('订单状态已更新，请到金库核对。','Order updated. Check your Vault.'));
       }
       if (!pending) return;
@@ -577,7 +576,6 @@ async function resume() {
     showNext();
     if (!document.querySelector('#chest-orders')) {
       watchOrders(wallet);
-      await readBalance(wallet);
     }
   } catch (error) {
     if (version !== resumeVersion) return;
@@ -635,6 +633,7 @@ function form(host,label,fields,send) {
   form.setAttribute('aria-label',label);
   for (const [key,title,value,hint] of fields) {
     const input = el('input','');
+    input.dataset.draft = fields.map(([name])=>name).join('-')+':'+key;
     input.name=key; input.placeholder=title; input.required=true; input.maxLength=100;
     input.setAttribute('aria-label',title);
     input.value = value || '';
@@ -955,7 +954,33 @@ function personal(host,wallet,query,team,config) {
       : t('在 Telegram 小程序内绑定通知接收人。','Link your recipient inside the Telegram Mini App.')));
   });
 }
-function mount({app,match,data,render:paint}) {
+// Carry editable text through a single repaint. Never retain a preview, a
+// confirmation, or a value from another route, session or mutation.
+function captureDraft(app) {
+  if (!me || suspended || busy || document.hidden) return;
+  const owner = me, revision = client.revision(), route = location.hash;
+  const values = new Map();
+  for (const field of app.querySelectorAll('input[data-draft]:enabled')) {
+    const selection = field === document.activeElement ? [field.selectionStart,field.selectionEnd] : null;
+    if (field.value || selection) values.set(field.dataset.draft,{value:field.value,selection});
+  }
+  if (!values.size) return;
+  return host=>{
+    if (me !== owner || revision !== client.revision() || suspended || busy || document.hidden ||
+        location.hash !== route || !host.isConnected) return;
+    for (const field of host.querySelectorAll('input[data-draft]:enabled')) {
+      const draft = values.get(field.dataset.draft);
+      if (!draft || field === document.activeElement) continue;
+      field.value = draft.value;
+      if (draft.selection && document.activeElement === document.body) {
+        field.focus({preventScroll:true});
+        field.setSelectionRange(...draft.selection);
+        field.scrollIntoView({block:'center',behavior:'instant'});
+      }
+    }
+  };
+}
+function mount({app,match,data,render:paint,restore}) {
   render = paint;
   if (data?.config) settings = data.config;
   for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
@@ -964,7 +989,10 @@ function mount({app,match,data,render:paint}) {
   if (data?.config?.network==='mainnet') supplyPanel(app.querySelector('.verify-project:not(:has(.verify-warning))'),t);
   const outlet = app.querySelector('.tx-list');
   if (outlet) {
-    if (wallet) personal(outlet,wallet,query,r.tab==='team',data?.config);
+    if (wallet) {
+      personal(outlet,wallet,query,r.tab==='team',data?.config);
+      restore?.(outlet);
+    }
     else if (me && !document.hidden) {
       const retry = box(t('核对钱包会话','Verify wallet session'),outlet);
       if (checkingSession) retry.append(el('p','',t('正在核对…','Checking…')));
@@ -1013,7 +1041,11 @@ function mount({app,match,data,render:paint}) {
       client.get('/api/chests/me').then(result=>gifts.chests(result?.freeChests)).catch(()=>{});
     }
   }
-  fill(host,()=>market ? renderCards(ctx) : renderRound(ctx));
+  fill(host,async()=>{
+    if (!market) return renderRound(ctx);
+    await renderCards(ctx);
+    restore?.(host);
+  });
 }
 function chest({sku,modal,data}) {
   const target = modal.querySelector('.m-final');
@@ -1049,6 +1081,7 @@ document.querySelector('#header').addEventListener('click',event=>{
   if (event.target.closest('[data-wallet]')) run(me ? logout : signIn);
 });
 export const experience = {
+  captureDraft,
   // Keep Telegram's original launch fragment in memory for wallet login.
   launchHash: mini && target ? (target.chestId ? '#/rewards' : '#/market') : null,
   teamRewards,supplyPanel,

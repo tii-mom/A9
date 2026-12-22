@@ -329,6 +329,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const form = node('div','tx-actions');
     const input = node('input');
     input.inputMode = 'decimal';
+    input.dataset.draft = 'price:'+item.cardId+':'+(current || 'new');
     input.placeholder = t('标价，至少 1 A9','Price, minimum 1 A9');
     input.setAttribute('aria-label',input.placeholder);
     const info = node('div');

@@ -23,8 +23,9 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
       return typeof value === 'string' ? value : '';
     } catch { return ''; }
   };
-  let mineRead;
+  let mineRead, revision = 0;
   function clear() {
+    revision++;
     mineRead = null;
     clearTimeout(timer);
     bearer = until = key = null;
@@ -33,8 +34,9 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
   function expire() { clear(); expired(); }
   function run(method,...args) {
     if (method === 'GET') return requestData(method,...args);
+    revision++;
     mineRead = null;
-    return requestData(method,...args).finally(()=>{ mineRead = null; });
+    return requestData(method,...args).finally(()=>{ revision++; mineRead = null; });
   }
   async function requestData(method, path, body, idempotencyKey, publicRequest = false) {
     requireThat(site === origin && /^\/api\/[a-z]/.test(path), 'ORIGIN_FORBIDDEN');
@@ -131,7 +133,7 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     try { if (key) await post('/api/auth/logout', {transport}); }
     finally { clear(); }
   }
-  return {get, post, patch:(path,body)=>run('PATCH',path,body),check,login,logout,clear};
+  return {revision:()=>revision, get, post, patch:(path,body)=>run('PATCH',path,body),check,login,logout,clear};
 }
 
 export async function reviewAndSend({client, wallet, current, send, intent}) {
