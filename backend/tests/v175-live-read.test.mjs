@@ -154,6 +154,9 @@ async function diagnosticFixture(t) {
 
 test('v17.5 D1 cache exception is recoverable and still starts RPC reads',async t=>{
   const f=await diagnosticFixture(t);
+  // Both detail-route warnings use the same controlled clock. Real setup time
+  // must not consume part of the 31s interval before the throwing-sink test.
+  t.mock.method(Date,'now',()=>now*1000);
   f.d1=true;
   const result=await f.read('rounds/1');
   assert.equal(result.status,200);
