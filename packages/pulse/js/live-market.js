@@ -76,10 +76,45 @@ export function market(data, t, query = {}, experience = null) {
   </section>`;
 }
 
-export function chestDetail(sku,t) {
+// Shared by the offer and the verified payment review. Never derive a quote from display text.
+export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.baseA9Raw) {
+  const beforeLaunch = config.network==='mainnet' && config.poolState?.currentRoundId===0;
+  const notice = beforeLaunch
+    ? t('尚未建池，A9 暂缺公开流动性。Round 1 未开启。',
+        'No pool yet. A9 lacks public liquidity. Round 1 has not started.')
+    : t('A9 的价格和流动性存在风险。','A9 price and liquidity can change.');
+  return `<section class="buy-summary" aria-label="${t('购买说明','Purchase summary')}" data-metal="${html(sku.tier)}">
+    <div class="buy-total">${chestArt(sku)}<div>
+      <span>${t('实付（含配送费）','Total incl. delivery')}</span>
+      <strong>${html(gram(total))}</strong>
+      <small>${t('钱包网络费另计','Wallet network fee extra')}</small>
+    </div></div>
+    <div class="buy-line"><span>${t('钱包实收','To wallet')}</span>
+      <strong title="${html(a9Display(received).exact)}">${html(a9Display(received).text)} A9</strong></div>
+    <div class="buy-line"><span>${t('金库固定赠卡','Fixed Vault cards')}</span>
+      <strong>${html(guaranteed(sku,t))}</strong></div>
+    <p>${t('冲关时需另备与卡面总额相同的 A9。','Entering a round requires A9 equal to the cards’ face value.')}
+      <span>${notice}</span></p>
+  </section>`;
+}
+
+export function chestDetail(sku,t,config) {
   const cards = guaranteed(sku,t);
   const amount = a9Display(sku.baseA9Raw);
   const unknown = t('待核实','Unverified');
+  if (config && sku.chestRewardVersion==='fixed-2x-v1' && cards) {
+    return `<div class="m-live-detail">
+      ${buySummary(sku,t,config)}
+      <div class="buy-breakdown">
+        ${row(t('箱价','Chest'),gram(sku.priceNano))}
+        ${row(t('配送费','Delivery'),gram(sku.deliveryFeeNano))}
+        ${row(t('累计冲关额度','Total entry capacity'),...a9Line(sku.cardQuotaA9Raw))}
+      </div>
+      <p class="m-note">${t('每轮最多 3 张卡。购买后自动开箱，无法撤销。',
+        'Up to 3 cards per round. Chests open automatically. All sales are final.')}</p>
+      <p class="m-final">${icon('shieldAlert',17)}${t('暂不能下单，请勿转账。','Ordering unavailable. Do not send funds.')}</p>
+    </div>`;
+  }
   return `<div class="m-live-detail">
     <div class="m-unbox" data-metal="${html(sku.tier)}">
       ${chestArt(sku)}

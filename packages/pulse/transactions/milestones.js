@@ -1,11 +1,45 @@
 // Display-only receipts. A first read of a historical order is never a transition.
 import {deliveryStep} from './checkout.js';
+import {mainnetKey} from './client.js';
 import {a9Display} from '../js/money.js';
 import {icon} from '../js/primitives.js';
 import {face} from './panels.js';
 
 const tierId = /^T[1-5]$/;
 const hash = value => typeof value==='string' && /^(?:[a-f\d]{64}|[a-z\d+/_-]{43}=?)$/i.test(value);
+function delivered(o) {
+  return deliveryStep(o)===3 && hash(o.inboundTxHash) && hash(o.payoutTxHash) && o.refundTonNano==='0' &&
+    typeof o.totalA9Raw==='string' && /^[1-9]\d{0,29}$/.test(o.totalA9Raw) && Array.isArray(o.issuedCards) &&
+    o.issuedCards.length>0 && o.issuedCards.every(c=>typeof c?.tier==='string' && tierId.test(c.tier));
+}
+
+// History needs no observed transition. Only return a public catalog row, never an order.
+export function shareableSku(o,wallet,data) {
+  const config=data?.config;
+  if (config?.network!=='mainnet' || o?.network!=='mainnet' || !delivered(o) ||
+      typeof o.orderId!=='string' || !/^[a-f0-9]{32}$/.test(o.orderId) || o.memo!=='buy:'+o.orderId ||
+      o.quoteState!=='LOCKED' || o.paymentAvailable!==false || o.checkoutQuoteVersion!==2 ||
+      o.chestRewardVersion!=='fixed-2x-v1' || o.openMode!=='INSTANT' ||
+      !Array.isArray(data.skus) || !Array.isArray(config.presaleHotWallet?.allowedSkus) ||
+      !config.presaleHotWallet.allowedSkus.includes(o.skuId)) return null;
+  const sku=data.skus.find(s=>s?.skuId===o.skuId);
+  if (!sku || sku.chestRewardVersion!==o.chestRewardVersion || o.totalA9Raw!==String(sku.baseA9Raw) ||
+      o.baseA9Raw!==o.totalA9Raw || o.bonusA9Raw!=='0' || o.tonNano!==String(sku.priceNano) ||
+      o.deliveryFeeNano!==String(sku.deliveryFeeNano) || o.payTonNano!==String(sku.totalPayNano) ||
+      o.cardQuotaA9Raw!==String(sku.cardQuotaA9Raw)) return null;
+  const counts=new Map();
+  for (const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
+  const cards=[...counts].sort(([a],[b])=>b.localeCompare(a)).map(([tier,n])=>n+'×'+tier).join(' + ');
+  if (cards!==sku.guaranteedCardsZh || cards!==sku.guaranteedCardsEn) return null;
+  try {
+    const payee=mainnetKey(o.payTo);
+    const sale=config.presaleSaleWallet;
+    const hot=config.presaleHotWallet.address;
+    if (mainnetKey(o.walletAddress)!==wallet || payee===wallet ||
+      ![sale?.address||hot,sale?.legacyHotWalletAddress||hot].some(a=>a && mainnetKey(a)===payee)) return null;
+  } catch { return null; } // Malformed addresses must not enable sharing.
+  return sku;
+}
 export function receiptTracker() {
   const pending = new Map(), shown = new Set();
   return (wallet,orders)=>{
@@ -21,10 +55,7 @@ export function receiptTracker() {
         continue;
       }
       if (o.status!=='COMPLETED') { pending.delete(key); continue; }
-      if (step!==3 || !o.skuId || pending.get(key)!==o.skuId ||
-          !hash(o.inboundTxHash) || !hash(o.payoutTxHash) || o.refundTonNano!=='0' ||
-          typeof o.totalA9Raw!=='string' || !/^[1-9]\d{0,29}$/.test(o.totalA9Raw) || !Array.isArray(o.issuedCards) ||
-          !o.issuedCards.length || !o.issuedCards.every(c=>tierId.test(c?.tier))) continue;
+      if (!o.skuId || pending.get(key)!==o.skuId || !delivered(o)) continue;
       const counts=new Map();
       for (const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
       pending.delete(key);

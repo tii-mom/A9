@@ -1,6 +1,6 @@
 import {buildV15PresaleTx} from '../../../backend/src/vendor/v15-tx.js';
 import {mainnetKey,requireThat} from './client.js';
-import {raw,a9Line} from '../js/money.js';
+import {raw} from '../js/money.js';
 
 const now = () => Math.floor(Date.now()/1000);
 const fresh = (at, current) => Number.isSafeInteger(at) && at <= current + 5000 && current - at < 60000;
@@ -134,11 +134,9 @@ export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web',ob
   const gram = v=>raw(v)+' GRAM';
   return {
     title:t('核对付款','Review payment'),
+    purchase:{sku,total:o.payTonNano,received:o.totalA9Raw},
     rows:[[t('订单','Order'),o.orderId],[t('收款地址','Recipient'),o.payTo],
       [t('箱价','Chest'),gram(o.tonNano)],[t('配送费','Delivery'),gram(o.deliveryFeeNano)],
-      [t('实付，另计网络费','Total + network fee'),gram(o.payTonNano)],
-      [t('钱包实收目标','Expected in wallet'),...a9Line(o.totalA9Raw)],
-      [t('金库赠卡','Vault cards'),t(sku.guaranteedCardsZh,sku.guaranteedCardsEn)],
       [t('被动退款扣费','Return fee'),gram(o.refundFeeNano)],
       ...(o.userFaultFeeNano === null ? [] : [[t('用户原因扣费','User error fee'),gram(o.userFaultFeeNano)]]),
       [t('付款时限','Expires'),new Date(o.expiresAt*1000).toISOString()],
