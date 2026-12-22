@@ -7,17 +7,55 @@ export const STANDALONE_RELEASE_MIGRATIONS = Object.freeze([
   '0003_auth_session_tg_user_id.sql',
   '0004_presale_gram_and_card_a9_reserves.sql',
 ]);
+// The draft is intentionally outside Wrangler's release directory.
+export const ORACLE_MIGRATION = '0005_v175_round_oracle.sql';
+export const RELEASE_HASHES = Object.freeze([
+  'b66a2d70f6beaccc4f5bb64a556c67c698bcb1ef384f05615fa49fdac705a586',
+  '025dd2e5971bfa62f73492686fdcd2924618365ffd9ca55b2491d75a09401a07',
+  '4588f14776211fb1841a920f51e9f2d1f69371dd94cc5bd162aaa2971f2b4dcc',
+  '96fe644f625c4e8347ee8a26e107862d24914c2f28a50a8c5a4f610c050f2257',
+  '58f6b12370878da9c998e86f4c40362d6652d86d2c75351a7259385b06bff865',
+]);
+const names = [...STANDALONE_RELEASE_MIGRATIONS, ORACLE_MIGRATION];
+const fingerprints = new Map([
+  [4, '96693b4ec91efde4fe3593813b2ae7ff7be428214ab3afca405fc5ff033baa9b'],
+  [5, '8f28b1c19f8e3eb826f9590adb7a70099694a897d6ddbce7cf0e139b8f1fb4c8'],
+]);
+
+// Some SQLite loaders discard line comments. Preserve everything inside
+// literals and quoted identifiers, including whitespace and "--".
+function canonicalDDL(sql) {
+  return sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|`[^`]*`|\[[^\]]*\]|--[^\r\n]*/g,
+    token => token.startsWith('--') ? '' : token);
+}
+
+// Standard D1 records names, not original SQL bytes. Check bytes BEFORE applying
+// (db/init-local.mjs), and bind the actual DDL to that manifest at runtime.
+// One statement avoids a mixed ledger/catalog snapshot during the cutover.
 export async function checkStandaloneD1(db) {
+  const {results} = await db.prepare(`SELECT 0 AS part,id,name,NULL AS type,NULL AS sql FROM d1_migrations
+    UNION ALL SELECT 1,NULL,name,type,sql FROM sqlite_master
+    WHERE name NOT GLOB 'sqlite_*' AND NOT (type='table' AND name IN ('d1_migrations','_cf_KV'))
+    ORDER BY part,id,type,name`).all();
+  const rows = results.filter(row => row.part === 0);
   const missing = [];
-  const versions = await db.prepare('SELECT name FROM d1_migrations ORDER BY id').all();
-  const applied = versions.results?.map(row => row.name);
-  if (applied?.[0] !== BASELINE_MIGRATION) missing.push('MIGRATION_BASELINE_MISSING');
-  // Only an ordered, duplicate-free, contiguous prefix of the reviewed release sequence is valid.
-  const validPrefix = Array.isArray(applied)
-    && applied.length >= 1
-    && applied.length <= STANDALONE_RELEASE_MIGRATIONS.length
-    && applied.every((name, i) => name === STANDALONE_RELEASE_MIGRATIONS[i]);
-  if (!validPrefix) missing.push('MIGRATION_LATEST_MISMATCH');
+  if (rows[0]?.name !== BASELINE_MIGRATION) missing.push('MIGRATION_BASELINE_MISSING');
+  if (!fingerprints.has(rows.length) || rows.some((r,i) => r.id !== i+1 || r.name !== names[i])) {
+    return [...missing, 'MIGRATION_LATEST_MISMATCH'];
+  }
+  const manifest = rows.map(({name},i) => [name, RELEASE_HASHES[i]]);
+  const catalog = results.filter(r => r.part === 1).map(({type,name,sql}) => [type,name,canonicalDDL(sql)]);
+  const bytes = new TextEncoder().encode(JSON.stringify([manifest,catalog]));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+  const hash = Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
+  if (hash !== fingerprints.get(rows.length)) return ['MIGRATION_SCHEMA_MISMATCH'];
+  return checkStandaloneSeeds(db);
+}
+
+// Historical backups also need seed verification before upgrading. This alone
+// never establishes startup readiness.
+export async function checkStandaloneSeeds(db) {
+  const missing = [];
   // Check immutable seed identities. Additional batches and modified operating limits are allowed.
   const rows = await db.prepare(`SELECT
     (SELECT count(*) FROM promo_budget_ledger WHERE bucket_key IN

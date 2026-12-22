@@ -240,6 +240,8 @@ if (isMain) {
       const db = new DatabaseSync(dbPath, { readOnly: true });
       try {
         const { db: ref, files } = migratedReferenceDb(ROOT, FROZEN_THROUGH);
+        const oracle = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v175_round_price_samples'").get();
+        if (oracle) ref.exec(readFileSync(join(ROOT,'db/drafts/0005_v175_round_oracle.sql'),'utf8'));
         const expected = schemaSnapshot(ref);
         ref.close();
         const actual = schemaSnapshot(db);

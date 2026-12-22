@@ -15,7 +15,7 @@ import {PRODUCTION as profile,DATABASE_ID} from '../production.mjs';
 const now=1700000010;
 function ledger(t) {
   const db=createSqliteFileD1(':memory:');
-  db.exec(readFileSync(new URL('../../../backend/schema.sql',import.meta.url),'utf8'));
+  for (const name of STANDALONE_RELEASE_MIGRATIONS) db.exec(readFileSync(new URL('../../../backend/db/release/'+name,import.meta.url),'utf8'));
   db.exec('CREATE TABLE d1_migrations(id INTEGER PRIMARY KEY,name TEXT)');
   for (const n of STANDALONE_RELEASE_MIGRATIONS) db.exec("INSERT INTO d1_migrations(name) VALUES ('"+n+"')");
   t.after(()=>db.close());
@@ -173,7 +173,7 @@ test('private mainnet daemon resumes two real-format anchors on 1 GRAM without a
 
 test('workerd D1 commits exactly two mainnet anchors once, even on overlapping bootstrap requests',async t=>{
   const {createMiniflareD1}=await import('../../../backend/tests/helpers/test-env.mjs');
-  const fixture=await createMiniflareD1(['../../schema.sql']);
+  const fixture=await createMiniflareD1(STANDALONE_RELEASE_MIGRATIONS.map(name=>'../../db/release/'+name));
   assert.ok(fixture,'local Miniflare required for the release rehearsal');
   t.after(()=>fixture.dispose());
   const {db}=fixture;

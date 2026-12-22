@@ -47,7 +47,7 @@ test('standalone DB checks schema and actual seed identities, preserving operati
   assert.match(cli().stdout, /MIGRATION_TRACKING_MISSING/);
 });
 
-test('standalone D1 migration tracking allows only reviewed contiguous release prefixes', async t => {
+test('standalone D1 migration tracking rejects incomplete release prefixes', async t => {
   assert.equal(BASELINE_MIGRATION, RELEASE_MIGRATIONS[0]);
   assert.deepEqual([...STANDALONE_RELEASE_MIGRATIONS], RELEASE_MIGRATIONS);
 
@@ -57,12 +57,11 @@ test('standalone D1 migration tracking allows only reviewed contiguous release p
   const db = createSqliteFileD1(file);
   t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
 
-  // Local baseline keeps only 0001 in d1_migrations.
-  assert.deepEqual(await checkStandaloneD1(db), []);
-
-  // Exact production release 0001 -> 0004 is valid.
-  for (const name of RELEASE_MIGRATIONS.slice(1)) {
-    db.exec(`INSERT INTO d1_migrations(name) VALUES ('${name}')`);
+  for (const n of [1,2,3]) {
+    db.exec('SAVEPOINT incomplete');
+    db.exec('DELETE FROM d1_migrations WHERE id > '+n);
+    assert.deepEqual(await checkStandaloneD1(db), ['MIGRATION_LATEST_MISMATCH']);
+    db.exec('ROLLBACK TO incomplete; RELEASE incomplete');
   }
   assert.deepEqual(await checkStandaloneD1(db), []);
 

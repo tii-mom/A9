@@ -19,7 +19,7 @@
 //     CancelEmptyRound (0x52540006), get_protocol_state/get_pool_schedule/
 //     get_reward_pool_budget/get_round/get_governance_config.
 import { createHash } from 'node:crypto';
-import { normalizeTonAddress } from '../../backend/src/ton-address.mjs';
+import { normalizeTonAddress, parseTonAddress } from '../../backend/src/ton-address.mjs';
 import { parseBoc, serializeBoc } from '../../backend/src/ton-cell.mjs';
 import { encodeMessage, decodeMessage } from '../../backend/src/v175/codec.mjs';
 import { decodeGetterResult } from '../../backend/src/v175/read-model.mjs';
@@ -619,9 +619,145 @@ export function computePoolDepth({ reserveA9Raw, reserveGramNano, a9UsdE8, gramU
 }
 
 // ---------------------------------------------------------------------------
-// Normalisation of chain / pool / fixture snapshots
+// A9/USDT offline review
 // ---------------------------------------------------------------------------
 
+// Pinned from the owner's TonAPI + public-source verification, never from feed metadata.
+export const TON_USDT_MASTER = '0:b113a994b5024a16719f69139328eb759596c38a25f59028b146fecdc3621dfe';
+const A9_UNIT = 1_000_000_000n;
+const USDT_UNIT = 1_000_000n;
+const USD_E8 = 100_000_000n;
+
+function mainnetAddress(value) {
+  const raw = normalizeAddressStrict(value, 'mainnet address');
+  if (!raw.startsWith('0:') || parseTonAddress(value).testOnly || /^0:0{64}$/.test(raw)) {
+    fail('MAINNET_ADDRESS_REQUIRED', 'expected a mainnet basechain address');
+  }
+  return raw;
+}
+
+const positiveRaw = value => bigIntFrom(value, 'amount', { min: 1n, max: MAX_UINT128 });
+function usdtPrice(row, pegBps) {
+  const a9 = positiveRaw(row.reserveA9Raw);
+  const usdt = positiveRaw(row.reserveUsdtMicro);
+  const fx = positiveRaw(row.usdtUsdE8);
+  if (absBig(fx - USD_E8) * 10000n > USD_E8 * pegBps) fail('USDT_DEPEG', 'USDT/USD outside reviewed band');
+  const price = positiveRaw(usdt * A9_UNIT * fx / (a9 * USDT_UNIT));
+  return { a9, usdt, fx, price };
+}
+
+function usdtDepth(spot, latest, policy, minUsdt) {
+  const { a9, usdt, fx, price } = spot;
+  const d = policy.depth;
+  const sell = positiveRaw(d.referenceSellA9Raw);
+  const effective = sell * (10000n - BigInt(d.swapFeeBps)) / 10000n;
+  const out = usdt * effective / (a9 + effective);
+  const slippage = 10000n - out * a9 * 10000n / (sell * usdt);
+  const a9Side = a9 * latest / A9_UNIT;
+  const usdtSide = usdt * fx / USDT_UNIT;
+  if (a9 < positiveRaw(d.minPoolA9Raw) || usdt < minUsdt ||
+      a9Side < positiveRaw(d.minSideUsdE8) || usdtSide < positiveRaw(d.minSideUsdE8)) {
+    fail('POOL_DEPTH_TOO_LOW', 'minimum reserves or side value not met');
+  }
+  if (!out || slippage > BigInt(d.maxSlippageBps)) fail('POOL_SLIPPAGE_TOO_HIGH', 'insufficient sell output');
+  if (absBig(price - latest) * 10000n > latest * BigInt(policy.sources.maxPoolSpotGapBps)) {
+    fail('POOL_PRICE_DISAGREEMENT', 'spot differs from latest hour');
+  }
+  return {
+    reserveA9Raw: String(a9), reserveUsdtMicro: String(usdt), usdtUsdE8: String(fx),
+    poolImpliedA9UsdE8: String(price), a9SideUsdE8: String(a9Side), usdtSideUsdE8: String(usdtSide),
+    referenceSell: { sellA9Raw: String(sell), outUsdtMicro: String(out), slippageBps: String(slippage) },
+  };
+}
+
+// The independently reviewed bindings are an argument, never inferred from
+// URLs, feed labels or the incoming snapshots. This path has no live adapter.
+export function reviewUsdtMarket({ config, chain, markets, asOfSec, nowSec }) {
+  if (config?.mode !== 'dual-independent' || config.network !== 'mainnet') {
+    fail('USDT_DISABLED', 'explicit mainnet dual-market review required');
+  }
+  const policy = normalizePolicy(config.policy);
+  const asOf = intFrom(asOfSec,'asOfSec',{ min: 1, max: 0xffffffff });
+  const now = intFrom(nowSec,'nowSec',{ min: asOf, max: 0xffffffff });
+  if (now >= asOf + policy.validitySeconds) fail('EVIDENCE_EXPIRED','rebuild evidence');
+  const pegBps = bigIntFrom(config.maxDepegBps,'maxDepegBps',{max: 100n});
+  const minUsdt = positiveRaw(config.minPoolUsdtMicro);
+  const master = mainnetAddress(config.jettonMaster);
+  const controller = mainnetAddress(config.roundController);
+  if (master === controller || controller === TON_USDT_MASTER || master === TON_USDT_MASTER ||
+      mainnetAddress(config.usdtMaster) !== TON_USDT_MASTER) {
+    fail('USDT_MASTER_MISMATCH','expected official USD₮ and distinct A9');
+  }
+  const expected = {
+    keeper:mainnetAddress(config.expected?.keeper),
+    roundOpener:mainnetAddress(config.expected?.roundOpener),
+  };
+  if (policy.sources.minIndependentSources !== 2 || config.bindings?.length !== 2 ||
+      !Array.isArray(config.bindings) || !Array.isArray(markets) || markets.length !== 2) {
+    fail('DUAL_MARKET_REQUIRED','two reviewed pools required');
+  }
+  if (config.poolAddress !== undefined && mainnetAddress(config.poolAddress) !== mainnetAddress(config.bindings[0].address)) {
+    fail('POOL_IDENTITY_MISMATCH','primary pool differs from reviewed address');
+  }
+  const window = resolveTwapWindow({ policy, chain, asOfSec: asOf });
+  if (!window || window.windowEndSec > asOf) fail('WINDOW_UNRESOLVED','need a complete window');
+  const pools = new Set(), fxMarkets = new Set(), depths = [];
+  const sources = markets.map((market,i) => {
+    const binding = config.bindings[i];
+    const address = mainnetAddress(market.address);
+    const fxMarket = requireString(binding.fxMarket, 'fxMarket', {pattern:/^[a-z0-9_-]{1,64}$/});
+    if (pools.has(address) || fxMarkets.has(fxMarket)) fail('DUPLICATE_MARKET','shared pool or underlying USD market');
+    pools.add(address);
+    fxMarkets.add(fxMarket);
+    if (address === master || address === TON_USDT_MASTER || address === controller || market.probeFailed ||
+        market.error || market.network !== 'mainnet' || market.deployed !== true || address !== mainnetAddress(binding.address) ||
+        market.fxMarket !== fxMarket || mainnetAddress(market.jettonMaster) !== master || market.a9Decimals !== 9 ||
+        mainnetAddress(market.usdtMaster) !== TON_USDT_MASTER || market.usdtDecimals !== 6) {
+      fail('POOL_IDENTITY_MISMATCH','unverified pool, pair, network or decimals');
+    }
+    for (const time of [market.observedAtSec, market.fxObservedAtSec, chain.observedAtSec]) {
+      if (!Number.isSafeInteger(time) || time > asOf || time < window.windowEndSec ||
+          now - time > policy.sources.maxSampleAgeSeconds) fail('SOURCE_STALE','stale or future snapshot');
+    }
+    if (!Array.isArray(market.hours) || market.hours.length !== 24) fail('WINDOW_NOT_COVERED','24 hours required');
+    const hours = market.hours.map((row,index) => {
+      expectKeys(row, ['endSec','reserveA9Raw','reserveUsdtMicro','usdtUsdE8'], [], 'USDT hour');
+      if (row?.endSec !== window.windowStartSec + (index+1)*HOUR_SECONDS) fail('HOUR_GAP_OR_DUPLICATE','unaligned hour');
+      return { endSec: row.endSec, priceUsdE8: String(usdtPrice(row, pegBps).price) };
+    });
+    const spot = usdtPrice(market,pegBps);
+    depths.push(usdtDepth(spot, BigInt(hours.at(-1).priceUsdE8), policy, minUsdt));
+    return { id:address, origin:address, generatedAtSec:market.observedAtSec, hours };
+  });
+  const [spotA,spotB] = depths.map(d=>BigInt(d.poolImpliedA9UsdE8));
+  if (absBig(spotA-spotB)*10000n > spotA*BigInt(policy.sources.maxSourceGapBps)) {
+    fail('SOURCE_DISAGREEMENT','spot prices disagree');
+  }
+  const rates = markets.map(m => [m,...m.hours].map(row=>positiveRaw(row.usdtUsdE8)));
+  for (const [index,a] of rates[0].entries()) {
+    const b = rates[1][index];
+    if (absBig(a-b)*10000n > a*BigInt(policy.sources.maxSourceGapBps)) fail('USDT_RATE_DISAGREEMENT','USD sources disagree');
+  }
+  const evidence = {
+    schema:'a9-usdt-offline/1', mode:'fixture-file', exampleOnly:true, authorized:false, network:'mainnet',
+    contracts:{ roundController:controller, jettonMaster:master, poolAddress:sources[0].id },
+    expected, config, policy, asOfSec:asOf, expiresAtSec:asOf+policy.validitySeconds,
+    chain, window, markets, sources,
+  };
+  const decision = evaluateOpenRound(evidence, depths);
+  const active = chain.currentRound?.status === ROUND_STATUS.ACTIVE;
+  const allowedReasons = ['ROUND_ALREADY_ACTIVE','PREVIOUS_ROUND_NOT_SETTLED'];
+  const blocked = decision.reasonCodes.find(code=>!active || !allowedReasons.includes(code));
+  if (blocked) {
+    fail(blocked, 'USDT review blocked', decision.reasonCodes);
+  }
+  const settlement = active ? computeSettlementPrecheck(evidence) : null;
+  if (active && (chain.poolSchedule?.roundActive !== true || !settlement.canSubmitSettle || !BigInt(chain.currentRound.totalStakeRaw) ||
+      now >= window.windowEndSec + policy.timing.abortTimeoutSeconds)) fail('SETTLEMENT_BLOCKED','unsafe settlement');
+  return { evidence, decision, settlement, authorized:false, productionReady:false };
+}
+
+// Normalisation of chain / pool / fixture snapshots
 function normalizeCandleHash(value, label = 'currentRound.candleHash') {
   let n;
   if (typeof value === 'bigint') n = value;
@@ -957,7 +1093,7 @@ export function buildEvidence({
 // Market source validation / analysis (pure, used by decide)
 // ---------------------------------------------------------------------------
 
-function analyzeMarketSources(evidence, window, policy, asOfSec, add) {
+function analyzeMarketSources(evidence, window, policy, asOfSec, add, usdt) {
   const out = { a9: [], gram: [], primary: null, primaryGram: null, primaryTwap: null };
   if (Array.isArray(evidence.sourceErrors)) {
     for (const err of evidence.sourceErrors) {
@@ -1043,7 +1179,7 @@ function analyzeMarketSources(evidence, window, policy, asOfSec, add) {
       have: out.a9.length, required: policy.sources.minIndependentSources,
     });
   }
-  if (out.gram.length < policy.sources.minIndependentGramSources) {
+  if (!usdt && out.gram.length < policy.sources.minIndependentGramSources) {
     add('GRAM_RATE_MISSING', `need ${policy.sources.minIndependentGramSources} independent GRAM/USD readings, got ${out.gram.length}`, {
       have: out.gram.length, required: policy.sources.minIndependentGramSources,
     });
@@ -1187,6 +1323,10 @@ function validateSourceSeries({ source, id, window, policy, add }) {
  * insufficient-budget condition yields allowed:false; reasons always explain why.
  */
 export function decideOpenRound(evidence) {
+  return evaluateOpenRound(evidence, null);
+}
+
+function evaluateOpenRound(evidence, usdtDepths) {
   const reasons = [];
   const add = (code, message, detail = undefined) => {
     reasons.push({ code, message, ...(detail === undefined ? {} : { detail }) });
@@ -1217,7 +1357,7 @@ export function decideOpenRound(evidence) {
     add('EVIDENCE_NOT_CANONICAL', `evidence is not canonical JSON: ${error.message}`);
     return finish({ evidenceHash: null, plan: null, calculation: null });
   }
-  if (evidence.schema !== EVIDENCE_SCHEMA) {
+  if (evidence.schema !== (usdtDepths ? 'a9-usdt-offline/1' : EVIDENCE_SCHEMA)) {
     add('EVIDENCE_SCHEMA_INVALID', `evidence.schema must be "${EVIDENCE_SCHEMA}"`);
     return finish({ evidenceHash, plan: null, calculation: null });
   }
@@ -1461,13 +1601,16 @@ export function decideOpenRound(evidence) {
   }
 
   // Market sources (TWAP, gaps, jumps, staleness, GRAM rate)
-  const market = analyzeMarketSources(evidence, alignedWindow, policy, asOfSec, add);
+  const market = analyzeMarketSources(evidence, alignedWindow, policy, asOfSec, add, !!usdtDepths);
 
   // Pool / depth analysis
   let depth = null;
   let poolInfo = null;
   const pool = evidence.pool;
-  if (!isPlainObject(pool)) {
+  if (usdtDepths) {
+    depth = usdtDepths;
+    poolInfo = evidence.markets.map(m => ({ address:m.address, observedAtSec:m.observedAtSec }));
+  } else if (!isPlainObject(pool)) {
     add('NO_POOL', 'pool snapshot is missing; opening without a verified STON.fi pool is forbidden');
   } else if (pool.configured !== true || !pool.address) {
     add('NO_POOL', 'no STON.fi A9/GRAM pool is configured/deployed; opening is forbidden until the owner decides to create and fund the pool manually');
