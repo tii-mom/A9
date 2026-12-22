@@ -1,48 +1,22 @@
 /* Transaction surfaces reuse the same frame, card faces and atlas as Pulse. */
 .top .tools .account{white-space:nowrap;gap:10px;min-height:44px;padding:4px 5px 4px 15px;font-size:14px;color:var(--ink)}
-.account-icon,.price-mark{display:grid;place-items:center;border-radius:50%;background:var(--limebg);color:var(--accent);width:33px;height:33px}
-.tx-quest .entry-limit,.price-target,.empty-reports,.practice .pair,.guest-card h2,.guide-unlock h2,.catalog-filter,.tx-member h2{display:flex;align-items:center;gap:8px}
-.tx-quest .entry-limit{gap:2px;min-height:34px}
-.tx-quest .entry-limit:hover,.tx-quest .pass-goal button:hover,.guide-tiers a{color:var(--accent)}
-.price-wait .price-target{margin-left:auto;color:var(--muted);font-size:14px}
-.price-target svg,.price-target b{color:var(--accent)}
-.price-state{font-size:13px;background:var(--quiet);padding:5px 10px;border-radius:18px;color:var(--muted)}
-.price-wait .quote strong{color:var(--muted);letter-spacing:0}
-.price-wait .ranges:after,.price-wait .ranges:before{display:none}
-.price-wait .ranges button:disabled{opacity:.62;cursor:not-allowed;color:var(--muted);background:none}
-.price-slot{flex:1;min-height:150px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:7px;
- font-size:14px;text-align:center;color:var(--muted);border-radius:16px;
- background:radial-gradient(ellipse at center,var(--limebg),transparent 73%),var(--well)}
-.price-slot strong{font-size:17px;font-weight:500;color:var(--ink)}
-.price-mark{width:46px;height:46px;margin-bottom:5px}
-.tx-quest .past{justify-content:flex-start;padding-block:18px}
-.tx-quest .past .between>svg{color:var(--muted)}
+.account-icon{display:grid;place-items:center;border-radius:50%;background:var(--limebg);color:var(--accent);width:33px;height:33px}
+.empty-reports,.guest-card h2,.guide-unlock h2,.catalog-filter,.tx-member h2{display:flex;align-items:center;gap:8px}
+.guide-tiers a{color:var(--accent)}
 .empty-reports{flex:1;gap:14px;padding-block:16px;font-size:16px}
 .empty-reports svg,.guide-invite svg{color:var(--accent);flex:none}
 .empty-reports small{display:block;margin-top:6px;font-size:14px;color:var(--muted);line-height:1.5}
-.tx-quest .quest-facts strong{overflow-wrap:anywhere}
-.tx-quest .public-chart{height:auto}
 .verified-prices{grid-column:1/-1;display:flex;gap:5px 12px;justify-content:space-between;flex-wrap:wrap;color:var(--muted);font-size:14px}
 .verified-prices span{display:flex;align-items:center;gap:5px;overflow-wrap:anywhere}
 .verified-prices svg,.verified-prices b{color:var(--accent)}
-.tx-quest .public-chart h2{display:block}
-.tx-quest .quest-entry .btn{white-space:normal;text-align:center}
-.tx-quest .ticket-info strong{max-width:53%}
-.tx-quest:has(.quest-entry .primary:is(:hover,:focus-visible)) .fan .pass:last-child{transform:translate(41%,7%) rotate(21deg)}
-.practice .pair{margin-top:16px}
-.practice .pair button{flex:1}
-.practice h3{margin:17px 0 10px;line-height:1.45}
-.practice p.practice-note{color:var(--accent);line-height:1.55}
-.practice .practice-board{padding:20px}
-.practice-refunds dt{margin:0}
 .tx-private{margin-top:0}
 .tx-private .guest-card{--footer:0px;grid-column:auto;align-content:center;min-height:270px;gap:12px}
 .tx-private .guest-card strong{font-size:clamp(24px,5.6cqw,38px);line-height:1.12;letter-spacing:-.03em}
 .guest-card>:is(h2,p,strong){max-width:70%}
 .tx-private .guest-card h2,.guide-unlock h2,.guide-invite h2{font-size:18px;font-weight:550}
 .tx-private .guest-card .btn{justify-self:start;margin-top:10px}
-.tx-private .funds p{color:#164421}
-.tx-private .funds .btn{background:#08170d;color:white}
+.tx-private .funds p{color:var(--on-green)}
+.tx-private .funds .btn{background:var(--on-green);color:white}
 .tx-private .guest-card :is(.mint,.crest){width:32%;height:84%;top:8%;right:1%;object-fit:contain}
 .tx-private .guide-tiers{grid-column:1/-1;min-width:0}
 .guide-tiers .between{margin:8px 0 16px}
@@ -65,7 +39,7 @@
 .tx-member :is(.member-assets,.member-id,#chest-orders:first-child){grid-column:1/-1}
 .tx-member :is(.member-wallet,.member-squad){grid-column:auto;align-content:center;min-height:212px}
 .tx-private .member-wallet{--footer:58px;display:flex;justify-content:space-between;min-height:238px;padding-bottom:0}
-.tx-member .member-wallet p{color:#123d21}
+.tx-member .member-wallet p{color:var(--on-green)}
 .tx-private .member-wallet .privacy{border:none;box-shadow:none;background:transparent}
 .tx-member .member-wallet h2:before,.tx-member .member-locked h2:before,.tx-member .member-assets h2:before{display:none}
 .tx-member :is(.member-wallet,.member-locked) h2{font-size:clamp(14px,4cqw,17px);gap:1px}
@@ -95,10 +69,10 @@
 .member-squad .bill-row:first-of-type strong{font-size:21px;color:var(--accent)}
 .tx-private .member-squad .crest{width:30%;height:50%}
 .tx-private .member-wallet .privacy{color:inherit}
-.tx-private .member-wallet .privacy:hover{background:#00190412}
+.tx-private .member-wallet .privacy:hover{background:#0001}
 .tx-private .member-wallet .member-amount{font-variant-numeric:tabular-nums}
 .tx-list:has(>.tx-list:empty){display:none}
-.mini-pair,.tx-quest .quest-heading .mini-info,.m-live .mini-info{display:none}
+.m-live .mini-info{display:none}
 .chest-info button b{font-size:13px}
 .chest-info button span:nth-child(2){overflow-wrap:anywhere}
 .chest-info button{font-size:14px}
@@ -145,47 +119,8 @@
  .top .tools .account{font-size:12px;padding-left:9px;gap:5px}
  .account-icon{width:28px;height:28px}
  .top .tools{gap:3px}
- .tx-quest .price-wait .price-target{display:none}
- .tx-quest .price-wait:not(.expanded) .price-slot,.tx-quest .price-wait:not(.expanded) .quote{display:none}
- .tx-quest .price-wait:not(.expanded) .chart-head{display:flex;align-items:center}
- .tx-quest .price-wait .chart-head h2{display:flex}
- .tx-quest .price-wait .price-state{padding:4px 5px;font-size:12px}
- .tx-quest .price-wait .chart-toggle{width:auto;height:44px;left:auto;gap:3px}
- .tx-quest .price-wait .chart-label{display:inline}
- .tx-quest .price-wait.expanded{height:auto;min-height:280px}
- .tx-quest .price-wait.expanded .quote{width:100%;margin:12px 0}
- .tx-quest .price-wait.expanded .quote strong{display:none}
- .tx-quest .price-wait .ranges{width:100%;justify-content:space-between}
- .tx-quest .price-wait .pass-goal{font-size:12px;display:flex;justify-content:space-between}
- .tx-quest .entry-info strong{flex-wrap:wrap}
- .tx-quest .ticket-info strong{max-width:58%}
- .tx-quest .quest-entry .entry-risk small{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
- .tx-quest.mini-round .ticket-info.status{height:var(--toolbar);padding:0;flex-flow:row nowrap;justify-content:start;align-items:center;gap:8px}
- .tx-quest.mini-round .ticket-info.status strong{width:auto;font-size:16px}
- .tx-quest.mini-round .round-timing:has(#timer){width:100%}
- .tx-quest.mini-round .price-wait:not(.expanded){padding:clamp(10px,10svh - 54px,36px) 0 0}
- .tx-quest.mini-round .price-wait:not(.expanded) .chart-head{flex-direction:column;gap:5px}
- .tx-quest.mini-round .price-wait:not(.expanded) .mini-pair{display:flex;align-items:center;justify-content:center;gap:6px;color:var(--muted);font-size:15px;letter-spacing:0;margin-bottom:9px}
- .mini-pair svg{color:var(--accent)}
- .tx-quest.mini-round .price-wait:not(.expanded) .chart-head h2{display:none}
- .tx-quest.mini-round .price-wait:not(.expanded) .price-state{font-size:clamp(24px,7.8vw,38px);color:var(--ink);background:none;font-weight:550;letter-spacing:-.03em}
- .tx-quest.mini-round .price-wait .pass-goal{justify-content:center;margin:2px 0 0}
- .tx-quest .chart.public-chart{grid-area:chart;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto auto 1fr;row-gap:6px}
- .tx-quest .verified-prices{font-size:12px}
- .tx-quest.mini-round .public-chart .public-bars{display:flex}
- .tx-quest.mini-round>:is(.quest-facts,.past),.tx-quest.mini-round>.quest-heading>[data-action=rules]{display:none}
- /* Leave room for the full-bleed halo without making the page scroll sideways. */
- .tx-quest.mini-round{margin-inline:-18px;padding-inline:18px}
- .tx-quest.mini-round>.quest-heading{display:grid;grid-template-columns:1fr auto 1fr;gap:4px}
- .tx-quest.mini-round .quest-heading .mini-info,.m-live.m-phone .mini-info{display:flex}
+ .m-live.m-phone .mini-info{display:flex}
  .m-live.m-phone .mini-info{margin:16px auto 0}
- .tx-quest.mini-round .quest-heading .mini-info{gap:5px;font-size:13px}
- .tx-quest.mini-round .quest-heading .try-round{margin:0;justify-self:start}
- .tx-quest.mini-round .quest-heading .try-round:lang(en) span{font-size:13px}
- .tx-quest.mini-round .quest-heading .mini-info:lang(en){font-size:12px}
- .tx-quest.mini-round .quest-heading :is(button,a){font-size:13px}
- .tx-quest.mini-round #entry-terms{row-gap:6px}
- .tx-quest.mini-round .quest-heading a{justify-self:end}
  .tx-member :is(.member-wallet,.member-squad){min-height:170px}
  .tx-private .member-wallet{min-height:188px;--footer:49px;padding-bottom:0}
  .tx-private .member-locked{gap:6px}
@@ -196,14 +131,6 @@
  .member-tier .between{flex-wrap:wrap;justify-content:center;gap:0 2px;font-size:11px;line-height:1.45}
  .member-tier .between svg{display:block;width:12px;height:12px}
  .member-tier .tier-detail{font-size:11px}
- .tx-quest .price-wait:not(.expanded) .pass-goal button{display:none}
- .tx-quest .price-wait.expanded .pass-goal{justify-content:space-between}
- .tx-quest .quest-heading{margin-bottom:0}
- .tx-quest+.verify-project.panel{margin-top:clamp(36px,100svh - 755px,64px)}
- .tx-quest.mini-round .quest-entry .btn.primary{margin-top:9px}
- .tx-quest.mini-round .public-chart .verified-prices{flex-direction:column;align-items:center}
- .tx-quest.mini-round .public-chart .verified-prices span+span{font-size:16px;flex-wrap:wrap;justify-content:center}
- .tx-quest.mini-round .public-chart .verified-prices b{font-size:clamp(22px,7vw,32px);color:var(--ink)}
  main:has(.tx-private){padding-top:8px}
  .tx-private{gap:12px}
  .tx-private .guide-invite{gap:12px}
@@ -214,10 +141,6 @@
  .round-info .empty-reports{font-size:14px}
  .m-live.m-phone .m-caption{display:flex;justify-content:space-between}
  .m-live.m-phone .m-caption p{font-size:12px}
- .tx-quest.mini-round .quest-facts strong{font-size:clamp(16px,5vw,22px)}
- .tx-quest.mini-round .entry-limit{font-size:13px;gap:2px}
- .tx-quest.mini-round .entry-limit:before{margin-inline-end:10px}
- .tx-quest.mini-round:lang(en) .entry-risk small{font-size:12px}
  .tx-private .guest-card{min-height:210px;gap:10px;padding:20px}
  .tx-private .guest-card .btn{margin-top:0;min-height:44px}
  .tx-private .guest-card :is(.mint,.crest){width:30%;top:12%;height:76%}
@@ -242,29 +165,9 @@
 @media(max-width:380px){
  .account-icon{display:none}
  .top .tools .account{padding:5px 8px}
- .tx-quest .price-wait:not(.expanded) .chart-head{gap:2px}
- .tx-quest .entry-info strong{font-size:13px}
- .tx-quest .entry-info .entry-limit{font-size:12px}
 }
 
-@media(min-width:761px){
- .tx-quest .quest-facts .tile strong{font-size:clamp(17px,5.7cqw,27px)}
- .tx-quest .quest-facts .tile span+span{margin-inline:0}
- .tx-quest .price-wait .pass-goal button{color:var(--accent)}
- [data-surface=web] .tx-quest .ticket-phase{order:-1}
- [data-surface=web] .tx-quest .quest-entry .primary{order:1}
- [data-surface=web] .tx-quest #entry-terms{text-align:left;gap:12px}
-}
-@media(max-width:760px) and (max-height:735px){
- .tx-quest.mini-round .quest-stage{height:clamp(93px,100svh - 473px - env(safe-area-inset-top) - env(safe-area-inset-bottom),205px)}
- .tx-quest.mini-round .price-wait:not(.expanded){padding-top:2px}
- .tx-quest.mini-round #entry-terms{row-gap:0}
- .tx-quest.mini-round .quest-entry .btn.primary{margin-block:6px}
- .tx-quest.mini-round .price-state .mini-pair{margin-bottom:0}
-}
 @media(max-width:365px){
- .tx-quest.mini-round .quest-heading .mini-info{padding-inline:4px 6px;gap:2px}
- .tx-quest.mini-round .quest-heading .try-round:lang(en) span{font-size:12px}
  .tx-private .member-tier .between{flex-direction:column;gap:1px}
  .m-live .catalog-filter button{min-width:31px}
  .tx-private .member-locked .inline{font-size:12px}
@@ -329,7 +232,6 @@
  .tx-private .verify-row{gap:0 6px}
  .tx-private .verify-tools{margin-left:auto}
  .tx-status:not(:empty){font-size:14px;padding:10px 14px}
- .links:has([data-action=about]) button{flex-basis:auto}
 }
 @media(max-width:365px){
  .verify-project{font-size:12px}
@@ -349,7 +251,7 @@
 }
 .gift-banner.assist{background:var(--panel)}
 .gift-art{width:50px;display:grid;place-items:center;flex:none}
-.gift-art .pass{width:36px;transform:rotate(-10deg);box-shadow:0 4px 9px #001c1a22}
+.gift-art .pass{width:36px;transform:rotate(-10deg);box-shadow:0 4px 9px #0002}
 .assist .gift-art{background:var(--limebg);color:var(--accent);border-radius:50%;aspect-ratio:1}
 .gift-text{display:grid;gap:3px;flex:1;font-size:18px;line-height:1.35}
 .gift-text small,.referral-strip small,.invite-drops .muted{color:var(--muted);font-size:13px}
@@ -387,7 +289,6 @@ dialog .referral-strip>div{flex:1;min-width:115px}
  .gift-art .pass{width:27px}
  .gift-banner .btn{font-size:13px;padding:7px 11px}
  [data-welcome]:not(:empty){margin-bottom:6px}
- .welcome-slot:not(:empty)+.tx-quest.mini-round .quest-stage{height:clamp(93px,55svh - 270px - env(safe-area-inset-bottom),211px)}
  .chest-offer .referral-strip{padding:7px 9px;gap:3px;border-radius:0 0 15px 15px}
  .chest-offer .referral-strip>div,.drop-row>div{font-size:12px}
  .chest-offer .referral-strip strong,.drop-row strong{font-size:13px}
@@ -409,46 +310,52 @@ dialog .referral-strip>div{flex:1;min-width:115px}
 
 /* V4 · Receipts stay outside the transaction sheet and use only compositor motion. */
 dialog.moment{
- color-scheme:dark;color:#f5fcf9;background:#070e10;border:1px solid #2b4238;
+ color-scheme:dark;color:#fafafa;background:var(--on-green);border:1px solid var(--glow-line);
  width:min(428px,94vw);max-height:94svh;margin:auto;border-radius:28px;padding:24px;
  text-align:center;box-shadow:0 30px 100px #0008;overflow:auto;overscroll-behavior:contain
 }
 /* A solid tint avoids resampling the full screen on every frame. */
-dialog.moment::backdrop{background:#020608ea;backdrop-filter:none}
+dialog.moment::backdrop{background:#000e;backdrop-filter:none}
 .moment-close{position:absolute;right:12px;top:12px;display:grid;place-items:center;width:38px;height:38px;
- border-radius:50%;background:#172224;color:#eaf5f2;z-index:4}
-.moment-label{color:#88ff91;font-size:14px;font-weight:600;padding:0 23px}
+ border-radius:50%;background:#202429;color:#fff;z-index:4}
+.moment-label{color:var(--green);font-size:14px;font-weight:600;padding:0 23px}
 .moment-art{height:clamp(192px,31svh,270px);position:relative;isolation:isolate;margin:0 -24px;overflow:hidden;
- background:radial-gradient(ellipse 48% 55% at 50% 58%,#105b2a,#093124 46%,transparent)}
+ background:radial-gradient(ellipse 48% 55% at 50% 58%,color-mix(in srgb,var(--green) 32%,transparent),var(--glow) 46%,transparent)}
 .moment-orbit,.moment-rays,.moment-fan,.moment-case,.moment-card{position:absolute;inset:0;margin:auto}
-.moment-orbit{background:repeating-radial-gradient(ellipse 68% 31% at 50% 69%,transparent 0 6%,#69ff9c33 6.4%,transparent 6.9%);
+.moment-orbit{background:repeating-radial-gradient(ellipse 68% 31% at 50% 69%,transparent 0 6%,var(--glow) 6.4%,transparent 6.9%);
  mask-image:linear-gradient(transparent 15%,#000,transparent 99%)}
-.moment-rays{background:repeating-conic-gradient(from 15deg,#98ffae33 0deg,transparent 2deg 11deg);
+.moment-rays{background:repeating-conic-gradient(from 15deg,var(--glow) 0deg,transparent 2deg 11deg);
  mask-image:radial-gradient(ellipse,#000,transparent 68%);opacity:.35}
 .moment-case{width:49%;aspect-ratio:1.2;perspective:620px;opacity:0}
 .moment-case i{position:absolute;inset:0}
 .moment-case .lid{clip-path:polygon(0 0,100% 0,100% 41%,67% 69%,0 46%);transform-origin:75% 23%}
 .moment-case .base{clip-path:polygon(0 45%,67% 68%,100% 40%,100% 100%,0 100%)}
-.moment-case .seam{background:radial-gradient(ellipse,#fff 8%,#66ff97a1 20%,transparent 65%);opacity:0}
+.moment-case .seam{background:radial-gradient(ellipse,#fff 8%,var(--glow-line) 20%,transparent 65%);opacity:0}
 .moment-fan{height:min(75%,55vw);aspect-ratio:.72}
 .moment-card{--tilt:0deg;--x:0%;--y:0%;transform:translate(var(--x),var(--y)) rotate(var(--tilt))}
 .moment-card:first-child:not(:only-child){--tilt:-19deg;--x:-49%;--y:9%}
 .moment-card:nth-child(2){--tilt:19deg;--x:49%;--y:9%}
-.moment-card .pass,.fusion-input .pass{box-shadow:0 8px 20px #01040366,inset 0 1px 2px #fff9}
+.moment-card .pass,.fusion-input .pass{box-shadow:0 8px 20px #0006,inset 0 1px 2px #fff9}
 .moment h2{font-size:clamp(29px,8vw,42px);line-height:1.16;letter-spacing:-.035em;margin:0;overflow-wrap:anywhere}
-.moment h2 small{color:#31f92e;font-size:.58em}
-.moment-receipt,.moment-bot{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px;color:#bdcec9;font-size:14px}
+.moment h2 small{color:var(--green);font-size:.58em}
+.moment-receipt,.moment-bot{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:7px;color:#c5cbd1;font-size:14px}
 .moment-receipt{margin:13px auto 22px}
-.moment-receipt b{color:#ebfaf5;background:#1d2b29;border-radius:8px;padding:4px 8px}
-.moment .btn{min-height:46px;width:100%;border-radius:14px;background:#1a2626;color:#f6fff9;
+.moment-receipt b{color:var(--green);background:var(--glow-soft);border-radius:8px;padding:4px 8px}
+.moment .btn{min-height:46px;width:100%;border-radius:14px;background:#202429;color:#fff;
  font-weight:580;white-space:normal;font-size:15px;line-height:1.4;gap:7px;padding:10px}
-.moment .btn.primary,.moment .btn.share-action{background:#31f92e;color:#031505}
-.moment-terms{display:block;margin:10px auto 14px;font-size:12px;color:#a7bcb2}
+.moment .btn.primary,.moment .btn.share-action{background:var(--green);color:var(--on-green);font-weight:650}
+.moment-terms{display:block;margin:10px auto 14px;font-size:12px;color:#b4bac2}
 .moment-bot{min-height:42px;margin-top:5px}
-.moment .share-feedback{color:#80ff9a}
+.moment .share-feedback{color:var(--green)}
+.fusion-result .moment-card{filter:drop-shadow(0 4px 18px var(--glow-line))}
+.fusion-result .moment-art:after{
+ content:"";position:absolute;inset:8% 9%;border:2px solid var(--green);border-radius:50%;
+ box-shadow:0 0 15px var(--glow-line),inset 0 0 12px var(--glow-line);opacity:0;pointer-events:none
+}
+@keyframes forge-flash{0%{opacity:0;transform:scale(.16)}28%{opacity:.9}100%{opacity:0;transform:scale(1.18)}}
 .fusion-result h2{font-size:clamp(24px,6vw,31px)}
-.moment-factor{display:block;color:#31f92e;margin:9px 0 0;font-size:20px}
-.moment-next{font-size:14px;margin:12px 0 22px;color:#bfcec6}
+.moment-factor{display:block;color:var(--green);margin:9px 0 0;font-size:20px}
+.moment-next{font-size:14px;margin:12px 0 22px;color:#c5cbd1}
 dialog.poster{width:min(456px,94vw);padding:10px}
 .poster canvas{display:block;width:min(100%,54svh,427px);height:auto;margin:auto;border-radius:19px}
 .poster>div{display:flex;gap:10px;padding:10px 0 0}
@@ -483,6 +390,7 @@ dialog .referral-strip .make-poster{width:100%;font-size:14px}
  .fusion-input:nth-child(5n+2){--x:-43%}
  .fusion-input:nth-child(5n+4){--x:43%}
  .fusion-input:nth-child(5n+5){--x:86%}
+ .fusion-result .moment-art:after{animation:forge-flash .62s .63s ease-out both}
  .fusion-result .moment-card:last-child{animation:reveal-fan .65s .69s ease-out backwards}
  .moment-card .pass:before{animation:foil-sweep .88s 1.16s ease both}
  .moment h2,.moment-receipt,.moment-factor,.moment-next{animation:reveal-message .38s .85s ease backwards}
@@ -508,9 +416,9 @@ dialog .supply>div{grid-template-columns:1fr}
  .supply>div>div{display:grid;grid-template-columns:32px auto auto 1fr;gap:5px;align-items:center}
  .supply progress{margin:0 0 0 auto;width:90%}
 }
-.supply{--stock:#31f92e;--low:#ffb64e}
+.supply{--stock:var(--green);--low:#ffb64e}
 :root[data-theme=light] .supply{--low:#994305}
-:root[data-theme=light] .supply div:not(.low)>progress{background:#25402f}
+:root[data-theme=light] .supply div:not(.low)>progress{background:var(--on-green)}
 .supply .low{--stock:var(--low)}
 .supply .low em{color:var(--low);border-color:currentColor;background:color-mix(in srgb,currentColor 9%,transparent)}
 
@@ -520,12 +428,11 @@ dialog .supply>div{grid-template-columns:1fr}
 .stake-gap:not(:empty){display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px}
 .stake-gap strong{color:var(--ink)}
 .tx-list .stake-gap a{display:inline-flex;align-items:center;min-height:40px;padding:6px 14px;border-radius:22px;background:var(--limebg);color:var(--accent);font-weight:600}
-.practice .practice-shop{margin-top:10px;width:100%}
-.tx-list .fusion-hint{color:var(--ink);font-weight:600;line-height:1.55;text-wrap:balance;padding:14px 18px;border-radius:16px;background:color-mix(in srgb,#31f92e 10%,transparent)}
+.tx-list .fusion-hint{color:var(--ink);font-weight:600;line-height:1.55;text-wrap:balance;padding:14px 18px;border-radius:16px;background:color-mix(in srgb,var(--green) 10%,transparent)}
 .member-amount[title]{position:relative;cursor:help}
 .member-amount[title]:is(:hover,:focus)::after{
  content:attr(title);position:absolute;top:100%;inset-inline-start:0;z-index:2;pointer-events:none;
- background:#04150c;color:white;padding:7px 10px;border-radius:10px;box-shadow:0 5px 16px #0003;
+ background:var(--on-green);color:white;padding:7px 10px;border-radius:10px;box-shadow:0 5px 16px #0003;
  font:600 13px/1.4 ui-monospace,monospace;letter-spacing:0;width:max-content;max-width:135%;overflow-wrap:anywhere
 }
 .loading-sheen{display:grid;gap:9px;width:100%;line-height:1.4;font-size:13px}

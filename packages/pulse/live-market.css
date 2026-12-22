@@ -20,3 +20,6 @@
   .m-live .m-caption p + p { font-size: 13px; }
   .m-live-detail .price-total { font-size: 14px; }
 }
+.m-live,.m-live>*,.m-live :is(.m-top,.m-grid,.m-tabs,.m-subtabs,.m-wallet,.m-sku,.chest-offer,.m-caption){min-width:0;max-width:100%;box-sizing:border-box}
+.buy-total .m-chest-art{display:block;min-height:0;aspect-ratio:6/5}
+.buy-total .m-chest-art[style]::before{background-image:var(--atlas)}

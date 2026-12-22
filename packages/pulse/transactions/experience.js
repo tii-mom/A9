@@ -1,4 +1,5 @@
-import {receiptTracker,showFusion,showReceipt,nextFusion,shareableSku} from './milestones.js';
+import {workbench} from './workbench.js';
+import {panel,newbieReceipt,chestReceipt,showNewbie,showFreeChest,receiptTracker,showFusion,showReceipt,nextFusion,shareableSku} from './milestones.js';
 import {buySummary} from '../js/live-market.js';
 import {openPoster} from './poster.js';
 import {supplyPanel} from './supply.js';
@@ -9,12 +10,11 @@ import {renderRound} from './round.js';
 import {failureNotice} from './notices.js';
 import {manualSafariReturn} from './return-policy.js';
 import {readTelegramInitData, readLaunchReferral, buildInviteLinks, readChestLaunch, chestLink} from './launch.js';
-import {raw,a9Display,a9Line} from '../js/money.js';
+import {raw,fullAmount,a9Display,a9Line,overview} from '../js/money.js';
 import {icon} from '../js/primitives.js';
-import {dashboard, priceStatus, guide} from './dashboard.js';
-import {practice} from './practice.js';
+import {dashboard, priceStatus, guide, pricePanel, questFrame, resources} from './dashboard.js';
 import {about, reference} from './verification.js';
-import {privateView, marketTools, mountCatalog, catalogSummary, walletArt, inventoryTiles, rewardDial, rewardProgress, face, newbieOffer, referralDrops} from './panels.js';
+import {privateView, marketTools, decodeChests, mountCatalog, catalogSummary, walletArt, inventoryTiles, rewardDial, rewardProgress, face, newbieOffer, referralDrops} from './panels.js';
 
 const surface = __A9_SURFACE__;
 const mini = surface === 'mini';
@@ -118,7 +118,10 @@ async function run(fn) {
   catch(e) { say(failure(e)); }
   finally { busy = false; }
 }
+let snapshot, resumeVault;
 function reset() {
+  snapshot=null;
+  resumeVault=null;
   forgetSelection();
   celebrations.length=0;
   for (const popup of document.querySelectorAll('dialog.moment[open]')) popup.close();
@@ -693,20 +696,20 @@ function stopOrders() {
   clearTimeout(orderTimer);
   orderVersion++;
 }
-async function readBalance(wallet) {
-  const u = await client.get('/api/user/'+encodeURIComponent(wallet)+'?view=balance');
-  requireThat(u.privateDataVisible && mainnetKey(u.walletAddress)===wallet && u.balanceAvailable === true);
+async function readBalance(wallet,fresh=true) {
+  const u = await client.get('/api/user/'+encodeURIComponent(wallet)+'?view=balance'+(fresh?'&fresh=1':''));
+  requireThat(u.privateDataVisible && mainnetKey(u.walletAddress)===wallet && (u.balanceAvailable!==true || typeof u.a9BalanceRaw==="string" && /^\d+$/.test(u.a9BalanceRaw)));
   return u;
 }
 // One read-only observer. Old responses cannot revive a timer after a route,
 // visibility or account change. Never resend an intent or a payment here.
-function watchOrders(wallet,host,refreshHoldings) {
+function watchOrders(wallet,host,refreshHoldings,focus=false) {
   stopOrders();
   const version = orderVersion;
   const active = () => version === orderVersion && !document.hidden && !suspended &&
     me?.walletKey === wallet && (!host || host.isConnected);
   const status = el('p','loading-sheen',t('正在读取…','Loading…'));
-  host?.append(status);
+  if(host && host.childElementCount===1) host.append(status);
   let watching = false;
   async function update() {
     if (!active()) return;
@@ -717,12 +720,17 @@ function watchOrders(wallet,host,refreshHoldings) {
       const list = await client.get(ordersPath(wallet));
       if (!active()) return;
       requireThat(Array.isArray(list) && list.every(o=>mainnetKey(o.walletAddress)===wallet));
-      for (const receipt of observeOrders(wallet,list)) celebrations.push({wallet,receipt,config:settings});
-      if (celebrations.length) queueMicrotask(showNext);
+      const receipts=observeOrders(wallet,list);
+      for (const receipt of receipts) celebrations.push({wallet,receipt,config:settings});
+      if (receipts.length) queueMicrotask(showNext);
       const submitted = submittedId && list.find(o=>o.orderId === submittedId);
       const pending = list.some(o=>[1,2].includes(deliveryStep(o))) ||
         (submitted && submitted.status === 'PENDING_PAYMENT' && submitted.expiresAt*1000>Date.now());
       if (submitted && !pending) submittedId = null;
+      if (watching && !pending) {
+        if (host) void refreshHoldings();
+        else void readBalance(wallet).catch(()=>{});
+      }
       if (host) {
         const contents = document.createDocumentFragment();
         if (!list.length) contents.append(el('p','',t('暂无订单','No orders yet')));
@@ -730,7 +738,10 @@ function watchOrders(wallet,host,refreshHoldings) {
         host.replaceChildren(host.querySelector('h2'),contents);
         repaintShares=()=>{ if (active()) for (const paint of actions) paint(); };
         repaintShares();
-        if (watching && !pending) refreshHoldings();
+        if (focus) {
+          focus=false;
+          requestAnimationFrame(()=>{ if(active())host.scrollIntoView({block:'start'}); });
+        }
       } else if (watching && !pending) {
         if (active() && !busy) say(t('订单状态已更新，请到金库核对。','Order updated. Check your Vault.'));
       }
@@ -749,6 +760,12 @@ function watchOrders(wallet,host,refreshHoldings) {
   void update();
 }
 function suspend() {
+  // Keep the slots mounted but conceal private content through the session check.
+  const vault=document.querySelector('.tx-vault.tx-member');
+  if (vault) {
+    vault.inert=true;
+    vault.querySelector('dialog[open]')?.close();
+  }
   if (!me && checkingSession) client.clear();
   suspended = true;
   checkingSession = false;
@@ -775,7 +792,8 @@ async function resume() {
       if (version !== resumeVersion || document.hidden || me?.walletKey !== wallet) return;
       suspended = false;
     }
-    render(true);
+    // Reuse a still-mounted vault only after checking the same wallet session.
+    if (!wallet || !resumeVault?.()) render(true);
     showNext();
     if (wallet && !document.querySelector('#chest-orders')) {
       watchOrders(wallet);
@@ -824,12 +842,16 @@ function orderActions(host,o,wallet) {
     });
     item.append(bar);
   }
-  const ref = (label,kind,id) => item.insertAdjacentHTML('beforeend',reference(t,label,kind,id));
+  const refs=el('details','refs');
+  refs.append(el('summary','',t('订单明细','Order details')));
+  item.append(refs);
+  const ref = (label,kind,id) => refs.insertAdjacentHTML('beforeend',reference(t,label,kind,id));
   ref(t('订单号','Order ID'),'order',o.orderId);
   // 收款地址以订单报价快照 payTo 为准（新订单=teamWallet，旧单可能=presaleHotWallet）。
   if (o.payTo) ref(t('收款地址','Recipient'),'address',o.payTo);
-  row(item,t('应付','Amount due'),raw(o.payTonNano)+' GRAM');
-  row(item,t('预期实收','Expected'),...a9Line(o.totalA9Raw));
+  const amounts=step===3?refs:item;
+  row(amounts,t('应付','Amount due'),raw(o.payTonNano)+' GRAM');
+  row(amounts,t('预期实收','Expected'),...a9Line(o.totalA9Raw));
   if (o.inboundTxHash) ref(t('付款回执','Payment receipt'),'tx',o.inboundTxHash);
   if (o.payoutTxHash) ref(t('发货回执','Payout receipt'),'tx',o.payoutTxHash);
   if (o.refundTonNano !== '0') row(item,t('退回金额','Refund amount'),raw(o.refundTonNano)+' GRAM');
@@ -837,7 +859,7 @@ function orderActions(host,o,wallet) {
     item.append(btn(t('确认未付款并撤单','I have not paid · Cancel'),async ()=>{
       await client.check(wallet);
       await client.post('/api/presale/orders/'+encodeURIComponent(o.orderId)+'/cancel',{walletAddress:wallet});
-      render();
+      if (me?.walletKey===wallet) document.querySelector('.refresh-vault')?.click();
     }));
   }
   host.append(item);
@@ -936,42 +958,6 @@ function giftBanner(title,subtitle,label,fn,kind) {
   return bar;
 }
 
-function welcome(slot,wallet,config) {
-  let mine, freeChests;
-  const current = ()=>slot?.isConnected && me?.walletKey === wallet && !suspended;
-  async function claim(path,body) {
-    try {
-      await verifiedPost(wallet,path,body);
-      if (current()) render();
-      return t('已受理，请在金库核对领取结果。','Request accepted. Check your vault.');
-    } catch (error) {
-      if (current()) render();
-      if (error.code==='PROMO_CARD_QUOTA_EXHAUSTED' && path.startsWith('/api/chests/'))
-        return t('新手箱发卡额度已用完。','Starter chest quota exhausted.');
-      throw error;
-    }
-  }
-  function paint() {
-    if (!current()) return;
-    slot.replaceChildren();
-    const count = newbieOffer(mine,config);
-    if (count) {
-      slot.append(giftBanner(t('新人礼：免费领 '+count+' 张 T1 冲关卡','Welcome gift · '+count+' free T1 cards'),
-        t('每个账户限领一次','One claim per account'),t('免费领取','Claim free'),
-        ()=>claim('/api/cards/claim-newbie',{}),'newbie'));
-    } else if (mine && Array.isArray(freeChests) && config?.chestMall?.enabled && !freeChests.length) {
-      slot.append(giftBanner(t('免费新手箱','Free starter chest'),
-        t('限量，领完即止','While supplies last'),t('领取新手箱','Claim chest'),
-        ()=>claim('/api/chests/starter',{}),'starter'));
-    }
-  }
-  return {
-    mine(value){mine=value;paint();},
-    chests(value){freeChests=value;paint();},
-    config(value){config=value;paint();},
-  };
-}
-
 function freeChestStatus(status) {
   switch (status) {
     case 'ACTIVE': return t('进行中','In progress');
@@ -1019,6 +1005,7 @@ function personal(host,wallet,query,team,config) {
     render();
     return t('已提交，请查看最新记录。','Submitted. Check your latest records.');
   };
+  if (team) {
   const header = box(t('账户信息','Account details'),host);
   header.classList.add('member-id');
   header.insertAdjacentHTML('beforeend',reference(t,t('主网钱包','Mainnet wallet'),'address',wallet));
@@ -1027,7 +1014,6 @@ function personal(host,wallet,query,team,config) {
   actions.append(btn(t('刷新记录','Refresh records'),()=>render()),btn(t('断开连接','Disconnect'),logout,'disconnect'));
   header.append(actions);
   const invite = invitePanel(host, query, write);
-  if (team) {
     const group = box(t('战队与邀请','Squad and invitations'),host);
     const profile = box(t('战队概览','Squad overview'),host);
     profile.classList.add('squad-funds','member-squad');
@@ -1056,146 +1042,308 @@ function personal(host,wallet,query,team,config) {
     });
     return;
   }
-  const balance = box(t('钱包余额','Wallet balance'),host);
-  balance.classList.add('funds','member-wallet');
-  balance.insertAdjacentHTML('afterbegin',walletArt(false));
-  const address = el('div','wallet-line between');
-  const copy = el('button','address',shortWallet(wallet));
-  copy.dataset.copyRef = friendlyWallet(wallet);
-  copy.title = t('复制钱包地址','Copy wallet address');
-  copy.setAttribute('aria-label',copy.title);
-  copy.insertAdjacentHTML('beforeend',icon('copy',15));
-  address.append(el('span','',t('主网钱包','Mainnet wallet')),copy);
-  balance.append(address);
-  const locked = box(t('锁仓与领取','Stakes and claims'),host);
-  locked.classList.add('member-locked','claim');
-  const overview = el('div','stake-summary');
-  const quest = el('a','inline',t('查看锁仓票据','View tickets'));
-  quest.href = '#/round';
-  quest.insertAdjacentHTML('beforeend',icon('upRight',17));
-  locked.append(overview,quest);
-  const assets = box(t('我的冲关卡','My cards'),host);
-  assets.classList.add('member-assets');
-  const fusion = el('a','btn',t('合成','Fusion'));
-  fusion.href = '#/market?tab=fusion';
-  fusion.insertAdjacentHTML('afterbegin',icon('layers',18));
-  assets.querySelector('h2').append(fusion);
-  header.before(balance,locked,assets);
-  const slot = el('div','welcome-slot');
-  const gifts = welcome(slot,wallet,config);
-  // The cookie may return before the public catalog. Refresh only the banner.
-  refreshWelcome = gifts.config;
-  host.prepend(slot);
-  const id = pendingChest;
-  const help = id && target?.ref !== me.referralCode?.toUpperCase() ?
-    giftBanner(t('点一下帮好友助力','Help a friend'),
-      t('仅限已激活钱包，无需转账','Active wallet required · No transfer'),t('立即助力','Help now'),()=>assist(wallet,id),'assist') : null;
-  if (help) host.prepend(help);
-  let holdingsVersion = 0;
-  const loadBalance = version => fill(balance, async ()=>{
-    const u = await readBalance(wallet);
-    if (version !== holdingsVersion || !balance.isConnected) return;
-    balance.querySelector('.member-amount')?.remove();
-    balance.querySelector('.privacy')?.remove();
-    const amount = el('strong','member-amount');
-    const eye = el('button','privacy circle');
-    const progress = rewardProgress(u);
-    const mask = hidden => {
-      masked = hidden;
-      eye.setAttribute('aria-label',hidden ? t('显示余额','Show balance') : t('隐藏余额','Hide balance'));
-      eye.innerHTML = icon(hidden ? 'concealed' : 'eye',18);
-      const {text,exact}=hidden ? {text:'••••••'} : a9Display(u.a9BalanceRaw);
-      if (exact) {
-        amount.title=exact;
-        amount.tabIndex=0;
-        amount.setAttribute('aria-label',exact);
-      } else {
-        for (const attr of ['title','tabindex','aria-label']) amount.removeAttribute(attr);
-      }
-      amount.textContent = text;
-      amount.append(el('small','',' A9'));
-      amount.classList.toggle('long',text.length>10);
-      const values = el('div','stake-values');
-      const total = n => !u.ticketsAvailable || n==null ? ['—'] : hidden ? ['•••••• A9'] : a9Line(n);
-      row(values,t('可领取','Claimable'),...total(u.claimableRaw));
-      row(values,t('锁仓','Staked'),...total(u.lockedRaw));
-      overview.replaceChildren(values);
-      overview.insertAdjacentHTML('beforeend',rewardDial(t,hidden ? null : progress));
-      eye.onclick = ()=>mask(!hidden);
-    };
-    mask(masked);
-    balance.querySelector('h2').append(eye);
-    address.before(amount);
-  });
-  locked.append(el('p','',t('通关后本金和 20% 奖金可领，其余 80% 奖金在 14 天内逐秒解锁。','Claim principal and 20% of your reward on a pass. The other 80% unlocks every second over 14 days.')));
-  const loadCards = version => fill(assets,async ()=>{
-    const mine = await client.get('/api/cards/mine');
-    if (version !== holdingsVersion || !assets.isConnected) return;
-    requireThat(Array.isArray(mine.cards));
-    gifts.mine(mine);
-    assets.replaceChildren(assets.querySelector('h2'));
-    const inventory = el('div','member-tiers');
-    inventory.innerHTML = inventoryTiles(t,mine.summaryByTier);
-    inventory.onclick = e=>{
-      const tile = e.target.closest('.member-tier');
-      if (tile) tile.setAttribute('aria-expanded',String(tile.getAttribute('aria-expanded')!=='true'));
-    };
-    assets.append(inventory);
-    if (mine.newbieClaimed === true) {
-      assets.append(el('p','muted',t('已领取新人冲关卡。','Starter cards claimed.')));
-    } else if (mine.newbieQuota?.claimable === false) {
-      assets.append(el('p','muted',t('新人冲关卡已领完。','Starter cards are all claimed.')));
-    }
-  });
-  const refreshHoldings = () => {
-    holdingsVersion++;
-    loadBalance(holdingsVersion);
-    loadCards(holdingsVersion);
+  const owner=me;
+  const current=()=>host.isConnected && me===owner && !suspended && !document.hidden;
+  if (snapshot?.owner!==owner) snapshot={owner};
+  const saved=snapshot;
+  const link=(text,href,style='inline')=>{
+    const a=el('a',style,text);
+    a.href=href;
+    return a;
   };
-  refreshHoldings();
-  const orders = box(t('宝箱订单','Chest orders'),host);
-  orders.id = 'chest-orders';
-  if (query.view === 'orders') {
-    host.prepend(orders);
-    orders.tabIndex = -1;
-    requestAnimationFrame(()=>{ if (orders.isConnected) orders.focus(); });
+  const balance=box(t('钱包余额','Wallet balance'),host);
+  balance.classList.add('member-wallet');
+  balance.insertAdjacentHTML('afterbegin',walletArt(false));
+  const eye=el('button','privacy circle');
+  const sync=el('i','sync');
+  const refresh=el('button','refresh-vault');
+  refresh.title=t('刷新记录','Refresh records');
+  refresh.setAttribute('aria-label',refresh.title);
+  refresh.innerHTML=icon('refresh',17);
+  balance.querySelector('h2').append(eye,sync,refresh);
+  const amount=el('strong','v-placeholder loading-sheen');
+  const address=el('div','wallet-line');
+  const gram=el('strong','gram');
+  address.append(gram);
+  for(const [label,value,name] of [[t('地址','Address'),friendlyWallet(wallet),'address'],
+      [t('邀请码','Invite'),me.referralCode,'invite-code']]){
+    if (!value) continue;
+    const chip=el('button',name,label);
+    chip.title=t('复制','Copy ')+label;
+    chip.setAttribute('aria-label',chip.title);
+    chip.dataset.copyRef=value;
+    chip.insertAdjacentHTML('beforeend',icon('copy',13));
+    address.append(chip);
   }
-  watchOrders(wallet,orders,refreshHoldings);
-  const free = box(t('免费宝箱与助力','Free chests and assists'),host);
-  fill(free,async ()=>{
-    const {freeChests} = await client.get('/api/chests/me');
-    if (!free.isConnected || me?.walletKey!==wallet) return;
-    requireThat(Array.isArray(freeChests));
-    gifts.chests(freeChests);
-    if (help && freeChests.some(c=>c.chestId===id)) help.remove();
-    if (!freeChests.length) {
-      const starter = btn(t('领取新手箱','Get starter chests'),()=>write('/api/chests/starter',{}));
-      starter.classList.add('starter-inline');
-      free.append(starter);
+  balance.append(amount,address);
+  const locked=el('section','panel member-locked');
+  const values=el('div','stake-values');
+  const help=el('button','unlock-help');
+  help.setAttribute('aria-label',t('奖金解锁规则','Reward schedule'));
+  help.innerHTML=icon('help',16);
+  help.onclick=()=>{
+    const sheet=workbench(host,t,help.getAttribute('aria-label'));
+    sheet.append(el('p','',t('通关后本金和 20% 奖金可领，其余 80% 奖金在 14 天内逐秒解锁。','Claim principal and 20% of rewards on a pass. The other 80% unlocks continuously over 14 days.')),
+      link(t('查看锁仓票据','View tickets'),'#/round?view=stakes','btn primary'));
+  };
+  locked.append(values,help);
+  locked.insertAdjacentHTML('beforeend',rewardDial(t,null));
+  const dial=locked.querySelector('.member-dial');
+  host.append(locked);
+  const assets=box(t('我的冲关卡','My cards'),host);
+  assets.classList.add('member-assets');
+  assets.querySelector('h2').append(link(t('去合成','Fuse'),'#/market?tab=fusion'),
+    link(t('买卡','Buy'),'#/market?tab=trade&view=buy'));
+  const inventory=el('div','member-tiers');
+  assets.append(inventory);
+  const tabs=el('nav','segments vault-tabs');
+  host.append(tabs);
+  const orders=box(t('宝箱订单','Chest orders'),host);
+  orders.setAttribute('aria-label',t('宝箱订单','Chest orders'));
+  orders.id='chest-orders';
+  const benefits=el('div','benefits');
+  const prefs=box(t('设置与通知','Alerts & settings'),host);
+  host.insertBefore(benefits,prefs);
+  const views={orders,benefits,settings:prefs};
+  const select=key=>{
+    saved.tab=key;
+    for(const [id,pane] of Object.entries(views)) pane.hidden=key!==id;
+    for(const b of tabs.children) b.setAttribute('aria-pressed',String(b.dataset.view===key));
+  };
+  for(const [key,label] of [['orders',t('订单','Orders')],['benefits',t('福利与助力','Gifts & assists')],['settings',t('设置与通知','Settings')]]){
+    const tab=el('button','',label);
+    tab.dataset.view=key;
+    tab.onclick=()=>select(key);
+    tabs.append(tab);
+  }
+  select(Object.hasOwn(views,query.view)?query.view:pendingChest?'benefits':saved.tab||'orders');
+  const slot=el('div','welcome-slot');
+  benefits.append(slot);
+  const free=box(t('免费宝箱与助力','Free chests & assists'),benefits);
+  const chain=el('div','free-chain');
+  free.append(chain);
+  form(free,t('帮好友助力','Assist a friend'),[['id',t('助力码','Assist ID'),'']],({id})=>assist(wallet,id.trim()));
+  function showValue(node,value,exact) {
+    node.textContent=value;
+    for(const attr of ['title','tabindex','aria-label']) node.removeAttribute(attr);
+    if (!exact) { node.onclick=null; return; }
+    node.title=exact;
+    node.setAttribute('aria-label',exact);
+    node.tabIndex=0;
+    node.onclick=()=>workbench(host,t,t('完整数值','Full amount')).append(el('strong','',exact));
+  }
+  function display() {
+    const u=saved.user;
+    const hidden=masked;
+    eye.setAttribute('aria-label',hidden?t('显示余额','Show balance'):t('隐藏余额','Hide balance'));
+    eye.innerHTML=icon(hidden?'concealed':'eye',18);
+    eye.onclick=()=>{masked=!masked;display();};
+    if (u!==undefined) {
+      const {text,exact}=hidden?{text:'••••••'}:a9Display(u?.balanceAvailable===true?u.a9BalanceRaw:null);
+      amount.className='member-amount'+(text.length>10?' long':'');
+      showValue(amount,text,exact);
+      amount.append(el('small','',' A9'));
+      const nano=u?.gramBalanceAvailable===true && typeof u.gramNano==='string' && /^(0|[1-9]\d*)$/.test(u.gramNano)?u.gramNano:null;
+      showValue(gram,hidden?'•••• GRAM':nano===null?t('GRAM 待核验','GRAM pending'):overview(nano).text+' GRAM',
+        hidden||nano===null?'':fullAmount(nano)+' GRAM');
+      gram.insertAdjacentHTML('afterbegin','<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h16L10 18Z M10 4v14"/></svg>');
     }
-    for (const c of freeChests) {
-      const line = el('div','tx-item');
-      row(line,t(c.labelZh,c.labelEn),freeChestStatus(c.status)+' · '+c.currentAssists+'/'+c.requiredAssists);
-      if (c.status === 'READY') line.append(btn(t('开箱','Open'),()=>write('/api/chests/'+encodeURIComponent(c.chestId)+'/open',{walletAddress:wallet})));
-      if (c.status === 'ACTIVE') {
+    values.replaceChildren();
+    const total=n=>!u?.ticketsAvailable || n==null?['—']:hidden?['•••••• A9']:a9Line(n);
+    row(values,t('可领取 A9','Claimable A9'),...total(u?.claimableRaw));
+    row(values,t('锁仓中 A9','Locked A9'),...total(u?.lockedRaw));
+    locked.classList.toggle('pending',u===undefined);
+    const progress=hidden?null:rewardProgress(u);
+    dial.querySelector('b').textContent=progress==null?'—':progress+'%';
+    dial.querySelector('circle:last-of-type').setAttribute('stroke-dasharray',(progress??0)+' 100');
+  }
+  function tiles() {
+    inventory.innerHTML=inventoryTiles(t,saved.mine?.summaryByTier);
+    inventory.classList.toggle('pending',saved.mine===undefined);
+    for(const tile of inventory.children){
+      tile.disabled=!saved.mine;
+      tile.onclick=()=>{
+        const tier=tile.dataset.tier;
+        const group=saved.mine.cards.filter(c=>c.tier===tier && c.status==='OWNED');
+        const sheet=workbench(host,t,tier+t(' 冲关卡',' pass card'));
+        const art=el('div','detail-face');
+        art.innerHTML=face(tier);
+        sheet.append(art);
+        row(sheet,t('可交易','Tradable'),group.filter(c=>c.tradable===true).length);
+        row(sheet,t('绑定','Bound'),group.filter(c=>c.tradable===false).length);
+        row(sheet,t('单卡额度','Per card'),...a9Line(10n**BigInt(Number(tier[1])+10)));
+        sheet.append(link(t('去卖卡','Sell'),'#/market?tab=trade&view=sell&tier='+tier,'btn'),
+          link(t('去合成','Fuse'),'#/market?tab=fusion','btn'),
+          link(t('去冲关','Quest'),'#/round','btn primary'));
+      };
+    }
+  }
+  const validChest=c=>/^ch_[a-f0-9]{12}$/.test(c?.chestId) && (!c.ownerWalletKey || c.ownerWalletKey===wallet);
+  async function openGift(c) {
+    if(!current() || !validChest(c) || c.status!=='READY' || config?.chestMall?.openEnabled!==true) return;
+    const animation=panel(t,t('正在开箱','Opening chest'),'gift-result opening');
+    const art=el('div','moment-art');
+    const chest=el('div','moment-case');
+    chest.dataset.metal=c.tier;
+    chest.innerHTML='<i class="m-chest-art"></i>';
+    art.append(chest);
+    animation.append(art,el('strong','',t('正在核验奖励','Verifying rewards')));
+    animation.showModal();
+    try {
+      const result=await verifiedPost(wallet,'/api/chests/'+c.chestId+'/open',{walletAddress:wallet});
+      const receipt=chestReceipt(result,c.chestId,wallet);
+      requireThat(receipt);
+      if (!current()) return;
+      const silver=result.nextUnlocked;
+      let share;
+      if (validChest(silver) && silver.tier==='silver' && silver.status==='ACTIVE' &&
+          Number.isSafeInteger(silver.requiredAssists) && Number.isSafeInteger(silver.currentAssists) &&
+          silver.currentAssists>=0 && silver.currentAssists<silver.requiredAssists) {
+        const left=silver.requiredAssists-silver.currentAssists;
+        share=shareButton({chestId:silver.chestId},t('分享解锁白银箱 · 还差 '+left+' 人','Share for silver · '+left+' more'));
+      }
+      saved.chests=saved.chests.map(item=>item.chestId===c.chestId?result.chest:
+        item.chestId===silver?.chestId?silver:item);
+      gifts();
+      if (animation.open) showFreeChest(t,receipt,c,share);
+    } catch(error) {
+      if(current()) return t('未能核验开箱结果，请查看金库后重试。','Opening unverified. Check the Vault before retrying.');
+    } finally {
+      animation.close();
+      if(current()) void refreshHoldings(true);
+    }
+  }
+  async function claim(kind) {
+    const cards=kind==='newbie';
+    let opening=false;
+    try {
+      const result=await verifiedPost(wallet,cards?'/api/cards/claim-newbie':'/api/chests/starter',{});
+      if(!current()) return;
+      if(cards) {
+        if(result?.alreadyClaimed===true) return t('已领取，请在金库查看冲关卡。','Already claimed. Check your Vault cards.');
+        const receipt=newbieReceipt(result,wallet);
+        if(!receipt) return t('发卡数量待核验，请查看金库。','Card count pending. Check your Vault.');
+        showNewbie(t,receipt);
+      } else {
+        requireThat(Array.isArray(result?.chests) && result.chests.every(validChest));
+        saved.chests=result.chests;
+        gifts();
+        const bronze=result.chests.find(c=>c.tier==='bronze' && c.slotIndex===1 && c.status==='READY' && c.requiredAssists===0);
+        if(result.created===true && bronze && config?.chestMall?.openEnabled===true) {
+          opening=true;
+          return openGift(bronze);
+        }
+        return t('请在金库查看宝箱进度。','Check chest progress in your Vault.');
+      }
+    } catch(error) {
+      if(error.code==='PROMO_CARD_QUOTA_EXHAUSTED') return t('赠卡额度已用完。','Gift quota exhausted.');
+      throw error;
+    } finally {
+      if(current() && !opening) void refreshHoldings(true);
+    }
+  }
+  function gifts() {
+    slot.replaceChildren();
+    chain.replaceChildren();
+    const id=pendingChest;
+    if(id && target?.ref!==me.referralCode?.toUpperCase() && !saved.chests?.some(c=>c.chestId===id))
+      slot.append(giftBanner(t('点一下帮好友助力','Help a friend'),t('仅限已激活钱包，无需转账','Active wallet · No transfer'),t('立即助力','Help now'),()=>assist(wallet,id),'assist'));
+    const count=newbieOffer(saved.mine,config);
+    tabs.children[1].classList.toggle('has-gift',!!count || saved.chests?.length===0 && config?.chestMall?.enabled===true);
+    if(count) slot.append(giftBanner(t('新人礼 · '+count+' 张 T1','Welcome · '+count+' T1 cards'),
+      t('每个账户限领一次','Once per account'),t('免费领取','Claim free'),()=>claim('newbie'),'newbie'));
+    else if(saved.mine?.newbieClaimed) slot.append(el('small','muted',t('新人冲关卡已领取','Starter cards claimed')));
+    else if(saved.mine?.newbieQuota?.claimable===false) slot.append(el('small','muted',t('新人冲关卡已领完','Starter cards unavailable')));
+    if (!saved.chests) {
+      if(saved.chests===null) chain.append(el('p','',t('宝箱待核验','Chests unavailable')));
+      return;
+    }
+    if (!saved.chests.length && config?.chestMall?.enabled) slot.append(giftBanner(t('免费新手箱','Free starter chest'),
+      t('限量，领完即止','While supplies last'),t('领取新手箱','Claim chest'),()=>claim('starter'),'starter'));
+    for(const c of saved.chests) {
+      const line=el('div','tx-item');
+      row(line,t(c.labelZh,c.labelEn),freeChestStatus(c.status)+(c.requiredAssists?' · '+c.currentAssists+'/'+c.requiredAssists:''));
+      if(c.status==='READY' && validChest(c)){
+        const canOpen=config?.chestMall?.openEnabled===true;
+        const open=btn(canOpen?t('箱子已入库 · 点击开启','In Vault · Open chest'):t('箱子已入库 · 暂未开放','In Vault · Opening paused'),()=>openGift(c),'primary');
+        open.disabled=!canOpen;
+        line.append(open);
+      }
+      if(c.status==='ACTIVE' && validChest(c)){
         row(line,t('助力码','Assist ID'),c.chestId);
         line.append(shareButton({chestId:c.chestId},t('一键分享助力','Share for help'),
           t('请帮我的 A9 免费宝箱助力，无需转账。','Help unlock my free A9 chest. No transfer required.')));
       }
-      free.append(line);
+      chain.append(line);
     }
-  });
-  form(free,t('帮好友助力','Assist a friend'),[['id',t('助力码','Assist ID'),'']],({id})=>assist(wallet,id.trim()));
-  const prefs = box(t('结算通知','Settlement alerts'),host);
+  }
+  refreshWelcome=value=>{if(current()){config=value;gifts();}};
+  let version=0;
+  async function refreshHoldings(fresh=true) {
+    const seq=++version;
+    const valid=()=>current() && seq===version;
+    balance.classList.add('syncing');
+    const read=async(key,request,paint)=>{
+      try {
+        const value=await request;
+        if(!valid())return;
+        saved[key]=value;
+      } catch {
+        if(!valid())return;
+        if(!saved[key])saved[key]=null;
+        say(t('同步失败，请刷新核验。','Sync failed. Refresh to verify.'));
+      }
+      paint();
+    };
+    await Promise.all([
+      read('user',readBalance(wallet,fresh),display),
+      read('mine',client.get('/api/cards/mine').then(m=>{
+        requireThat(Array.isArray(m?.cards) && m.cards.every(c=>!c.ownerWalletKey || c.ownerWalletKey===wallet));
+        return m;
+      }),()=>{tiles();gifts();}),
+      read('chests',client.get('/api/chests/me').then(r=>{
+        requireThat(Array.isArray(r?.freeChests) && r.freeChests.every(validChest));
+        return r.freeChests;
+      }),gifts)
+    ]);
+    if(valid())balance.classList.remove('syncing');
+  }
+  display();
+  tiles();
+  gifts();
+  void refreshHoldings(false);
+  watchOrders(wallet,orders,refreshHoldings,query.view==='orders');
+  refresh.onclick=resumeVault=()=>{
+    if (!current()) return false;
+    host.inert=false;
+    void refreshHoldings(true);
+    watchOrders(wallet,orders,refreshHoldings);
+    return true;
+  };
+  prefs.append(btn(t('刷新记录','Refresh records'),()=>refresh.click()));
+  row(prefs,t('邀请码','Invite code'),me.referralCode);
+  const squad=link('','#/team','bill-row squad-link');
+  const action=el('strong','',t('去查看','View'));
+  action.insertAdjacentHTML('beforeend',icon('arrowRight',16));
+  squad.append(el('span','',t('战队','Squad')),action);
+  prefs.append(squad,el('h3','',t('Telegram 结算提醒','Telegram settlement alerts')));
   const needsTelegram = mini && (!initData || me?.telegramBound === false);
   if (initData) prefs.append(btn(t('绑定 Telegram','Link Telegram'),()=>write('/api/me/telegram',{initData})));
   if (needsTelegram) prefs.append(el('p','',t('请在 Telegram 内重新打开 A9 以开启通知与支付，或改用网页版 a9.lat。',
     'Reopen A9 in Telegram to enable alerts and payments, or use a9.lat in your browser.')));
-  fill(prefs,async ()=>{
+  const alerts=el('div','notification-settings');
+  prefs.append(alerts);
+  prefs.insertAdjacentHTML('beforeend',resources(t));
+  fill(alerts,async ()=>{
     const p = await client.get('/api/me/notifications');
-    if (p.tgUserId) prefs.append(btn(p.settlementPush ? t('关闭提醒','Mute alerts') : t('开启提醒','Enable alerts'),
-      ()=>write('/api/me/notifications',{settlementPush:!p.settlementPush})));
-    else if (!needsTelegram) prefs.append(el('p','',mini
+    if (p.tgUserId) {
+      const toggle=btn(t('结算提醒','Settlement alerts'),
+        ()=>write('/api/me/notifications',{settlementPush:!p.settlementPush}));
+      toggle.setAttribute('role','switch');
+      toggle.setAttribute('aria-checked',String(!!p.settlementPush));
+      alerts.append(toggle);
+    }
+    else if (!needsTelegram) alerts.append(el('p','',mini
       ? t('尚未绑定通知接收人。','No alert recipient is linked yet.')
       : t('在 Telegram 小程序内绑定通知接收人。','Link your recipient inside the Telegram Mini App.')));
   });
@@ -1218,6 +1366,7 @@ function captureDraft(app) {
       const draft = values.get(field.dataset.draft);
       if (!draft || field === document.activeElement) continue;
       field.value = draft.value;
+      field.dispatchEvent(new Event('input'));
       if (draft.selection && document.activeElement === document.body) {
         field.focus({preventScroll:true});
         field.setSelectionRange(...draft.selection);
@@ -1229,10 +1378,12 @@ function captureDraft(app) {
 function mount({app,match,data,render:paint,restore,openChest}) {
   render = paint;
   refreshWelcome = null;
+  resumeVault = null;
   if (data?.config) settings = data.config;
   for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
   const wallet = suspended || document.hidden ? null : me?.walletKey;
   const {route:r,query} = match;
+  if (!app.querySelector('.tx-vault.tx-member')) snapshot=null;
   const outlet = app.querySelector('.tx-list');
   if (outlet) {
     if (wallet) {
@@ -1261,10 +1412,16 @@ function mount({app,match,data,render:paint,restore,openChest}) {
     catalogInvites(app,data,openChest);
     if (data.config.network==='mainnet') supplyPanel(app.querySelector('.m-live:has(.m-grid)'),t);
   }
-  if (!market && !wallet) return;
+  if (!market) {
+    if (!wallet || query.view!=='stakes') return;
+    const back=el('a','inline',t('返回冲关','Back to Quest'));
+    back.href='#/round';
+    app.querySelector('.tx-quest')?.replaceWith(back);
+    if(!data.roundId) app.append(el('p','muted',t('等待开轮','Waiting for a round')));
+  }
   const tab = r.path === '/market/history' ? 'trade' : query.tab === 'fuse' ? 'fusion' : query.tab;
   if (market && !['fusion','trade'].includes(tab)) return;
-  app.querySelector('.start-guide, .links').before(host);
+  app.append(host);
   if (!market) host.tabIndex = -1;
   if (!wallet) {
     box(t('登录后查看个人记录','Sign in to see your records'),host).append(btn(t('连接钱包','Connect wallet'),signIn,'primary'));
@@ -1272,6 +1429,10 @@ function mount({app,match,data,render:paint,restore,openChest}) {
   }
   const presentFor = config => options => present({...options,config});
   const ctx = {host,t,client,config:data.config,rounds:data.rawRounds,tab,wallet,present:presentFor(data.config),
+    tier:query.tier,
+    onChange() {
+      if(me?.walletKey===wallet && !suspended) void readBalance(wallet).catch(()=>{});
+    },
     onFusion(output){
       if (me?.walletKey!==wallet || upgraded.has(output.cardId)) return;
       upgraded.add(output.cardId);
@@ -1279,14 +1440,6 @@ function mount({app,match,data,render:paint,restore,openChest}) {
       queueMicrotask(showNext);
     },
     view:r.path === '/market/history' ? 'orders' : query.view || 'buy',canPay:canPay(data.config)};
-  if (!market) {
-    const slot = app.querySelector('[data-welcome]');
-    const gifts = welcome(slot,wallet,data.config);
-    ctx.onMine = gifts.mine;
-    if (slot && data.config.chestMall?.enabled) {
-      client.get('/api/chests/me').then(result=>gifts.chests(result?.freeChests)).catch(()=>{});
-    }
-  }
   fill(host,async()=>{
     if (!market) return renderRound(ctx);
     await renderCards(ctx);
@@ -1302,6 +1455,10 @@ function available(sku,config) {
 }
 function chest({sku,modal,data,render}) {
   forgetSelection();
+  const thumb=modal.querySelector('.buy-total .m-chest-art');
+  if (thumb) void decodeChests().then(image=>{
+    if (thumb.isConnected && image) thumb.style.setProperty('--atlas','url("'+image.src+'")');
+  });
   const target = modal.querySelector('.m-final');
   const config = data.config;
   const reward = referralStrip(sku,config,true);
@@ -1346,5 +1503,5 @@ export const experience = {
   account:()=>'<button data-wallet class="account" aria-haspopup="dialog">'+(me && !leaving ? shortWallet(me.walletKey) : t('连接钱包','Connect wallet'))+
     '<span class="account-icon">'+icon('wallet',18)+'</span></button>',
   vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest,
-  dashboard:(options,details)=>dashboard(options,!!me,details),practice,marketTools,catalogSummary,priceStatus,about,
+  dashboard:(options,details)=>dashboard(options,!!me,details),pricePanel,questFrame,marketTools,catalogSummary,priceStatus,about,
 };

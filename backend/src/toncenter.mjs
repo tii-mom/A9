@@ -2385,13 +2385,21 @@ export class TonCenterClient {
     const ids = roundControllerAddress && Array.isArray(roundIds) ? roundIds : [];
     let ticketsAvailable = Boolean(roundControllerAddress);
     const results = new Array(ids.length);
-    // Balance occupies one of the four slots. Preserve round order even if
-    // RPCs finish out of order, and keep failures distinct from zero balances.
-    let cursor = jettonMasterAddress ? -1 : 0;
+    // Share the same four RPC slots across both balances and ordered tickets.
+    let gramNano = null;
+    let cursor = -2;
     const worker = async () => {
       while (cursor < ids.length) {
         const index = cursor++;
+        if (index === -2) {
+          try {
+            const balance = await this.fetchAccountBalanceNano(ownerAddress);
+            if (typeof balance === 'bigint' && balance >= 0n) gramNano = balance.toString();
+          } catch { /* native balance unavailable, independent of A9 and tickets */ }
+          continue;
+        }
         if (index === -1) {
+          if (!jettonMasterAddress) continue;
           try {
             const jw = await this.fetchUserJettonWallet(jettonMasterAddress, ownerAddress);
             jettonWallet = jw.jettonWallet;
@@ -2423,6 +2431,8 @@ export class TonCenterClient {
       jettonWallet,
       a9BalanceRaw,
       balanceAvailable,
+      gramNano,
+      gramBalanceAvailable: gramNano !== null,
       tickets,
       ticketsAvailable,
       onchainAvailable,

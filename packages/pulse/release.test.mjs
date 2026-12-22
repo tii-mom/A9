@@ -189,7 +189,7 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
           assert.equal(resolved.origin,'https://site.invalid');
           const target = aliases.get(resolved.pathname) || resolved.pathname.slice(1) || 'index.html';
           assert.ok(tree.has(target),link);
-          if (illustrated && name.startsWith('greenpaper/') && ['#/rewards','#/market','#/round?practice=1'].includes(resolved.hash)) {
+          if (illustrated && name.startsWith('greenpaper/') && ['#/rewards','#/market','#/round'].includes(resolved.hash)) {
             assert.equal(target,'index.html');
             assert.match(link,/^\/\?(?:lang=en&amp;)?theme=(?:light|dark)#/);
           } else if (resolved.hash==='#/rules') {

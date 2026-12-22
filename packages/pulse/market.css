@@ -1,7 +1,7 @@
 .price-total,.offer,.fusion-view{display:flex;align-items:center;background:var(--well);border-radius:20px;padding:16px 18px;gap:16px}
 .price-total{justify-content:space-between;font-size:14px;margin-top:10px;flex-wrap:wrap}
 .price-total strong{font-size:20px;color:var(--accent);overflow-wrap:anywhere}
-.offer{margin-bottom:12px;gap:24px;background:radial-gradient(ellipse 45% 145% at 9% 50%,#4bee3021,transparent),var(--well)}
+.offer{margin-bottom:12px;gap:24px;background:radial-gradient(ellipse 45% 145% at 9% 50%,color-mix(in srgb,var(--green) 13%,transparent),transparent),var(--well)}
 .offer .m-card{transform:rotate(-7deg);width:74px;margin:2px 0 2px 6px}
 .sheet .offer h3{margin:0 0 9px;font-size:18px}
 .offer small{display:block;color:var(--muted)}
@@ -102,9 +102,9 @@
 [data-metal=bronze] { --metal:#f0a46f; --cell:0 0; }
 [data-metal=silver] { --metal:#bbd7f1; --cell:50% 0; }
 [data-metal=gold] { --metal:#ffc948; --cell:100% 0; }
-[data-metal=platinum] { --metal:#6ad2bb; --cell:0 100%; }
+[data-metal=platinum] { --metal:#cbd2da; --cell:0 100%; }
 [data-metal=diamond] { --metal:#779aff; --cell:50% 100%; }
-[data-metal=legendary] { --metal:#37ec2e; --cell:100% 100%; }
+[data-metal=legendary] { --metal:var(--green); --cell:100% 100%; }
 .m-chest-art { display:block; width:100%; aspect-ratio:6/5; position:relative; }
 .m-chest-art::before,.m-chest-art::after {
   position:absolute; inset:0;
@@ -130,7 +130,7 @@
 }
 .m-plinth::after,.m-stage::after {
   content:""; position:absolute; z-index:-1; inset:66% 4% 2%; border-radius:50%; pointer-events:none;
-  background:radial-gradient(ellipse closest-side,#05100977 8%,#05100916 70%,transparent),
+  background:radial-gradient(ellipse closest-side,color-mix(in srgb,var(--on-green) 47%,transparent) 8%,color-mix(in srgb,var(--on-green) 9%,transparent) 70%,transparent),
     linear-gradient(170deg,transparent,color-mix(in srgb,var(--tone) 19%,transparent));
   box-shadow:inset 0 -1px 1px color-mix(in srgb,var(--tone) 60%,transparent),0 3px 1px #0305071a;
 }
@@ -150,7 +150,7 @@
 .m-foot b { color:var(--ink); font-size:18px; margin-left:4px; letter-spacing:-.02em; }
 .m-circle,.m-result {
   display:grid; place-items:center; flex:0 0 auto; width:38px; height:38px;
-  background:var(--green); color:#09100b; border-radius:50%;
+  background:var(--green); color:var(--on-green); border-radius:50%;
 }
 .m-circle { background:var(--limebg); color:var(--accent); box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 18%,transparent); }
 .m-circle svg { transform:rotate(-45deg); }
@@ -186,9 +186,9 @@
 .m-trade .btn:not(:disabled):active { transform:none; }
 .m-trade:has(:focus-visible) { outline:2px solid var(--accent); outline-offset:2px; }
 [data-level=T1] { --tone:#bcc4cd; }
-[data-level=T2] { --tone:#32ef2b; }
-[data-level=T3] { --tone:#b5dad7; }
-[data-level=T4] { --tone:#25f0a0; }
+[data-level=T2] { --tone:var(--green); }
+[data-level=T3] { --tone:#b4bac2; }
+[data-level=T4] { --tone:color-mix(in srgb,var(--green) 65%,var(--ink)); }
 [data-level=T5] { --tone:#cba1ff; }
 .m-stage { display:grid; place-items:center; padding:14px 0 18px; }
 .m-stage::after { inset:78% 15% 3%; }
@@ -316,7 +316,7 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 .m-input:has(.m-lengthy) { gap:7px; padding-inline:11px; }
 @media (hover:hover) {
   .m-sku:is(:hover,:focus-visible) { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--metal) 39%,transparent); }
-  .m-sku:hover .m-circle { background:var(--green); color:#09100b; }
+  .m-sku:hover .m-circle { background:var(--green); color:var(--on-green); }
   .m-trade:hover { box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tone) 54%,transparent); }
   .m-caption a:hover,.m-subtabs a:hover,.m-sort:hover,.m-layout:hover,.m-balance:hover,.m-filters a:hover,.m-order summary:hover svg { color:var(--accent); }
   .m-tabs a:not([aria-current]):hover { background:color-mix(in srgb,var(--tile),var(--ink) 8%); }
@@ -564,3 +564,5 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
  .sheet:has(#m-price:focus) .sheet-head{padding-top:15px;margin-bottom:0}
  .m-pricing{margin-top:0}
 }
+.m-live .m-tabs a,.m-live .m-subtabs a{min-width:0}
+.m-live .m-grid>*{min-width:0;max-width:100%}

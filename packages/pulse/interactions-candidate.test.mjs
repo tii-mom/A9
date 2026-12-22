@@ -1,422 +1,11 @@
-import assert from 'node:assert/strict';
-import {createRequire} from 'node:module';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import test from 'node:test';
-import {buildV15ConfigPayload,mapV15RoundDetail} from '../../backend/src/v15-indexer.mjs';
 import {CHEST_MALL_CATALOG} from '../../backend/src/chest-engine.mjs';
-import {CHEST_REFERRAL_CARD_REWARDS,FUSION_RECIPES,QUEST_CARD_TIERS} from '../../backend/src/quest-card-engine.mjs';
-import {pinnedTicketAddress,pinnedWalletAddress} from '../../backend/src/v175/address.mjs';
-import {transactions} from './transactions.mjs';
+import {CHEST_REFERRAL_CARD_REWARDS} from '../../backend/src/quest-card-engine.mjs';
+import {readFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import assert from 'node:assert/strict';
+import test from 'node:test';
 import {verifyOrder} from './transactions/checkout.js';
-
-const {chromium}=createRequire(import.meta.url)('../../.github/ci-tools/node_modules/playwright');
-const address=char=>'0:'+char.repeat(64);
-const wallet=address('3'),seller=address('5'),rc=address('1'),master=address('2'),team=address('4'),hot=address('7');
-const jettonWallet=await pinnedWalletAddress({owner:wallet,jettonMaster:master});
-const exitAddress=await pinnedTicketAddress({owner:wallet,rc,roundId:2});
-const claimAddress=await pinnedTicketAddress({owner:wallet,rc,roundId:1});
-const skus=Object.values(CHEST_MALL_CATALOG);
-const mime={css:'text/css',html:'text/html',js:'text/javascript',json:'application/json',svg:'image/svg+xml',
-  png:'image/png',avif:'image/avif',webp:'image/webp',woff2:'font/woff2',ico:'image/x-icon',txt:'text/plain'};
-
-const card=(cardId,tier,owner=wallet,overrides={})=>({
-  cardId,tier,status:'OWNED',sourceKind:'CHEST',tradable:true,fusable:tier!=='T5',
-  faceValueRaw:QUEST_CARD_TIERS[tier].faceValueRaw,ownerUserId:owner,ownerWalletKey:owner,...overrides,
-});
-
-function fixture({surface,writeEnabled,channels={}}) {
-  const ms=Date.now(),now=Math.floor(ms/1000);
-  const config=buildV15ConfigPayload({
-    A9_PROTOCOL_VERSION:'v17.5',A9_NETWORK:'mainnet',
-    A9_ROUND_CONTROLLER_ADDRESS:rc,A9_JETTON_MASTER_ADDRESS:master,A9_TEAM_WALLET_ADDRESS:team,
-  },{currentRoundId:2,syncedAt:ms,poolRemainingRaw:'5103000000000000000'});
-  config.checkoutChannels={web:surface==='web'&&writeEnabled,mini:false,...channels};
-  config.presaleHotWallet={
-    enabled:true,address:hot,pricingModel:'CHEST_MALL_SKUS',deliveryFeeNano:'60000000',
-    refundFeeNano:'30000000',open:writeEnabled,launchOnly:false,allowedSkus:skus.map(item=>item.skuId),
-  };
-  config.chestMall={enabled:true,skus};
-  config.questCards={
-    enabled:true,marketEnabled:writeEnabled,fuseEnabled:writeEnabled,officialCapEnabled:writeEnabled,
-    stakeEnabled:writeEnabled,tiers:QUEST_CARD_TIERS,fusionRecipes:FUSION_RECIPES,
-    maxSlotsPerRound:3,maxNewbieSlotsPerRound:1,marketFeeBps:400,marketDiscountFeeBps:200,
-    marketLockSec:180,marketFrontendCountdownSec:120,teamWalletAddress:team,
-  };
-  const makeRound=(roundId,status,close,amount)=>(
-    {...mapV15RoundDetail(roundId,{
-      status,stakeOpenAt:status===1?now-80000:close-86400,stakeCloseAt:close,
-      qualifiedCandles:status===2?8:0,twap24hUsdE8:'116000',targetPriceUsdE8:'174000',
-      totalStakeRaw:amount,settledAt:status===2?close+43265:0,
-    },[],now,{}),
-    pendingDeposits:0,chainReadAt:ms-1000,chainReadStale:false,
-    network:'mainnet',protocolVersion:'v17.5',controller:rc}
-  );
-  const rounds=[makeRound(1,2,now-50000,'8000000000'),makeRound(2,1,now+300,'42000000000')];
-  const claimTicket={
-    protocolVersion:'v17.5',owner:wallet,rc,pending:false,exited:false,principalDone:false,
-    rewardClaimedRaw:'0',amountRaw:'1000000000000',lockedRemainingRaw:'0',roundId:1,
-    ticketAddress:claimAddress,ticketAddressRaw:claimAddress,canEarlyExit:false,canClaim:true,
-    roundState:'SUCCEEDED',claimablePrincipalRaw:'1000000000000',claimableRewardRaw:'123',
-    actionableClaimRaw:'1000000000123',claimableTotalRaw:'1000000000123',
-  };
-  const exitTicket={
-    protocolVersion:'v17.5',owner:wallet,rc,pending:false,exited:false,principalDone:false,
-    rewardClaimedRaw:'0',amountRaw:'1000000000000',lockedRemainingRaw:'0',roundId:2,
-    ticketAddress:exitAddress,ticketAddressRaw:exitAddress,canEarlyExit:true,canClaim:false,
-    roundState:'STAKING_OPEN',earlyExitRefundRaw:'850000000000',earlyExitBurnRaw:'150000000000',
-    claimablePrincipalRaw:'0',claimableRewardRaw:'0',claimableTotalRaw:'0',actionableClaimRaw:'0',
-  };
-  const fusionCards=Array.from({length:10},(_,i)=>
-    card('qc_'+String(0x110+i).padStart(12,'0'),'T1'));
-  const stakeCard=card('qc_000000000101','T2');
-  const saleCard=card('qc_000000000102','T2');
-  const buyerCards=[stakeCard,saleCard,...fusionCards,card('qc_000000000201','T2')];
-  const sellerCard=card('qc_000000000301','T2',seller);
-  const listing={
-    listingId:'qcl_000000000001',tier:'T2',askA9Raw:'100000000000',faceValueRaw:QUEST_CARD_TIERS.T2.faceValueRaw,
-    cardId:sellerCard.cardId,status:'OPEN',sellerUserId:seller,sellerWalletKey:seller,sellerWalletAddress:seller,
-    buyerWalletKey:null,buyerWalletAddress:null,orderMemo:null,buyerUserId:null,
-    paymentSubmitted:false,reconcileStatus:null,createdAt:now-10,updatedAt:now-10,
-  };
-  const orderId='ab'.repeat(16);
-  const bronze={...CHEST_MALL_CATALOG.chest_bronze};
-  const pendingOrder={
-    orderId:'cd'.repeat(16),walletKey:wallet,walletAddress:wallet,network:'mainnet',
-    skuId:bronze.skuId,status:'PENDING_PAYMENT',inboundTxHash:null,payoutTxHash:null,refundTonNano:'0',
-    payTonNano:bronze.totalPayNano,totalA9Raw:bronze.baseA9Raw,memo:'buy:'+'cd'.repeat(16),
-  };
-  const state={
-    surface,writeEnabled,config,rounds,cards:structuredClone(buyerCards),tickets:[structuredClone(claimTicket)],
-    listings:[structuredClone(listing)],sellerCards:[structuredClone(sellerCard)],orders:[pendingOrder],
-    pendingStakeIntents:[],pendingIntents:[],requests:[],submissions:[],signingActions:[],
-    exitTicket:structuredClone(exitTicket),orderTemplate:structuredClone(pendingOrder),
-    listingTemplate:structuredClone(listing),loggedIn:false,seq:0,orderId,
-  };
-  return state;
-}
-
-function payableOrder(state,sku) {
-  const now=Math.floor(Date.now()/1000);
-  return {...state.orderTemplate,orderId:state.orderId,skuId:sku.skuId,memo:'buy:'+state.orderId,
-    payTonNano:String(sku.totalPayNano),totalA9Raw:String(sku.baseA9Raw),baseA9Raw:String(sku.baseA9Raw),
-    cardQuotaA9Raw:String(sku.cardQuotaA9Raw),tonNano:String(sku.priceNano),
-    deliveryFeeNano:String(sku.deliveryFeeNano),refundPolicyVersion:'return-gas-minimum-v1',
-    refundFeeNano:'30000000',userFaultFeeNano:null,openMode:'INSTANT',quoteState:'LOCKED',
-    paymentAvailable:true,checkoutQuoteVersion:2,chestRewardVersion:sku.chestRewardVersion,
-    bonusA9Raw:'0',payTo:hot,expiresAt:now+600,cardDeliveryStatus:'PENDING'};
-}
-
-function publicMine(state) {
-  const summaryByTier=Object.fromEntries(Object.keys(QUEST_CARD_TIERS).map(tier=>[
-    tier,{owned:state.cards.filter(item=>item.tier===tier&&item.status==='OWNED').length},
-  ]));
-  return {...state.newbie,cards:structuredClone(state.cards),summaryByTier,pendingStakeIntents:structuredClone(state.pendingStakeIntents)};
-}
-
-function apiResponse(route,data,status=200) {
-  const requestOrigin=route.request().headers().origin;
-  return route.fulfill({status,contentType:'application/json',headers:{
-    'access-control-allow-origin':requestOrigin||'*',
-    ...(requestOrigin?{'access-control-allow-credentials':'true'}:{}),
-  },
-    body:JSON.stringify(status<400?{ok:true,data}:{ok:false,error:data})});
-}
-
-async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},embedded=false,deferNavigation=false,supply}={}) {
-  const dir=await mkdtemp(join(tmpdir(),'a9-candidate-ui-'));
-  const out=join(dir,surface);
-  const browser=await chromium.launch({
-    executablePath:process.env.A9_CHROMIUM_EXECUTABLE,
-    args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND'],
-  });
-  t.after(async()=>{await browser.close();await rm(dir,{recursive:true,force:true});});
-  await transactions({out,surface});
-  const origin=surface==='web'?'https://a9.lat':'https://app.a9.lat';
-  const page=await browser.newPage({
-    viewport:viewport||(surface==='web'?{width:1280,height:900}:{width:320,height:568}),
-    hasTouch:surface==='mini',serviceWorkers:'block',reducedMotion:'reduce',
-  });
-  page.setDefaultTimeout(5000);
-  const state=fixture({surface,writeEnabled,channels});
-  state.supply=supply;
-  const errors=[];
-  page.on('pageerror',error=>errors.push(error.message));
-  page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
-  page.on('requestfailed',request=>errors.push('request failed '+request.url()));
-  await page.exposeFunction('candidateConnect',async payload=>{
-    state.loggedIn=true;
-    return {
-      account:{address:wallet,chain:'-239',publicKey:'11'.repeat(32),walletStateInit:'te6ccgEBAQEAAgAAAA=='},
-      connectItems:{tonProof:{proof:{payload}}},
-    };
-  });
-  await page.exposeFunction('candidateSend',tx=>{
-    state.submissions.push(tx);
-    return {boc:'offline-demo-boc'};
-  });
-  const built=async name=>readFile(join(out,name));
-  const responseFor=async(route,method,path,url,body)=>{
-    const now=Math.floor(Date.now()/1000);
-    if (method==='GET'&&path==='/api/cards/supply-transparency') return apiResponse(route,state.supply || null);
-    if (method==='GET'&&path==='/api/config') return apiResponse(route,state.config);
-    if (method==='GET'&&path==='/api/rounds') return apiResponse(route,state.rounds);
-    if (method==='POST'&&path==='/api/auth/ton-proof/payload') {
-      return apiResponse(route,{payload:'candidate-proof',expiresAt:now+300,...(surface==='mini'?{attemptToken:body.attempt}:{})});
-    }
-    if (method==='POST'&&path==='/api/auth/ton-proof/verify') {
-      const transport=surface==='mini'?'bearer':'cookie';
-      const data={walletKey:wallet,network:'-239',transport,
-        ...(surface==='mini'?{bearerToken:'ab'.repeat(32),expiresAt:now+600}:{})};
-      const requestOrigin=route.request().headers().origin;
-      return route.fulfill({status:200,contentType:'application/json',body:JSON.stringify({ok:true,data}),
-        headers:{'access-control-allow-origin':requestOrigin||'*','access-control-allow-credentials':'true',
-          ...(surface==='web'?{'set-cookie':'a9sid=candidate; Path=/; Secure; SameSite=Lax'}:{})}});
-    }
-    if (method==='GET'&&path==='/api/auth/session') {
-      const transport=surface==='mini'?'bearer':'cookie';
-      return apiResponse(route,{authenticated:state.loggedIn,walletKey:wallet,transport,network:'-239'});
-    }
-    if (method==='POST'&&path==='/api/auth/logout') return apiResponse(route,{loggedOut:true});
-    if (method==='GET'&&path==='/api/me') {
-      return apiResponse(route,{walletKey:wallet,network:'-239',purpose:surface==='mini'?'bearer':'cookie',referralCode:'CAND01'});
-    }
-    if (method==='GET'&&path.startsWith('/api/rounds/')) {
-      const id=Number(path.split('/').at(-1));
-      return apiResponse(route,state.rounds.find(item=>item.roundId===id));
-    }
-    if (method==='GET'&&path.startsWith('/api/user/')) {
-      if (state.balanceGate) await state.balanceGate;
-      const params=url.searchParams,from=Number(params.get('fromRound')||1),to=Number(params.get('toRound')||2);
-      if(params.get('view')==='balance') return apiResponse(route,{
-        walletAddress:wallet,privateDataVisible:true,balanceAvailable:true,ticketsAvailable:true,
-        a9BalanceRaw:state.balance||'1100000000000',lockedRaw:'1000000000000',claimableRaw:'1000000000123',
-        tickets:state.tickets.map(({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw})=>
-          ({roundState,exited,pending,rewardClaimedRaw,claimableRewardRaw,lockedRemainingRaw})),
-      });
-      return apiResponse(route,{
-        walletAddress:wallet,protocolVersion:'v17.5',privateDataVisible:true,balanceAvailable:true,
-        ticketsAvailable:true,jettonWallet,a9BalanceRaw:state.balance||'1100000000000',lockedRaw:'1000000000000',
-        claimableRaw:'1000000000123',ticketRange:{fromRound:from,toRound:to,currentRoundId:2},
-        tickets:structuredClone(state.tickets.filter(item=>item.roundId>=from&&item.roundId<=to)),
-      });
-    }
-    if (method==='GET'&&path==='/api/cards/mine') return apiResponse(route,publicMine(state));
-    if (method==='POST'&&path==='/api/cards/stake-intent') {
-      const chosen=state.cards.filter(item=>body.cardIds.includes(item.cardId));
-      const total=chosen.reduce((sum,item)=>sum+BigInt(item.faceValueRaw),0n).toString();
-      const intentId='qsi_000000000001';
-      const order={intentId,walletKey:wallet,walletAddress:wallet,roundId:body.roundId,cardIds:[...body.cardIds],
-        cardVerified:false,status:'PENDING',reconciliationStatus:'PENDING',
-        stakeQueryId:BigInt('0x'+intentId.slice(4)).toString(),totalFaceRaw:total,requiredStakeA9Raw:total,
-        expiresAt:now+900};
-      state.pendingStakeIntents=[order];
-      return apiResponse(route,order);
-    }
-    if (method==='POST'&&/^\/api\/cards\/stake-intent\/[^/]+\/signing-prepare$/.test(path)) {
-      const order=state.pendingStakeIntents[0];
-      return apiResponse(route,{intentId:order.intentId,prepared:true,expiresAt:order.expiresAt});
-    }
-    if (method==='POST'&&path==='/api/cards/stake-verify') {
-      const order=state.pendingStakeIntents.find(item=>item.intentId===body.intentId);
-      state.pendingStakeIntents=[];
-      state.cards=state.cards.filter(item=>!order.cardIds.includes(item.cardId));
-      if (!state.tickets.some(item=>item.roundId===2)) state.tickets.push(structuredClone(state.exitTicket));
-      return apiResponse(route,{...order,status:'VERIFIED',cardVerified:true,stakeTxHash:'34'.repeat(32)});
-    }
-    if (method==='GET'&&path===('/api/presale/orders/'+encodeURIComponent(wallet))) {
-      return apiResponse(route,structuredClone(state.orders));
-    }
-    if (method==='POST'&&/^\/api\/presale\/orders\/[a-f0-9]{32}\/cancel$/.test(path)) {
-      const id=path.split('/')[4],order=state.orders.find(item=>item.orderId===id);
-      order.status='CANCELLED';
-      return apiResponse(route,{...order,status:'CANCELLED'});
-    }
-    if (method==='POST'&&path==='/api/presale/intent') {
-      const sku=skus.find(item=>item.skuId===body.skuId);
-      const order=payableOrder(state,sku);
-      state.orders.unshift(order);
-      return apiResponse(route,order);
-    }
-    if (method==='GET'&&path==='/api/cards/payment-intents') {
-      return apiResponse(route,{items:structuredClone(state.pendingIntents)});
-    }
-    if (method==='POST'&&path==='/api/cards/payment-intents') {
-      const id='qpi_'+String(0x123456+state.seq++).padStart(24,'0');
-      const recipe=FUSION_RECIPES[body.tier];
-      const intent={intentId:id,kind:body.kind,tier:body.tier,requiredCount:recipe.requiredCount,
-        recipeVersion:'v3',amountRaw:recipe.feeA9Raw,recipient:team,
-        memo:'fuse:'+body.tier+':'+BigInt('0x'+id.slice(4)).toString(),expiresAt:now+300,
-        status:'PENDING',cardIds:[...body.cardIds]};
-      state.pendingIntents.unshift(intent);
-      state.cards=state.cards.map(item=>body.cardIds.includes(item.cardId)?{...item,status:'LOCKED_FOR_FUSION'}:item);
-      return apiResponse(route,intent);
-    }
-    if (method==='POST'&&/^\/api\/cards\/payment-intents\/qpi_[a-f0-9]+\/confirm$/.test(path)) {
-      const id=path.split('/').at(-2),intent=state.pendingIntents.find(item=>item.intentId===id);
-      const fromTier=intent.tier,toTier=FUSION_RECIPES[fromTier].toTier;
-      const output=card('qc_000000000401',toTier);
-      state.cards=state.cards.filter(item=>!intent.cardIds.includes(item.cardId)).concat(output);
-      state.pendingIntents=state.pendingIntents.filter(item=>item.intentId!==id);
-      return apiResponse(route,{outputCard:output});
-    }
-    if (method==='GET'&&path==='/api/market/listings') {
-      return apiResponse(route,{items:structuredClone(state.listings.filter(item=>item.status==='OPEN')),nextCursor:null});
-    }
-    if (method==='POST'&&path==='/api/market/listings') {
-      const source=state.cards.find(item=>item.cardId===body.cardId);
-      const listingId='qcl_'+String(0x500000+state.seq++).padStart(12,'0');
-      const created={...state.listingTemplate,listingId,cardId:source.cardId,tier:source.tier,askA9Raw:body.askA9Raw,
-        faceValueRaw:source.faceValueRaw,status:'OPEN',sellerUserId:wallet,sellerWalletKey:wallet,
-        sellerWalletAddress:wallet,buyerWalletKey:null,buyerWalletAddress:null,orderMemo:null,
-        paymentSubmitted:false,reconcileStatus:null,lockedAt:null,lockUntil:null,createdAt:now,updatedAt:now};
-      state.listings.push(created);
-      return apiResponse(route,created);
-    }
-    if (method==='PATCH'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+$/.test(path)) {
-      const listingItem=state.listings.find(item=>item.listingId===path.split('/').at(-1));
-      listingItem.askA9Raw=body.askA9Raw;
-      return apiResponse(route,{...listingItem});
-    }
-    if (method==='POST'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+\/cancel$/.test(path)) {
-      const listingItem=state.listings.find(item=>item.listingId===path.split('/')[4]);
-      listingItem.status='CANCELLED';
-      return apiResponse(route,{listingId:listingItem.listingId,status:'CANCELLED'});
-    }
-    if (method==='POST'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+\/lock$/.test(path)) {
-      const listingItem=state.listings.find(item=>item.listingId===path.split('/')[4]);
-      const fee=BigInt(listingItem.askA9Raw)*400n/10000n,sellerNet=BigInt(listingItem.askA9Raw)-fee;
-      const memo='A9MKT:'+listingItem.listingId+':'+'12ab34cd';
-      Object.assign(listingItem,{status:'LOCKED',buyerUserId:wallet,buyerWalletKey:wallet,
-        buyerWalletAddress:wallet,orderMemo:memo,feeBps:400,teamFeeA9Raw:fee.toString(),
-        sellerNetA9Raw:sellerNet.toString(),paymentSubmitted:false,reconcileStatus:null,
-        lockedAt:now,lockUntil:now+180,updatedAt:now});
-      return apiResponse(route,{listing:{...listingItem},appliedVoucherId:null,
-        frontendCountdownSec:120,backendLockSec:180,dualTransferPlan:{
-          memo,sellerTransfer:{to:seller,a9AmountRaw:sellerNet.toString(),memo},
-          teamFeeTransfer:{to:team,a9AmountRaw:fee.toString(),memo},
-        }});
-    }
-    if (method==='POST'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+\/payment-prepare$/.test(path)) {
-      const listingItem=state.listings.find(item=>item.listingId===path.split('/')[4]);
-      listingItem.reconcileStatus='PAYMENT_PREPARED_BOUNDED';
-      return apiResponse(route,{prepared:true,listingId:listingItem.listingId,expiresAt:listingItem.lockUntil});
-    }
-    if (method==='POST'&&/^\/api\/market\/listings\/qcl_[a-f0-9]+\/confirm$/.test(path)) {
-      const listingItem=state.listings.find(item=>item.listingId===path.split('/')[4]);
-      const moved=state.sellerCards.find(item=>item.cardId===listingItem.cardId);
-      Object.assign(listingItem,{status:'FILLED',paymentSubmitted:true,reconcileStatus:null,
-        buyTxHash:'56'.repeat(32),feeTxHash:'78'.repeat(32),updatedAt:now});
-      if (moved) state.cards.push({...moved,ownerUserId:wallet,ownerWalletKey:wallet});
-      return apiResponse(route,{listing:{...listingItem},card:moved});
-    }
-    if (method==='GET'&&path==='/api/market/orders/mine') {
-      const items=state.listings.map(item=>({
-        ...item,role:item.sellerWalletKey===wallet?'seller':item.buyerWalletKey===wallet?'buyer':null,
-      })).filter(item=>item.role);
-      return apiResponse(route,{items:structuredClone(items),nextCursor:null});
-    }
-    if (method==='GET'&&path==='/api/chests/me') return apiResponse(route,{freeChests:state.freeChests || []});
-    if (method==='GET'&&path.startsWith('/api/team/')) return apiResponse(route,state.team||null);
-    if (method==='POST'&&path==='/api/referral/attribution') return apiResponse(route,{bound:true,referrerId:body.ref});
-    if (method==='POST'&&path==='/api/cards/claim-newbie') {
-      state.newbie.newbieClaimed=true;
-      return apiResponse(route,{claimed:true});
-    }
-    if (method==='POST'&&path==='/api/chests/starter') {
-      state.freeChests=[activeChest()];
-      return apiResponse(route,{created:true,chests:state.freeChests});
-    }
-    if (method==='POST'&&path==='/api/chests/ch_123456789abc/assist') {
-      if (state.assistError) return apiResponse(route,{code:state.assistError},400);
-      return apiResponse(route,{chest:{chestId:'ch_123456789abc',status:'ACTIVE'}});
-    }
-    if (method==='GET'&&path==='/api/me/notifications') return apiResponse(route,{tgUserId:null,settlementPush:false});
-    if (method==='POST'&&path==='/api/wallet/signing-review') {
-      state.signingActions.push(body.action);
-      if (body.action==='presale') {
-        const order=state.orders.find(item=>item.orderId===body.refId);
-        Object.assign(order,{status:'COMPLETED',inboundTxHash:'90'.repeat(32),payoutTxHash:'91'.repeat(32),
-          cardDeliveryStatus:'DONE'});
-      }
-      return apiResponse(route,{
-        intentId:body.action==='presale'?'web17-pay:'+body.refId:'review_'+state.seq++,
-        expiresAt:body.transaction.validUntil,
-      });
-    }
-    throw Error('Unhandled candidate API '+method+' '+path);
-  };
-  await page.route('**/*',async route=>{
-    const request=route.request(),url=new URL(request.url());
-    if(![origin,'https://api.a9.lat'].includes(url.origin)) return route.abort();
-    const path=url.pathname;
-    if(path.startsWith('/api/')) {
-      if(request.method()==='OPTIONS') {
-        return route.fulfill({status:204,headers:{
-          'access-control-allow-origin':request.headers().origin||origin,
-          'access-control-allow-credentials':'true',
-          'access-control-allow-headers':'content-type,authorization,x-idempotency-key',
-          'access-control-allow-methods':'GET,POST,PATCH,OPTIONS',
-        }});
-      }
-      const body=request.postData()?JSON.parse(request.postData()):null;
-      state.requests.push({method:request.method(),path,query:url.search,body,headers:request.headers()});
-      try {return await responseFor(route,request.method(),path,url,body);}
-      catch(error) {return apiResponse(route,{code:'TEST_UNHANDLED',message:error.message},500);}
-    }
-    if(path==='/__embed') {
-      return route.fulfill({contentType:'text/html',body:
-        `<!doctype html><iframe title="Embedded candidate" src="${origin}/?lang=en&theme=dark#/market" style="width:100%;height:100%;border:0"></iframe>`});
-    }
-    if(path==='/wallet.js') {
-      return route.fulfill({contentType:'text/javascript',body:
-        'export function walletProvider(onChange){let account;return {'+
-        'async connect(payload){const r=await window.candidateConnect(payload);account=r.account;onChange?.(account);return r},'+
-        'current:()=>account,send:tx=>window.candidateSend(tx),'+
-        'async disconnect(){account=null;onChange?.(null)}}}'});
-    }
-    const name=path==='/'?'index.html':path.slice(1);
-    try {return route.fulfill({contentType:mime[name.split('.').at(-1)]||'application/octet-stream',body:await built(name)});}
-    catch {return route.abort();}
-  });
-  let view=page;
-  if (embedded) {
-    await page.goto(origin+'/__embed');
-    await page.waitForFunction(origin=>[...document.querySelectorAll('iframe')].some(frame=>
-      frame.contentWindow?.location.href.startsWith(origin+'/?')),origin);
-    view=page.frames().find(frame=>frame.url().startsWith(origin+'/?'));
-    await view.waitForLoadState();
-  } else if (!deferNavigation) await page.goto(origin+'/?lang=en&theme=dark#/market');
-  const button=name=>view.getByRole('button',{name,exact:true});
-  const login=async()=>{
-    try {await view.locator('[data-chest]').first().waitFor();}
-    catch (error) {
-      throw new Error('Candidate market did not load: '+JSON.stringify({
-        text:(await view.locator('body').innerText()).slice(0,500),
-        errors,requests:state.requests.map(item=>item.method+' '+item.path),
-      }),{cause:error});
-    }
-    await view.locator('[data-wallet]').click();
-    try {await view.locator('[data-wallet]').filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();}
-    catch (error) {
-      throw new Error('Candidate wallet did not sign in: '+JSON.stringify({
-        text:await view.locator('[data-wallet]').innerText(),message:await view.locator('.tx-status').innerText(),
-        errors,requests:state.requests.map(item=>item.method+' '+item.path),
-      }),{cause:error});
-    }
-  };
-  const expectNoOverflow=async label=>{
-    assert.equal(await view.evaluate(()=>document.documentElement.scrollWidth<=innerWidth
-      &&document.body.scrollWidth<=innerWidth),true,label);
-  };
-  return {page,view,state,errors,button,login,expectNoOverflow,origin};
-}
-
-function activeChest() {
-  return {chestId:'ch_abcdef123456',status:'ACTIVE',labelZh:'免费青铜箱',labelEn:'Free Bronze',currentAssists:1,requiredAssists:3};
-}
-
+import {wallet, team, card, fixture, payableOrder, openCandidate, activeChest} from './candidate-fixture.mjs';
 async function waitUntil(check,label,timeout=5000) {
   const deadline=Date.now()+timeout;
   while(Date.now()<deadline) {
@@ -451,6 +40,7 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await login();
 
   await page.locator('header nav a[href="#/round"]').click();
+  await page.locator('[data-action=my-stakes]').click();
   await page.locator('select').first().waitFor();
   await page.locator('select').first().selectOption('qc_000000000101');
   await button('Review stake').click();
@@ -480,6 +70,7 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
 
   await page.locator('.m-tabs a[href$="trade"]').click();
   await page.locator('.m-subtabs a[href$="view=buy"]').click();
+  await button('Buy').click();
   await button('Reserve and review').click();
   assert.match(await page.locator('.tx-dialog').innerText(),/Review both transfers/);
   assert.match(await page.locator('.tx-dialog').innerText(),/96 A9/);
@@ -488,7 +79,7 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await page.locator('.tx-status').filter({hasText:'Trade completed'}).waitFor();
 
   await page.locator('.m-tabs a[href$="fusion"]').click();
-  await button('Select first 10').click();
+  await button('Fuse now').click();
   await button('Review fusion').click();
   assert.match(await page.locator('.tx-dialog').innerText(),/5 A9/);
   await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
@@ -507,14 +98,14 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await page.locator('.m-subtabs a[href$="view=sell"]').click();
   const price=page.locator('.tx-list input').first();
   await price.fill('0.5');
-  await button('Preview listing').first().click();
   await page.getByText('Enter at least 1 A9 with up to 9 decimal places.').waitFor();
   await price.fill('120.5');
-  await button('Preview listing').first().click();
-  await button('Confirm listing').click();
+  await button('Confirm listing').first().click();
   await page.getByText('Listed',{exact:true}).waitFor();
   await page.locator('.m-subtabs a[href$="view=orders"]').click();
+  await button('My listings').click();
   await button('Cancel listing').click();
+  await button('Confirm cancellation').click();
   await page.getByText('Cancelled',{exact:true}).waitFor();
 
   await page.locator('header nav a[href="#/rewards"]').click();
@@ -557,6 +148,7 @@ test('candidate mini enables GRAM checkout with in-memory bearer and keeps safe 
   await login();
 
   await view.locator('header nav a[href="#/round"]').click();
+  await view.locator('[data-action=my-stakes]').click();
   await view.locator('select').first().waitFor();
   await view.locator('select').first().selectOption('qc_000000000101');
   await button('Review stake').click();
@@ -578,12 +170,13 @@ test('candidate mini enables GRAM checkout with in-memory bearer and keeps safe 
 
   await view.locator('.m-tabs a[href$="trade"]').click();
   await view.locator('.m-subtabs a[href$="view=buy"]').click();
+  await button('Buy').click();
   await button('Reserve and review').click();
   await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
   await view.locator('.tx-status').filter({hasText:'Trade completed'}).waitFor();
 
   await view.locator('.m-tabs a[href$="fusion"]').click();
-  await button('Select first 10').click();
+  await button('Fuse now').click();
   await button('Review fusion').click();
   await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
   await view.locator('.tx-status').filter({hasText:'Verified and issued T2'}).waitFor();
@@ -621,12 +214,15 @@ test('candidate mini keeps new payments read-only when the mini channel is close
   await page.locator('.m-subtabs a[href$="view=buy"]').click();
   await page.getByText('View only. New transactions are unavailable.').first().waitFor();
   assert.equal(await button('Reserve and review').count(),0);
+  await page.locator('.listing-info').click();
+  await page.locator('.workbench summary').click();
   await page.getByText('qc_000000000301',{exact:true}).waitFor();
+  await page.keyboard.press('Escape');
 
   await page.locator('.m-tabs a[href$="fusion"]').click();
   await page.getByText('View only. New transactions are unavailable.').first().waitFor();
   assert.equal(await button('Review fusion').count(),0);
-  assert.equal(await button('Select first 10').count(),0);
+  assert.equal(await button('Fuse now').count(),0);
 
   await page.locator('header nav a[href="#/rewards"]').click();
   await button('I have not paid · Cancel').click();
@@ -640,7 +236,8 @@ test('candidate mini keeps new payments read-only when the mini channel is close
   await expectNoOverflow('mini vault at 320px');
 
   await page.locator('header nav a[href="#/round"]').click();
-  await page.locator('.tx-list').waitFor();
+  await page.locator('[data-action=my-stakes]').click();
+  await page.locator('main>.tx-list').waitFor();
   state.tickets.push(structuredClone(state.exitTicket));
   await button('刷新状态').click();
   await button('普通领取').waitFor();
@@ -676,7 +273,7 @@ test('candidate web cannot borrow an open mini channel and keeps records, cancel
   assert.equal(await button('Reserve and review').count(),0);
   await page.locator('.m-tabs a[href$="fusion"]').click();
   assert.equal(await button('Review fusion').count(),0);
-  assert.equal(await button('Select first 10').count(),0);
+  assert.equal(await button('Fuse now').count(),0);
 
   await page.locator('header nav a[href="#/rewards"]').click();
   await button('I have not paid · Cancel').click();
@@ -684,6 +281,7 @@ test('candidate web cannot borrow an open mini channel and keeps records, cancel
   await expectNoOverflow('disabled candidate vault');
 
   await page.locator('header nav a[href="#/round"]').click();
+  await page.locator('[data-action=my-stakes]').click();
   await page.locator('.tx-list').first().waitFor();
   state.tickets.push(structuredClone(state.exitTicket));
   await button('Refresh').click();
@@ -719,6 +317,7 @@ test('candidate web requires a top-level window for new payments while existing 
 
   state.tickets.push(structuredClone(state.exitTicket));
   await view.locator('header nav a[href="#/round"]').click();
+  await view.locator('[data-action=my-stakes]').click();
   await button('Claim unlocked A9').click();
   await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
   await waitUntil(()=>state.signingActions.includes('claim'),'embedded web ordinary claim');
@@ -745,15 +344,16 @@ test('signed vault · true amounts, private display, tier detail and fusion rout
   const tiers=page.locator('.member-tier');
   await tiers.first().waitFor();
   assert.equal(await tiers.count(),5);
-  assert.match(await tiers.first().textContent(),/Owned × 10/);
-  assert.match(await tiers.last().textContent(),/None/);
+  assert.match(await tiers.first().getAttribute('aria-label'),/Owned × 10/);
+  assert.match(await tiers.last().getAttribute('aria-label'),/None/);
   for(const width of [320,375,390,760,820,1380]){
     await page.setViewportSize({width,height:844});
     await expectNoOverflow('vault '+width);
     assert.equal(await tiers.evaluateAll(nodes=>new Set(nodes.map(n=>n.getBoundingClientRect().y)).size),1);
   }
   await tiers.first().click();
-  await tiers.first().locator('.tier-detail').waitFor();
+  await page.locator('dialog.workbench').getByText('Tradable').waitFor();
+  await page.keyboard.press('Escape');
   await page.locator('.member-assets a[href="#/market?tab=fusion"]').click();
   await page.locator('.m-tabs a[aria-current][href$="tab=fusion"]').waitFor();
   assert.equal(state.submissions.length,0);
@@ -796,12 +396,18 @@ for (const surface of ['web','mini']) test(surface+' · referral, assist, welcom
   assert.equal(await page.evaluate(()=>shared[0]),mini?'https://t.me/A9_TonBot?startapp=assist_ch_abcdef123456_CAND01':
     'https://a9.lat/#/rewards?chestId=ch_abcdef123456&ref=CAND01');
   await page.evaluate(()=>location.hash='/round');
-  await page.locator('[data-welcome] .newbie button').click();
+  await page.locator('.tx-quest').waitFor();
+  assert.equal(await page.locator('.newbie').count(),0);
+  await page.evaluate(()=>location.hash='/rewards?view=benefits');
+  await page.locator('.newbie button').click();
+  await page.locator('.newbie-result').waitFor();
+  assert.equal(await page.locator('.gift-card').count(),20);
+  await page.keyboard.press('Escape');
   await waitUntil(()=>state.newbie.newbieClaimed,'gift claimed');
   await page.locator('.newbie').waitFor({state:'detached'});
   assert.equal(calls('/api/cards/claim-newbie').length,1);
   state.freeChests=[];
-  await page.evaluate(()=>location.hash='/rewards');
+  await page.locator('.refresh-vault').click();
   await page.locator('.gift-banner.starter button').click();
   await page.locator('.tx-item .share-action').waitFor();
   assert.equal(await page.locator('.gift-banner').count(),0);
@@ -876,17 +482,20 @@ test('Mini vault · localized free chest progress and a single missing Telegram 
   await page.evaluate(()=>location.hash='/rewards');
   for (const zh of [false,true]) {
     if (zh) await page.locator('[data-action=language]').click();
-    const free=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'免费宝箱与助力':'Free chests and assists'})});
-    const alerts=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'结算通知':'Settlement alerts'})});
+    await page.locator('[data-view=benefits]').click();
+    const free=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'免费宝箱与助力':'Free chests & assists'})});
+    const alerts=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'设置与通知':'Alerts & settings'})});
     await free.locator('.tx-item').last().waitFor();
-    await alerts.locator('p').filter({hasText:'a9.lat'}).waitFor();
+
     await alerts.locator('p').filter({hasText:/Loading|正在读取/}).waitFor({state:'detached'});
     const labels=zh?['进行中','待解锁','可开启','已开启','已过期','状态待核实']:
       ['In progress','Locked','Ready to open','Opened','Expired','Status unavailable'];
     assert.deepEqual(await free.locator('.tx-item .bill-row:first-child strong').allTextContents(),
       labels.map(label=>label+' · 1/3'));
     assert.equal(await free.locator('.tx-item .share-action').count(),1);
-    assert.equal(await free.getByRole('button',{name:zh?'开箱':'Open',exact:true}).count(),1);
+    assert.equal(await free.getByRole('button',{name:zh?'箱子已入库 · 暂未开放':'In Vault · Opening paused',exact:true}).count(),1);
+    await page.locator('[data-view=settings]').click();
+    await alerts.locator('p').filter({hasText:'a9.lat'}).waitFor();
     assert.deepEqual(await alerts.locator('p').allTextContents(),[zh?
       '请在 Telegram 内重新打开 A9 以开启通知与支付，或改用网页版 a9.lat。':
       'Reopen A9 in Telegram to enable alerts and payments, or use a9.lat in your browser.']);
@@ -940,7 +549,8 @@ for(const surface of ['web','mini']) test('V4 · '+surface+' · verified receipt
   await expectNoOverflow('invite poster');
   await poster.locator('.moment-close').click();
   await go('round?practice=1');
-  await page.locator('#modal[open] .practice').waitFor();
+  await page.locator('.tx-quest').waitFor();
+  assert.equal(await page.locator('dialog[open], [data-practice]').count(),0);
   assert.equal(new URL(page.url()).origin,origin);
   assert.equal(state.submissions.length+state.signingActions.length,0);
   assert.deepEqual(errors,[]);
@@ -1004,7 +614,8 @@ for (const surface of ['web','mini']) test(surface+' · genesis proof reuses the
   const proof=page.locator('dialog .verify-project .genesis');
   for (const label of ['Genesis issuance cap','创世发行上限']) {
     assert.equal(await page.locator('main .verify-project').count(),0);
-    await page.locator('.links [data-action=about]').click();
+    await page.locator('[data-action=guide]').click();
+    await page.locator('.start-guide [data-action=about]').click();
     await proof.locator('[data-match=true]').waitFor();
     await proof.waitFor();
     assert.ok((await proof.innerText()).includes(label+' · batch_1'));
@@ -1061,10 +672,27 @@ test('V4 · private reads, exact balance privacy, squad guidance and copying the
   await amount.waitFor();
   assert.match(await amount.textContent(),/≈112\.34 A9/);
   assert.equal(await amount.getAttribute('title'),'112.345678912 A9');
+  await page.evaluate(()=>{
+    window.originalDial=document.querySelector('.member-dial');
+    Object.defineProperty(document,'hidden',{configurable:true,value:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await page.locator('.member-amount').isVisible(),false);
+  state.gramNano='32061948273';
+  await page.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{configurable:true,value:false});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  assert.equal(await page.locator('.gram[title="32.061948273 GRAM"]').innerText(),'≈32.06 GRAM');
+  state.gramNano='1';
+  await page.locator('.refresh-vault').click();
+  assert.equal(await page.locator('.gram[title="0.000000001 GRAM"]').innerText(),'<0.01 GRAM');
+  assert.ok(await page.evaluate(()=>window.originalDial===document.querySelector('.member-dial')));
   await page.locator('.member-wallet .privacy').click();
+  assert.equal(await page.locator('.gram').getAttribute('title'),null);
   for(const attr of ['title','aria-label','tabindex'])assert.equal(await amount.getAttribute(attr),null);
   assert.doesNotMatch(await page.locator('.member-wallet').innerHTML(),/112\.34/);
-  await go('round');
+  await go('round?view=stakes');
   const copy=page.locator('[data-copy-ref="'+id+'"]');
   await copy.waitFor();
   assert.equal(await copy.locator('..').locator('b').innerText(),'qsi_12…789abc');
@@ -1093,7 +721,7 @@ test('verified pre-round keeps inventory recovery and skips the unused portfolio
   assert.ok(privatePaths()[0].startsWith('/api/team/'));
   state.requests.length=0;
   state.pendingStakeIntents=[{intentId:'qsi_123456789abc',walletKey:wallet,roundId:1,totalFaceRaw:'1000000000',reconciliationStatus:'PENDING'}];
-  await page.evaluate(()=>location.hash='/round');
+  await page.evaluate(()=>location.hash='/round?view=stakes');
   await page.locator('[data-copy-ref="qsi_123456789abc"]').waitFor();
   assert.deepEqual(privatePaths(),['/api/cards/mine']);
   assert.deepEqual(errors,[]);
@@ -1138,8 +766,59 @@ for (const surface of ['web','mini']) test(surface+' · repaint keeps unsent dra
   await go('rewards');
   await page.locator('.member-amount').waitFor();
   assert.equal(state.requests.filter(r=>r.path.startsWith('/api/user/')).at(-1).query,'?view=balance');
-  await go('round');
+  await go('round?view=stakes');
   await waitUntil(()=>state.requests.some(r=>r.path.startsWith('/api/user/')&&r.query.includes('view=tickets')),'ticket projection');
   assert.deepEqual(state.submissions,[]);
   assert.deepEqual(errors,[]);
+});
+
+for(const reward of ['0','12000000001'])test('starter chest shows cards and only positive A9 rewards: '+reward,async t=>{
+  const {page,state,login,origin,errors}=await openCandidate(t,'web',{deferNavigation:true});
+  state.config.chestMall.openEnabled=true;
+  state.starterReward=reward;
+  state.starter=[
+    {chestId:'ch_000000000011',tier:'bronze',slotIndex:1,status:'READY',currentAssists:0,requiredAssists:0,labelZh:'免费青铜箱',labelEn:'Bronze'},
+    {chestId:'ch_000000000012',tier:'silver',slotIndex:1,status:'LOCKED',currentAssists:0,requiredAssists:2,labelZh:'白银双人箱',labelEn:'Silver'}
+  ];
+  await page.goto(origin+'/?lang=en#/market');
+  await login();
+  await page.evaluate(()=>location.hash='/rewards?view=benefits');
+  await page.locator('.starter button').click();
+  const result=page.locator('.gift-result.delivery');
+  const heading=result.locator('h2');
+  await heading.waitFor({timeout:5000});
+  assert.equal(await heading.innerText(),reward==='0'?'+2 cards':'+≈12 A9');
+  assert.equal(await heading.getAttribute('title'),reward==='0'?null:'12.000000001 A9');
+  assert.match(await result.locator('.moment-receipt').innerText(),/T1 × 2/);
+  assert.deepEqual(errors,[]);
+});
+
+for(const enabled of [false,true])test('starter chest stays in Vault when opening is '+(enabled?'rejected':'paused'),async t=>{
+  const {page,state,login,origin}=await openCandidate(t,'web',{deferNavigation:true,viewport:{width:320,height:568}});
+  state.config.chestMall.openEnabled=enabled;
+  state.starter=[{chestId:'ch_000000000011',tier:'bronze',slotIndex:1,status:'READY',
+    currentAssists:0,requiredAssists:0,labelZh:'免费青铜箱',labelEn:'Bronze'}];
+  state.newbie={newbieClaimed:false,newbieQuota:{claimable:true,perUserCount:20}};
+  state.claimed=true;
+  state.blockOpen=true;
+  await page.goto(origin+'/?lang=en#/market');
+  await login();
+  await page.evaluate(()=>location.hash='/rewards?view=benefits');
+  await page.locator('.member-amount').waitFor();
+  assert.equal(await page.locator('.gram').innerText(),'GRAM pending');
+  await page.locator('.newbie button').click();
+  await page.locator('.tx-status').filter({hasText:'Already claimed'}).waitFor();
+  assert.equal(await page.locator('dialog.gift-result').count(),0);
+  await page.locator('.starter button').click();
+  const open=page.locator('.free-chain button.primary');
+  await open.waitFor();
+  if(enabled)await page.locator('.tx-status').filter({hasText:'Opening unverified'}).waitFor();
+  assert.equal(await open.isEnabled(),enabled);
+  assert.match(await open.innerText(),/In Vault/);
+  assert.equal(state.requests.filter(r=>r.path.endsWith('/open')).length,Number(enabled));
+  assert.equal(await page.locator('dialog.gift-result[open]').count(),0);
+  await page.locator('[data-view=settings]').click();
+  assert.equal(await page.locator('.tx-vault .resource-links>*').count(),4);
+  assert.equal(await page.locator('main footer, .links').count(),0);
+  assert.equal(state.submissions.length,0);
 });

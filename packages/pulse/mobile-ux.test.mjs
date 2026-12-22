@@ -122,15 +122,15 @@ async function scenario(browser,out,surface,width,lang,theme,old){
     }
     if(capture && width===390) {
       const path=join(evidence,old?'before':'after',tag+'-'+name+'.png');
-      if (element) {
-        // Capture the full guide and footer without the fixed navigation obscuring the edges.
+      if (element && old) {
+        // Capture the old guide without the fixed navigation obscuring the edges.
         const viewport=page.viewportSize();
         await page.setViewportSize({width,height:1520});
         await element.evaluate(n=>window.scrollTo(0,n.getBoundingClientRect().top+scrollY-100));
         await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
         const clip=await element.evaluate(n=>{
           const top=n.getBoundingClientRect().top;
-          const bottom=document.querySelector('.links').getBoundingClientRect().bottom;
+          const bottom=n.getBoundingClientRect().bottom;
           return {x:0,y:Math.floor(top)-6,width:document.documentElement.clientWidth,height:Math.ceil(bottom-top)+12};
         });
         assert.ok(clip.y>50 && clip.y+clip.height<1470,tag+' guide capture clear of navigation');
@@ -142,6 +142,7 @@ async function scenario(browser,out,surface,width,lang,theme,old){
   try {
     await page.goto(origin+'/?lang='+lang+'&theme='+theme+'#/round');
     await loc('.price-wait').waitFor();
+    if(!old) await loc('[data-action=guide]').click();
     const guide=loc(old?'main .verify-project':'.start-guide');
     await guide.waitFor();
     if(!old) {
@@ -159,7 +160,7 @@ async function scenario(browser,out,surface,width,lang,theme,old){
       await page.evaluate(()=>window.scrollTo(0,0));
     }
     await shot('guide',guide);
-    await loc('.links [data-action=about]').click();
+    await loc('[data-action=about]').first().click();
     const proof=loc('#modal .genesis');
     if(!old || ledger) {
       await proof.waitFor();
@@ -176,6 +177,7 @@ async function scenario(browser,out,surface,width,lang,theme,old){
     await loc('.tx-private [data-connect]').waitFor();
     const capsule=loc('[data-wallet]');
     await capsule.click();
+    if(!old) await loc('[data-view=benefits]').click();
     const starter=loc('.gift-banner.starter button');
     await starter.waitFor();
     await loc('.member-amount').waitFor();
@@ -190,8 +192,8 @@ async function scenario(browser,out,surface,width,lang,theme,old){
         return range.getBoundingClientRect().height<=parseFloat(css.lineHeight)+1 &&
           css.whiteSpace==='nowrap' && css.flexShrink==='0' && b.scrollWidth<=b.clientWidth+1;
       }),tag+' single line');
-      assert.equal(await loc('.member-id .verify-tools b').innerText(),shortWallet(wallet));
-      assert.ok(await loc('.member-id [data-copy-ref]').evaluate((b,a)=>b.dataset.copyRef===a,friendlyWallet(wallet)));
+      assert.equal(await loc('.member-id').count(),0);
+      assert.ok(await loc('.wallet-line .address').evaluate((b,a)=>b.dataset.copyRef===a,friendlyWallet(wallet)));
       await loc('.wallet-line .address').click();
       assert.ok(await page.evaluate(value=>window.copied===value,friendlyWallet(wallet)));
     }

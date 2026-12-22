@@ -184,7 +184,9 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       await visible(false);
       await stage(1);
       assert.equal(await orders.locator('.order-share').count(),0);
-      await page.locator('.member-amount').waitFor();
+      // The previous balance stays visible during a fresh read. Wait for that
+      // request to complete before comparing the intercepted read counts.
+      await page.locator('.member-wallet:not(.syncing) .member-amount').waitFor();
       assert.ok(reads>before[0] && balances>before[1] && sessions>before[2]);
       const initial=reads;
       phase='PAYOUT_PENDING';
@@ -196,6 +198,9 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       phase='PAYOUT_SENT';
       await page.clock.fastForward(9100);
       const payment=orders.locator('a[href$="'+('1a'.repeat(32))+'"]');
+      await payment.waitFor({state:'attached'});
+      const refs=orders.locator('details').filter({has:page.locator('a[href$="'+('2b'.repeat(32))+'"]')});
+      await refs.locator('summary').click();
       await orders.locator('a[href$="'+('2b'.repeat(32))+'"]').waitFor();
       assert.equal(await payment.getAttribute('rel'),'noopener noreferrer');
       await page.evaluate(()=>{
@@ -215,7 +220,11 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       await page.clock.fastForward(10000);
       assert.equal(reads,paused);
       await visible(false);
+      // Both snapshots show step 2. Wait for the previously expanded receipt
+      // to be replaced before advancing the simulated delivery clock.
+      await orders.locator('details[open]').waitFor({state:'detached'});
       await stage(2);
+      assert.equal(reads,paused+1);
       phase=null;
       await page.clock.fastForward(9100);
       await stage(3);
@@ -236,6 +245,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       phase=undefined;
       captured.clear();
       assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
+      await page.locator('[data-wallet]').click();
       await page.getByRole('button',{name:web?'断开连接':'Disconnect'}).click();
       await page.locator('.tx-private').getByText(web?'连接钱包':'Connect wallet').waitFor();
       const loggedOut=[reads,balances,sessions];
@@ -348,5 +358,41 @@ test('Tonkeeper · original app return, Safari guidance and Telegram launch priv
     assert.equal(await page.evaluate(()=>window.violations),0);
     assert.ok(await page.evaluate(()=>window.safeLink&&!window.leaked),surface+' '+(platform||'browser')+' '+expected);
     await page.close();
+  }
+});
+
+test('Web and Mini serve Greenpaper, independent legal documents and all TonConnect targets with HTTP 200',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'a9-links-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const hosts=new Map();
+  const check=async url=>{
+    const {origin,pathname}=new URL(url);
+    const {worker,root}=hosts.get(origin);
+    const response=await worker.fetch(new Request(url),{ASSETS:{fetch:async request=>{
+      const path=new URL(request.url).pathname;
+      const file=path.endsWith('/')?path+'index.html':path;
+      const data=await readFile(join(root,file));
+      assert.ok(data.byteLength>0);
+      return new Response(data,{headers:{'content-type':mime[file.split('.').pop()]}});
+    }}});
+    assert.equal(response.status,200,origin+pathname);
+    assert.equal(response.headers.get('content-type').split(';')[0],pathname.endsWith('.png')?'image/png':
+      pathname.endsWith('.json')?'application/json':'text/html');
+    return response;
+  };
+  for(const surface of ['web','mini']){
+    const root=join(dir,surface);
+    await transactions({out:root,surface});
+    const code=await readFile(join(root,'_worker.js'));
+    const {default:worker}=await import('data:text/javascript;base64,'+code.toString('base64'));
+    hosts.set(surface==='web'?'https://a9.lat':'https://app.a9.lat',{worker,root});
+  }
+  for(const origin of hosts.keys()){
+    const manifest=await (await check(origin+'/tonconnect-manifest.json')).json();
+    assert.equal(manifest.url,origin);
+    assert.equal(manifest.termsOfUseUrl,origin+'/terms.html');
+    assert.equal(manifest.privacyPolicyUrl,origin+'/privacy.html');
+    for(const url of [origin+'/greenpaper/',manifest.url,manifest.termsOfUseUrl,manifest.privacyPolicyUrl,manifest.iconUrl])
+      await check(url);
   }
 });

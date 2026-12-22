@@ -92,6 +92,11 @@ test('portfolio uses at most four slots including balance, ordered tickets, per-
     if(owner===bob) throw Error('unavailable');
     return {jettonWallet:owner,a9BalanceRaw:'10',balanceAvailable:true};
   };
+  tc.fetchAccountBalanceNano=async owner=>{
+    await hop(owner);
+    if(owner===bob) throw Error('offline');
+    return 32060000001n;
+  };
   const visited=[];
   tc.fetchUserTicket=async(_,owner,roundId,options)=>{
     assert.equal(options.protocolVersion,'v17.5');
@@ -102,9 +107,11 @@ test('portfolio uses at most four slots including balance, ordered tickets, per-
     return {owner,roundId,amountRaw:'1'};
   };
   const a=tc.fetchUserPortfolio(alice,opts);
-  assert.deepEqual(visited,[1,2,3]);
+  assert.deepEqual(visited,[1,2]);
   const [left,right]=await Promise.all([a,tc.fetchUserPortfolio(bob,opts)]);
   assert.deepEqual([...peak.values()],[4,4]);
+  assert.deepEqual([left.gramBalanceAvailable,left.gramNano],[true,'32060000001']);
+  assert.deepEqual([right.gramBalanceAvailable,right.gramNano],[false,null]);
   assert.equal(left.ticketsAvailable,false);
   assert.equal(left.a9BalanceRaw,'10');
   assert.deepEqual(left.tickets.map(t=>t.roundId),[1,3,4,5,6]);
@@ -221,4 +228,37 @@ test('ticket projection includes identity for rechecks and strips unconsumed tic
   assert.equal(ticket.canClaim,false);
   assert.ok(!Object.hasOwn(ticket,'internalField'));
   assert.deepEqual(Object.keys(await get('balance')),['roundState','exited','pending','rewardClaimedRaw','claimableRewardRaw','lockedRemainingRaw']);
+});
+
+test('fresh portfolio requires the matching session, isolates wallets and preserves native zero',async()=>{
+  const {createApiRouter}=await import('../src/api.mjs');
+  const cache=new Map();
+  let session=null, reads=0;
+  const route=createApiRouter({env:{A9_NETWORK:'mainnet',A9_PROTOCOL_VERSION:'v17.5'},
+    stateStore:{getProtocolState:()=>({currentRoundId:0})},
+    walletSessions:{get:async()=>session && {walletKey:session}},
+    userReader:async(owner,{fresh})=>{
+      if (!fresh && cache.has(owner)) return cache.get(owner);
+      const data={gramNano:String(reads++),gramBalanceAvailable:true};
+      cache.set(owner,data);
+      return data;
+    }});
+  const get=async(wallet,fresh)=>route({method:'GET',pathname:'/api/user/'+encodeURIComponent(wallet),
+    query:{view:'balance',fresh}});
+  assert.equal((await get(alice,'1')).status,401);
+  assert.equal(reads,0);
+  session=alice;
+  const zero=(await get(alice)).body.data;
+  assert.equal(zero.gramNano,'0');
+  assert.equal(zero.gramBalanceAvailable,true);
+  assert.equal((await get(alice)).body.data.gramNano,'0');
+  assert.equal((await get(alice,'1')).body.data.gramNano,'1');
+  session=bob;
+  assert.equal((await get(bob)).body.data.gramNano,'2');
+  session=alice;
+  assert.equal((await get(alice)).body.data.gramNano,'1');
+  const {body:{data:config}}=await route({method:'GET',pathname:'/api/config',query:{}});
+  assert.equal(config.p0UsdE8,'116000');
+  assert.equal(config.targetMultiplierBps,15000);
+  assert.equal(config.estimatedTargetPriceUsdE8,'174000');
 });

@@ -15,6 +15,7 @@ const custom = {
   bag: '<path d="M6 7h12a2 2 0 0 1 2 2l1 10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2L4 9a2 2 0 0 1 2-2ZM8 10V6a4 4 0 0 1 8 0v4"/>',
   flag: '<path d="M5 22V4c5-5 9 4 15-1v11c-5 5-10-4-15 1"/><path d="M5 4q2-1.8 5-.8v5.5q-3-1-5 .8Zm5 4.7q2.5.8 5 1v5.5q-2.5-.2-5-1Zm5-4.5q3 1 5-1.2v5.5q-2 2-5 1.2Z" fill="currentColor" stroke="none"/>',
   history: '<path d="M3 11a9 9 0 1 1 2 7M3 4v7h6M12 7v5l3 2"/>',
+  refresh: '<path d="M21 3v6h-6M3 21v-6h6M4 9a8.5 8.5 0 0 1 14-3l3 3M20 15a8.5 8.5 0 0 1-14 3l-3-3"/>',
   trend: '<path d="m2 17 7-7 4 4 8-9m-7 0h7v7"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1" fill="currentColor"/>',
   timer: '<path d="M9 2h6m-3 0v3m7 1 1-1m-8 8 3-4"/><circle cx="12" cy="13.5" r="8.5"/>',
