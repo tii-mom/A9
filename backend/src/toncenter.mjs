@@ -851,7 +851,7 @@ export class TonCenterClient {
 
   async _fetchInboundTransfersSinceV3(
     hotWalletAddress,
-    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, startUtime = 0 } = {},
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireCursorMatch = false, startUtime = 0 } = {},
   ) {
     if (!Number.isSafeInteger(startUtime) || startUtime < 0) throw new Error('Invalid inbound scan startUtime');
     pageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 50)));
@@ -877,6 +877,10 @@ export class TonCenterClient {
           || !Array.isArray(body.transactions)
           || body.transactions.length > pageSize) throw new Error('Invalid inbound transaction page');
       const rows = body.transactions;
+      // Runner scans use the inclusive start_lt. Do not treat a missing
+      // boundary (including an empty page) as proof of continuous coverage.
+      if (requireCursorMatch && cursorLt && page === 0 && String(rows[0]?.lt) !== String(cursorLt))
+        throw new Error('Inbound cursor not reached');
       const fingerprint = JSON.stringify(rows);
       if (rows.length && seenPages.has(fingerprint)) throw new Error('Repeated inbound transaction page');
       seenPages.add(fingerprint);
@@ -930,7 +934,7 @@ export class TonCenterClient {
    */
   async fetchInboundTransfersSince(
     hotWalletAddress,
-    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false, startUtime = 0 } = {},
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false, requireCursorMatch = false, startUtime = 0 } = {},
   ) {
     if (this.preferV3Inbound || startUtime > 0) {
       return this._fetchInboundTransfersSinceV3(hotWalletAddress, {
@@ -938,7 +942,7 @@ export class TonCenterClient {
         cursorHash,
         pageSize,
         maxPages,
-        requireMasterchainFinality: true,
+        requireCursorMatch,
         startUtime,
       });
     }
@@ -950,7 +954,7 @@ export class TonCenterClient {
     const seenAll = [];
     let pageLt = null;
     let pageHash = null;
-    let reachedCursor = stopLt === null;
+    let reachedCursor = false;
     let truncated = false;
 
     try {
@@ -965,7 +969,7 @@ export class TonCenterClient {
         if (body?.ok !== true || !Array.isArray(body.result)) throw new Error('Invalid inbound transaction page');
         const rows = body.result;
         if (!rows.length) {
-          reachedCursor = true;
+          reachedCursor = !requireCursorMatch || stopLt === null;
           break;
         }
 
@@ -979,6 +983,7 @@ export class TonCenterClient {
           }
 
           if (stopLt !== null && BigInt(ltStr) <= stopLt) {
+            if (requireCursorMatch && BigInt(ltStr) !== stopLt) throw new Error('Inbound cursor not reached');
             if (BigInt(ltStr) === stopLt && digest !== cursorDigest) throw new Error('Inbound cursor hash mismatch');
             hitBoundary = true;
             reachedCursor = true;
@@ -998,7 +1003,7 @@ export class TonCenterClient {
         }
 
         if (hitBoundary || rows.length < pageSize) {
-          reachedCursor = true;
+          reachedCursor = hitBoundary || !requireCursorMatch || stopLt === null;
           break;
         }
         const oldest = rows[rows.length - 1];
@@ -1018,7 +1023,7 @@ export class TonCenterClient {
           cursorHash,
           pageSize,
           maxPages,
-          requireMasterchainFinality: true,
+          requireCursorMatch,
         });
       }
       throw e;
@@ -1045,13 +1050,16 @@ export class TonCenterClient {
       }
     }
 
+    const hasUnfinalized = seenAll.some(item => !item.finalized);
+    const scanComplete = reachedCursor && !truncated && !hasUnfinalized;
     return {
+      scanComplete, hasUnfinalized,
       transfers: collected,
       nextCursor: safeCursor,
       reachedCursor,
       truncated,
       // v2 倒序回溯只有在完整接上旧游标且未截断时才无空洞，允许推进游标
-      canAdvanceCursor: Boolean(safeCursor && reachedCursor && !truncated),
+      canAdvanceCursor: scanComplete || Boolean(safeCursor && reachedCursor && !truncated),
     };
   }
 

@@ -363,7 +363,7 @@ test('④ Chest referral persistent job: crash-retry idempotency, post-close bac
   db.batch = origBatch;
   const runner = new PresalePayoutRunner({
     engine: presale,
-    tonCenter: { fetchInboundTransfersSince: async () => ({ transfers: [], nextCursor: null, reachedCursor: true, truncated: false, canAdvanceCursor: true }) },
+    tonCenter: { fetchInboundTransfersSince: async () => ({ transfers: [], nextCursor: null, scanComplete: true, reachedCursor: true, truncated: false, canAdvanceCursor: true }) },
     a9Broadcaster: async () => ({ txHash: 'unused' }),
     execute: true,
     logger: { log() {}, error() {} },

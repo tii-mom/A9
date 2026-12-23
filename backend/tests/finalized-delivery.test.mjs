@@ -218,3 +218,65 @@ test('a finalized hint can interrupt a stalled read-only idle probe without wait
   assert.equal(probes,1);
   assert.equal(deadline.aborted,false);
 });
+
+test('disconnect, 60s reconnect limit, incomplete sweep and late duplicate: the timer keeps scanning and pays once',async t=>{
+  const {waitForDelivery}=await import('../src/delivery-schedule.mjs');
+  const db=createSqliteFileD1(':memory:');db.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));
+  t.after(()=>db.close());
+  const base=1800000000;
+  let ms=base*1000,calls=0,wire,deadline,release,scans=0,sends=0,verified=false,partial=true,tx;
+  const env={A9_NETWORK:'testnet',A9_PROTOCOL_VERSION:'v17.5',A9_SQLITE_PATH:':memory:',A9_PRESALE_OPEN:'1',
+    A9_PRESALE_HOT_WALLET_NAME:'fixture',A9_PRESALE_HOT_WALLET_ADDRESS:hot,A9_PRESALE_SALE_WALLET_ADDRESS:sale,
+    A9_JETTON_MASTER_ADDRESS:master,OPS_EXECUTE:'1',OPS_CONFIRM:'YES',TONCENTER_API_BASE:apiBase};
+  const tc={...client,fetchInboundTransfersSince:async(w,opts)=>{
+    scans++;
+    const blocked=w===hot&&partial,include=w===sale&&tx&&!opts.cursorLt;
+    return {transfers:include?[tx,tx]:[],reachedCursor:true,scanComplete:!blocked,canAdvanceCursor:!blocked,
+      hasUnfinalized:blocked,nextCursor:include?{lt:'21',hash:tx.txHash}:null};
+  },fetchAccountBalanceNano:async()=>600000000000n,
+    fetchHotWalletInventoryState:async()=>({jettonWallet:sender,walletLt:'100',a9BalanceRaw:'9000000000000000'}),
+    fetchHotWalletPayoutDebitLt:async()=>'99'};
+  const d=createPayoutDaemon({db,env,executeFlag:true,tonCenter:tc,logger:{},
+    presaleA9Broadcaster:async()=>{sends++;return {txHash:'ac'.repeat(32)};},
+    presaleRefundBroadcaster:()=>assert.fail('refund'),
+    payoutVerifier:async(p,o)=>verified?confirmedA9Fixture(p,hot,{master}):o?.preflight?{state:'NOT_FOUND',scanComplete:true}:{state:'PENDING'}});
+  const e=d.presaleEngine,order=await e.createOrderIntent(buyer,null,base,{skuId:'chest_bronze',idempotencyKey:'reconnect-gap'});
+  tx={txHash:'fa'.repeat(32),from:buyer,to:sale,valueNano:order.payTonNano,memo:order.memo,utime:base+1,finality:'finalized'};
+  const source=finalizedDelivery({network:'testnet',engine:e,master,client:tc,clock:()=>ms,random:()=>0,
+    pause:async delay=>{if(calls===1){ms+=delay;return;}deadline=ms+delay;await new Promise(r=>{release=r;});},
+    connect:async()=>{
+      calls++;
+      if(calls===1)return response('');
+      if(calls===2)return new Response('',{status:429,headers:{'Retry-After':'60'}});
+      return response(new ReadableStream({start(c){wire=c;}}));
+    }});
+  t.after(source.stop);source.start();await until(()=>!!release);
+  assert.equal(deadline-ms,60000);
+  const tick=()=>d.runOnce(Math.floor(ms/1000));
+  let result=await tick();
+  for(let i=0;i<6;i++){
+    assert.equal(result.presale.reconcileOnly,true);
+    assert.equal(await e.repo.getScanCursor(sale),null);
+    assert.equal((await e.getOrder(order.orderId)).status,'PENDING_PAYMENT');
+    await waitForDelivery(d,result,{clock:()=>ms,idle:10000,pause:async n=>{ms+=Math.min(n,deadline-1-ms);}});
+    if(i<5)result=await tick();
+  }
+  assert.deepEqual([ms,calls,scans,sends],[deadline-1,2,12,0]);
+  ms++;release();await until(()=>!!wire);
+  const hint=frame(sale,buyer,tx.txHash);
+  wire.enqueue(bytes(hint));wire.enqueue(bytes(hint));await flush();
+  const interrupted=await tick();
+  assert.equal(interrupted.presale.confirmed,0);assert.equal(sends,0);
+  assert.equal(await e.repo.getScanCursor(sale),null);
+  partial=false;
+  await waitForDelivery(d,interrupted,{clock:()=>ms,pause:async n=>{ms+=n;}});
+  const healthy=await tick();
+  assert.equal(healthy.presale.confirmed,1);assert.equal(sends,1);
+  assert.equal((await e.repo.getScanCursor(sale)).lt,'21');
+  assert.equal((await e.getOrder(order.orderId)).issuedCards.length,0);
+  wire.enqueue(bytes(hint));await flush();
+  verified=true;ms+=2000;
+  assert.equal((await tick()).presale.completed,1);
+  ms+=2000;assert.equal((await tick()).presale.confirmed,0);
+  assert.equal(sends,1);assert.equal((await e.getOrder(order.orderId)).issuedCards.length,3);
+});
