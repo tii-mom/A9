@@ -230,8 +230,9 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
     }
     if (method==='POST'&&/^\/api\/presale\/orders\/[a-f0-9]{32}\/cancel$/.test(path)) {
       const id=path.split('/')[4],order=state.orders.find(item=>item.orderId===id);
-      order.status='CANCELLED';
-      return apiResponse(route,{...order,status:'CANCELLED'});
+      // The Worker closes both unpaid cancellations and timeouts as EXPIRED.
+      order.status='EXPIRED';
+      return apiResponse(route,order);
     }
     if (method==='POST'&&path==='/api/presale/intent') {
       const sku=skus.find(item=>item.skuId===body.skuId);

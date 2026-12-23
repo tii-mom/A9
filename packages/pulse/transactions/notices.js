@@ -1,6 +1,13 @@
 export function failureNotice(error, t) {
   const code = String(error?.code || '');
   switch (code) {
+    case 'RATE_LIMITED': {
+      const seconds = error.retryAfterSec;
+      if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 300)
+        return t('操作太频繁，请稍后重试。','Too many requests. Please try again later.');
+      return t('操作太频繁，请在 '+seconds+' 秒后重试。',
+        'Too many requests. Try again in '+seconds+(seconds === 1 ? ' second.' : ' seconds.'));
+    }
     case 'QUOTE_CHANGED':
       return t('价格、费用或收款地址有变化，请重新查看订单。','The price, fee or recipient changed. Review the order again.');
     case 'CHECKOUT_CHANNEL_CLOSED':

@@ -1008,7 +1008,10 @@ export default {
           error: { code: 'RATE_LIMITED', message: 'too many requests, please retry shortly' },
           ts: Date.now(),
         }),
-        { status: 429, headers: corsHeaders('application/json; charset=utf-8', { 'cache-control':'no-store', 'retry-after': String(rl.retryAfter) }, corsOrigin) },
+        { status: 429, headers: corsHeaders('application/json; charset=utf-8', {
+          'cache-control': 'no-store', 'retry-after': String(rl.retryAfter),
+          ...(corsOrigin ? { 'access-control-expose-headers': 'Retry-After' } : {}),
+        }, corsOrigin) },
       );
     }
     const query = Object.fromEntries(url.searchParams.entries());

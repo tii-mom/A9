@@ -183,8 +183,8 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       try {
         const items = await fetchAndRender();
         if (active()) area.replaceChildren(...items);
-      } catch {
-        area.replaceChildren(note(t('暂时无法读取，请稍后重试。','Could not load. Try again shortly.')),
+      } catch (error) {
+        area.replaceChildren(note(failureNotice(error,t) || t('暂时无法读取，请稍后重试。','Could not load. Try again shortly.')),
           button(t('重试','Retry'), run));
       }
     }
@@ -554,7 +554,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         paint();
       }
       try {await next();}
-      catch {parent.append(note(t('暂时无法读取，请稍后重试。','Could not load. Retry shortly.')),more);}
+      catch (error) {parent.append(note(failureNotice(error,t) || t('暂时无法读取，请稍后重试。','Could not load. Retry shortly.')),more);}
     }));
   }
 

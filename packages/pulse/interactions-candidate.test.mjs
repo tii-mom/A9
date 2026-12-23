@@ -113,11 +113,12 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   assert.match(await page.locator('.tx-list').innerText(),/Received · Cards issued/);
   assert.match(await page.locator('.tx-list').innerText(),/1,500 A9/);
   await button('I have not paid · Cancel').click();
-  await page.getByText('Cancelled',{exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
 
   await page.locator('[data-action=language]').click();
   assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN');
   await page.getByRole('heading',{name:'我的金库'}).waitFor();
+  await page.getByRole('heading',{name:'已关闭',exact:true}).waitFor();
   await page.locator('[data-action=theme]').click();
   assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
   assert.match(page.url(),/lang=zh/);
@@ -226,7 +227,7 @@ test('candidate mini keeps new payments read-only when the mini channel is close
 
   await page.locator('header nav a[href="#/rewards"]').click();
   await button('I have not paid · Cancel').click();
-  await page.getByText('Cancelled',{exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
 
   await page.locator('[data-action=language]').click();
   assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN');
@@ -277,7 +278,7 @@ test('candidate web cannot borrow an open mini channel and keeps records, cancel
 
   await page.locator('header nav a[href="#/rewards"]').click();
   await button('I have not paid · Cancel').click();
-  await page.getByText('Cancelled',{exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
   await expectNoOverflow('disabled candidate vault');
 
   await page.locator('header nav a[href="#/round"]').click();
@@ -488,8 +489,8 @@ test('Mini vault · localized free chest progress and a single missing Telegram 
     await free.locator('.tx-item').last().waitFor();
 
     await alerts.locator('p').filter({hasText:/Loading|正在读取/}).waitFor({state:'detached'});
-    const labels=zh?['进行中','待解锁','可开启','已开启','已过期','状态待核实']:
-      ['In progress','Locked','Ready to open','Opened','Expired','Status unavailable'];
+    const labels=zh?['进行中','待解锁','可开启','已开启','已关闭','状态待核实']:
+      ['In progress','Locked','Ready to open','Opened','Closed','Status unavailable'];
     assert.deepEqual(await free.locator('.tx-item .bill-row:first-child strong').allTextContents(),
       labels.map(label=>label+' · 1/3'));
     assert.equal(await free.locator('.tx-item .share-action').count(),1);
