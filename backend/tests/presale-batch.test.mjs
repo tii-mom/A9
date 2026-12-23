@@ -262,7 +262,7 @@ async function interruptedScan(t,w,events,fault){
     e.processPayouts=(...args)=>{reconciled++;return process(...args);};
     const remember=e.repo.rememberInboundGap.bind(e.repo);
     e.repo.rememberInboundGap=async(...args)=>{
-      if(stage==='first' && fault==='write'){failed=true;throw Error('lost write');}
+      if(stage==='first' && (fault==='write'||fault==='low')){failed=true;throw Error('lost write');}
       await remember(...args);
       if(stage==='first' && fault==='ack'){failed=true;throw Error('lost acknowledgement');}
     };
@@ -274,11 +274,11 @@ async function interruptedScan(t,w,events,fault){
       reads++;
       if(stage==='stale')throw Error('HTTP 500');
       if(stage==='first' && path.includes('&lt=')){failed=true;throw Error('HTTP 429');}
-      return {ok:true,result:(stage==='anchor'?[1]:[1200,1100,1000,900]).map(n=>({...row(n),transaction_id:row(n)}))};
+      return {ok:true,result:(stage==='low'?[2,1]:stage==='anchor'?[1]:[1200,1100,1000,900]).map(n=>({...row(n),transaction_id:row(n)}))};
     };
     tc._requestV3=async()=>{
       if(stage==='first'){failed=true;throw Error('HTTP 503');}
-      return {transactions:(stage==='full'?[1,9,1200]:stage==='done'?[1200]:[1]).map(row)};
+      return {transactions:(stage==='low'?[1,2]:stage==='full'?[1,9,1200]:stage==='done'?[1200]:[1]).map(row)};
     };
     f.read=(address,opts)=>address===w
       ?tc.fetchInboundTransfersSince(w,{...opts,pageSize:4,maxPages:stage==='first'&&fault==='page'?2:1})
@@ -287,20 +287,47 @@ async function interruptedScan(t,w,events,fault){
   const tick=async next=>{stage=next;return (await f.d.runOnce(time++)).presale;};
   async function blocked(next){
     const prior=reconciled,r=await tick(next);
-    assert.deepEqual([r.confirmed,f.sends,f.refunds,releases,(await f.order()).issuedCards.length,reconciled-prior],
-      [0,0,0,0,0,1],next);
+    assert.deepEqual([r.confirmed,f.sends,f.refunds,releases,(await f.order()).issuedCards.length,reconciled-prior,await f.hold()],
+      [0,0,0,0,0,1,'RESERVED'],next);
     assert.equal(r.reconcileOnly,true);
     assert.equal((await repo.getScanCursor(w)).lt,'1');
     assert.equal(await f.hold(),'RESERVED');
+    return r;
   }
   restart();
   await blocked('first');
   assert.ok(failed && reads>0);
+  if(fault==='low'){
+    const original=await repo.getInboundGap(w);
+    assert.equal(original.lt,'0');
+    if(w===sale){
+      assert.equal(await repo.expireUnpaidOrder((await f.order()).orderId,buyer,time),true);
+      time+=86400;
+    }
+    for(const preferV3 of [false,true]){
+      restart(preferV3);
+      const r=await blocked('low');
+      assert.deepEqual(await repo.getInboundGap(w),original);
+      assert.ok(r.errors.some(e=>e.code==='INBOUND_HISTORY_UNKNOWN_REVIEW_REQUIRED'));
+      assert.equal(f.d.state.lastError,'INBOUND_HISTORY_UNKNOWN_REVIEW_REQUIRED');
+      const beat=await repo.db.prepare('SELECT meta_json FROM runner_heartbeats LIMIT 1').first();
+      assert.equal(JSON.parse(beat.meta_json).lastError,f.d.state.lastError);
+    }
+    return;
+  }
   restart();
   await blocked('stale');
   restart(true);
   await blocked('anchor');
   restart();
+  if(fault==='write'){
+    // Even the original apparent top cannot prove what was lost.
+    const r=await blocked('full');
+    assert.ok(r.errors.some(e=>e.code==='INBOUND_HISTORY_UNKNOWN_REVIEW_REQUIRED'));
+    assert.equal((await repo.getInboundGap(w)).lt,'0');
+    assert.equal(reads,1);
+    return;
+  }
   assert.equal((await tick('full')).confirmed,1);
   assert.equal((await repo.getScanCursor(w)).lt,'1200');
   assert.equal(await repo.getInboundGap(w),null);
@@ -309,7 +336,7 @@ async function interruptedScan(t,w,events,fault){
   await tick('done');await tick('done');
   assert.deepEqual([f.sends,f.refunds,(await f.order()).issuedCards.length],[1,0,3]);
 }
-for(const events of ['0','1'])for(const w of [hot,sale])for(const fault of ['page','head','write','control'])
+for(const events of ['0','1'])for(const w of [hot,sale])for(const fault of ['page','head','write','control','low'])
   test('scan fence '+fault+' '+(w===hot?'hot':'sale')+' events='+events,t=>interruptedScan(t,w,events,fault));
 test('scan fence survives missing acknowledgement after gap commit',t=>interruptedScan(t,hot,'1','ack'));
 
@@ -330,10 +357,15 @@ for(const fault of ['missing','rejected','ack']) test('scan fence before any V2 
   assert.deepEqual([result.reconcileOnly,result.confirmed,reads,f.sends],[true,0,0,0]);
   const restarted=f.start();
   assert.equal((await restarted.runOnce(now+4)).presale.reconcileOnly,true);
-  assert.equal((await repo.getInboundGap(hot)).lt,'0');
+  const unknown=await repo.getInboundGap(hot);
+  assert.equal(unknown.lt,'0');
+  await assert.rejects(repo.saveScanCursor(hot,{lt:'2',hash:hash(2)},now+4,unknown),/Unknown history/);
+  assert.deepEqual(await repo.getInboundGap(hot),unknown);
+  assert.equal(await repo.getScanCursor(hot),null);
   offline=false;
   assert.equal((await restarted.runOnce(now+5)).presale.reconcileOnly,true);
-  assert.deepEqual([reads,f.sends,await f.hold()],[2,0,'RESERVED']);
+  assert.deepEqual([reads,f.sends,await f.hold()],[fault==='ack'?0:1,0,'RESERVED']);
+  assert.equal(restarted.state.lastError,'INBOUND_HISTORY_UNKNOWN_REVIEW_REQUIRED');
 });
 
 test('scan fence allows an uninterrupted empty read, then settles an existing payout despite an interrupted intent',async t=>{

@@ -2868,6 +2868,7 @@ export class MemoryPresaleRepo {
   }
 
   async saveScanCursor(walletAddress, { lt, hash }, nowSec, gap = null) {
+    if (gap?.lt === '0') throw Error('Unknown history cannot commit a cursor');
     if (!lt || !hash) return;
     if (gap) this.cursors.delete('v2-gap:' + addressKey(walletAddress));
     this.cursors.set(addressKey(walletAddress), { lt: String(lt), hash: String(hash), updatedAt: Number(nowSec) });

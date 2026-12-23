@@ -482,6 +482,7 @@ export class D1PresaleRepo {
   }
 
   async saveScanCursor(walletAddress, { lt, hash }, nowSec, gap = null) {
+    if (gap?.lt === '0') throw Error('Unknown history cannot commit a cursor');
     if (!lt || !hash) return;
     const key = addressKey(walletAddress);
     try {

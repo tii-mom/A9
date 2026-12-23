@@ -419,6 +419,7 @@ export class TonCenterClient {
     // 真实 TonCenter 节点优先使用基于索引库的 v3 /transactions 扫链，避免 v2 archival=false 命中剪枝块报 HTTP 500 并提供真实 mc_block_seqno 终局性
     this.inboundGaps = new Map();
     this.indexedInbound = new Set();
+    this.awaitingV2Finality = new Set();
     this.preferV3Inbound = preferV3Inbound !== null ? Boolean(preferV3Inbound) : /toncenter\.com/i.test(this.apiBase);
     // Cloudflare workerd 禁止将 globalThis.fetch 挂载到实例上以 this.fetch(...) 方式调用（会触发 Illegal invocation）
     this.fetch = fetchImpl === globalThis.fetch && typeof globalThis.fetch === 'function'
@@ -965,7 +966,7 @@ export class TonCenterClient {
   async fetchInboundTransfersSince(
     hotWalletAddress,
     { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false, requireCursorMatch = false, startUtime = 0,
-      gap = null, coveredGap = null, rememberGap = null, beginV2 = null, recovering = false } = {},
+      gap = null, coveredGap = null, rememberGap = null, beginV2 = null } = {},
   ) {
     const key = addressKey(hotWalletAddress);
     // Standalone scans retain their boundary locally. The executing runner
@@ -984,10 +985,13 @@ export class TonCenterClient {
       }
       return page;
     };
-    if (gap || (!recovering && (this.preferV3Inbound || this.indexedInbound.has(key) || startUtime > 0))) return ascending();
+    // A raw V2 boundary can be known before finality. Recheck it on the
+    // same reader; this routing hint cannot authorize or replace the proof.
+    const recheck = this.awaitingV2Finality.delete(key);
+    if ((gap && !recheck) || this.preferV3Inbound || this.indexedInbound.has(key) || startUtime > 0) return ascending();
     // A pending intent survives even if the process dies before parsing page one.
     // Never substitute an unanchored index page for a failed descending read.
-    if (beginV2) await beginV2();
+    if (beginV2 && !gap) await beginV2();
 
     const cursorDigest = inboundCursorDigest(cursorLt, cursorHash);
     const stopLt = cursorLt ? BigInt(cursorLt) : null;
@@ -1065,11 +1069,10 @@ export class TonCenterClient {
 
         // Persist the observation before another network call, including
         // pagination and head validation. It grants no authority on its own.
-        if (page === 0 && beginV2 && seenAll.length && seenAll.every(item => item.finalized)) {
-          // A complete, verified same-reader scan can prove this boundary
-          // itself. A switch still requires the exact raw row on V3.
+        if (page === 0 && beginV2 && !gap && seenAll.some(item => BigInt(item.lt) > (stopLt ?? 0n))) {
           await pinTop();
         }
+        if (gap && seenAll.some(item => !item.finalized)) this.awaitingV2Finality.add(key);
         if (hitBoundary || rows.length < pageSize) {
           reachedCursor = hitBoundary || !requireCursorMatch || stopLt === null;
           break;
@@ -1085,7 +1088,7 @@ export class TonCenterClient {
         if (page === maxPages - 1) truncated = !reachedCursor;
       }
     } catch (e) {
-      if (beginV2 && (!gap || recovering)) throw e;
+      if (beginV2 && !gap) throw e;
       if (this.v3ApiBase && /HTTP 5\d\d/.test(String(e?.message || ''))) {
         if (seenAll.some(item => !item.finalized)) throw e;
         if (highestBlock) await this._requireInboundHead(highestBlock);

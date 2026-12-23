@@ -17,6 +17,8 @@ import {
 // Only normalized transactions from the chain reader enter this runner. Never substitute tick time.
 const INBOUND_SCAN_OPTIONS = Object.freeze({ requireIndexedTime: true });
 
+export const UNKNOWN_HISTORY = 'INBOUND_HISTORY_UNKNOWN_REVIEW_REQUIRED';
+
 export class PresalePayoutRunner {
   constructor({
     engine,
@@ -90,19 +92,19 @@ export class PresalePayoutRunner {
       const scanResults = [];
       let gapPending = false;
       for (const address of scanTargets) {
+        let nonce = null;
         try {
           if (!canUseCursor && scanTargets.length > 1) throw new Error('Dual scan requires per-wallet cursors');
           const repo = this.engine.repo;
-          const stored = await repo?.getInboundGap?.(address);
-          const recovering = stored?.lt === '0';
-          let nonce = recovering ? stored.hash : null;
-          let gap = recovering ? null : stored;
-          if (recovering) {
+          let gap = await repo?.getInboundGap?.(address);
+          // A previous attempt's nonce is never a capability for this tick.
+          // No reader can infer the lost upper bound from a later snapshot.
+          if (gap?.lt === '0') {
             gapPending = true;
-            if (!/^[a-f0-9]{64}$/.test(nonce)) throw Error('Invalid pending scan');
+            this.scanPrefixes.delete(address);
+            throw Object.assign(Error(UNKNOWN_HISTORY), { code:UNKNOWN_HISTORY });
           }
           const beginV2 = this.execute ? async () => {
-            if (recovering) return;
             gapPending = true;
             if (!repo?.getInboundGap || !repo.saveScanCursor) throw Error('Inbound scan storage unavailable');
             nonce = randomHex(32);
@@ -119,12 +121,13 @@ export class PresalePayoutRunner {
             gapPending = true;
             gap = target;
             if (this.execute) await repo.rememberInboundGap(address,target,currentSec(),nonce);
+            nonce = null;
           };
           const anchor = canUseCursor ? await this.engine.repo.getScanCursor(address) : null;
           if (anchor && (!fullChainHash(anchor.hash) || !/^[1-9]\d*$/.test(anchor.lt))) throw new Error('Invalid stored cursor');
           if (gap && (!canUseCursor || BigInt(anchor?.lt || 0) >= BigInt(gap.lt))) throw Error('Invalid inbound gap anchor');
           const prefix = this.scanPrefixes.get(address);
-          const resume = !recovering && prefix && prefix.anchor?.lt === anchor?.lt && prefix.anchor?.hash === anchor?.hash
+          const resume = prefix && prefix.anchor?.lt === anchor?.lt && prefix.anchor?.hash === anchor?.hash
             ? prefix : null;
           if (resume?.blocked)
             throw Object.assign(Error('INBOUND_BACKLOG_UNAVAILABLE'), { code:'INBOUND_BACKLOG_UNAVAILABLE' });
@@ -134,7 +137,7 @@ export class PresalePayoutRunner {
             ? await this.tonCenter.fetchInboundTransfersSince(address, {
                 cursorLt: cur?.lt || null, cursorHash: cur?.hash || null, startUtime: this.startUtime,
                 requireCursorMatch: true, requireMasterchainFinality: true,
-                gap, beginV2, recovering, rememberGap, coveredGap: resume?.coveredGap,
+                gap, beginV2, rememberGap, coveredGap: resume?.coveredGap,
               })
             : { transfers: await this.tonCenter.fetchInboundTransfers(address), scanComplete: true };
           const flags = ['canAdvanceCursor', 'scanComplete', 'reachedCursor', 'truncated', 'hasUnfinalized'];
@@ -184,9 +187,9 @@ export class PresalePayoutRunner {
           if (gap && (page.coveredGap?.lt !== gap.lt || page.coveredGap.hash !== gap.hash
               || BigInt((next || resume?.next)?.lt || 0) < BigInt(gap.lt))) throw Error('Missing inbound gap proof');
           // Only an uninterrupted V2 read with no change can retire its own
-          // intent without a cursor write. An inherited intent needs a new proof.
+          // intent without a cursor write. Inherited intents never reach here.
           if (nonce && !gap) {
-            if (recovering || !page.emptyV2 || next || rows.length || resume) throw Error('Unresolved inbound scan');
+            if (!page.emptyV2 || next || rows.length || resume) throw Error('Unresolved inbound scan');
             await repo.finishEmptyScan(address,nonce);
           }
           // Keep a completed wallet's prefix while another wallet catches up.
@@ -194,7 +197,8 @@ export class PresalePayoutRunner {
           if (resume) this.scanPrefixes.set(address, resume);
           scanResults.push({ address, gap, ok: true, highestBlock, verifiedHead:page.verifiedHead, txs: pending.concat(rows), nextCursor: next || resume?.next });
         } catch (e) {
-          scanResults.push({ address, ok: false, error: e });
+          // A failed write or lost acknowledgement is uncertain until reread.
+          scanResults.push({ address, ok: false, error:e, uncertain:Boolean(nonce) });
         }
       }
       // A later wallet can expose a regressed or inconsistent chain head.
@@ -208,6 +212,7 @@ export class PresalePayoutRunner {
           summary.errors.push({ code: failed.error?.code || 'INBOUND_SCAN_FAILED',
             message: failed.error?.message || String(failed.error), wallet: failed.address });
         }
+        if (scanResults.some(result => result.uncertain)) summary.errors.push({ code:UNKNOWN_HISTORY });
         if (!scanResults.length) summary.errors.push({ code: 'NO_INBOUND_WALLET' });
         reconcileOnly = true;
         summary.reconcileOnly = true;

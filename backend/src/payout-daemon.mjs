@@ -26,7 +26,7 @@ import { D1ChestEngine } from './d1-chest-store.mjs';
 import { D1QuestCardEngine } from './d1-quest-card-store.mjs';
 import { TelegramBroadcaster, D1BroadcastLog } from './tg-broadcaster.mjs';
 import { runTestnetOrder, testnetOrderScope } from './testnet-order.mjs';
-import { PresalePayoutRunner } from './presale-runner.mjs';
+import { PresalePayoutRunner, UNKNOWN_HISTORY } from './presale-runner.mjs';
 import { resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
 import { resolveInventoryHardStop, resolvePresaleMinA9Raw } from './live-funds.mjs';
 import { checkActonSigner, createActonPromoBroadcaster, createActonGramRefundBroadcaster } from './acton-broadcaster.mjs';
@@ -786,7 +786,7 @@ export function createPayoutDaemon({
       state.lastError = 'TICK_SKIPPED_OR_STUCK';
       return out;
     }
-    const lastError = out.errors.length
+    const lastError = out.presale?.errors?.some(e=>e.code===UNKNOWN_HISTORY) ? UNKNOWN_HISTORY : out.errors.length
       ? out.errors.join(' | ')
       : (totalErrors > 0 ? `runner errors (presale=${presaleErrors})` : null);
 
