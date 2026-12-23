@@ -1,5 +1,3 @@
-import {createRequestAuth} from '../auth.mjs';
-import {deliveryBinding,deliveryVersion,waitForOrder} from '../delivery-notice.mjs';
 // A9 Protocol v17.3 — 宝箱商城 (/api/presale/*)、免费/助力宝箱 (/api/chests/*) 与退役旧推广查询路由模块。
 import {
   CHEST_MALL_CATALOG,
@@ -141,36 +139,18 @@ export async function handleChestPresaleRoutes(ctx) {
   if (delivery) {
     const { identity } = await walletAccount();
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
-    const lookup=()=>presaleEngine.getOrder(delivery[1]);
-    let order=await lookup();
+    const order = await presaleEngine.getOrder(delivery[1]);
     const network = identity.network === '-239' ? 'mainnet' : identity.network === '-3' ? 'testnet' : null;
     if (!network || !order || order.network !== network || order.orderId !== delivery[1]
         || addressKey(order.walletAddress) !== identity.walletKey) {
       return err('ORDER_NOT_FOUND', 'order not found', 404);
-    }
-    let updates=deliveryBinding(env);
-    const version=deliveryVersion(order);
-    if (updates && version>0 && version<5 && query.after===String(version)) {
-      if (!await waitForOrder(updates,network+'/'+delivery[1],version,lookup)) updates=null;
-      // The initial auth helper caches its session. Recreate it with current time
-      // to check the exact original credential after a wait or subscription failure.
-      const fresh=await createRequestAuth({env,headers,walletSessions,
-        nowSec:Math.max(nowSec,Math.floor(Date.now()/1000))}).wallet();
-      if (fresh.walletKey!==identity.walletKey || fresh.network!==identity.network)
-        return err('AUTH_REQUIRED','session changed',401);
-      order=await lookup();
-      if (!order || order.network!==network || order.orderId!==delivery[1]
-          || addressKey(order.walletAddress)!==fresh.walletKey)
-        return err('ORDER_NOT_FOUND','order not found',404);
     }
     const fields = ['orderId','walletAddress','network','status','skuId','openMode','memo','payTo',
       'paymentAvailable','expiresAt','quoteState','checkoutQuoteVersion','tonNano','payTonNano',
       'deliveryFeeNano','refundPolicyVersion','refundFeeNano','userFaultFeeNano','refundTonNano',
       'chestRewardVersion','baseA9Raw','bonusA9Raw','totalA9Raw','cardQuotaA9Raw','inboundTxHash',
       'payoutTxHash','cardDeliveryStatus','issuedCards'];
-    const snapshot=Object.fromEntries(fields.map(key => [key, order[key]]));
-    if (updates && deliveryVersion(order)) snapshot.deliveryVersion=deliveryVersion(order);
-    return ok(snapshot);
+    return ok(Object.fromEntries(fields.map(key => [key, order[key]])));
   }
 
   const poMatch = method === 'GET' && pathname.match(/^\/api\/presale\/orders\/(.+)$/);

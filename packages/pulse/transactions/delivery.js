@@ -116,22 +116,9 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
         t.id=order.orderId;
         Object.assign(p,{sku,order,match:null});
       }
-      // Only a private snapshot can opt this order into bounded one-shot waits.
-      // Always fall back to the ordinary read after a disconnect or version conflict.
-      const after=t.after;
-      t.after=0;
-      const item=await read(deliveryPath(t.id)+(after?'?after='+after:''));
+      const item=await read(deliveryPath(t.id));
       if (!valid(t,v)) return;
       const state=deliveryState(item,p);
-      const rank=item.deliveryVersion;
-      if (rank!==undefined) {
-        const expected=['checking','paid','sending','credit','done'].indexOf(state)+1;
-        requireThat(!expected || (rank===expected && rank>=(t.latest||0)), 'STALE_DELIVERY');
-        t.latest=rank;
-        if (expected>0 && rank<5 && Date.now()-p.start<30000 &&
-            (rank!==after || Date.now()-now>=2000))
-          t.after=rank;
-      }
       const recovered=t.failures || t.retryAt;
       t.failures=t.retryAt=0;
       p.finished=!pending.has(state);
@@ -168,8 +155,7 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
       if (!p.finished && valid(t,v)) {
         const time=Date.now();
         schedule(t.failures ? Math.max(0,t.retryAt-time) :
-          t.after ? Math.max(0,450-(time-t.last)) :
-            Math.max(450,pollDelay(time-p.start)-(time-t.last)));
+          Math.max(450,pollDelay(time-p.start)-(time-t.last)));
       } else flight.resume?.();
     }
   }

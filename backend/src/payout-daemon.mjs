@@ -12,7 +12,6 @@
  * - Reports liveness heartbeats to `runner_heartbeats` and optionally serves a read-only `/health` endpoint.
  */
 import http from 'node:http';
-import { deliveryBinding } from './delivery-notice.mjs';
 import { finalizedDelivery, limitedTransport } from './finalized-delivery.mjs';
 import { waitForDelivery } from './delivery-schedule.mjs';
 import { resolve, dirname } from 'node:path';
@@ -405,7 +404,6 @@ export function createPayoutDaemon({
     a9Broadcaster: resolvedPresaleA9Bc,
     tonRefundBroadcaster: resolvedRefundBc,
     payoutVerifier: verify,
-    deliverySignal: deliveryBinding(env),
     execute: cfg.executeLive && Boolean(resolvedPresaleA9Bc),
     startUtime: cfg.scanStartUtime,
     logger,
