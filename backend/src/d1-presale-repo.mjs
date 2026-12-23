@@ -455,9 +455,28 @@ export class D1PresaleRepo {
     return row && { lt:row.last_lt, hash:row.last_hash };
   }
 
-  async rememberInboundGap(address, { lt, hash }, nowSec) {
-    await this.db.prepare("INSERT OR IGNORE INTO chain_scan_cursors(wallet_address,last_lt,last_hash,updated_at) VALUES ('v2-gap:' || ?,?,?,?)")
-      .bind(addressKey(address),lt,hash,nowSec).run();
+  // LT zero is a nonce-bound intent, never a consumed LT or a chain proof.
+  async beginInboundScan(address, nonce, nowSec) {
+    const result = await this.db.prepare("INSERT OR IGNORE INTO chain_scan_cursors(wallet_address,last_lt,last_hash,updated_at) VALUES ('v2-gap:' || ?,'0',?,?)")
+      .bind(addressKey(address),nonce,nowSec).run();
+    if (changes(result) !== 1) throw Error('Inbound scan already pending');
+  }
+
+  async finishEmptyScan(address, nonce) {
+    const result = await this.db.prepare("DELETE FROM chain_scan_cursors WHERE wallet_address = 'v2-gap:' || ? AND last_lt = ? AND last_hash = ?")
+      .bind(addressKey(address),'0',nonce).run();
+    if (changes(result) !== 1) throw Error('Inbound scan changed');
+  }
+
+  async rememberInboundGap(address, { lt, hash }, nowSec, nonce = null) {
+    if (nonce) {
+      const result = await this.db.prepare("UPDATE chain_scan_cursors SET last_lt=?, last_hash=?, updated_at=? WHERE wallet_address='v2-gap:' || ? AND last_lt='0' AND last_hash=?")
+        .bind(lt,hash,nowSec,addressKey(address),nonce).run();
+      if (changes(result) !== 1) throw Error('Inbound scan changed');
+    } else {
+      await this.db.prepare("INSERT OR IGNORE INTO chain_scan_cursors(wallet_address,last_lt,last_hash,updated_at) VALUES ('v2-gap:' || ?,?,?,?)")
+        .bind(addressKey(address),lt,hash,nowSec).run();
+    }
     const stored = await this.getInboundGap(address);
     if (stored?.lt !== lt || stored.hash !== hash) throw Error('Inbound gap not persisted');
   }

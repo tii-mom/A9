@@ -13,15 +13,17 @@ const env={A9_NETWORK:'testnet',A9_PROTOCOL_VERSION:'v17.5',A9_SQLITE_PATH:':mem
   A9_PRESALE_SALE_WALLET_ADDRESS:sale,A9_JETTON_MASTER_ADDRESS:master,OPS_EXECUTE:'1',
   OPS_CONFIRM:'YES',TONCENTER_API_BASE:'https://offline.invalid/api/v2'};
 const complete=transfers=>({transfers,scanComplete:true,canAdvanceCursor:true,reachedCursor:true});
-async function fixture(t){
+async function fixture(t,events='0'){
   const db=createSqliteD1(MIGRATIONS);
   t.after(()=>db.close?.());
   const f={sends:0,refunds:0,credit:false};
-  const client={fetchInboundTransfersSince:(...args)=>f.read(...args),
+  const client={testnet:true,apiBase:'https://testnet.toncenter.com/api/v2',v3ApiBase:'https://testnet.toncenter.com/api/v3',
+    fetchInboundTransfersSince:(...args)=>f.read(...args),
     fetchAccountBalanceNano:async()=>600000000000n,
     fetchHotWalletInventoryState:async()=>({jettonWallet:addr(5),walletLt:'100',a9BalanceRaw:'9000000000000000'}),
     fetchHotWalletPayoutDebitLt:async()=>'99'};
-  f.start=()=>createPayoutDaemon({db,env,tonCenter:client,logger:{},executeFlag:true,
+  f.start=()=>createPayoutDaemon({db,env:{...env,A9_DELIVERY_EVENTS_V2:events},tonCenter:client,logger:{},executeFlag:true,
+    deliveryConnect:async()=>{throw Error('offline');},
     presaleA9Broadcaster:async()=>{f.sends++;return {txHash:hash(80)};},
     presaleRefundBroadcaster:async()=>{f.refunds++;throw Error('unexpected refund');},
     payoutVerifier:async(p,o)=>f.credit?confirmedA9Fixture(p,hot,{master}):
@@ -241,4 +243,126 @@ test('V2 gap requires a complete batch even after the target appeared in a trunc
   assert.equal((await s.tick()).confirmed,1);
   assert.equal((await s.repo.getScanCursor(hot)).lt,'14');
   assert.equal(await s.repo.getScanCursor('v2-gap:'+hot),null);
+});
+
+// Real runner, client pagination and SQLite. Only transport, signing and receipts are fixtures.
+async function interruptedScan(t,w,events,fault){
+  const f=await fixture(t,events), repo=f.d.presaleEngine.repo;
+  await repo.saveScanCursor(w,{lt:'1',hash:hash(1)},now);
+  const row=n=>({account:w,lt:String(n),hash:hash(n),mc_block_seqno:10,now:now+1,
+    ...(n===9 && w===sale?{description:{aborted:false,compute_ph:{success:true},action:{success:true}},
+      in_msg:{bounced:false,source:buyer,destination:sale,value:f.tx.valueNano,comment:f.tx.memo}}:{})});
+  let stage='first',time=now+3,releases=0,reconciled=0,reads=0,failed=false;
+  function restart(preferV3Inbound=false){
+    f.d=f.start();
+    assert.equal(Boolean(f.d.deliveryEvents),events==='1');
+    const e=f.d.presaleEngine,tc=new TonCenterClient({apiBase:env.TONCENTER_API_BASE,preferV3Inbound});
+    const release=e.releaseExpiredOrRefundedReservations.bind(e),process=e.processPayouts.bind(e);
+    e.releaseExpiredOrRefundedReservations=(...args)=>{releases++;return release(...args);};
+    e.processPayouts=(...args)=>{reconciled++;return process(...args);};
+    const remember=e.repo.rememberInboundGap.bind(e.repo);
+    e.repo.rememberInboundGap=async(...args)=>{
+      if(stage==='first' && fault==='write'){failed=true;throw Error('lost write');}
+      await remember(...args);
+      if(stage==='first' && fault==='ack'){failed=true;throw Error('lost acknowledgement');}
+    };
+    tc._verifiedPaymentHead=async()=>{
+      if(stage==='first' && fault==='head'){failed=true;throw Error('HTTP 503');}
+      return 20;
+    };
+    tc._request=async path=>{
+      reads++;
+      if(stage==='stale')throw Error('HTTP 500');
+      if(stage==='first' && path.includes('&lt=')){failed=true;throw Error('HTTP 429');}
+      return {ok:true,result:(stage==='anchor'?[1]:[1200,1100,1000,900]).map(n=>({...row(n),transaction_id:row(n)}))};
+    };
+    tc._requestV3=async()=>{
+      if(stage==='first'){failed=true;throw Error('HTTP 503');}
+      return {transactions:(stage==='full'?[1,9,1200]:stage==='done'?[1200]:[1]).map(row)};
+    };
+    f.read=(address,opts)=>address===w
+      ?tc.fetchInboundTransfersSince(w,{...opts,pageSize:4,maxPages:stage==='first'&&fault==='page'?2:1})
+      :{...(address===sale?f.sale:complete([])),verifiedHead:20};
+  }
+  const tick=async next=>{stage=next;return (await f.d.runOnce(time++)).presale;};
+  async function blocked(next){
+    const prior=reconciled,r=await tick(next);
+    assert.deepEqual([r.confirmed,f.sends,f.refunds,releases,(await f.order()).issuedCards.length,reconciled-prior],
+      [0,0,0,0,0,1],next);
+    assert.equal(r.reconcileOnly,true);
+    assert.equal((await repo.getScanCursor(w)).lt,'1');
+    assert.equal(await f.hold(),'RESERVED');
+  }
+  restart();
+  await blocked('first');
+  assert.ok(failed && reads>0);
+  restart();
+  await blocked('stale');
+  restart(true);
+  await blocked('anchor');
+  restart();
+  assert.equal((await tick('full')).confirmed,1);
+  assert.equal((await repo.getScanCursor(w)).lt,'1200');
+  assert.equal(await repo.getInboundGap(w),null);
+  assert.deepEqual([f.sends,(await f.order()).issuedCards.length],[1,0]);
+  f.credit=true;
+  await tick('done');await tick('done');
+  assert.deepEqual([f.sends,f.refunds,(await f.order()).issuedCards.length],[1,0,3]);
+}
+for(const events of ['0','1'])for(const w of [hot,sale])for(const fault of ['page','head','write','control'])
+  test('scan fence '+fault+' '+(w===hot?'hot':'sale')+' events='+events,t=>interruptedScan(t,w,events,fault));
+test('scan fence survives missing acknowledgement after gap commit',t=>interruptedScan(t,hot,'1','ack'));
+
+for(const fault of ['missing','rejected','ack']) test('scan fence before any V2 request: '+fault,async t=>{
+  const f=await fixture(t), repo=f.d.presaleEngine.repo;
+  const tc=new TonCenterClient({apiBase:env.TONCENTER_API_BASE,preferV3Inbound:false});
+  let reads=0,offline=true;
+  tc._request=async()=>{reads++;if(offline)throw Error('HTTP 500');return {ok:true,result:[]};};
+  tc._requestV3=async()=>{reads++;return {transactions:[]};};
+  tc._verifiedPaymentHead=async()=>20;
+  f.read=(w,o)=>w===hot?tc.fetchInboundTransfersSince(w,o):{...f.sale,verifiedHead:20};
+  const begin=repo.beginInboundScan.bind(repo);
+  repo.beginInboundScan=fault==='missing'?undefined:async(...args)=>{
+    if(fault==='ack')await begin(...args);
+    throw Error('unavailable');
+  };
+  const result=(await f.d.runOnce(now+3)).presale;
+  assert.deepEqual([result.reconcileOnly,result.confirmed,reads,f.sends],[true,0,0,0]);
+  const restarted=f.start();
+  assert.equal((await restarted.runOnce(now+4)).presale.reconcileOnly,true);
+  assert.equal((await repo.getInboundGap(hot)).lt,'0');
+  offline=false;
+  assert.equal((await restarted.runOnce(now+5)).presale.reconcileOnly,true);
+  assert.deepEqual([reads,f.sends,await f.hold()],[2,0,'RESERVED']);
+});
+
+test('scan fence allows an uninterrupted empty read, then settles an existing payout despite an interrupted intent',async t=>{
+  const f=await fixture(t), repo=f.d.presaleEngine.repo;
+  const tc=new TonCenterClient({apiBase:env.TONCENTER_API_BASE,preferV3Inbound:false});
+  tc._verifiedPaymentHead=async()=>20;
+  tc._request=async()=>({ok:true,result:[]});
+  tc._requestV3=async()=>({transactions:[]});
+  f.read=(w,o)=>w===hot?tc.fetchInboundTransfersSince(w,o):{...f.sale,verifiedHead:20};
+  assert.equal((await f.d.runOnce(now+2)).presale.confirmed,1);
+  assert.equal(await repo.getInboundGap(hot),null);
+  f.credit=true;
+  tc._request=async()=>{throw Error('HTTP 500');};
+  const r=(await f.start().runOnce(now+4)).presale;
+  assert.deepEqual([r.completed,r.reconcileOnly,f.sends,(await f.order()).issuedCards.length],[1,true,1,0]);
+  assert.equal((await repo.getInboundGap(hot)).lt,'0');
+});
+
+test('scan fence cursor commit uncertainty keeps sends and releases off, replay only sends once',async t=>{
+  const s=await backlog(t);
+  await s.block(null);
+  s.history=[6,12].map(s.row);
+  const e=s.d.presaleEngine,save=e.repo.saveScanCursor.bind(e.repo);
+  e.repo.saveScanCursor=async()=>{throw Error('commit uncertain');};
+  const prior=s.prior,r=await s.tick();
+  assert.deepEqual([r.reconcileOnly,s.sends,s.releases,s.prior-prior],[true,0,0,1]);
+  assert.equal((await s.repo.getScanCursor(hot)).lt,'6');
+  assert.equal((await s.repo.getInboundGap(hot)).lt,'12');
+  e.repo.saveScanCursor=save;
+  await s.tick();s.credit=true;await s.tick();
+  assert.deepEqual([s.sends,(await s.order()).issuedCards.length],[1,3]);
 });

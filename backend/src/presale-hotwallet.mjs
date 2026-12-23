@@ -2850,7 +2850,20 @@ export class MemoryPresaleRepo {
     return this.getScanCursor('v2-gap:' + addressKey(address));
   }
 
-  async rememberInboundGap(address, gap, nowSec) {
+  async beginInboundScan(address, nonce, nowSec) {
+    if (await this.getInboundGap(address)) throw Error('Inbound scan already pending');
+    await this.saveScanCursor('v2-gap:' + addressKey(address), { lt:'0', hash:nonce }, nowSec);
+  }
+
+  async finishEmptyScan(address, nonce) {
+    const current = await this.getInboundGap(address);
+    if (current?.lt !== '0' || current.hash !== nonce) throw Error('Inbound scan changed');
+    this.cursors.delete('v2-gap:' + addressKey(address));
+  }
+
+  async rememberInboundGap(address, gap, nowSec, nonce = null) {
+    const current = await this.getInboundGap(address);
+    if (nonce && (current?.lt !== '0' || current.hash !== nonce)) throw Error('Inbound scan changed');
     await this.saveScanCursor('v2-gap:' + addressKey(address), gap, nowSec);
   }
 

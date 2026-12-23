@@ -210,3 +210,25 @@ test('private ledger preserves V2 gaps across startup and consumes only the matc
   await repo.rememberInboundGap('foreign',gap,now);
   await assert.rejects(requireCursors(db),/FOREIGN_CURSOR/);
 });
+
+test('private bridge permits pending V2 intent only on a monitored gap, with exact nonce CAS',async t=>{
+  const db=ledger(t);
+  await bootstrap(settings(db),mock,now);
+  const client=createRunnerD1Client((url,options)=>bridge(new Request(url,options),db,'live','mainnet'),'mainnet');
+  const repo=new D1PresaleRepo({db:client}), wallet=profile.A9_PRESALE_HOT_WALLET_ADDRESS;
+  const nonce='ac'.repeat(32),wrong='bc'.repeat(32),gap={lt:'24',hash:'cd'.repeat(32)};
+  await repo.beginInboundScan(wallet,nonce,now);
+  await requireCursors(db);
+  await assert.rejects(repo.beginInboundScan(wallet,wrong,now));
+  await assert.rejects(repo.rememberInboundGap(wallet,gap,now,wrong));
+  await assert.rejects(repo.finishEmptyScan(wallet,wrong));
+  assert.deepEqual(await repo.getInboundGap(wallet),{lt:'0',hash:nonce});
+  await repo.rememberInboundGap(wallet,gap,now,nonce);
+  await assert.rejects(repo.finishEmptyScan(wallet,nonce));
+  await repo.saveScanCursor(wallet,gap,now,gap);
+  await repo.beginInboundScan(wallet,wrong,now);
+  await repo.finishEmptyScan(wallet,wrong);
+  assert.equal(await repo.getInboundGap(wallet),null);
+  await repo.saveScanCursor(wallet,{lt:'0',hash:nonce},now);
+  await assert.rejects(requireCursors(db),/FOREIGN_CURSOR/);
+});

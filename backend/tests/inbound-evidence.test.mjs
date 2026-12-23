@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TonCenterClient } from '../src/toncenter.mjs';
+import { MemoryPresaleRepo } from '../src/presale-hotwallet.mjs';
 import { PresalePayoutRunner } from '../src/presale-runner.mjs';
 
 const hot='0:'+'1'.repeat(64), buyer='0:'+'2'.repeat(64);
@@ -22,7 +23,7 @@ function harness(mode='v3', events=false) {
       if(s.offline)throw Error('HTTP 503');
       return {ok:true,result:{init:{workchain:-1,root_hash:s.root},last:{workchain:-1,seqno:s.direct}}};
     }
-    if(mode==='fallback')throw Error('HTTP 500');
+    if(mode==='fallback' && path.includes('&lt='))throw Error('HTTP 500');
     s.pages++;return {ok:true,result:[...s.data].reverse()};
   };
   tc._requestV3=async path=>{
@@ -32,8 +33,14 @@ function harness(mode='v3', events=false) {
     const q=new URL(path,'https://offline.invalid').searchParams;
     return {transactions:s.data.filter(x=>+x.lt>=+q.get('start_lt')).slice(0,+q.get('limit'))};
   };
-  const engine={hotWalletAddress:hot,repo:{getScanCursor:async()=>null,saveScanCursor:async()=>{s.saves++},
-    countOrdersByStatus:async()=>0},ingestInbound:async()=>{s.ingested++;return {action:'CONFIRM'}},
+  // An authorized fallback needs a pinned V2 first page before the 500.
+  if(mode==='fallback'){
+    const scan=tc.fetchInboundTransfersSince.bind(tc);
+    tc.fetchInboundTransfersSince=(w,opts)=>scan(w,{...opts,pageSize:1});
+  }
+  const repo=new MemoryPresaleRepo(),save=repo.saveScanCursor.bind(repo);
+  repo.saveScanCursor=async(w,...args)=>{if(w===hot)s.saves++;return save(w,...args);};
+  const engine={hotWalletAddress:hot,repo,ingestInbound:async()=>{s.ingested++;return {action:'CONFIRM'}},
     queueConfirmedPayouts:async()=>1,releaseExpiredOrRefundedReservations:async()=>{s.releases++},
     processPayouts:async(_,opts)=>{
       s.prior++;
@@ -59,7 +66,7 @@ for(const mode of ['v3','v2','fallback']){
     const valid=harness(mode,enabled);
     await valid.runner.tick(1700000001);
     assert.deepEqual([valid.ingested,valid.sends,valid.saves],[1,1,1]);
-    assert.equal(valid.checks,1);
+    assert.equal(valid.checks,mode==='fallback'?2:1);
   });
   test(mode+' broken head on empty history cannot release reservations or send pending work',async()=>{
     await blocked(Object.assign(harness(mode),{data:[],network:-239}));
