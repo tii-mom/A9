@@ -30,6 +30,7 @@ test('malformed inbound hash halts the cursor and all release or payout work', a
 
 test('cursor accepts equivalent full hex and Base64 spellings', async () => {
   const tc = new TonCenterClient({apiBase:'https://toncenter.com/api/v2',apiKey:'x',maxRetries:0,minIntervalMs:0});
+  tc._verifiedPaymentHead = async () => 12;
   tc._requestV3 = async () => ({transactions:[{
     lt:'300',hash:B64,mc_block_seqno:10,now:1700000000,
     in_msg:{source:HOT,destination:HOT,value:'1',bounced:false},
@@ -41,6 +42,7 @@ test('cursor accepts equivalent full hex and Base64 spellings', async () => {
 
 test('cursor rejects a genuinely different hash', async () => {
   const tc = new TonCenterClient({apiBase:'https://toncenter.com/api/v2',apiKey:'x',maxRetries:0,minIntervalMs:0});
+  tc._verifiedPaymentHead = async () => 12;
   tc._requestV3 = async () => ({transactions:[{lt:'300',hash:'cd'.repeat(32),mc_block_seqno:10,now:1700000000,in_msg:{source:HOT,value:'1'}}]});
   await assert.rejects(tc.fetchInboundTransfersSince(HOT,{cursorLt:'300',cursorHash:HEX}),/cursor hash mismatch/);
 });

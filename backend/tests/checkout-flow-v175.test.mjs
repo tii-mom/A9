@@ -72,6 +72,11 @@ test(tier+' Pulse → E1 Worker → same D1 → isolated delivery → cards and 
   assert.match(await draft.after(),/Cards issued/);
   const [done]=await mini.get(ordersPath(wallet));
   assert.equal(done.cardDeliveryStatus,'DONE');
+  const path='/api/presale/delivery/'+order.orderId;
+  const single=await mini.get(path);
+  assert.equal(single.payoutTxHash,done.payoutTxHash);
+  assert.equal(single.issuedCards.length,expectedCards);
+  assert.equal((await request(path,{credentials:'include'})).headers.get('cache-control'),'no-store');
   assert.equal((await mini.get('/api/cards/mine')).cards.length,expectedCards);
   await client.logout();await mini.logout();
   await assert.rejects(mini.get('/api/me'),/AUTH_REQUIRED/);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { waitForDelivery } from '../../backend/src/delivery-schedule.mjs';
 import { D1PresaleRepo } from '../../backend/src/d1-presale-repo.mjs';
 
 // Separate from the existing per-payout wallet lease. Fence the full tick, including
@@ -55,11 +56,14 @@ export async function supervise({ daemon, leader, signal, report, interval = 100
     while (!signal.aborted) {
       await leader.assertOwner();
       if (signal.aborted) break;
+      daemon.deliveryEvents?.start();
       const result = await daemon.runOnce();
       report(!result.skipped && !daemon.state.lastError && !result.errors?.length ? 'ready' : 'degraded');
-      await pause();
+      if (daemon.deliveryEvents) await daemon.deliveryEvents.wait(daemon,result,{idle:interval,signal});
+      else await waitForDelivery(daemon,result,{idle:interval,signal});
     }
   } finally {
+    daemon.deliveryEvents?.stop();
     signal.removeEventListener('abort',leader.drain);
     await leader.close();
   }

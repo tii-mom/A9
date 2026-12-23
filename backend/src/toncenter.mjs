@@ -157,6 +157,24 @@ function exactNano(value, amount) {
     && BigInt(value) === amount;
 }
 
+// TON masterchain sequence numbers are unsigned 32-bit integers. No coercion.
+const validMc = n => Number.isSafeInteger(n) && n > 0 && n <= 0xffffffff;
+
+function checkBuyProof(tx, wallet, v2 = false) {
+  const msg = tx.in_msg;
+  const comments = [msg?.message_content?.decoded?.comment, msg?.comment, msg?.message]
+    .filter(v => v != null);
+  if (!comments.some(v => typeof v === 'string' && v.trim().startsWith('buy:'))) return;
+  const receipt = v2 ? { ...tx, hash:tx.transaction_id.hash, now:tx.utime } : tx;
+  const memo = v2 ? msg.message : msg.message_content?.decoded?.comment ?? msg.comment;
+  if (!memo || comments.some(v => v !== memo)
+      || !isFinalizedWalletTransaction(receipt, addressKey(wallet), 1, tx.mc_block_seqno)
+      || msg.bounced !== false || !normalizeTonAddress(msg.source)
+      || normalizeTonAddress(msg.destination) !== addressKey(wallet)
+      || tx.aborted || tx.transaction_aborted || tx.bounced || tx.description.compute_ph.skipped)
+    throw Error('UNVERIFIED_DELIVERY_PAYMENT');
+}
+
 function isFinalizedWalletTransaction(tx, expectedAccount, fromTime, throughBlock) {
   return Boolean(tx && fullChainHash(tx.hash) && addressKey(tx.account) === expectedAccount
     && consistentIndexedStatus(tx) && tx.description?.aborted === false
@@ -399,6 +417,9 @@ export class TonCenterClient {
     this.testnet = this.protocolVersion === 'v17.5' && testnet != null
       ? Boolean(testnet) : Boolean(testnet) || /testnet/i.test(this.apiBase);
     // 真实 TonCenter 节点优先使用基于索引库的 v3 /transactions 扫链，避免 v2 archival=false 命中剪枝块报 HTTP 500 并提供真实 mc_block_seqno 终局性
+    this.inboundGaps = new Map();
+    this.indexedInbound = new Set();
+    this.awaitingV2Finality = new Set();
     this.preferV3Inbound = preferV3Inbound !== null ? Boolean(preferV3Inbound) : /toncenter\.com/i.test(this.apiBase);
     // Cloudflare workerd 禁止将 globalThis.fetch 挂载到实例上以 this.fetch(...) 方式调用（会触发 Illegal invocation）
     this.fetch = fetchImpl === globalThis.fetch && typeof globalThis.fetch === 'function'
@@ -773,9 +794,7 @@ export class TonCenterClient {
     if (!fullChainHash(hash)) return null;
     const lt = tx.transaction_id?.lt ? String(tx.transaction_id.lt) : null;
     const memo = typeof inMsg.message === 'string' ? inMsg.message.trim() : '';
-    const mcConfirmed = tx.finality === 'finalized'
-      || Number(tx.mc_block_seqno || 0) > 0
-      || (tx.finality === undefined && !requireMasterchainFinality);
+    const mcConfirmed = validMc(tx.mc_block_seqno);
     const valBig = BigInt(String(inMsg.value || '0'));
     const rawAborted = Boolean(tx.description?.aborted);
     const effectiveAborted = rawAborted && !this._isUninitNoStateCredit(tx, inMsg, valBig);
@@ -787,7 +806,8 @@ export class TonCenterClient {
       from: inMsg.source,
       valueNano: String(inMsg.value || '0'),
       memo,
-      ...((tx.finality === 'finalized' || Number(tx.mc_block_seqno) > 0) && nativeTopupEvidence(tx, inMsg, memo)),
+      ...(mcConfirmed && nativeTopupEvidence(tx, inMsg, memo)),
+      mcBlockSeqno: mcConfirmed ? tx.mc_block_seqno : null,
       bounced: Boolean(inMsg.bounced),
       aborted: effectiveAborted,
       utime: Number(tx.utime || 0),
@@ -804,13 +824,21 @@ export class TonCenterClient {
     const body = await this._request(`/getTransactions?${q.toString()}`, { method: 'GET' });
     if (body?.ok !== true || !Array.isArray(body.result)) throw new Error('Invalid inbound transaction page');
     const out = [];
+    let highestBlock = 0;
+    if (body.result.length >= limit || body.error || body.success === false || body.errors?.length)
+      throw Error('Incomplete inbound transaction page');
     for (const tx of body.result) {
       if (!fullChainHash(tx?.transaction_id?.hash)) {
         throw new Error('Invalid inbound transaction boundary');
       }
+      checkInboundRow(tx, hotWalletAddress);
+      if (!validMc(tx.mc_block_seqno)) throw Error('Unverified inbound transaction');
+      highestBlock = Math.max(highestBlock,tx.mc_block_seqno);
+      checkBuyProof(tx,hotWalletAddress,true);
       const norm = this._normalizeInboundTx(tx, hotWalletAddress);
       if (norm) out.push(norm);
     }
+    await this._requireInboundHead(highestBlock);
     return out;
   }
 
@@ -823,8 +851,8 @@ export class TonCenterClient {
     if (val <= 0n) return null;
     if (tx?.description?.aborted === true && !this._isUninitNoStateCredit(tx, inMsg, val)) return null;
 
-    const mcSeqno = Number(tx.mc_block_seqno || 0);
-    const hasMcFinality = Number.isFinite(mcSeqno) && mcSeqno > 0;
+    const mcSeqno = tx.mc_block_seqno;
+    const hasMcFinality = validMc(mcSeqno);
     if (requireMasterchainFinality && !hasMcFinality) return null;
 
     let memo = '';
@@ -850,13 +878,16 @@ export class TonCenterClient {
 
   async _fetchInboundTransfersSinceV3(
     hotWalletAddress,
-    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, startUtime = 0 } = {},
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireCursorMatch = false, startUtime = 0,
+      gap = null, covered = false } = {},
   ) {
     if (!Number.isSafeInteger(startUtime) || startUtime < 0) throw new Error('Invalid inbound scan startUtime');
     pageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 50)));
     maxPages = Math.min(100, Math.max(1, Math.floor(Number(maxPages) || 20)));
     const cursorDigest = inboundCursorDigest(cursorLt, cursorHash);
+    let highestBlock = 0;
     const stopLt = cursorLt ? BigInt(cursorLt) : 0n;
+    const target = gap && BigInt(gap.lt);
     let currentStartLt = stopLt;
     const collected = [];
     let newestCursor = null;
@@ -875,6 +906,10 @@ export class TonCenterClient {
           || !Array.isArray(body.transactions)
           || body.transactions.length > pageSize) throw new Error('Invalid inbound transaction page');
       const rows = body.transactions;
+      // Runner scans use the inclusive start_lt. Do not treat a missing
+      // boundary (including an empty page) as proof of continuous coverage.
+      if (requireCursorMatch && cursorLt && page === 0 && String(rows[0]?.lt) !== String(cursorLt))
+        throw new Error('Inbound cursor not reached');
       const fingerprint = JSON.stringify(rows);
       if (rows.length && seenPages.has(fingerprint)) throw new Error('Repeated inbound transaction page');
       seenPages.add(fingerprint);
@@ -888,16 +923,25 @@ export class TonCenterClient {
           throw new Error('Non-monotonic inbound transaction page');
         lastLt = lt;
         checkInboundRow(tx, hotWalletAddress);
-        if (!Number.isSafeInteger(tx.mc_block_seqno) || tx.mc_block_seqno <= 0) {
+        if (!validMc(tx.mc_block_seqno)) {
           hasUnfinalized = true;
           break;
         }
+        highestBlock = Math.max(highestBlock, tx.mc_block_seqno);
+        // The highest V2 row can be a non-payment. Check raw finalized history,
+        // including the inclusive anchor, before normalizing or skipping any row.
+        if (gap && lt === target) {
+          if (digest !== gap.hash) throw Error('Inbound backlog hash mismatch');
+          covered = true;
+        }
+        if (gap && !covered && lt > target) throw Error('Inbound backlog boundary skipped');
         if (cursorLt && lt === stopLt) {
           if (digest !== cursorDigest) throw new Error('Inbound cursor hash mismatch');
           continue;
         }
         newestCursor = { lt: String(tx.lt), hash: String(tx.hash) };
         const normalized = this._normalizeV3InboundTx(tx, hotWalletAddress, { requireMasterchainFinality: true });
+        checkBuyProof(tx, hotWalletAddress);
         if (normalized) collected.push(normalized);
       }
       if (hasUnfinalized || rows.length < pageSize) break;
@@ -905,7 +949,10 @@ export class TonCenterClient {
       currentStartLt = lastLt + 1n;
       if (page === maxPages - 1) truncated = true;
     }
-    return { transfers: collected, nextCursor: newestCursor, reachedCursor: true, truncated, hasUnfinalized,
+    const verifiedHead = await this._requireInboundHead(highestBlock);
+    if (gap && !covered && !truncated) throw Error('Inbound backlog boundary not reached');
+    return { ...(gap && covered ? { coveredGap:gap } : {}),
+      verifiedHead, highestBlock, transfers: collected, nextCursor: newestCursor, reachedCursor: true, truncated, hasUnfinalized,
       scanComplete: !truncated && !hasUnfinalized,
       canAdvanceCursor: Boolean(newestCursor) || (!truncated && !hasUnfinalized) };
   }
@@ -918,27 +965,57 @@ export class TonCenterClient {
    */
   async fetchInboundTransfersSince(
     hotWalletAddress,
-    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false, startUtime = 0 } = {},
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false, requireCursorMatch = false, startUtime = 0,
+      gap = null, coveredGap = null, rememberGap = null, beginV2 = null } = {},
   ) {
-    if (this.preferV3Inbound || startUtime > 0) {
-      return this._fetchInboundTransfersSinceV3(hotWalletAddress, {
-        cursorLt,
-        cursorHash,
-        pageSize,
-        maxPages,
-        requireMasterchainFinality: true,
-        startUtime,
+    const key = addressKey(hotWalletAddress);
+    // Standalone scans retain their boundary locally. The executing runner
+    // additionally persists it before the first request to the other index.
+    if (!beginV2) gap ||= this.inboundGaps.get(key);
+    const ascending = async () => {
+      if (gap && rememberGap) await rememberGap(gap);
+      const page = await this._fetchInboundTransfersSinceV3(hotWalletAddress, {
+        cursorLt, cursorHash, pageSize, maxPages, startUtime, gap,
+        requireCursorMatch: Boolean(gap) || requireCursorMatch,
+        covered: Boolean(gap && coveredGap?.lt === gap.lt && coveredGap.hash === gap.hash),
       });
-    }
+      if (gap && page.scanComplete) {
+        this.inboundGaps.delete(key);
+        this.indexedInbound.add(key);
+      }
+      return page;
+    };
+    // A raw V2 boundary can be known before finality. Recheck it on the
+    // same reader; this routing hint cannot authorize or replace the proof.
+    const recheck = this.awaitingV2Finality.delete(key);
+    if ((gap && !recheck) || this.preferV3Inbound || this.indexedInbound.has(key) || startUtime > 0) return ascending();
+    // A pending intent survives even if the process dies before parsing page one.
+    // Never substitute an unanchored index page for a failed descending read.
+    if (beginV2 && !gap) await beginV2();
 
     const cursorDigest = inboundCursorDigest(cursorLt, cursorHash);
     const stopLt = cursorLt ? BigInt(cursorLt) : null;
     const seenHashes = new Set();
     const collected = [];
     const seenAll = [];
+    let highestBlock = 0;
+    pageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 50)));
+    maxPages = Math.min(100, Math.max(1, Math.floor(Number(maxPages) || 20)));
     let pageLt = null;
     let pageHash = null;
-    let reachedCursor = stopLt === null;
+    const pinTop = async () => {
+      const top = seenAll.reduce((a,b) => BigInt(a.lt) > BigInt(b.lt) ? a : b);
+      const target = { lt:top.lt, hash:fullChainHash(top.hash) };
+      if (beginV2) await rememberGap(target);
+      else this.inboundGaps.set(key, target);
+      gap = target;
+    };
+    const fallback = async () => {
+      if (!gap && beginV2) throw Error('Unresolved inbound scan');
+      if (!gap && seenAll.length) await pinTop();
+      return ascending();
+    };
+    let reachedCursor = false;
     let truncated = false;
 
     try {
@@ -952,8 +1029,10 @@ export class TonCenterClient {
         const body = await this._request(`/getTransactions?${q.toString()}`, { method: 'GET' });
         if (body?.ok !== true || !Array.isArray(body.result)) throw new Error('Invalid inbound transaction page');
         const rows = body.result;
+        if (rows.length > pageSize || body.error || body.success === false || body.errors?.length)
+          throw Error('Invalid inbound transaction page');
         if (!rows.length) {
-          reachedCursor = true;
+          reachedCursor = !requireCursorMatch || stopLt === null;
           break;
         }
 
@@ -966,27 +1045,36 @@ export class TonCenterClient {
             throw new Error('Invalid inbound transaction boundary');
           }
 
+          checkInboundRow(tx, hotWalletAddress);
+          if (!validMc(tx.mc_block_seqno)) {
+            seenAll.push({ lt:ltStr, hash, finalized:false });
+            continue;
+          }
+          highestBlock = Math.max(highestBlock, tx.mc_block_seqno);
           if (stopLt !== null && BigInt(ltStr) <= stopLt) {
+            if (requireCursorMatch && BigInt(ltStr) !== stopLt) throw new Error('Inbound cursor not reached');
             if (BigInt(ltStr) === stopLt && digest !== cursorDigest) throw new Error('Inbound cursor hash mismatch');
             hitBoundary = true;
             reachedCursor = true;
             break;
           }
-          checkInboundRow(tx, hotWalletAddress);
+          checkBuyProof(tx, hotWalletAddress, true);
           if (seenHashes.has(digest)) continue;
           seenHashes.add(digest);
-
-          const mcConfirmed = tx.finality === 'finalized'
-            || Number(tx.mc_block_seqno || 0) > 0
-            || (tx.finality === undefined && !requireMasterchainFinality);
-          seenAll.push({ lt: ltStr, hash, finalized: mcConfirmed });
+          seenAll.push({ lt: ltStr, hash, finalized: true });
 
           const norm = this._normalizeInboundTx(tx, hotWalletAddress, { requireMasterchainFinality });
           if (norm) collected.push(norm);
         }
 
+        // Persist the observation before another network call, including
+        // pagination and head validation. It grants no authority on its own.
+        if (page === 0 && beginV2 && !gap && seenAll.some(item => BigInt(item.lt) > (stopLt ?? 0n))) {
+          await pinTop();
+        }
+        if (gap && seenAll.some(item => !item.finalized)) this.awaitingV2Finality.add(key);
         if (hitBoundary || rows.length < pageSize) {
-          reachedCursor = true;
+          reachedCursor = hitBoundary || !requireCursorMatch || stopLt === null;
           break;
         }
         const oldest = rows[rows.length - 1];
@@ -1000,16 +1088,25 @@ export class TonCenterClient {
         if (page === maxPages - 1) truncated = !reachedCursor;
       }
     } catch (e) {
+      if (beginV2 && !gap) throw e;
       if (this.v3ApiBase && /HTTP 5\d\d/.test(String(e?.message || ''))) {
-        return this._fetchInboundTransfersSinceV3(hotWalletAddress, {
-          cursorLt,
-          cursorHash,
-          pageSize,
-          maxPages,
-          requireMasterchainFinality: true,
-        });
+        if (seenAll.some(item => !item.finalized)) throw e;
+        if (highestBlock) await this._requireInboundHead(highestBlock);
+        return fallback();
       }
       throw e;
+    }
+
+    // A descending page cannot be saved as an ascending prefix. Restart
+    // from the durable boundary on the indexed reader with the same budget.
+    if (truncated && !seenAll.some(item => !item.finalized)) {
+      await this._requireInboundHead(highestBlock);
+      if (!beginV2) this.preferV3Inbound = true;
+      try {
+        return await fallback();
+      } catch {
+        throw Object.assign(Error('INBOUND_BACKLOG_UNAVAILABLE'), { code:'INBOUND_BACKLOG_UNAVAILABLE' });
+      }
     }
 
     // 按逻辑时间 lt 升序返回（老交易先入账），并严格计算不越过任何未终局交易的安全游标
@@ -1033,13 +1130,20 @@ export class TonCenterClient {
       }
     }
 
+    const hasUnfinalized = seenAll.some(item => !item.finalized);
+    const scanComplete = reachedCursor && !truncated && !hasUnfinalized;
+    const verifiedHead = await this._requireInboundHead(highestBlock);
     return {
+      ...(beginV2 && scanComplete && !seenAll.length ? {emptyV2:true} : {}),
+      ...(gap && scanComplete && safeCursor?.lt === gap.lt && fullChainHash(safeCursor.hash) === gap.hash
+        ? {coveredGap:gap} : {}),
+      verifiedHead, highestBlock, scanComplete, hasUnfinalized,
       transfers: collected,
       nextCursor: safeCursor,
       reachedCursor,
       truncated,
       // v2 倒序回溯只有在完整接上旧游标且未截断时才无空洞，允许推进游标
-      canAdvanceCursor: Boolean(safeCursor && reachedCursor && !truncated),
+      canAdvanceCursor: scanComplete || Boolean(safeCursor && reachedCursor && !truncated),
     };
   }
 
@@ -1047,12 +1151,21 @@ export class TonCenterClient {
     return fullChainHash(input);
   }
 
+  // Validate even an empty history. A successful scan also gates queued payouts.
+  async _requireInboundHead(highestBlock) {
+    const head = await this._verifiedPaymentHead();
+    if (!validMc(head) || highestBlock > head) throw Error('UNVERIFIED_DELIVERY_PAYMENT');
+    return head;
+  }
+
   async _verifiedPaymentHead({ allowMissingDirectHead = false } = {}) {
     const [direct, indexed] = await Promise.all([this._request('/getMasterchainInfo'), this._requestV3('/masterchainInfo')]);
     const last = direct?.result?.last;
     if (!matchesTonChainIdentity(direct, indexed, this.testnet ? -3 : -239)) return null;
+    if (!validMc(indexed.last.seqno) || (last?.global_id !== undefined
+        && last.global_id !== indexed.last.global_id)) return null;
     if (allowMissingDirectHead && last === undefined) return indexed.last.seqno;
-    if (last?.workchain !== -1 || !Number.isSafeInteger(last.seqno) || last.seqno <= 0) return null;
+    if (last?.workchain !== -1 || !validMc(last.seqno)) return null;
     return Math.min(last.seqno, indexed.last.seqno);
   }
 

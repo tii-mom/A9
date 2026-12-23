@@ -858,7 +858,8 @@ await test('Blocker P1 #3: truncated inbound scan skips expiry release; late pay
           valueNano: ord.payTonNano,
           memo: ord.memo,
         }],
-        nextCursor: { lt: '101', hash: 'h101' },
+        nextCursor: { lt: '101', hash: 'a1'.repeat(32) },
+        scanComplete: true,
         reachedCursor: true,
         truncated: false,
         canAdvanceCursor: true,
@@ -979,9 +980,9 @@ async function exerciseDaemonInventory(dbOverride = null) {
       if (addr === PRESALE_HOT) {
         const out = pendingInboundTxs;
         pendingInboundTxs = [];
-        return { transfers: out, nextCursor: { lt: '10', hash: 'h10' }, reachedCursor: true, truncated: false, canAdvanceCursor: true };
+        return { transfers: out, nextCursor: { lt: '10', hash: 'b1'.repeat(32) }, scanComplete: true, reachedCursor: true, truncated: false, canAdvanceCursor: true };
       }
-      return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false, canAdvanceCursor: true };
+      return { transfers: [], nextCursor: null, scanComplete: true, reachedCursor: true, truncated: false, canAdvanceCursor: true };
     },
     async fetchAccountBalanceNano() {
       return 5_000_000_000n; // 5 GRAM

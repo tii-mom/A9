@@ -78,6 +78,7 @@ async function main() {
     // Startup and heartbeats enforce the same single-wallet, network and testOnly checks.
     if (!(await checkActonSigner(signer)).signerReady) throw Error('SIGNER_SCOPE_REJECTED');
     const leader = leadership(db, {runnerId:profile.A9_RUNNER_ID});
+    if (process.env.A9_DELIVERY_EVENTS_V2==='1') env.A9_DELIVERY_EVENTS_V2='1';
     const daemon = createPayoutDaemon({db, env, executeFlag:true, logger:{},
       presaleA9Broadcaster:leader.guard(createActonPromoBroadcaster({...signer,jettonMasterAddress:env.A9_JETTON_MASTER_ADDRESS})),
       presaleRefundBroadcaster:leader.guard(createActonGramRefundBroadcaster(signer)),

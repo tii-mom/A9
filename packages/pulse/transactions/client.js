@@ -66,13 +66,18 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     try {
       response = await request('https://api.a9.lat' + path, {
         method, headers, redirect:'error', cache:'no-store', credentials:mini ? 'omit' : 'include',
-        body:body && JSON.stringify(body), signal:AbortSignal.timeout(15000),
+        body:body && JSON.stringify(body), signal:AbortSignal.timeout(method==='GET' && path.startsWith('/api/presale/delivery/') ? 4500 : 15000),
       });
     } catch (error) {
       // One attempt only: offline/DNS/timeout errors surface as stable codes so
       // the UI can explain what happened; the caller decides whether to retry.
       const code = error?.name === 'TimeoutError' || error?.name === 'AbortError' ? 'TIMEOUT' : 'API_UNAVAILABLE';
       throw Object.assign(new Error(code), {code});
+    }
+    requireThat(version === generation, 'SESSION_CHANGED');
+    if (!publicRequest && response.status === 401) {
+      expire();
+      requireThat(false,'AUTH_REQUIRED');
     }
     let result;
     try { result = await response.json(); }
@@ -83,13 +88,14 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     requireThat(version === generation, 'SESSION_CHANGED');
     if (response.status === 429) {
       const seconds = response.headers?.get('retry-after')?.trim();
-      const retryAfterSec = /^\d+$/.test(seconds) ? Math.max(1,Math.min(300,Number(seconds))) : 60;
-      throw Object.assign(new Error('RATE_LIMITED'), {code:'RATE_LIMITED',retryAfterSec});
+      const delta = /^\d+$/.test(seconds) ? Number(seconds) :
+        / GMT$/.test(seconds) ? Math.ceil((Date.parse(seconds)-Date.now())/1000) : NaN;
+      const retryAfterSec = Number.isNaN(delta) ? 60 : Math.max(1,Math.min(300,delta));
+      throw Object.assign(new Error('RATE_LIMITED'), {code:'RATE_LIMITED',retryAfterSec,retryAt:Date.now()+1000*Math.max(retryAfterSec,delta||0)});
     }
     if (!response.ok || result?.ok !== true) {
-      if (!publicRequest && response.status === 401) expire();
       const code = result?.error?.code || 'API_UNAVAILABLE';
-      throw Object.assign(new Error(code), {code,details:result?.error?.details, proofStatus:result?.error?.proofStatus});
+      throw Object.assign(new Error(code), {code,status:response.status,details:result?.error?.details, proofStatus:result?.error?.proofStatus});
     }
     return result.data;
   }

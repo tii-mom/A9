@@ -225,6 +225,9 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       if (!state.tickets.some(item=>item.roundId===2)) state.tickets.push(structuredClone(state.exitTicket));
       return apiResponse(route,{...order,status:'VERIFIED',cardVerified:true,stakeTxHash:'34'.repeat(32)});
     }
+    if (method==='GET'&&path.startsWith('/api/presale/delivery/')) {
+      return apiResponse(route,structuredClone(state.orders.find(o=>o.orderId===path.split('/').at(-1))));
+    }
     if (method==='GET'&&path===('/api/presale/orders/'+encodeURIComponent(wallet))) {
       return apiResponse(route,structuredClone(state.orders));
     }
@@ -352,7 +355,7 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       if (body.action==='presale') {
         const order=state.orders.find(item=>item.orderId===body.refId);
         Object.assign(order,{status:'COMPLETED',inboundTxHash:'90'.repeat(32),payoutTxHash:'91'.repeat(32),
-          cardDeliveryStatus:'DONE'});
+          paymentAvailable:false,cardDeliveryStatus:'DONE',issuedCards:Array.from({length:3},()=>({tier:'T2'}))});
       }
       return apiResponse(route,{
         intentId:body.action==='presale'?'web17-pay:'+body.refId:'review_'+state.seq++,

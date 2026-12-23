@@ -25,6 +25,8 @@ function allowed({sql,params}, mode, network) {
   if (mode !== 'live') return false;
   const q = sql.trim().replace(/\s+/g,' ');
   if (q === 'PRAGMA table_info(presale_orders)') return true;
+  if (q === "DELETE FROM chain_scan_cursors WHERE wallet_address = 'v2-gap:' || ? AND last_lt = ? AND last_hash = ?")
+    return params.length === 3;
   if (q === 'DELETE FROM quest_card_events WHERE event_id = ? AND detail_json = ?') return params.length === 2;
   if (q === 'SELECT id, action, detail_json, created_at FROM admin_audit_logs WHERE action IN (?, ?) ORDER BY id ASC')
     return params.length === 2 && params[0] === 'single_case_refund_approval' && params[1] === event;

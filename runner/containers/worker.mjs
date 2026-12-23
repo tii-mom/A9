@@ -1,6 +1,6 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { bridge } from './d1-bridge.mjs';
-import { ensureRunner } from './controller.mjs';
+import { ensureRunner, deliveryStream } from './controller.mjs';
 
 export class Ledger extends WorkerEntrypoint {
   fetch(request) {
@@ -10,6 +10,8 @@ export class Ledger extends WorkerEntrypoint {
 }
 export class Testnet extends WorkerEntrypoint {
   async fetch(request) {
+    if (deliveryStream(request,this.env,'https://testnet.toncenter.com'))
+      return fetch(request,{redirect:'error'});
     const url = new URL(request.url);
     if (this.env.RUNNER_MODE !== 'live' || url.origin !== 'https://testnet.toncenter.com'
         || !/^\/api\/v[23]\//.test(url.pathname) || !['GET','POST'].includes(request.method))

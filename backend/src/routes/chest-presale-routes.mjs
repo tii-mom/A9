@@ -133,6 +133,26 @@ export async function handleChestPresaleRoutes(ctx) {
     }
   }
 
+  // One indexed lookup, including the persisted buyer job and MINTED drop plan.
+  // Authentication precedes lookup. A foreign id and an absent id are indistinguishable.
+  const delivery = method === 'GET' && pathname.match(/^\/api\/presale\/delivery\/([a-f0-9]{32})$/);
+  if (delivery) {
+    const { identity } = await walletAccount();
+    if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
+    const order = await presaleEngine.getOrder(delivery[1]);
+    const network = identity.network === '-239' ? 'mainnet' : identity.network === '-3' ? 'testnet' : null;
+    if (!network || !order || order.network !== network || order.orderId !== delivery[1]
+        || addressKey(order.walletAddress) !== identity.walletKey) {
+      return err('ORDER_NOT_FOUND', 'order not found', 404);
+    }
+    const fields = ['orderId','walletAddress','network','status','skuId','openMode','memo','payTo',
+      'paymentAvailable','expiresAt','quoteState','checkoutQuoteVersion','tonNano','payTonNano',
+      'deliveryFeeNano','refundPolicyVersion','refundFeeNano','userFaultFeeNano','refundTonNano',
+      'chestRewardVersion','baseA9Raw','bonusA9Raw','totalA9Raw','cardQuotaA9Raw','inboundTxHash',
+      'payoutTxHash','cardDeliveryStatus','issuedCards'];
+    return ok(Object.fromEntries(fields.map(key => [key, order[key]])));
+  }
+
   const poMatch = method === 'GET' && pathname.match(/^\/api\/presale\/orders\/(.+)$/);
   if (poMatch) {
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);

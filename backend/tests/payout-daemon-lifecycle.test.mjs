@@ -216,7 +216,11 @@ async function runCliScenario() {
   const attempts = [];
   globalThis.fetch = async url => {
     assert.equal(new URL(url).origin, 'https://offline.invalid');
-    assert.equal(new URL(url).pathname, '/api/v3/transactions');
+    const path = new URL(url).pathname;
+    if (path === '/api/v2/getMasterchainInfo') return Response.json({ok:true,result:{
+      init:{workchain:-1,root_hash:'gj+B8wb/AmlPk1z1AhVI484rhrUpgSr2oSFIh56VoSg='},last:{workchain:-1,seqno:10}}});
+    if (path === '/api/v3/masterchainInfo') return Response.json({last:{workchain:-1,seqno:10,global_id:-3}});
+    assert.equal(path, '/api/v3/transactions');
     attempts.push(round);
     if (round === 1) { started.resolve(); await held.promise; }
     if (round === 2) throw Error('OFFLINE_SCAN');
@@ -258,7 +262,7 @@ async function runCliScenario() {
   const timers = [];
   globalThis.setTimeout = (fn, delay) => {
     // Indexer request throttling and bounded retries elapse on our clock.
-    if (round === 2 && delay < 4567) {
+    if (delay < 4567) {
       clock += delay;
       return queueMicrotask(fn);
     }

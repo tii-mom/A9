@@ -448,23 +448,59 @@ export class D1PresaleRepo {
     }
   }
 
-  async saveScanCursor(walletAddress, { lt, hash }, nowSec) {
+  // A gap is a required future observation, never the consumed wallet cursor.
+  async getInboundGap(address) {
+    const row = await this.db.prepare("SELECT last_lt, last_hash FROM chain_scan_cursors WHERE wallet_address = 'v2-gap:' || ?")
+      .bind(addressKey(address)).first();
+    return row && { lt:row.last_lt, hash:row.last_hash };
+  }
+
+  // LT zero is a nonce-bound intent, never a consumed LT or a chain proof.
+  async beginInboundScan(address, nonce, nowSec) {
+    const result = await this.db.prepare("INSERT OR IGNORE INTO chain_scan_cursors(wallet_address,last_lt,last_hash,updated_at) VALUES ('v2-gap:' || ?,'0',?,?)")
+      .bind(addressKey(address),nonce,nowSec).run();
+    if (changes(result) !== 1) throw Error('Inbound scan already pending');
+  }
+
+  async finishEmptyScan(address, nonce) {
+    const result = await this.db.prepare("DELETE FROM chain_scan_cursors WHERE wallet_address = 'v2-gap:' || ? AND last_lt = ? AND last_hash = ?")
+      .bind(addressKey(address),'0',nonce).run();
+    if (changes(result) !== 1) throw Error('Inbound scan changed');
+  }
+
+  async rememberInboundGap(address, { lt, hash }, nowSec, nonce = null) {
+    if (nonce) {
+      const result = await this.db.prepare("UPDATE chain_scan_cursors SET last_lt=?, last_hash=?, updated_at=? WHERE wallet_address='v2-gap:' || ? AND last_lt='0' AND last_hash=?")
+        .bind(lt,hash,nowSec,addressKey(address),nonce).run();
+      if (changes(result) !== 1) throw Error('Inbound scan changed');
+    } else {
+      await this.db.prepare("INSERT OR IGNORE INTO chain_scan_cursors(wallet_address,last_lt,last_hash,updated_at) VALUES ('v2-gap:' || ?,?,?,?)")
+        .bind(addressKey(address),lt,hash,nowSec).run();
+    }
+    const stored = await this.getInboundGap(address);
+    if (stored?.lt !== lt || stored.hash !== hash) throw Error('Inbound gap not persisted');
+  }
+
+  async saveScanCursor(walletAddress, { lt, hash }, nowSec, gap = null) {
+    if (gap?.lt === '0') throw Error('Unknown history cannot commit a cursor');
     if (!lt || !hash) return;
     const key = addressKey(walletAddress);
     try {
-      await this.db
-        .prepare(
-          `INSERT INTO chain_scan_cursors (wallet_address, last_lt, last_hash, updated_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(wallet_address) DO UPDATE SET
-             last_lt = excluded.last_lt,
-             last_hash = excluded.last_hash,
-             updated_at = excluded.updated_at`,
-        )
-        .bind(key, String(lt), String(hash), nowSec)
-        .run();
+      const match = "FROM chain_scan_cursors WHERE wallet_address = 'v2-gap:' || ? AND last_lt = ? AND last_hash = ?";
+      const args = gap ? [key, gap.lt, gap.hash] : [];
+      const save = this.db.prepare(
+        `INSERT INTO chain_scan_cursors (wallet_address, last_lt, last_hash, updated_at)
+         ${gap ? 'SELECT ?, ?, ?, ? ' + match : 'VALUES (?, ?, ?, ?)'}
+         ON CONFLICT(wallet_address) DO UPDATE SET
+           last_lt = excluded.last_lt, last_hash = excluded.last_hash, updated_at = excluded.updated_at`,
+      ).bind(key, String(lt), String(hash), nowSec, ...args);
+      if (!gap) return await save.run();
+      // Both statements match the same proof. A stale completion updates neither row.
+      const clear = this.db.prepare('DELETE ' + match).bind(...args);
+      const [saved, removed] = await this.db.batch([save,clear]);
+      if (changes(saved) !== 1 || changes(removed) !== 1) throw Error('Inbound gap changed');
     } catch (e) {
-      if (!isMissingTableErr(e)) throw e;
+      if (gap || !isMissingTableErr(e)) throw e;
     }
   }
 

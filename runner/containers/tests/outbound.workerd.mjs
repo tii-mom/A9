@@ -23,9 +23,9 @@ export default {
 const suite = `
 import { Testnet, default as worker } from './worker.mjs';
 const origin='https://testnet.toncenter.com';
-function call(url,method='GET',mode='live'){
-  const req=new Request(url,{method,headers:{'x-api-key':'fixture'}});
-  return Testnet.prototype.fetch.call({env:{RUNNER_MODE:mode}},req);
+function call(url,method='GET',mode='live',events,headers={}){
+  const req=new Request(url,{method,headers:{'x-api-key':'fixture',...headers}});
+  return Testnet.prototype.fetch.call({env:{RUNNER_MODE:mode,A9_DELIVERY_EVENTS_V2:events}},req);
 }
 function check(value,label){ if(!value) throw Error(label); }
 export default {
@@ -42,6 +42,15 @@ export default {
       const got=await res.json();
       check(res.ok&&got.method===method&&got.path===path&&got.header,'forwarding');
     }
+    const stream=origin+'/api/streaming/v2/sse';
+    const h={accept:'text/event-stream','content-type':'application/json'};
+    for(const opts of [[stream,'POST','live',undefined,h],[stream,'GET','live','1',h],
+      [stream,'POST','probe','1',h],[stream,'POST','live','1',{}],
+      [stream+'?x=1','POST','live','1',h],[stream+'/extra','POST','live','1',h],
+      [stream.replace('https:', 'http:'),'POST','live','1',h]]) {
+      check((await call(...opts)).status===403,'stream must fail closed');
+    }
+    check((await call(stream,'POST','live','1',h)).ok,'explicit private SSE');
     for(const code of [301,302,303,307,308]){
       let rejected=false;
       try { await call(origin+'/api/v2/redirect/'+code); }

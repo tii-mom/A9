@@ -379,8 +379,9 @@ export async function retryPaidChestCardJobs({ db, questCardEngine, nowSec, only
      WHERE jobs.status = 'PENDING' AND jobs.next_attempt_at <= ?
        AND (jobs.lease_until IS NULL OR jobs.lease_until < ?)
        AND (orders.status = 'COMPLETED' OR jobs.attempts >= ${CHEST_JOB_LIMIT})
+       ${onlyOrderId === null ? '' : 'AND jobs.order_id = ?'}
      ORDER BY jobs.next_attempt_at, jobs.order_id LIMIT ?`,
-  ).bind(nowSec, nowSec, Math.min(50, Math.max(1, Math.floor(Number(limit) || 10)))).all();
+  ).bind(nowSec, nowSec, ...(onlyOrderId === null ? [] : [onlyOrderId]), Math.min(50, Math.max(1, Math.floor(Number(limit) || 10)))).all();
   for (const job of result?.results || []) {
     if (onlyOrderId !== null && job.order_id !== onlyOrderId) continue;
     if (Number(job.attempts) >= CHEST_JOB_LIMIT) {
@@ -391,6 +392,7 @@ export async function retryPaidChestCardJobs({ db, questCardEngine, nowSec, only
       `UPDATE quest_card_chest_jobs
        SET lease_owner = ?, lease_until = ?, attempts = attempts + 1
        WHERE order_id = ? AND status = 'PENDING'
+         AND NOT EXISTS (SELECT 1 FROM chain_scan_cursors WHERE wallet_address GLOB 'v2-gap:*')
          AND attempts = ? AND (lease_until IS NULL OR lease_until < ?)`,
     ).bind(workerOwner, leaseUntil, job.order_id, Number(job.attempts || 0), nowSec).run();
     if (Number(claimRes?.meta?.changes ?? claimRes?.changes ?? 0) !== 1) continue;
@@ -1611,7 +1613,7 @@ export class PresaleEngine {
    * have reached the chain without first asking the verifier.
    * verifier(payout) -> { state: 'CONFIRMED'|'PENDING'|'NOT_FOUND'|'FAILED', txHash? }
    */
-  async processPayouts(nowSec = Math.floor(Date.now() / 1000), { a9Broadcaster = null, refundBroadcaster = null, verifier = null, logger = null, leaseOwnerId = null, leaseTtlSec = 120, batchLimit = 50, singleOrder = null, reconcileOnly = false, beforeRefund = null } = {}) {
+  async processPayouts(nowSec = Math.floor(Date.now() / 1000), { a9Broadcaster = null, refundBroadcaster = null, verifier = null, logger = null, leaseOwnerId = null, leaseTtlSec = 120, batchLimit = 50, singleOrder = null, reconcileOnly = false, beforeRefund = null, afterCredit = null } = {}) {
     const tickStartMs = Date.now();
     const liveNowSec = () => nowSec + Math.floor(Math.max(0, Date.now() - tickStartMs) / 1000);
     const s = { broadcast: 0, confirmed: 0, retry: 0, review: 0, waiting: 0, skipped: false, errors: [] };
@@ -1619,6 +1621,14 @@ export class PresaleEngine {
     const leaseOwner = String(leaseOwnerId || `${this.instanceId}_${randomHex(8)}`).trim();
     let leaseHeld = false;
     let lease = null;
+    const confirm = async (p, evidence, at) => {
+      await this._markConfirmed(p, evidence.txHash, at, logger, lease, evidence.a9Receipt);
+      // The credit already committed. A card outage must never re-enter payment retry.
+      if (p.kind === 'A9' && afterCredit) {
+        try { await afterCredit(p.orderId, liveNowSec()); }
+        catch { s.errors.push({code:'CHEST_JOB_ERR',message:'Card reconciliation pending'}); }
+      }
+    };
     let leaseTableAvailable = typeof this.repo.acquireRunnerLease === 'function';
     if (leaseTableAvailable) {
       try {
@@ -1735,7 +1745,7 @@ export class PresaleEngine {
             // 否则旧 daemon 拿着核链前的 curSec 仍能通过 lease_until > nowSec 的数据库守卫。
             const verifyWriteSec = liveNowSec();
             if (v?.state === 'CONFIRMED') {
-              await this._markConfirmed(p, v.txHash, verifyWriteSec, logger, lease, v.a9Receipt);
+              await confirm(p, v, verifyWriteSec);
               s.confirmed += 1;
               continue;
             }
@@ -1800,7 +1810,7 @@ export class PresaleEngine {
                 continue;
               }
               if (prior?.state === 'CONFIRMED' && prior.txHash) {
-                await this._markConfirmed(p, prior.txHash, liveNowSec(), logger, lease, prior.a9Receipt);
+                await confirm(p, prior, liveNowSec());
                 s.confirmed += 1;
                 continue;
               }
@@ -1991,7 +2001,7 @@ export class PresaleEngine {
             if (justBroadcast && typeof verifier === 'function') {
               const v = await this._verifyReceipt(p, verifier, logger);
               if (v?.state === 'CONFIRMED') {
-                await this._markConfirmed(p, v.txHash, liveNowSec(), logger, lease, v.a9Receipt);
+                await confirm(p, v, liveNowSec());
                 s.confirmed += 1;
               } else {
                 s.waiting += 1;
@@ -2008,7 +2018,7 @@ export class PresaleEngine {
             }
             const v = await this._verifyReceipt(p, verifier, logger);
             if (v?.state === 'CONFIRMED') {
-              await this._markConfirmed(p, v.txHash, liveNowSec(), logger, lease, v.a9Receipt);
+              await confirm(p, v, liveNowSec());
               s.confirmed += 1;
             } else if (v?.state === 'FAILED') {
               const retryOk = await this.repo.markPayoutRetry(p.payoutId, p.kind, p.orderId, p.inboundTxHash, { ambiguous: false, lastError: 'on-chain transfer failed' }, liveNowSec(), lockOpts());
@@ -2836,8 +2846,31 @@ export class MemoryPresaleRepo {
     return c ? { ...c } : null;
   }
 
-  async saveScanCursor(walletAddress, { lt, hash }, nowSec) {
+  async getInboundGap(address) {
+    return this.getScanCursor('v2-gap:' + addressKey(address));
+  }
+
+  async beginInboundScan(address, nonce, nowSec) {
+    if (await this.getInboundGap(address)) throw Error('Inbound scan already pending');
+    await this.saveScanCursor('v2-gap:' + addressKey(address), { lt:'0', hash:nonce }, nowSec);
+  }
+
+  async finishEmptyScan(address, nonce) {
+    const current = await this.getInboundGap(address);
+    if (current?.lt !== '0' || current.hash !== nonce) throw Error('Inbound scan changed');
+    this.cursors.delete('v2-gap:' + addressKey(address));
+  }
+
+  async rememberInboundGap(address, gap, nowSec, nonce = null) {
+    const current = await this.getInboundGap(address);
+    if (nonce && (current?.lt !== '0' || current.hash !== nonce)) throw Error('Inbound scan changed');
+    await this.saveScanCursor('v2-gap:' + addressKey(address), gap, nowSec);
+  }
+
+  async saveScanCursor(walletAddress, { lt, hash }, nowSec, gap = null) {
+    if (gap?.lt === '0') throw Error('Unknown history cannot commit a cursor');
     if (!lt || !hash) return;
+    if (gap) this.cursors.delete('v2-gap:' + addressKey(walletAddress));
     this.cursors.set(addressKey(walletAddress), { lt: String(lt), hash: String(hash), updatedAt: Number(nowSec) });
   }
 

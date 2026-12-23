@@ -42,7 +42,8 @@ function fixture(api, enabled = true) {
   const msg = { source, destination: hot, value: '500000000000', bounced: false,
     opcode: '0x00000000', message_content: { decoded: { type: 'text_comment', comment: memo } } };
   const row = { hash: 'ac'.repeat(32), lt: '123', mc_block_seqno: 8, now, account: hot,
-    description: { aborted: false }, in_msg: msg };
+    description:{aborted:false,compute_ph:{success:true},action:{success:true}}, in_msg: msg };
+  tc._verifiedPaymentHead = async () => 10;
   tc._requestV3 = async path => ({
     transactions: new URL(path, config.TONCENTER_API_BASE).searchParams.get('account') === hot ? [row] : [],
   });

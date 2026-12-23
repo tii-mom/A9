@@ -172,7 +172,7 @@ await test('TonCenterClient parses v15 get_protocol_state, get_round, and finali
         ok: true,
         result: [{
           transaction_id: { hash: scanHash(1) },
-          utime: 5000,
+          utime: 5000, mc_block_seqno: 12,
           in_msg: { source: 'EQ_USER_1', value: '60000000', message: 'claim:abc123' },
         }],
       }),
@@ -189,6 +189,7 @@ await test('TonCenterClient parses v15 get_protocol_state, get_round, and finali
   assert.equal(rd.status, 1);
   assert.equal(rd.stakeCount, 17);
 
+  tc._verifiedPaymentHead = async () => 20;
   const txs = await tc.fetchInboundTransfers('EQ_HOT');
   assert.equal(txs.length, 1);
   assert.equal(txs[0].memo, 'claim:abc123');
@@ -1473,6 +1474,13 @@ await test('W2-2: fetchInboundTransfersSince paginates >30 txs in ascending lt o
     },
   });
 
+  tc._verifiedPaymentHead = async () => 20;
+  for (const tx of allTxs) {
+    tx.account = HOT;
+    tx.in_msg.bounced = false;
+    tx.description = {aborted:false,compute_ph:{success:true},action:{success:true}};
+    tx.mc_block_seqno = 12;
+  }
   // 1) Initial full paginated scan gets all 45 txs in ascending lt order
   const firstScan = await tc.fetchInboundTransfersSince(HOT, { pageSize: 20, maxPages: 10 });
   assert.equal(firstScan.transfers.length, 45);
@@ -1505,6 +1513,11 @@ await test('W2-2: fetchInboundTransfersSince paginates >30 txs in ascending lt o
     tonRefundBroadcaster: async () => ({ txHash: '0xmock_refund' }),
     logger: { log() {}, error() {} },
   });
+  for (const tx of allTxs) delete tx.mc_block_seqno;
+  const incomplete = await liveRunner.tick(1700002000);
+  assert.equal(incomplete.reconcileOnly, true);
+  assert.equal(await presale.repo.getScanCursor(HOT), null, 'missing finality must not authorize a cursor');
+  for (const tx of allTxs) tx.mc_block_seqno = 12;
   await liveRunner.tick(1700002001);
   const savedCursor = await presale.repo.getScanCursor(HOT);
   assert.equal(savedCursor?.lt, '1045');
@@ -1739,7 +1752,7 @@ await test('W2-4: daemon rejects wallet overlap, leaves legacy promo claims unre
           truncated: false,
         };
       }
-      return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false };
+      return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false, scanComplete: true };
     },
     async verifyOutboundPayout() {
       return { state: 'CONFIRMED', txHash: '0xpromo_a9_tx_1' };
@@ -1952,13 +1965,14 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
         json: async () => ({
           transactions: [
             { lt: '100', hash: scanHash(100), mc_block_seqno: 9001, in_msg: { source: BUYER, value: '990000000', message_content: { decoded: { comment: 'buy:old' } } } },
-            { lt: '101', hash: scanHash(101), mc_block_seqno: 9002, in_msg: { source: BUYER, value: '990000000', message_content: { decoded: { comment: 'buy:ok' } } } },
+            { lt: '101', hash: scanHash(101), mc_block_seqno: 9002, account:HOT,now:1700000000,description:{aborted:false,compute_ph:{success:true},action:{success:true}}, in_msg: { destination:HOT,bounced:false,source: BUYER, value: '990000000', message_content: { decoded: { comment: 'buy:ok' } } } },
             { lt: '102', hash: scanHash(102), mc_block_seqno: 0, in_msg: { source: BUYER, value: '990000000', message_content: { decoded: { comment: 'buy:unconfirmed' } } } },
           ],
         }),
       };
     },
   });
+  tcV3._verifiedPaymentHead = async () => 10000;
   const scanRes = await tcV3.fetchInboundTransfersSince(HOT, { cursorLt: '100', cursorHash: scanHash(100) });
   assert.equal(scanRes.transfers.length, 1);
   assert.equal(scanRes.transfers[0].memo, 'buy:ok');
@@ -1983,7 +1997,7 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
           ok: true,
           json: async () => ({
             transactions: [
-              { lt: '205', hash: scanHash(205), mc_block_seqno: 9900, in_msg: { source: BUYER, value: '990000000', message_content: { decoded: { comment: 'buy:fb' } } } },
+              { lt: '205', hash: scanHash(205), mc_block_seqno: 9900, account:HOT,now:1700000000,description:{aborted:false,compute_ph:{success:true},action:{success:true}}, in_msg: { destination:HOT,bounced:false,source: BUYER, value: '990000000', message_content: { decoded: { comment: 'buy:fb' } } } },
             ],
           }),
         };
@@ -1991,6 +2005,7 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
       throw new Error(`unexpected url ${u}`);
     },
   });
+  tcFallback._verifiedPaymentHead = async () => 10000;
   const fbRes = await tcFallback.fetchInboundTransfersSince(HOT, { cursorLt: '200', cursorHash: scanHash(200) });
   assert.ok(v2Tried >= 1);
   assert.equal(v3FallbackTried, 1);
@@ -2108,7 +2123,7 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
       fetchInboundTransfersSince: async (addr) => {
         if (addr === HOT) throw new Error('simulated presale rpc outage');
         promoTicked += 1;
-        return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false };
+        return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false, scanComplete: true };
       },
     },
     logger: { log() {}, error() {} },
@@ -2222,12 +2237,13 @@ await test('W2-8: Security audit regressions (queryId rotation, cursor freeze, v
         ok: true,
         result: [
           { transaction_id: { lt: '303', hash: scanHash(303) }, utime: 3003, finality: 'unconfirmed', in_msg: { source: BUYER, value: '990000000', message: 'buy:u3' } },
-          { transaction_id: { lt: '302', hash: scanHash(302) }, utime: 3002, finality: 'finalized', in_msg: { source: BUYER, value: '990000000', message: 'buy:f2' } },
-          { transaction_id: { lt: '301', hash: scanHash(301) }, utime: 3001, finality: 'finalized', in_msg: { source: BUYER, value: '990000000', message: 'buy:f1' } },
+          { transaction_id: { lt: '302', hash: scanHash(302) }, utime: 3002, mc_block_seqno:12,account:HOT,description:{aborted:false,compute_ph:{success:true},action:{success:true}}, finality: 'finalized', in_msg: { destination:HOT,bounced:false,source: BUYER, value: '990000000', message: 'buy:f2' } },
+          { transaction_id: { lt: '301', hash: scanHash(301) }, utime: 3001, mc_block_seqno:12,account:HOT,description:{aborted:false,compute_ph:{success:true},action:{success:true}}, finality: 'finalized', in_msg: { destination:HOT,bounced:false,source: BUYER, value: '990000000', message: 'buy:f1' } },
         ],
       }),
     }),
   });
+  tcV2._verifiedPaymentHead = async () => 10000;
   const v2Scan = await tcV2.fetchInboundTransfersSince(HOT, { cursorLt: '300', cursorHash: scanHash(300), maxPages: 1 });
   assert.equal(v2Scan.reachedCursor, true);
   assert.deepEqual(v2Scan.nextCursor, { lt: '302', hash: scanHash(302) });
@@ -2478,6 +2494,7 @@ await test('W2-9: Final audit fixes (v3 cold/asc cursor advancement without dead
     apiKey: 'k',
     fetchImpl: async () => ({ ok: true, json: async () => ({ transactions: coldRows }) }),
   });
+  tcCold._verifiedPaymentHead = async () => 10000;
   const coldRes = await tcCold.fetchInboundTransfersSince(HOT, {});
   assert.equal(coldRes.truncated, false);
   assert.equal(coldRes.scanComplete, true);
@@ -2515,6 +2532,7 @@ await test('W2-9: Final audit fixes (v3 cold/asc cursor advancement without dead
       return { ok: true, json: async () => ({ transactions: batch }) };
     },
   });
+  tcAscTrunc._verifiedPaymentHead = async () => 10000;
   const ascRes = await tcAscTrunc.fetchInboundTransfersSince(HOT, {
     cursorLt: '1000',
     cursorHash: scanHash(1000),
@@ -3172,7 +3190,7 @@ await test('W2-11: daemon probes only presale inventory and insufficient stock b
 
   const mockTc = {
     async fetchInboundTransfersSince() {
-      return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false };
+      return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false, scanComplete: true };
     },
     async verifyOutboundPayout() {
       return { state: 'PENDING' };

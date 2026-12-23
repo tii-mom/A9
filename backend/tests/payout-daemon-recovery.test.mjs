@@ -563,6 +563,7 @@ test('v2 distinguishes a real empty history from a malformed scan response', asy
     apiBase:'https://offline.invalid/api/v2',minIntervalMs:0,
     fetchImpl:async()=>({ok:true, json:async()=>page}),
   });
+  client._verifiedPaymentHead = async () => 10;
   for (const fetchPage of [()=>client.fetchInboundTransfers(hot), ()=>client.fetchInboundTransfersSince(hot)]) {
     for (const result of [null, {}, [null], [{}]]) {
       page={ok:true,result};

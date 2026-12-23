@@ -12,6 +12,8 @@
  * - Reports liveness heartbeats to `runner_heartbeats` and optionally serves a read-only `/health` endpoint.
  */
 import http from 'node:http';
+import { finalizedDelivery, limitedTransport } from './finalized-delivery.mjs';
+import { waitForDelivery } from './delivery-schedule.mjs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createD1HttpClient, createSqliteFileD1, isRunnerD1Client } from './d1-http-client.mjs';
@@ -23,7 +25,7 @@ import { D1ChestEngine } from './d1-chest-store.mjs';
 import { D1QuestCardEngine } from './d1-quest-card-store.mjs';
 import { TelegramBroadcaster, D1BroadcastLog } from './tg-broadcaster.mjs';
 import { runTestnetOrder, testnetOrderScope } from './testnet-order.mjs';
-import { PresalePayoutRunner } from './presale-runner.mjs';
+import { PresalePayoutRunner, UNKNOWN_HISTORY } from './presale-runner.mjs';
 import { resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
 import { resolveInventoryHardStop, resolvePresaleMinA9Raw } from './live-funds.mjs';
 import { checkActonSigner, createActonPromoBroadcaster, createActonGramRefundBroadcaster } from './acton-broadcaster.mjs';
@@ -289,6 +291,7 @@ export function createPayoutDaemon({
   env = process.env,
   executeFlag = false,
   tonCenter = null,
+  deliveryConnect = null,
   presaleA9Broadcaster = null,
   presaleRefundBroadcaster = null,
   signerCheck = null,
@@ -305,7 +308,10 @@ export function createPayoutDaemon({
         apiToken: env.CLOUDFLARE_API_TOKEN,
       }));
 
+  const eventsEnabled = !scope && cfg.executeLive && cfg.protocolVersion === 'v17.5'
+    && env.A9_DELIVERY_EVENTS_V2 === '1';
   const tc = tonCenter || new TonCenterClient({
+    ...(eventsEnabled && {fetchImpl:limitedTransport((...args)=>globalThis.fetch(...args))}),
     protocolVersion: env.A9_PROTOCOL_VERSION,
     apiBase: env.TONCENTER_API_BASE,
     v3ApiBase: env.TONCENTER_V3_API_BASE || null,
@@ -778,7 +784,7 @@ export function createPayoutDaemon({
       state.lastError = 'TICK_SKIPPED_OR_STUCK';
       return out;
     }
-    const lastError = out.errors.length
+    const lastError = out.presale?.errors?.some(e=>e.code===UNKNOWN_HISTORY) ? UNKNOWN_HISTORY : out.errors.length
       ? out.errors.join(' | ')
       : (totalErrors > 0 ? `runner errors (presale=${presaleErrors})` : null);
 
@@ -817,7 +823,12 @@ export function createPayoutDaemon({
     return out;
   }
 
+  const deliveryEvents = eventsEnabled ? finalizedDelivery({
+    network:cfg.network, engine:presaleEngine, master:cfg.jettonMasterAddress,
+    client:tc, connect:deliveryConnect,
+  }) : null;
   return {
+    ...(deliveryEvents && {deliveryEvents}),
     config: cfg,
     ledger,
     presaleEngine,
@@ -922,19 +933,22 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (healthServer) healthServer.close();
     if (typeof daemon.ledger?.close === 'function') daemon.ledger.close();
   } else {
+    daemon.deliveryEvents?.start();
     const loop = async () => {
-      let delay = daemon.config.intervalMs;
-      const started = performance.now();
+      let result;
       try {
-        const result = await daemon.runOnce();
-        if (result.presale?.paid > 0 && !result.presale.errors?.length && !result.errors.length) {
-          // Check the newly broadcast transfer on the next scheduled tick.
-          delay = Math.max(2000, delay - (performance.now() - started));
-        }
+        result = await daemon.runOnce();
       } catch (e) {
         console.error('[payout-daemon] tick error:', e?.message || e);
-      } finally {
-        setTimeout(loop, delay);
+      }
+      if (daemon.deliveryEvents) {
+        await daemon.deliveryEvents.wait(daemon,result);
+        return void loop();
+      }
+      if (daemon.config.executeLive && !scoped) {
+        void waitForDelivery(daemon,result).then(loop);
+      } else {
+        setTimeout(loop,daemon.config.intervalMs);
       }
     };
     await loop();

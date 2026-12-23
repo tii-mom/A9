@@ -1,5 +1,14 @@
 import { STAGING } from './staging.mjs';
 
+// Keep the original v2/v3 RPC policy. Only this exact read subscription is
+// available to the active, explicitly opted-in private container.
+export function deliveryStream(request,env,origin) {
+  return env.RUNNER_MODE==='live' && env.A9_DELIVERY_EVENTS_V2==='1'
+    && request.method==='POST' && request.url===origin+'/api/streaming/v2/sse'
+    && request.headers.get('accept')==='text/event-stream'
+    && request.headers.get('content-type')==='application/json';
+}
+
 const ttl = 180000;
 export async function ensureRunner(ctx, env, profile = STAGING) {
   const c = ctx.container;
@@ -19,12 +28,14 @@ export async function ensureRunner(ctx, env, profile = STAGING) {
       if (c.running) c.signal(15);
       throw Error('EXECUTION_DISABLED');
     }
+    if (env.A9_DELIVERY_EVENTS_V2==='1') settings.A9_DELIVERY_EVENTS_V2='1';
     if (mainnet) Object.assign(settings, {OPS_CONFIRM_MAINNET:'YES', A9_PRESALE_SCAN_START_UTIME:env.A9_PRESALE_SCAN_START_UTIME});
     Object.assign(settings, { RUNNER_CONFIRM:env.RUNNER_CONFIRM, A9_ACTON_WALLET:env.A9_ACTON_WALLET,
       TONCENTER_API_KEY:env.TONCENTER_API_KEY, NODE_EXTRA_CA_CERTS:'/etc/cloudflare/certs/cloudflare-containers-ca.crt',
       SSL_CERT_FILE:'/etc/cloudflare/certs/cloudflare-containers-ca.crt' });
   }
-  const generation = mainnet && mode === 'live' ? mode + ':' + settings.A9_PRESALE_SCAN_START_UTIME : mode;
+  const generation = (mainnet && mode === 'live' ? mode + ':' + settings.A9_PRESALE_SCAN_START_UTIME : mode)
+    + (settings.A9_DELIVERY_EVENTS_V2 ? ':delivery-v2' : '');
   if (c.running) {
     if (await ctx.storage.get('mode') !== generation) {
       c.signal(15);
