@@ -85,8 +85,8 @@ for (const backend of ['memory', 'sqlite']) {
 test('real scanner wiring reads v3 transaction now; an absent index timestamp cannot default to scan time', async () => {
   const engine = new PresaleHotWalletEngine(OPTIONS);
   const order = await prepareOrder(engine);
-  const tx = { hash: '13'.repeat(32), lt: '1', mc_block_seqno: 6,
-    in_msg: { source: BUYER, destination: HOT, value: order.payTonNano, comment: order.memo } };
+  const tx = { hash: '13'.repeat(32), lt: '1', mc_block_seqno: 6, account:HOT,description:{aborted:false,compute_ph:{success:true},action:{success:true}},
+    in_msg: { bounced:false,source: BUYER, destination: HOT, value: order.payTonNano, comment: order.memo } };
   const tonCenter = new TonCenterClient({
     apiBase: 'https://fixture.invalid/api/v2', preferV3Inbound: true, minIntervalMs: 0,
     fetchImpl: async () => Response.json({ transactions: [tx] }),
@@ -94,9 +94,12 @@ test('real scanner wiring reads v3 transaction now; an absent index timestamp ca
   const runner = new PresalePayoutRunner({
     engine, tonCenter, execute: false, logger: { log() {} },
   });
+  tonCenter._verifiedPaymentHead = async () => 10;
   const scanAt = order.expiresAt - 1;
   const missing = await runner.tick(scanAt);
-  assert.equal(missing.plans[0].reason, 'payment_time_unverified');
+  assert.equal(missing.reconcileOnly,true);
+  assert.equal(missing.plans.length,0);
+  assert.match(missing.errors[0].message,/UNVERIFIED_DELIVERY_PAYMENT/);
   assert.equal(await engine.repo.getInbound(tx.hash), null, 'dry-run must not store an anomaly');
   tx.now = scanAt;
   const verified = await runner.tick(scanAt);

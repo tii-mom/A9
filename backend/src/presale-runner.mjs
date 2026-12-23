@@ -95,6 +95,8 @@ export class PresalePayoutRunner {
           const prefix = this.scanPrefixes.get(address);
           const resume = prefix && prefix.anchor?.lt === anchor?.lt && prefix.anchor?.hash === anchor?.hash
             ? prefix : null;
+          if (resume?.blocked)
+            throw Object.assign(Error('INBOUND_BACKLOG_UNAVAILABLE'), { code:'INBOUND_BACKLOG_UNAVAILABLE' });
           this.scanPrefixes.delete(address);
           const cur = resume?.next || anchor;
           const page = canUseCursor
@@ -125,6 +127,9 @@ export class PresalePayoutRunner {
               || BigInt(tx.lt) <= BigInt(cur.lt) || BigInt(tx.lt) > BigInt(next.lt))))
             throw new Error('Invalid continued page');
           const pending = resume?.txs || [];
+          const highestBlock = Math.max(resume?.highestBlock || 0, page.highestBlock || 0);
+          if (highestBlock && (!Number.isSafeInteger(page.verifiedHead) || highestBlock > page.verifiedHead))
+            throw new Error('Inbound prefix above verified head');
           if (page.truncated) {
             // Only an explicitly continuous, strictly advancing ASC prefix.
             if (page.canAdvanceCursor && page.reachedCursor && page.scanComplete === false
@@ -132,8 +137,14 @@ export class PresalePayoutRunner {
                 && BigInt(next.lt) > BigInt(cur?.lt || 0)
                 && rows.every(tx => /^[1-9]\d*$/.test(tx.lt) && BigInt(tx.lt) > BigInt(cur?.lt || 0)
                   && BigInt(tx.lt) <= BigInt(next.lt))) {
+              if (pending.length + rows.length > 10000) {
+                // Drop buffered rows and stop unbounded rereads until an operator
+                // restores the bounded source or the durable anchor changes.
+                this.scanPrefixes.set(address, { anchor, blocked:true });
+                throw Object.assign(Error('INBOUND_BACKLOG_UNAVAILABLE'), { code:'INBOUND_BACKLOG_UNAVAILABLE' });
+              }
               for (const tx of rows) pending.push(tx);
-              this.scanPrefixes.set(address, { anchor, next, txs: pending });
+              this.scanPrefixes.set(address, { anchor, next, txs: pending, highestBlock });
             }
             throw new Error('Incomplete inbound scan');
           }
@@ -141,11 +152,15 @@ export class PresalePayoutRunner {
           // Keep a completed wallet's prefix while another wallet catches up.
           // The final page is always fetched again against the same boundary.
           if (resume) this.scanPrefixes.set(address, resume);
-          scanResults.push({ address, ok: true, txs: pending.concat(rows), nextCursor: next || resume?.next });
+          scanResults.push({ address, ok: true, highestBlock, verifiedHead:page.verifiedHead, txs: pending.concat(rows), nextCursor: next || resume?.next });
         } catch (e) {
           scanResults.push({ address, ok: false, error: e });
         }
       }
+      // A later wallet can expose a regressed or inconsistent chain head.
+      const lastHead = scanResults.at(-1)?.verifiedHead;
+      if (scanResults.some(r => r.highestBlock && !(r.highestBlock <= lastHead)))
+        scanResults.push({ ok:false, error:Error('Inconsistent batch head') });
       if (!scanResults.length || scanResults.some(result => !result.ok)) {
         // A failed scan cannot authorize sends or free reservations. Outbound
         // receipts and buyer jobs for already completed orders are independent.

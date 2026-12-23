@@ -69,9 +69,10 @@ test('finalized sale followed by a nonfinal row stays unpaid until recovery; rec
   const f=await fixture(t), e=f.d.presaleEngine;
   const tc=new TonCenterClient({apiBase:env.TONCENTER_API_BASE,preferV3Inbound:true});
   let settled=false;
+  tc._verifiedPaymentHead=async()=>20;
   tc._requestV3=async path=>({transactions:path.includes(encodeURIComponent(sale))?[
     {account:sale,lt:'9',hash:f.tx.txHash,now:f.tx.utime,mc_block_seqno:10,
-      in_msg:{source:buyer,destination:sale,value:f.tx.valueNano,comment:f.tx.memo}},
+      description:{aborted:false,compute_ph:{success:true},action:{success:true}},in_msg:{bounced:false,source:buyer,destination:sale,value:f.tx.valueNano,comment:f.tx.memo}},
     {account:sale,lt:'10',hash:hash(10),now:now+2,mc_block_seqno:settled?11:0}]:[]});
   f.read=tc.fetchInboundTransfersSince.bind(tc);
   const bad=(await f.d.runOnce(now+3)).presale;
@@ -99,11 +100,12 @@ test('two independent ASC backlogs: no durable advance on truncation, restart re
   const f=await fixture(t);
   const tc=new TonCenterClient({apiBase:env.TONCENTER_API_BASE,preferV3Inbound:true});
   const calls=[];
+  tc._verifiedPaymentHead=async()=>20;
   tc._requestV3=async path=>{
     const u=new URL(path,'https://offline.invalid').searchParams;
     const w=u.get('account'),start=Number(u.get('start_lt'));calls.push([w,start]);
     const rows=Array.from({length:w===hot?7:15},(_,i)=>({account:w,lt:String(i+1),hash:hash(i+1+(w===hot?200:0)),
-      now:now+1,mc_block_seqno:10,...(w===sale&&i===8?{in_msg:{source:buyer,destination:sale,value:f.tx.valueNano,comment:f.tx.memo}}:{})}));
+      now:now+1,mc_block_seqno:10,...(w===sale&&i===8?{description:{aborted:false,compute_ph:{success:true},action:{success:true}},in_msg:{bounced:false,source:buyer,destination:sale,value:f.tx.valueNano,comment:f.tx.memo}}:{})}));
     return {transactions:rows.filter(x=>Number(x.lt)>=start).slice(0,4)};
   };
   f.read=(w,o)=>tc.fetchInboundTransfersSince(w,{...o,pageSize:4,maxPages:1});
@@ -129,6 +131,7 @@ test('two independent ASC backlogs: no durable advance on truncation, restart re
 for(const v3 of [true,false])test('strict v'+(v3?3:2)+' scans cannot mistake missing boundaries for complete history',async()=>{
   const tc=new TonCenterClient({apiBase:env.TONCENTER_API_BASE,preferV3Inbound:v3});
   const options={cursorLt:'7',cursorHash:hash(7),requireCursorMatch:true,requireMasterchainFinality:true};
+  tc._verifiedPaymentHead=async()=>20;
   tc._requestV3=async()=>({transactions:[{lt:'8',hash:hash(8),mc_block_seqno:3}]});
   tc._request=async()=>({ok:true,result:[]});
   if(v3)await assert.rejects(tc.fetchInboundTransfersSince(hot,options),/not reached/);

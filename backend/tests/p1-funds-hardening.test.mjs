@@ -73,10 +73,11 @@ function inboundClient(rows, pageSize = 10) {
         && x.now >= Number(q.get('start_utime') || 0));
       return Response.json({ transactions: filtered.slice(0, Number(q.get('limit') || pageSize)) });
     } });
+  tc._verifiedPaymentHead = async () => 10;
   return { tc, requests };
 }
 const inboundRows = (count) => Array.from({ length: count }, (_, i) => ({ hash: hex(i + 1), lt: String(i + 1),
-  now: NOW + i, mc_block_seqno: 1, in_msg: { source: BUYER, destination: HOT, value: '1050000000', comment: `buy:${i}` } }));
+  now: NOW + i, account:HOT,description:{aborted:false,compute_ph:{success:true},action:{success:true}}, mc_block_seqno: 1, in_msg: { bounced:false,source: BUYER, destination: HOT, value: '1050000000', comment: `buy:${i}` } }));
 
 test('P1-2: 35 cold-start payments resume contiguous prefixes; no early payment or reservation is lost', async () => {
   const { tc } = inboundClient(inboundRows(35));

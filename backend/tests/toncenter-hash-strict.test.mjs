@@ -26,6 +26,7 @@ for (const v3 of [false, true]) {
     const row = { lt:'191', hash:digest, mc_block_seqno:20, now, utime:now,
       transaction_id:{lt:'191',hash:digest}, in_msg:memo && {source:buyer,destination:hot,value:'1050000000',
         bounced:false, message:memo, comment:memo} };
+    tc._verifiedPaymentHead = async () => 22;
     tc._requestV3 = async () => ({ transactions:[row] });
     tc._request = async () => ({ ok:true, result:[row] });
     return tc;

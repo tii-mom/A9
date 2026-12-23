@@ -312,7 +312,7 @@ export function createPayoutDaemon({
   const eventsEnabled = !scope && cfg.executeLive && cfg.protocolVersion === 'v17.5'
     && env.A9_DELIVERY_EVENTS_V2 === '1';
   const tc = tonCenter || new TonCenterClient({
-    ...(eventsEnabled && {verifyDeliveryPayments:true,fetchImpl:limitedTransport((...args)=>globalThis.fetch(...args))}),
+    ...(eventsEnabled && {fetchImpl:limitedTransport((...args)=>globalThis.fetch(...args))}),
     protocolVersion: env.A9_PROTOCOL_VERSION,
     apiBase: env.TONCENTER_API_BASE,
     v3ApiBase: env.TONCENTER_V3_API_BASE || null,
