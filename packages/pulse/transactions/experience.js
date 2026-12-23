@@ -165,6 +165,7 @@ async function attributePendingReferral() {
   } catch (error) {
     if (me?.walletKey !== attemptWallet) return;
     const code = String(error?.code || '');
+    if (code === 'RATE_LIMITED') say(failureNotice(error,t));
     if (['BAD_REFERRAL','BAD_STARTAPP','SOCIAL_DISABLED'].includes(code)) {
       pendingReferral = null;
       referralStatus = 'invalid';
@@ -548,6 +549,7 @@ async function logout() {
   try {
     const [server,bridge] = await Promise.allSettled([client.logout(),sdk?.disconnect()]);
     if (server.status==='rejected' || bridge.status==='rejected') {
+      if (server.reason?.code==='RATE_LIMITED') return failureNotice(server.reason,t);
       return t('未能确认退出，请联网后重试。','Could not confirm sign-out. Reconnect and try again.');
     }
   } finally {
@@ -750,7 +752,8 @@ function watchOrders(wallet,host,refreshHoldings,focus=false) {
     } catch (error) {
       if (!active()) return;
       status.classList.remove('loading-sheen');
-      status.textContent = t('订单暂时无法加载，请稍后查看。','Orders are unavailable. Check again shortly.')+(submittedId ? ' '+paymentNote() : '');
+      status.textContent = (failureNotice(error,t) || t('订单暂时无法加载，请稍后查看。','Orders are unavailable. Check again shortly.'))+
+        (submittedId ? ' '+paymentNote() : '');
       if (host) host.append(status);
       else if (!busy) say(status.textContent);
       if (!watching || !['TIMEOUT','API_UNAVAILABLE'].includes(error?.code)) return;
@@ -802,7 +805,11 @@ async function resume() {
     }
   } catch (error) {
     if (version !== resumeVersion) return;
-    if (!wallet) { suspended = false; return; }
+    if (!wallet) {
+      suspended = false;
+      if (error?.code==='RATE_LIMITED' && !busy) say(failureNotice(error,t));
+      return;
+    }
     if (error?.code === 'SESSION_CHANGED') reset();
     else suspended = true;
     if (!busy) say(failure(error));
@@ -931,7 +938,10 @@ async function fill(host,fn) {
   const status = el('p','loading-sheen',t('正在读取…','Loading…'));
   host.append(status);
   try { await fn(); status.remove(); }
-  catch { status.classList.remove('loading-sheen'); status.textContent=t('暂时无法加载，请稍后重试。','Could not load. Try again shortly.'); }
+  catch (error) {
+    status.classList.remove('loading-sheen');
+    status.textContent=failureNotice(error,t) || t('暂时无法加载，请稍后重试。','Could not load. Try again shortly.');
+  }
 }
 // Every action here is a deliberate click. No write runs just because a link was opened.
 async function verifiedPost(wallet,path,body) {
@@ -964,7 +974,7 @@ function freeChestStatus(status) {
     case 'LOCKED': return t('待解锁','Locked');
     case 'READY': return t('可开启','Ready to open');
     case 'OPENED': return t('已开启','Opened');
-    case 'EXPIRED': return t('已过期','Expired');
+    case 'EXPIRED': return t('已关闭','Closed');
     default: return t('状态待核实','Status unavailable');
   }
 }
@@ -994,7 +1004,7 @@ async function assist(wallet,id) {
       pendingChest = null;
       render();
     }
-    return assistMessage(error.code);
+    return failureNotice(error,t) || assistMessage(error.code);
   }
 }
 
@@ -1207,7 +1217,7 @@ function personal(host,wallet,query,team,config) {
       gifts();
       if (animation.open) showFreeChest(t,receipt,c,share);
     } catch(error) {
-      if(current()) return t('未能核验开箱结果，请查看金库后重试。','Opening unverified. Check the Vault before retrying.');
+      if(current()) return failureNotice(error,t) || t('未能核验开箱结果，请查看金库后重试。','Opening unverified. Check the Vault before retrying.');
     } finally {
       animation.close();
       if(current()) void refreshHoldings(true);
@@ -1288,10 +1298,10 @@ function personal(host,wallet,query,team,config) {
         const value=await request;
         if(!valid())return;
         saved[key]=value;
-      } catch {
+      } catch (error) {
         if(!valid())return;
         if(!saved[key])saved[key]=null;
-        say(t('同步失败，请刷新核验。','Sync failed. Refresh to verify.'));
+        say(failureNotice(error,t) || t('同步失败，请刷新核验。','Sync failed. Refresh to verify.'));
       }
       paint();
     };

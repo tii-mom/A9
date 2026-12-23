@@ -18,6 +18,7 @@ export function shortWallet(address) {
   return full.slice(0,4)+'…'+full.slice(-4);
 }
 const now = () => Math.floor(Date.now()/1000);
+const sharedReads = new Set(['/api/cards/mine', '/api/chests/me', '/api/me/notifications']);
 export function privateClient({surface, origin, request = fetch, expired = () => {}, telegramInitData = ''}) {
   const mini = surface === 'mini';
   const transport = mini ? 'bearer' : 'cookie';
@@ -32,10 +33,14 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
       return typeof value === 'string' ? value : '';
     } catch { return ''; }
   };
-  let mineRead, revision = 0;
-  function clear() {
+  const pendingReads = new Map();
+  let revision = 0;
+  function invalidateReads() {
     revision++;
-    mineRead = null;
+    pendingReads.clear();
+  }
+  function clear() {
+    invalidateReads();
     clearTimeout(timer);
     bearer = until = key = null;
     generation++;
@@ -43,9 +48,8 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
   function expire() { clear(); expired(); }
   function run(method,...args) {
     if (method === 'GET') return requestData(method,...args);
-    revision++;
-    mineRead = null;
-    return requestData(method,...args).finally(()=>{ revision++; mineRead = null; });
+    invalidateReads();
+    return requestData(method,...args).finally(invalidateReads);
   }
   async function requestData(method, path, body, idempotencyKey, publicRequest = false) {
     requireThat(site === origin && /^\/api\/[a-z]/.test(path), 'ORIGIN_FORBIDDEN');
@@ -72,8 +76,16 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     }
     let result;
     try { result = await response.json(); }
-    catch { throw Object.assign(new Error('API_UNAVAILABLE'), {code:'API_UNAVAILABLE'}); }
+    catch {
+      // A proxy may return an empty or HTML 429. The header is still useful.
+      if (response.status !== 429) throw Object.assign(new Error('API_UNAVAILABLE'), {code:'API_UNAVAILABLE'});
+    }
     requireThat(version === generation, 'SESSION_CHANGED');
+    if (response.status === 429) {
+      const seconds = response.headers?.get('retry-after')?.trim();
+      const retryAfterSec = /^\d+$/.test(seconds) ? Math.max(1,Math.min(300,Number(seconds))) : 60;
+      throw Object.assign(new Error('RATE_LIMITED'), {code:'RATE_LIMITED',retryAfterSec});
+    }
     if (!response.ok || result?.ok !== true) {
       if (!publicRequest && response.status === 401) expire();
       const code = result?.error?.code || 'API_UNAVAILABLE';
@@ -81,13 +93,16 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     }
     return result.data;
   }
-  // Share only overlapping inventory reads within this login. Never reuse a
-  // resolved result, cross a write, or coalesce a signing/session check.
+  // Only identical, overlapping display reads. Never share signing, session,
+  // order verification or fresh balance requests.
   function get(path) {
-    if (path !== '/api/cards/mine' || !key) return run('GET',path);
-    if (mineRead) return mineRead;
-    const pending = run('GET',path).finally(()=>{ if (mineRead === pending) mineRead = null; });
-    return mineRead = pending;
+    if (!key || !sharedReads.has(path)) return run('GET',path);
+    if (pendingReads.has(path)) return pendingReads.get(path);
+    const pending = run('GET',path).finally(()=>{
+      if (pendingReads.get(path) === pending) pendingReads.delete(path);
+    });
+    pendingReads.set(path,pending);
+    return pending;
   }
   const post = (path,body = {},id) => run('POST',path,body,id);
   async function check(wallet) {

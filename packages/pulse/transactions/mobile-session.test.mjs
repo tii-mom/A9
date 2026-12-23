@@ -101,3 +101,81 @@ test('a changed signer stops payment before review or submission, even during ei
     assert.equal(sends,0);
   }
 });
+
+test('HTTP 429 exposes bounded seconds, even for a non-JSON response, without replaying a write',async()=>{
+  let retry, attempts=0;
+  const client=privateClient({surface:'web',origin,request:async(url,init)=>{
+    if (init.method==='GET') return response(url.endsWith('session')?session:profile);
+    attempts++;
+    return new Response('busy',{status:429,headers:retry==null?{}:{'Retry-After':retry}});
+  }});
+  await client.restore();
+  for (const [value,expected] of [['27',27],['0',1],['0005',5],['9'.repeat(400),300],
+    ['-5',60],['1.5',60],['12 seconds',60],['',60],[null,60]]) {
+    retry=value;
+    const before=attempts;
+    await assert.rejects(client.post('/api/presale/intent'),{code:'RATE_LIMITED',retryAfterSec:expected});
+    assert.equal(attempts,before+1);
+  }
+  const error={code:'RATE_LIMITED',retryAfterSec:27};
+  assert.equal(failureNotice(error,zh=>zh),'操作太频繁，请在 27 秒后重试。');
+  assert.equal(failureNotice(error,(_,en)=>en),'Too many requests. Try again in 27 seconds.');
+  assert.match(failureNotice({...error,retryAfterSec:1},(_,en)=>en),/1 second\.$/);
+  assert.doesNotMatch(failureNotice({...error,retryAfterSec:'malformed'},zh=>zh),/malformed|NaN/);
+});
+
+test('only concurrent display reads share a request, scoped to one wallet and write revision',async()=>{
+  const paths=[];
+  let release, identity=wallet;
+  const client=privateClient({surface:'web',origin,request:async(url,init)=>{
+    const path=new URL(url).pathname;
+    paths.push(path);
+    if (path==='/api/auth/session') return response({...session,walletKey:identity});
+    if (path==='/api/me') return response({...profile,walletKey:identity});
+    if (init.method==='PATCH') await new Promise(resolve=>{release=resolve;});
+    return response({n:paths.length});
+  }});
+  await client.restore();
+  for (const path of ['/api/cards/mine','/api/chests/me','/api/me/notifications']) {
+    const before=paths.length;
+    const [a,b]=await Promise.all([client.get(path),client.get(path)]);
+    assert.equal(a.n,b.n);
+    assert.equal(paths.length,before+1);
+    assert.notEqual((await client.get(path)).n,a.n);
+  }
+  for (const path of ['/api/auth/session','/api/me','/api/wallet/signing-review','/api/cards/mine?fresh=1',
+    '/api/presale/orders/test','/api/user/test?view=balance&fresh=1']) {
+    const before=paths.length;
+    await Promise.all([client.get(path),client.get(path)]);
+    assert.equal(paths.length,before+2);
+  }
+  const read=()=>client.get('/api/chests/me');
+  const old=read(), patch=client.patch('/api/market/listings/test',{}), during=read();
+  assert.notEqual((await old).n,(await during).n);
+  release();
+  await patch;
+  assert.notEqual((await read()).n,(await during).n);
+  const stale=read();
+  client.clear();
+  identity='0:'+'bc'.repeat(32);
+  await assert.rejects(stale,{code:'SESSION_CHANGED'});
+  assert.equal((await client.restore()).walletKey,identity);
+  await read();
+});
+
+test('a session change takes priority over a late 429 and a rejected read is never cached',async()=>{
+  let calls=0;
+  const client=privateClient({surface:'web',origin,request:async url=>{
+    if (!url.endsWith('/chests/me')) return response(url.endsWith('/session')?session:profile);
+    calls++;
+    return new Response(null,{status:429,headers:{'retry-after':'10'}});
+  }});
+  await client.restore();
+  const read=()=>client.get('/api/chests/me');
+  await assert.rejects(Promise.all([read(),read()]),{code:'RATE_LIMITED'});
+  assert.equal(calls,1);
+  const pending=read();
+  client.clear();
+  await assert.rejects(pending,{code:'SESSION_CHANGED'});
+  assert.equal(calls,2);
+});

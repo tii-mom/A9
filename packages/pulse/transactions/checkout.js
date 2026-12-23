@@ -124,7 +124,7 @@ export function orderState(o,t) {
     COMPLETED:confirmed ? t('已实收并发卡','Received · Cards issued') : t('待核对实收或发卡','Receipt or cards pending'),
     REFUND_PENDING:t('退款排队中','Refund queued'),REFUND_SENT:t('退款已发出，待核实','Refund sent · Verifying'),
     REFUNDED:t('系统已登记退款，请核对钱包','Refund recorded · Check your wallet'),
-    CANCELLED:t('已撤单','Cancelled'),EXPIRED:t('已过期','Expired'),
+    CANCELLED:t('已撤单','Cancelled'),EXPIRED:t('已关闭','Closed'),
   })[o.status] || t('等待人工核实','Under review.');
 }
 

@@ -129,6 +129,19 @@ const env = {
   A9_REQUIRE_RUNNER_HEARTBEAT: '1',
 };
 
+test('only an allowed browser origin can read Retry-After on a shared 429', async () => {
+  const limited = {...env, A9_RATE_LIMIT_ADAPTER: {check: async () => ({allowed:false, retryAfter:27})}};
+  for (const origin of ['https://app.example', 'https://other.example']) {
+    const response = await cfWorker.fetch(new Request('https://api.example/api/auth/session', {headers:{origin}}), limited);
+    assert.equal(response.status, 429);
+    assert.equal(response.headers.get('retry-after'), '27');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const allowed = origin === 'https://app.example';
+    assert.equal(response.headers.get('access-control-allow-origin'), allowed ? origin : null);
+    assert.equal(response.headers.get('access-control-expose-headers'), allowed ? 'Retry-After' : null);
+  }
+});
+
 test('超大请求体在 Worker 边缘被拒绝（413）', async () => {
   resetEdgeRateLimitBuckets();
   const oversized = 'x'.repeat(MAX_BODY_BYTES + 1);
