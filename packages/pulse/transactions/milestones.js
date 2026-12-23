@@ -14,9 +14,10 @@ function delivered(o) {
 }
 
 // History needs no observed transition. Only return a public catalog row, never an order.
-export function shareableSku(o,wallet,data) {
+export function creditSku(o,wallet,data) {
   const config=data?.config;
-  if (config?.network!=='mainnet' || o?.network!=='mainnet' || !delivered(o) ||
+  if (config?.network!=='mainnet' || o?.network!=='mainnet' || o.status!=='COMPLETED' ||
+      !hash(o.inboundTxHash) || !hash(o.payoutTxHash) || o.inboundTxHash===o.payoutTxHash || o.refundTonNano!=='0' ||
       typeof o.orderId!=='string' || !/^[a-f0-9]{32}$/.test(o.orderId) || o.memo!=='buy:'+o.orderId ||
       o.quoteState!=='LOCKED' || o.paymentAvailable!==false || o.checkoutQuoteVersion!==2 ||
       o.chestRewardVersion!=='fixed-2x-v1' || o.openMode!=='INSTANT' ||
@@ -27,10 +28,6 @@ export function shareableSku(o,wallet,data) {
       o.baseA9Raw!==o.totalA9Raw || o.bonusA9Raw!=='0' || o.tonNano!==String(sku.priceNano) ||
       o.deliveryFeeNano!==String(sku.deliveryFeeNano) || o.payTonNano!==String(sku.totalPayNano) ||
       o.cardQuotaA9Raw!==String(sku.cardQuotaA9Raw)) return null;
-  const counts=new Map();
-  for (const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
-  const cards=[...counts].sort(([a],[b])=>b.localeCompare(a)).map(([tier,n])=>n+'×'+tier).join(' + ');
-  if (cards!==sku.guaranteedCardsZh || cards!==sku.guaranteedCardsEn) return null;
   try {
     const payee=mainnetKey(o.payTo);
     const sale=config.presaleSaleWallet;
@@ -38,6 +35,15 @@ export function shareableSku(o,wallet,data) {
     if (mainnetKey(o.walletAddress)!==wallet || payee===wallet ||
       ![sale?.address||hot,sale?.legacyHotWalletAddress||hot].some(a=>a && mainnetKey(a)===payee)) return null;
   } catch { return null; } // Malformed addresses must not enable sharing.
+  return sku;
+}
+export function shareableSku(o,wallet,data) {
+  const sku=creditSku(o,wallet,data);
+  if (!sku || !delivered(o)) return null;
+  const counts=new Map();
+  for (const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
+  const cards=[...counts].sort(([a],[b])=>b.localeCompare(a)).map(([tier,n])=>n+'×'+tier).join(' + ');
+  if (cards!==sku.guaranteedCardsZh || cards!==sku.guaranteedCardsEn) return null;
   return sku;
 }
 export function receiptTracker() {
@@ -97,7 +103,7 @@ export function panel(t,title,kind) {
   return dialog;
 }
 
-function stage(tiers,metal) {
+export function stage(tiers,metal) {
   const art=node('div','moment-art');
   art.setAttribute('aria-hidden','true');
   art.innerHTML='<div class="moment-orbit"></div><div class="moment-rays"></div>';

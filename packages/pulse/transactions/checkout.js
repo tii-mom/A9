@@ -4,6 +4,10 @@ import {raw} from '../js/money.js';
 
 const now = () => Math.floor(Date.now()/1000);
 const fresh = (at, current) => Number.isSafeInteger(at) && at <= current + 5000 && current - at < 60000;
+export const deliveryPath = id => {
+  requireThat(/^[a-f0-9]{32}$/.test(id));
+  return '/api/presale/delivery/'+id;
+};
 export const ordersPath = wallet => '/api/presale/orders/'+encodeURIComponent(wallet);
 export function checkoutAvailable(config, channel, current = Date.now()) {
   return ['web','mini'].includes(channel) && config?.checkoutChannels?.[channel] === true &&
@@ -128,13 +132,17 @@ export function orderState(o,t) {
   })[o.status] || t('等待人工核实','Under review.');
 }
 
-export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web',observePending}) {
+export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web'}) {
   const o = verifyOrder(order,sku,config,wallet,channel);
-  const find = async () => (await client.get(ordersPath(wallet))).find(i=>i.orderId === o.orderId);
+  const find = async () => {
+    const item = await client.get(deliveryPath(o.orderId));
+    requireThat(item?.orderId === o.orderId && mainnetKey(item.walletAddress) === wallet, 'SESSION_CHANGED');
+    return item;
+  };
   const gram = v=>raw(v)+' GRAM';
   return {
     title:t('核对付款','Review payment'),
-    purchase:{sku,total:o.payTonNano,received:o.totalA9Raw},
+    purchase:{sku,order:o,total:o.payTonNano,received:o.totalA9Raw},
     rows:[[t('订单','Order'),o.orderId],[t('收款地址','Recipient'),o.payTo,null,'wallet'],
       [t('箱价','Chest'),gram(o.tonNano)],[t('配送费','Delivery'),gram(o.deliveryFeeNano)],
       [t('被动退款扣费','Return fee'),gram(o.refundFeeNano)],
@@ -148,10 +156,7 @@ export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web',ob
         payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})};
     },
     async after(){
-      const item=await find();
-      // A payout may finish between this first read and the next Vault poll.
-      if ([1,2].includes(deliveryStep(item))) observePending?.(item);
-      return orderState(item,t);
+      return orderState(await find(),t);
     },
   };
 }

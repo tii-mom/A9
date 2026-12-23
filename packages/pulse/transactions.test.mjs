@@ -32,7 +32,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
     const page=await browser.newPage({viewport:web?{width:1380,height:900}:{width:390,height:844},hasTouch:!web,
       reducedMotion:'reduce',serviceWorkers:'block'});
     page.setDefaultTimeout(6000);
-    let phase,reads=0,balances=0,sessions=0,proofs=0,reconnects=0;
+    let phase,reads=0,singles=0,balances=0,sessions=0,proofs=0,reconnects=0;
     const captured=new Map();
     const startup=[];
     await page.clock.install();
@@ -91,12 +91,13 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
         let body=await res.text();
         if(path==='/api/auth/session') sessions++;
         if(path.startsWith('/api/user/')) balances++;
-        if(req.method()==='GET' && path.startsWith('/api/presale/orders/')){
-          reads++;
+        const single=path.startsWith('/api/presale/delivery/');
+        if(req.method()==='GET' && (single || path.startsWith('/api/presale/orders/'))){
+          if(single) singles++; else reads++;
           // Simulate delayed delivery only at the intercepted browser boundary.
           if(phase && res.ok){
             const result=JSON.parse(body);
-            for(const item of result.data){
+            for(const item of single?[result.data]:result.data){
               item.status=phase;
               item.inboundTxHash='1a'.repeat(32);
               item.payoutTxHash=phase==='PAYOUT_SENT'?'2b'.repeat(32):null;
@@ -148,12 +149,14 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
         assert.doesNotMatch(await review.innerText(),/重复付|重复支付/);
         await snap('review');
         await review.getByRole('button',{name:'复核并打开钱包'}).click();
-        await page.locator('.tx-status').filter({hasText:'钱包已提交'}).waitFor();
-        assert.match(await page.locator('.tx-status').innerText(),/切勿重复付款/);
+        await page.locator('.instant-panel[data-state=checking]').waitFor();
+        assert.match(await page.locator('.instant-panel').innerText(),/请勿重复付款/);
+        await page.locator('.instant-panel .moment-close').click();
         assert.equal(submissions,1);
         assert.equal(reconnects,1);
         assert.equal(proofs,1);
         await api.settle(order);
+        captured.clear();
       } else {
         await page.getByText('Ordering unavailable. Do not send funds.').waitFor();
         await page.keyboard.press('Escape');
@@ -175,6 +178,13 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       await orders.locator('.order-share .make-poster').waitFor();
       // Replay both snapshots at a time the browser accepted them together.
       // The config can precede the round snapshot by more than the allowed clock skew.
+      // Seed one authenticated completed snapshot before simulating a minute
+      // of reads. Replay only that private response for this wallet.
+      const orderUrl='https://api.a9.lat/api/presale/delivery/'+order.orderId;
+      const historyUrl=[...captured.keys()].find(key=>key.includes('/presale/orders/'));
+      const history=captured.get(historyUrl);
+      const snapshot=await history.clone().json();
+      captured.set(orderUrl,new Response(JSON.stringify({...snapshot,data:snapshot.data[0]}),{headers:history.headers}));
       const verifiedAt=await page.evaluate(()=>Date.now());
       phase='PAYMENT_CONFIRMED';
       await visible(true);
@@ -190,16 +200,18 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       assert.ok(reads>before[0] && balances>before[1] && sessions>before[2]);
       const initial=reads;
       phase='PAYOUT_PENDING';
-      await page.clock.fastForward(7900);
-      assert.equal(reads,initial);
-      await page.clock.fastForward(1200);
+      const priorSingles=singles;
+      await orders.getByRole('button',{name:web?'查看交付':'Track delivery'}).click();
       await stage(2);
-      assert.equal(reads,initial+1);
+      await page.locator('.instant-panel .instant-fold').click();
+      assert.equal(singles,priorSingles+1);
+      assert.equal(reads,initial);
       phase='PAYOUT_SENT';
       await page.clock.fastForward(9100);
       const payment=orders.locator('a[href$="'+('1a'.repeat(32))+'"]');
       await payment.waitFor({state:'attached'});
       const refs=orders.locator('details').filter({has:page.locator('a[href$="'+('2b'.repeat(32))+'"]')});
+      await refs.evaluate(el=>el.scrollIntoView({block:'center'}));
       await refs.locator('summary').click();
       await orders.locator('a[href$="'+('2b'.repeat(32))+'"]').waitFor();
       assert.equal(await payment.getAttribute('rel'),'noopener noreferrer');
@@ -228,10 +240,11 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       phase=null;
       await page.clock.fastForward(9100);
       await stage(3);
-      const delivery=page.locator('.moment.delivery[open]');
+      const delivery=page.locator('.instant-panel[data-state=done]');
       await delivery.waitFor();
-      assert.match(await delivery.locator('h2').innerText(),/1,500/);
-      assert.match(await delivery.locator('.moment-receipt').innerText(),/T2 × 3/);
+      assert.match(await delivery.innerText(),/1,500/);
+      assert.match(await delivery.innerText(),/T2 × 3/);
+      assert.equal(await delivery.locator('.moment-art').count(),0);
       await delivery.locator('.moment-close').click();
       const completed=reads;
       // The virtual payment clock has outrun the active round's 15s TTL.

@@ -390,9 +390,10 @@ function assertV17RoundId(roundId) {
 }
 
 export class TonCenterClient {
-  constructor({ apiBase, protocolVersion = null, v3ApiBase = null, apiKey = '', testnet = null, preferV3Inbound = null, fetchImpl = globalThis.fetch, minIntervalMs = null, maxRetries = 3, timeoutMs = 8000 } = {}) {
+  constructor({ apiBase, verifyDeliveryPayments = false, protocolVersion = null, v3ApiBase = null, apiKey = '', testnet = null, preferV3Inbound = null, fetchImpl = globalThis.fetch, minIntervalMs = null, maxRetries = 3, timeoutMs = 8000 } = {}) {
     if (!apiBase) throw new Error('TONCENTER_API_BASE is required');
     this.protocolVersion = String(protocolVersion || '').trim().toLowerCase();
+    this.verifyDeliveryPayments = verifyDeliveryPayments === true;
     this.apiBase = apiBase.replace(/\/+$/, '');
     this.v3ApiBase = v3ApiBase ? String(v3ApiBase).replace(/\/+$/, '') : deriveV3Base(this.apiBase);
     this.apiKey = apiKey;
@@ -856,6 +857,7 @@ export class TonCenterClient {
     pageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 50)));
     maxPages = Math.min(100, Math.max(1, Math.floor(Number(maxPages) || 20)));
     const cursorDigest = inboundCursorDigest(cursorLt, cursorHash);
+    let verifiedHead;
     const stopLt = cursorLt ? BigInt(cursorLt) : 0n;
     let currentStartLt = stopLt;
     const collected = [];
@@ -898,6 +900,16 @@ export class TonCenterClient {
         }
         newestCursor = { lt: String(tx.lt), hash: String(tx.hash) };
         const normalized = this._normalizeV3InboundTx(tx, hotWalletAddress, { requireMasterchainFinality: true });
+        if (this.verifyDeliveryPayments && normalized?.memo.startsWith('buy:')) {
+          // Never use a stream transaction or its claimed block as payment proof.
+          // A contradictory head/receipt stops the whole page before cursor commit.
+          verifiedHead ??= await this._verifiedPaymentHead();
+          if (!verifiedHead || !isFinalizedWalletTransaction(tx,addressKey(hotWalletAddress),1,verifiedHead)
+              || tx.in_msg.bounced!==false || !normalizeTonAddress(tx.in_msg.source)
+              || normalizeTonAddress(tx.in_msg.destination)!==addressKey(hotWalletAddress)
+              || tx.aborted || tx.transaction_aborted || tx.bounced || tx.description.compute_ph.skipped)
+            throw Error('UNVERIFIED_DELIVERY_PAYMENT');
+        }
         if (normalized) collected.push(normalized);
       }
       if (hasUnfinalized || rows.length < pageSize) break;

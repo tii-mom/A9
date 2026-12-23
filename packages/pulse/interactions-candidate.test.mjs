@@ -66,7 +66,8 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await button('Create order').click();
   assert.match(await page.locator('.tx-dialog').innerText(),/1\.05 GRAM/);
   await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
-  await page.locator('.tx-status').filter({hasText:'Received · Cards issued'}).waitFor();
+  await page.locator('.instant-panel[data-state=done]').filter({hasText:'T2 × 3'}).waitFor();
+  await page.locator('.instant-panel .moment-close').click();
 
   await page.locator('.m-tabs a[href$="trade"]').click();
   await page.locator('.m-subtabs a[href$="view=buy"]').click();
@@ -167,7 +168,8 @@ test('candidate mini enables GRAM checkout with in-memory bearer and keeps safe 
   await button('Create order').click();
   assert.match(await view.locator('.tx-dialog').innerText(),/1\.05 GRAM/);
   await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
-  await view.locator('.tx-status').filter({hasText:'Received · Cards issued'}).waitFor();
+  await view.locator('.instant-panel[data-state=done]').filter({hasText:'T2 × 3'}).waitFor();
+  await view.locator('.instant-panel .moment-close').click();
 
   await view.locator('.m-tabs a[href$="trade"]').click();
   await view.locator('.m-subtabs a[href$="view=buy"]').click();
@@ -509,7 +511,7 @@ test('Mini vault · localized free chest progress and a single missing Telegram 
 for(const surface of ['web','mini']) test('V4 · '+surface+' · verified receipt, reduced motion, private poster export and safe return',async t=>{
   const {page,state,origin,login,button,errors,expectNoOverflow}=await openCandidate(t,surface);
   state.config.questCards.chestReferralDrops=CHEST_REFERRAL_CARD_REWARDS;
-  Object.assign(state.orders[0],{status:'PAYOUT_SENT',inboundTxHash:'92'.repeat(32)});
+  Object.assign(state.orders[0],payableOrder(state,CHEST_MALL_CATALOG.chest_bronze),{paymentAvailable:false,status:'PAYOUT_SENT',inboundTxHash:'92'.repeat(32)});
   await login();
   const go=path=>page.evaluate(p=>location.hash='/'+p,path);
   await go('rewards');
@@ -519,6 +521,10 @@ for(const surface of ['web','mini']) test('V4 · '+surface+' · verified receipt
     payoutTxHash:'94'.repeat(32),issuedCards:[{tier:'T2'},{tier:'T2'},{tier:'T2'}]});
   await button('Refresh records').click();
   const popup=page.locator('.delivery[open]');
+  await page.locator('.delivery-steps li:nth-child(3)[aria-current=step]').first().waitFor();
+  assert.equal(await popup.count(),0); // History never autoplays.
+  await page.locator('#chest-orders details summary').first().click();
+  await button('View receipt').click();
   await popup.waitFor();
   assert.match(await popup.innerText(),/T2 × 3/);
   assert.equal(await popup.locator('.moment-bot').getAttribute('href'),'https://t.me/A9_TonBot');

@@ -1,5 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
-import { ensureRunner } from './controller.mjs';
+import { ensureRunner, deliveryStream } from './controller.mjs';
 import { bridge } from './d1-bridge.mjs';
 import { PRODUCTION, DATABASE_ID } from './production.mjs';
 import { bootstrap, checkNetwork, mainnetOutbound, requireCursors, scanEpoch, verifyLedger } from './mainnet-guard.mjs';
@@ -16,6 +16,8 @@ export class Ledger extends WorkerEntrypoint {
 }
 export class Mainnet extends WorkerEntrypoint {
   fetch(request) {
+    if (this.env.OPS_CONFIRM_MAINNET==='YES' && deliveryStream(request,this.env,'https://toncenter.com'))
+      return fetch(request,{redirect:'error'});
     return mainnetOutbound(request,this.env.OPS_CONFIRM_MAINNET === 'YES' ? this.env.RUNNER_MODE : 'off');
   }
 }

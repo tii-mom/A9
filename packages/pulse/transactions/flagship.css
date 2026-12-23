@@ -386,3 +386,47 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
  .listing-face>span{gap:2px}
  .ratio{padding:2px 4px}
 }
+
+/* Paid chest · a non-modal receipt remains accessible across routes. */
+.instant-panel{
+ position:fixed;z-index:90;bottom:calc(90px + env(safe-area-inset-bottom));right:max(12px,calc((100vw - 1160px)/2));
+ width:min(376px,calc(100vw - 24px));max-height:calc(100svh - 155px - env(safe-area-inset-bottom));
+ overflow:auto;overscroll-behavior:contain;color:var(--ink);border:1px solid var(--glow-line);border-radius:25px;
+ background:linear-gradient(155deg,var(--glow-soft),transparent 40%),var(--panel);
+ padding:18px;box-shadow:inset 0 1px #fff1,0 18px 70px #0007;font-size:14px
+}
+.instant-heading{display:flex;align-items:center;gap:12px;position:relative;padding-right:36px}
+.instant-heading small,.instant-assets dt,.instant-note{color:var(--muted)}
+.instant-heading h2{font-size:20px;letter-spacing:-.025em;line-height:1.3}
+.instant-panel[data-state=done] h2,.instant-assets .received{color:var(--accent)}
+.instant-sku{width:56px;flex:none}
+.instant-panel .moment-close{right:-6px;top:3px;background:var(--tile);color:var(--ink)}
+.instant-fold{position:absolute;inset:0 35px 0 0;font-size:0}
+.instant-panel.compact>:not(.instant-heading){display:none}
+.instant-panel.compact{padding-block:10px}
+.instant-assets{display:grid;grid-template-columns:auto 1fr;gap:10px;margin:14px 0 8px;
+ border-block:1px solid var(--line);padding:14px 0;font-variant-numeric:tabular-nums}
+.instant-assets dd{font-weight:600;text-align:right;margin:0;overflow-wrap:anywhere}
+.instant-note{font-size:13px;margin-top:12px}
+.instant-panel .verify-row{margin:0;padding-block:4px}
+.instant-panel .btn{display:flex;justify-content:center;align-items:center;width:100%;margin-top:14px;
+ min-height:44px;background:var(--tile);color:var(--ink);border-radius:14px;font-weight:600}
+.instant-panel .btn.primary{background:var(--green);color:var(--on-green)}
+.instant-panel .moment-art{height:clamp(130px,22svh,188px);margin:6px -18px -6px}
+.instant-panel .moment-case{width:42%}
+.instant-panel .moment-card .pass{height:100%;width:100%}
+dialog.moment.delivery *, .instant-panel .moment-card .pass:before{animation:none}
+@media(min-width:761px){.instant-panel{bottom:26px}}
+@media(prefers-reduced-motion:no-preference){
+ .instant-panel .moment-case{animation:case-land .39s ease both}
+ .instant-panel .lid{animation:case-open .23s .1s ease both}
+ .instant-panel .seam,.instant-panel .moment-rays{animation:case-light .32s .1s ease both}
+ .instant-panel .moment-fan{animation:reveal-fan .32s .22s ease-out backwards}
+ .instant-panel .moment-card{animation:reveal-card .26s .30s ease-out backwards}
+}
+@media(prefers-reduced-motion:reduce){.instant-panel *{transition:none;animation:none}}
+.instant-panel.compact{width:min(254px,calc(100vw - 24px));top:calc(68px + env(safe-area-inset-top));bottom:auto}
+.instant-panel.compact .instant-heading{gap:7px}
+.instant-panel.compact .instant-sku{width:40px}
+.instant-panel.compact h2{font-size:15px}
+.instant-panel.compact .moment-close{top:0}

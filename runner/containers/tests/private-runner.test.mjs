@@ -158,3 +158,23 @@ test('live runner keeps default-deny egress and trusts only the configured inter
   assert.equal(opts.env.NODE_EXTRA_CA_CERTS,'/etc/cloudflare/certs/cloudflare-containers-ca.crt');
   assert.equal(opts.env.SSL_CERT_FILE,opts.env.NODE_EXTRA_CA_CERTS);
 });
+
+test('delivery events require explicit live opt-in and drain the previous generation on disable',async()=>{
+  let stored,opts,drains=0;
+  const ctx={exports:{Ledger:()=>({}),Testnet:{}},storage:{put(k,v){stored=v;},get(){return stored;}},
+    container:{running:false,interceptOutboundHttp(){},interceptOutboundHttps(){},
+      start(value){opts=value;},signal(){drains++;},setInactivityTimeout(){}}};
+  const env={RUNNER_MODE:'live',RUNNER_CONFIRM:STAGING.A9_RUNNER_ID,
+    A9_ACTON_WALLET:'fixture',TONCENTER_API_KEY:'fixture',A9_DELIVERY_EVENTS_V2:'1'};
+  assert.equal(await ensureRunner(ctx,env),'starting');
+  assert.equal(opts.env.A9_DELIVERY_EVENTS_V2,'1');
+  assert.equal(opts.enableInternet,false);
+  ctx.container.running=true;
+  assert.equal(await ensureRunner(ctx,env),'running');
+  delete env.A9_DELIVERY_EVENTS_V2;
+  assert.equal(await ensureRunner(ctx,env),'draining');
+  assert.equal(drains,1);
+  ctx.container.running=false;
+  assert.equal(await ensureRunner(ctx,env),'starting');
+  assert.equal(opts.env.A9_DELIVERY_EVENTS_V2,undefined);
+});

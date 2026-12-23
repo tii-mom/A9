@@ -1,5 +1,6 @@
+import {deliveryObserver,renderDelivery} from './delivery.js';
 import {workbench} from './workbench.js';
-import {panel,newbieReceipt,chestReceipt,showNewbie,showFreeChest,receiptTracker,showFusion,showReceipt,nextFusion,shareableSku} from './milestones.js';
+import {panel,newbieReceipt,chestReceipt,showNewbie,showFreeChest,showFusion,showReceipt,nextFusion,shareableSku} from './milestones.js';
 import {buySummary} from '../js/live-market.js';
 import {openPoster} from './poster.js';
 import {supplyPanel} from './supply.js';
@@ -67,7 +68,7 @@ function urlButton() {
 }
 let me, sdk, render, busy = false, dialog;
 let suspended = document.hidden, resumeVersion = 0, checkingSession = false;
-let orderVersion = 0, orderTimer, submittedId, masked = false;
+let orderVersion = 0, resumeTimer, resumeAfter=0, resumeFailures=0, masked = false;
 const client = privateClient({surface, origin:location.origin, expired:reset, telegramInitData:()=>initData});
 const canPay = config => (mini || window.top === window) && checkoutAvailable(config, channel);
 const el = (tag,name,text) => {
@@ -129,7 +130,9 @@ function reset() {
   resumeVersion++;
   checkingSession = false;
   suspended = document.hidden;
-  submittedId = null;
+  delivery.close();
+  clearTimeout(resumeTimer);
+  resumeAfter=resumeFailures=0;
   masked = false;
   client.clear();
   me = null;
@@ -306,14 +309,46 @@ function posterButton(sku,label=t('生成邀请海报','Create poster')) {
   return button;
 }
 
-const observeOrders=receiptTracker();
+const deliveryPanel=el('aside','instant-panel');
+let updateVaultOrder;
+const delivery=deliveryObserver({
+  session:()=>me,
+  owner:()=>me?.walletKey,
+  active:()=>!suspended && !leaving && !document.hidden,
+  read:async path=>{
+    const wallet=me?.walletKey;
+    verifySession(wallet);
+    const item=await client.get(path);
+    verifySession(wallet);
+    return item;
+  },
+  invalid:reset,
+  changed:(item,finished)=>updateVaultOrder?.(item,finished),
+  clear:()=>{
+    deliveryPanel.remove();
+    deliveryPanel.replaceChildren();
+    deliveryPanel.signature=null;
+    deliveryPanel.classList.remove('compact');
+  },
+  paint:(purchase,animate,offline)=>{
+    renderDelivery(deliveryPanel,purchase,t,delivery.close,animate,offline);
+    if (!deliveryPanel.isConnected) document.body.append(deliveryPanel);
+    deliveryPanel.hidden=false;
+  },
+});
+// Cookie sessions are shared between tabs. Send an invalidation only, never an identity.
+const sessionBus=!mini && typeof BroadcastChannel==='function' ? new BroadcastChannel('a9-session') : null;
+if (sessionBus) sessionBus.onmessage=()=>{
+  if (me && !leaving) { signedOut=true; reset(); }
+};
+
 const celebrations=[];
 const upgraded=new Set();
 function showNext() {
   if (!me || suspended || document.hidden || document.querySelector('dialog[open]')) return;
   const item=celebrations.shift();
   if (!item || item.wallet!==me.walletKey) return;
-  const {wallet,output,receipt,config}=item;
+  const {wallet,output,config}=item;
   if (output) {
     const recipe=config.questCards.fusionRecipes?.[output.tier];
     const left=recipe ? client.get('/api/cards/mine').then(result=>nextFusion(result.cards,output,wallet,recipe)).catch(()=>null)
@@ -321,8 +356,12 @@ function showNext() {
     showFusion(t,output,left);
     return;
   }
-  const sku=config?.chestMall?.skus?.find(x=>x.skuId===receipt.skuId);
-  if (!sku) return;
+}
+function receiptDetails(o,sku,config) {
+  const counts=new Map();
+  for (const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
+  const {text:amount,exact}=a9Display(o.totalA9Raw);
+  const receipt={amount,exact,cards:[...counts]};
   const drops=referralDrops(config,sku.skuId);
   const actions=[];
   if (drops && me.referralCode) {
@@ -474,7 +513,7 @@ async function provider() {
   const {walletProvider} = await preload();
   return sdk ??= walletProvider(account=>{
     if (!me || reconnecting || leaving) return;
-    if (account?.chain === '-239' && account.address === me.walletKey) return;
+    if (account?.chain === '-239' && account.address === me.walletKey) return void delivery.wake();
     // A lost bridge must not silently change the server identity.
     if (!mini && !account) return;
     // On an unexpected identity change, revoke the previous session too.
@@ -527,6 +566,7 @@ async function login(skuId) {
     await logout();
     requireThat(false,'SESSION_CHANGED');
   }
+  sessionBus?.postMessage(null);
   signedOut = false;
   suspended = document.hidden;
   me = user;
@@ -541,6 +581,8 @@ async function login(skuId) {
 async function logout() {
   if (leaving) return;
   leaving = signedOut = true;
+  delivery.close();
+  sessionBus?.postMessage(null);
   // Hide the outgoing account immediately. A failed revoke must stop switching.
   suspend();
   dialog?.close();
@@ -654,28 +696,28 @@ function present({title,rows,prepare,after,existing=false,config,purchase}) {
     verifySession(wallet);
     requireThat(sdk.current()?.address === wallet,'SESSION_CHANGED');
     const intent = await prepare();
-    let attempted = false, state;
+    let attempted = false, state, returned;
     try {
       await reviewAndSend({client,wallet,current:sdk.current,intent,send:tx=>{
+        if (purchase) returned=delivery.arm({wallet,config,...purchase});
         attempted = true;
         say(returnNote());
         return sdk.send(tx);
       }});
       say(t('已提交，正在更新记录…','Submitted. Updating records…'));
       verifySession(wallet);
-      if (intent.action === 'presale') submittedId = intent.refId;
+      if (returned) {
+        returned();
+        return;
+      }
       state = await after?.();
     } catch (error) {
       if (!attempted) throw error;
+      returned?.();
       return t('暂时无法确认交易结果。','Transaction status is unknown. ')+
         (intent.action === 'presale' ? paymentNote() : t('请先查看原记录，勿重复签名。','Check your records before signing again.'));
     }
-    if (intent.action === 'presale' && !suspended && !document.hidden && me?.walletKey === wallet) {
-      if (document.querySelector('#chest-orders')) render();
-      else watchOrders(wallet);
-    }
-    return t('钱包已提交。','Submitted to your wallet. ')+(state || t('请查看链上回执。','Check chain receipts.'))+
-      (intent.action === 'presale' ? ' '+paymentNote() : '');
+    return t('钱包已提交。','Submitted to your wallet. ')+(state || t('请查看链上回执。','Check chain receipts.'));
   },'primary wide');
   body.append(submit,close);
   review.append(body);
@@ -695,7 +737,7 @@ function updateOffers(data) {
 }
 function stopOrders() {
   repaintShares=null;
-  clearTimeout(orderTimer);
+  updateVaultOrder=null;
   orderVersion++;
 }
 async function readBalance(wallet,fresh=true) {
@@ -703,66 +745,51 @@ async function readBalance(wallet,fresh=true) {
   requireThat(u.privateDataVisible && mainnetKey(u.walletAddress)===wallet && (u.balanceAvailable!==true || typeof u.a9BalanceRaw==="string" && /^\d+$/.test(u.a9BalanceRaw)));
   return u;
 }
-// One read-only observer. Old responses cannot revive a timer after a route,
-// visibility or account change. Never resend an intent or a payment here.
-function watchOrders(wallet,host,refreshHoldings,focus=false) {
+// History is a one-shot view. While mounted, patch the selected row from the
+// same private delivery read. History never arms or replays a purchase.
+async function watchOrders(wallet,host,refreshHoldings,focus=false) {
   stopOrders();
-  const version = orderVersion;
-  const active = () => version === orderVersion && !document.hidden && !suspended &&
-    me?.walletKey === wallet && (!host || host.isConnected);
-  const status = el('p','loading-sheen',t('正在读取…','Loading…'));
-  if(host && host.childElementCount===1) host.append(status);
-  let watching = false;
-  async function update() {
+  const version=orderVersion;
+  const active=()=>version===orderVersion && !document.hidden && !suspended &&
+    me?.walletKey===wallet && host.isConnected;
+  const status=el('p','loading-sheen',t('正在读取…','Loading…'));
+  if (host.childElementCount===1) host.append(status);
+  try {
+    verifySession(wallet);
+    const list=await client.get(ordersPath(wallet));
     if (!active()) return;
-    try {
-      verifySession(wallet);
-      if (watching) await client.check(wallet);
+    requireThat(Array.isArray(list) && list.every(o=>mainnetKey(o.walletAddress)===wallet));
+    const contents=document.createDocumentFragment();
+    if (!list.length) contents.append(el('p','',t('暂无订单','No orders yet')));
+    const actions=list.map(o=>orderActions(contents,o,wallet));
+    host.replaceChildren(host.querySelector('h2'),contents);
+    repaintShares=()=>{ if (active()) for (const paint of actions) paint?.(); };
+    repaintShares();
+    updateVaultOrder=(item,finished)=>{
       if (!active()) return;
-      const list = await client.get(ordersPath(wallet));
-      if (!active()) return;
-      requireThat(Array.isArray(list) && list.every(o=>mainnetKey(o.walletAddress)===wallet));
-      const receipts=observeOrders(wallet,list);
-      for (const receipt of receipts) celebrations.push({wallet,receipt,config:settings});
-      if (receipts.length) queueMicrotask(showNext);
-      const submitted = submittedId && list.find(o=>o.orderId === submittedId);
-      const pending = list.some(o=>[1,2].includes(deliveryStep(o))) ||
-        (submitted && submitted.status === 'PENDING_PAYMENT' && submitted.expiresAt*1000>Date.now());
-      if (submitted && !pending) submittedId = null;
-      if (watching && !pending) {
-        if (host) void refreshHoldings();
-        else void readBalance(wallet).catch(()=>{});
-      }
-      if (host) {
-        const contents = document.createDocumentFragment();
-        if (!list.length) contents.append(el('p','',t('暂无订单','No orders yet')));
-        const actions=list.map(o=>orderActions(contents,o,wallet)).filter(Boolean);
-        host.replaceChildren(host.querySelector('h2'),contents);
-        repaintShares=()=>{ if (active()) for (const paint of actions) paint(); };
-        repaintShares();
-        if (focus) {
-          focus=false;
-          requestAnimationFrame(()=>{ if(active())host.scrollIntoView({block:'start'}); });
-        }
-      } else if (watching && !pending) {
-        if (active() && !busy) say(t('订单状态已更新，请到金库核对。','Order updated. Check your Vault.'));
-      }
-      if (!pending) return;
-      watching = true;
-    } catch (error) {
-      if (!active()) return;
-      status.classList.remove('loading-sheen');
-      status.textContent = (failureNotice(error,t) || t('订单暂时无法加载，请稍后查看。','Orders are unavailable. Check again shortly.'))+
-        (submittedId ? ' '+paymentNote() : '');
-      if (host) host.append(status);
-      else if (!busy) say(status.textContent);
-      if (!watching || !['TIMEOUT','API_UNAVAILABLE'].includes(error?.code)) return;
-    }
-    if (active()) orderTimer = setTimeout(update,9000);
+      const i=list.findIndex(o=>o.orderId===item.orderId);
+      if (i<0 || list[i].status===item.status && list[i].cardDeliveryStatus===item.cardDeliveryStatus) return;
+      list[i]=item;
+      const fragment=document.createDocumentFragment();
+      actions[i]=orderActions(fragment,item,wallet);
+      host.querySelectorAll(':scope > article')[i]?.replaceWith(fragment);
+      actions[i]?.();
+      if (finished) void refreshHoldings();
+    };
+    const observed=delivery.current();
+    if (observed?.finished && observed.item) updateVaultOrder(observed.item,true);
+    if (focus) requestAnimationFrame(()=>{ if (active())host.scrollIntoView({block:'start'}); });
+  } catch (error) {
+    if (!active()) return;
+    status.classList.remove('loading-sheen');
+    status.textContent=failureNotice(error,t)||t('订单暂时无法加载，请稍后查看。','Orders are unavailable. Check again shortly.');
+    host.append(status);
   }
-  void update();
 }
 function suspend() {
+  delivery.pause();
+  deliveryPanel.hidden=true;
+  clearTimeout(resumeTimer);
   // Keep the slots mounted but conceal private content through the session check.
   const vault=document.querySelector('.tx-vault.tx-member');
   if (vault) {
@@ -780,6 +807,13 @@ async function resume() {
   if (signedOut) { suspended = false; return; }
   const wallet = me?.walletKey;
   if (!wallet && mini) { suspended = false; return; }
+  if (Date.now()<resumeAfter) {
+    clearTimeout(resumeTimer);
+    resumeTimer=setTimeout(resume,Math.min(2147483647,resumeAfter-Date.now()));
+    return;
+  }
+  const checkingPayment=suspended && delivery.current() && !delivery.current().finished;
+  if (checkingPayment) say(t('正在核验原单，请勿重复付款。','Verifying your order. Do not pay again.'));
   const version = ++resumeVersion;
   checkingSession = true;
   try {
@@ -795,23 +829,22 @@ async function resume() {
       if (version !== resumeVersion || document.hidden || me?.walletKey !== wallet) return;
       suspended = false;
     }
+    resumeAfter=resumeFailures=0;
+    if (checkingPayment) say();
+    deliveryPanel.hidden=false;
+    void delivery.wake();
     // Reuse a still-mounted vault only after checking the same wallet session.
     if (!wallet || !resumeVault?.()) render(true);
     showNext();
-    if (wallet && !document.querySelector('#chest-orders')) {
-      watchOrders(wallet);
-      // No balance is retained off the Vault page.
-      void readBalance(wallet).catch(()=>{ /* Vault always makes its own fresh read. */ });
-    }
   } catch (error) {
     if (version !== resumeVersion) return;
-    if (!wallet) {
-      suspended = false;
-      if (error?.code==='RATE_LIMITED' && !busy) say(failureNotice(error,t));
-      return;
+    if (error?.code === 'SESSION_CHANGED' || error?.code === 'AUTH_REQUIRED') reset();
+    else {
+      suspended=!!wallet;
+      resumeAfter=Math.max(error.retryAt||0,Date.now()+Math.min(60000,2000*2**resumeFailures++));
+      clearTimeout(resumeTimer);
+      resumeTimer=setTimeout(resume,Math.min(2147483647,resumeAfter-Date.now()));
     }
-    if (error?.code === 'SESSION_CHANGED') reset();
-    else suspended = true;
     if (!busy) say(failure(error));
   } finally {
     if (version === resumeVersion) {
@@ -822,7 +855,8 @@ async function resume() {
 }
 document.addEventListener('visibilitychange',()=>document.hidden ? suspend() : resume());
 window.addEventListener('pagehide',suspend);
-window.addEventListener('online',()=>{ if (suspended || !me) void resume(); });
+window.addEventListener('online',()=>{ if (suspended || !me) void resume(); else void delivery.wake(); });
+window.addEventListener('focus',()=>{ if (suspended) void resume(); else void delivery.wake(); });
 let firstShow = true;
 window.addEventListener('pageshow',event=>{
   if (event.persisted || !firstShow || suspended) void resume();
@@ -836,9 +870,10 @@ window.addEventListener('hashchange',()=>{
 
 function orderActions(host,o,wallet) {
   const item = el('article','tx-item');
-  const heading = el('h3','order-status',orderState(o,t));
+  const verified=o.status!=='COMPLETED' || shareableSku(o,wallet,{config:settings,skus:settings?.chestMall?.skus});
+  const heading = el('h3','order-status',verified ? orderState(o,t) : t('实收或赠卡待核验','Receipt or cards pending'));
   item.append(heading);
-  const step = deliveryStep(o);
+  const step = verified ? deliveryStep(o) : 0;
   if (step) {
     const bar = el('ol','delivery-steps');
     bar.setAttribute('aria-label',t('发货进度','Delivery progress'));
@@ -870,7 +905,23 @@ function orderActions(host,o,wallet) {
     }));
   }
   host.append(item);
-  if (step!==3) return;
+  if (step!==3) {
+    if (['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_SENT','PENDING_PAYMENT','COMPLETED','REFUND_SENT','REFUND_PENDING'].includes(o.status))
+      item.append(btn(t('查看交付','Track delivery'),()=>{
+        verifySession(wallet);
+        const sku=settings?.chestMall?.skus?.find(s=>s.skuId===o.skuId);
+        if (!sku) return failure();
+        if (delivery.current()?.order?.orderId===o.orderId) {
+          deliveryPanel.classList.remove('compact');
+          void delivery.wake();
+        } else delivery.arm({wallet,sku,order:o,config:settings,live:false})();
+      }));
+    return;
+  }
+  refs.append(btn(t('查看收据','View receipt'),()=>{
+    verifySession(wallet);
+    receiptDetails(o,verified,settings);
+  }));
   const slot=el('div','order-share');
   const tier=el('small','order-tier');
   item.querySelector('.delivery-steps').after(slot);
@@ -1392,6 +1443,11 @@ function mount({app,match,data,render:paint,restore,openChest}) {
   if (data?.config) settings = data.config;
   for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
   const wallet = suspended || document.hidden ? null : me?.walletKey;
+  if (wallet) {
+    delivery.restore(settings);
+    const p=delivery.current();
+    if (p && deliveryPanel.isConnected) renderDelivery(deliveryPanel,p,t,delivery.close,false,p.offline);
+  }
   const {route:r,query} = match;
   if (!app.querySelector('.tx-vault.tx-member')) snapshot=null;
   const outlet = app.querySelector('.tx-list');
@@ -1483,6 +1539,11 @@ function chest({sku,modal,data,render}) {
       return signIn(sku.skuId);
     }
     verifySession(wallet);
+    if (delivery.current() && !delivery.current().finished) {
+      deliveryPanel.classList.remove('compact');
+      return paymentNote();
+    }
+    delivery.close();
     await client.check(wallet);
     requireThat(canPay(config),'QUOTE_CHANGED');
     // D-14: carry the launch invite as the existing `referrerId` field when the
@@ -1491,11 +1552,7 @@ function chest({sku,modal,data,render}) {
     const referrerId = pendingReferrer();
     const order = await client.post('/api/presale/intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',
       ...(referrerId ? {referrerId} : {})},crypto.randomUUID());
-    const observePending=item=>{
-      if (me?.walletKey===wallet && item.skuId===sku.skuId && mainnetKey(item.walletAddress)===wallet)
-        observeOrders(wallet,[item]);
-    };
-    present({...reviewOrder({order,sku,client,config,wallet,t,channel,observePending}),config});
+    present({...reviewOrder({order,sku,client,config,wallet,t,channel}),config});
   },'primary wide');
   target.replaceWith(button);
 }

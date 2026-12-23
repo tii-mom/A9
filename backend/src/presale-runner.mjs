@@ -29,6 +29,7 @@ export class PresalePayoutRunner {
     logger = console,
     clockMs = () => Date.now(),
     singleCaseRefund = undefined,
+    deliverySignal = null,
   }) {
     if (!engine) throw new Error('PresaleEngine is required');
     if (!tonCenter) throw new Error('TonCenterClient is required');
@@ -46,6 +47,7 @@ export class PresalePayoutRunner {
     // undefined/true => 自动接线（execute 且有 db 时）；false => 关闭；对象 => { executor, approvals, verifier, broadcaster, ... }
     this.singleCaseRefundConfig = singleCaseRefund === false ? null
       : (singleCaseRefund && typeof singleCaseRefund === 'object' ? { ...singleCaseRefund } : {});
+    this.deliverySignal=deliverySignal;
     this.running = false;
     this.nextErrorSweep = 0;
   }
@@ -260,6 +262,18 @@ export class PresalePayoutRunner {
         beforeRefund: this.engine.gasOnly ? beforeSend : null,
         a9Broadcaster: reconcileOnly ? null : this.a9Broadcaster,
         refundBroadcaster: legacyRefundBroadcaster,
+        // Prioritize this buyer even when the periodic recovery batch is full.
+        afterCredit: db && this.engine.questCardEngine ? async (onlyOrderId, at) => {
+          await retryPaidChestCardJobs({db,questCardEngine:this.engine.questCardEngine,
+            onlyOrderId,nowSec:at,limit:1});
+          // A wake carries no evidence. Even a failed card job requires a fresh snapshot.
+          if (this.deliverySignal) {
+            try {
+              const key=this.engine.network+'/'+onlyOrderId;
+              void Promise.resolve(this.deliverySignal.notify(key)).catch(()=>{});
+            } catch { /* the observer will time out and reread */ }
+          }
+        } : null,
         verifier: this.payoutVerifier,
         logger: this.logger,
       });

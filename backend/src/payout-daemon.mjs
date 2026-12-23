@@ -12,6 +12,9 @@
  * - Reports liveness heartbeats to `runner_heartbeats` and optionally serves a read-only `/health` endpoint.
  */
 import http from 'node:http';
+import { deliveryBinding } from './delivery-notice.mjs';
+import { finalizedDelivery, limitedTransport } from './finalized-delivery.mjs';
+import { waitForDelivery } from './delivery-schedule.mjs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createD1HttpClient, createSqliteFileD1, isRunnerD1Client } from './d1-http-client.mjs';
@@ -289,6 +292,7 @@ export function createPayoutDaemon({
   env = process.env,
   executeFlag = false,
   tonCenter = null,
+  deliveryConnect = null,
   presaleA9Broadcaster = null,
   presaleRefundBroadcaster = null,
   signerCheck = null,
@@ -305,7 +309,10 @@ export function createPayoutDaemon({
         apiToken: env.CLOUDFLARE_API_TOKEN,
       }));
 
+  const eventsEnabled = !scope && cfg.executeLive && cfg.protocolVersion === 'v17.5'
+    && env.A9_DELIVERY_EVENTS_V2 === '1';
   const tc = tonCenter || new TonCenterClient({
+    ...(eventsEnabled && {verifyDeliveryPayments:true,fetchImpl:limitedTransport((...args)=>globalThis.fetch(...args))}),
     protocolVersion: env.A9_PROTOCOL_VERSION,
     apiBase: env.TONCENTER_API_BASE,
     v3ApiBase: env.TONCENTER_V3_API_BASE || null,
@@ -398,6 +405,7 @@ export function createPayoutDaemon({
     a9Broadcaster: resolvedPresaleA9Bc,
     tonRefundBroadcaster: resolvedRefundBc,
     payoutVerifier: verify,
+    deliverySignal: deliveryBinding(env),
     execute: cfg.executeLive && Boolean(resolvedPresaleA9Bc),
     startUtime: cfg.scanStartUtime,
     logger,
@@ -817,7 +825,12 @@ export function createPayoutDaemon({
     return out;
   }
 
+  const deliveryEvents = eventsEnabled ? finalizedDelivery({
+    network:cfg.network, engine:presaleEngine, master:cfg.jettonMasterAddress,
+    client:tc, connect:deliveryConnect,
+  }) : null;
   return {
+    ...(deliveryEvents && {deliveryEvents}),
     config: cfg,
     ledger,
     presaleEngine,
@@ -922,19 +935,22 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     if (healthServer) healthServer.close();
     if (typeof daemon.ledger?.close === 'function') daemon.ledger.close();
   } else {
+    daemon.deliveryEvents?.start();
     const loop = async () => {
-      let delay = daemon.config.intervalMs;
-      const started = performance.now();
+      let result;
       try {
-        const result = await daemon.runOnce();
-        if (result.presale?.paid > 0 && !result.presale.errors?.length && !result.errors.length) {
-          // Check the newly broadcast transfer on the next scheduled tick.
-          delay = Math.max(2000, delay - (performance.now() - started));
-        }
+        result = await daemon.runOnce();
       } catch (e) {
         console.error('[payout-daemon] tick error:', e?.message || e);
-      } finally {
-        setTimeout(loop, delay);
+      }
+      if (daemon.deliveryEvents) {
+        await daemon.deliveryEvents.wait(daemon,result);
+        return void loop();
+      }
+      if (daemon.config.executeLive && !scoped) {
+        void waitForDelivery(daemon,result).then(loop);
+      } else {
+        setTimeout(loop,daemon.config.intervalMs);
       }
     };
     await loop();
