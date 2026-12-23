@@ -1505,6 +1505,10 @@ await test('W2-2: fetchInboundTransfersSince paginates >30 txs in ascending lt o
     tonRefundBroadcaster: async () => ({ txHash: '0xmock_refund' }),
     logger: { log() {}, error() {} },
   });
+  const incomplete = await liveRunner.tick(1700002000);
+  assert.equal(incomplete.reconcileOnly, true);
+  assert.equal(await presale.repo.getScanCursor(HOT), null, 'missing finality must not authorize a cursor');
+  for (const tx of allTxs) tx.mc_block_seqno = 12;
   await liveRunner.tick(1700002001);
   const savedCursor = await presale.repo.getScanCursor(HOT);
   assert.equal(savedCursor?.lt, '1045');
@@ -1739,7 +1743,7 @@ await test('W2-4: daemon rejects wallet overlap, leaves legacy promo claims unre
           truncated: false,
         };
       }
-      return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false };
+      return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false, scanComplete: true };
     },
     async verifyOutboundPayout() {
       return { state: 'CONFIRMED', txHash: '0xpromo_a9_tx_1' };
@@ -2108,7 +2112,7 @@ await test('W2-7: TonCenter v3 start_lt+mc_block_seqno scan, v2 500->v3 fallback
       fetchInboundTransfersSince: async (addr) => {
         if (addr === HOT) throw new Error('simulated presale rpc outage');
         promoTicked += 1;
-        return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false };
+        return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false, scanComplete: true };
       },
     },
     logger: { log() {}, error() {} },
@@ -3172,7 +3176,7 @@ await test('W2-11: daemon probes only presale inventory and insufficient stock b
 
   const mockTc = {
     async fetchInboundTransfersSince() {
-      return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false };
+      return { transfers: [], nextCursor: null, reachedCursor: true, truncated: false, scanComplete: true };
     },
     async verifyOutboundPayout() {
       return { state: 'PENDING' };
