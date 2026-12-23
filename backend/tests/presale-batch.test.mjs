@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPayoutDaemon} from '../src/payout-daemon.mjs';
+import {retryPaidChestCardJobs} from '../src/presale-hotwallet.mjs';
 import {TonCenterClient} from '../src/toncenter.mjs';
 import {createSqliteD1, MIGRATIONS} from './helpers/test-env.mjs';
 import {confirmedA9Fixture} from './helpers/a9-receipt.mjs';
@@ -141,4 +142,103 @@ for(const v3 of [true,false])test('strict v'+(v3?3:2)+' scans cannot mistake mis
     const cold=await tc.fetchInboundTransfersSince(hot,{...options,cursorLt:null,cursorHash:null});
     assert.equal(cold.scanComplete,true);assert.equal(cold.canAdvanceCursor,true);
   }
+});
+
+// V2 sees a finalized non-payment at LT 12. V3 may lag even on a successful short page.
+async function backlog(t,{cold=false,paid=false}={}){
+  const f=await fixture(t), repo=f.d.presaleEngine.repo;
+  if(paid) await f.d.runOnce(now+2);
+  if(!cold) await repo.saveScanCursor(hot,{lt:'6',hash:hash(6)},now);
+  const row=n=>({account:hot,lt:String(n),hash:hash(n),mc_block_seqno:10});
+  const s=Object.assign(f,{repo,row,history:[],v2:0,prior:0,releases:0});
+  s.restart=()=>{
+    const tc=new TonCenterClient({apiBase:env.TONCENTER_API_BASE,preferV3Inbound:false});
+    tc._verifiedPaymentHead=async()=>20;
+    tc._request=async()=>{
+      s.v2++;
+      return {ok:true,result:[12,11,10,9].map(n=>({...row(n),transaction_id:row(n)}))};
+    };
+    tc._requestV3=async path=>{
+      if(s.history===null)throw Error('HTTP 503');
+      const start=new URL(path,'https://offline.invalid').searchParams.get('start_lt');
+      return {transactions:s.history.filter(x=>BigInt(x.lt)>=BigInt(start)).slice(0,4)};
+    };
+    f.read=(w,o)=>w===hot?tc.fetchInboundTransfersSince(w,{...o,pageSize:4,maxPages:1}):{...f.sale,verifiedHead:20};
+    s.d=f.start();
+    const e=s.d.presaleEngine;
+    for(const [method,key] of [['processPayouts','prior'],['releaseExpiredOrRefundedReservations','releases']]){
+      const original=e[method].bind(e);
+      e[method]=(...args)=>{s[key]++;return original(...args);};
+    }
+  };
+  s.restart();
+  let time=now+3;
+  s.tick=async()=> (await s.d.runOnce(time++)).presale;
+  s.block=async history=>{
+    s.history=history;
+    const prior=s.prior, r=await s.tick();
+    assert.deepEqual([r.confirmed,f.sends,f.refunds,s.releases,s.prior-prior,(await f.order()).issuedCards.length],
+      [0,paid?1:0,0,0,1,0]);
+    assert.equal(r.reconcileOnly,true);
+    assert.equal((await repo.getScanCursor(hot))?.lt,cold?undefined:'6');
+    const gap=await repo.getScanCursor('v2-gap:'+hot);
+    assert.deepEqual([gap?.lt,gap?.hash],['12',hash(12)]);
+    assert.equal(await repo.getScanCursor('v2-gap:'+sale),null);
+    if(!paid)assert.equal(await f.hold(),'RESERVED');
+    return r;
+  };
+  return s;
+}
+
+for(const [name,rows] of Object.entries({empty:[],anchor:[6],partial:[6,10],conflict:[6,12],skipped:[6,13]}))
+  test('V2 gap blocks unrelated payment and release: '+name,async t=>{
+    const s=await backlog(t,{cold:!rows.length});
+    const history=rows.map(s.row);
+    if(name==='conflict')history[1].hash=hash(99);
+    await s.block(history);
+  });
+
+test('V2 gap survives disconnect, restart and ASC prefixes until exact LT and hash, then pays once',async t=>{
+  const s=await backlog(t);
+  await s.block(null);
+  assert.equal(s.v2,1);
+  s.restart();
+  await s.block([6,7].map(s.row));
+  await s.block([6,7,8,9].map(s.row));
+  await s.block([s.row(9),{...s.row(12),hash:hash(98)}]);
+  s.restart();
+  await s.block([6,8,10,11].map(s.row));
+  assert.equal(s.v2,1);
+  s.history=[s.row(11),{...s.row(12),hash:Buffer.from(hash(12),'hex').toString('base64')},s.row(13)];
+  assert.equal((await s.tick()).confirmed,1);
+  assert.equal((await s.repo.getScanCursor(hot)).lt,'13');
+  assert.equal(await s.repo.getScanCursor('v2-gap:'+hot),null);
+  s.credit=true;
+  await s.tick();await s.tick();
+  assert.deepEqual([s.sends,(await s.order()).issuedCards.length],[1,3]);
+});
+
+test('V2 gap reconciles a previous send but defers card jobs until coverage',async t=>{
+  const s=await backlog(t,{paid:true});
+  s.credit=true;
+  assert.equal((await s.block([s.row(6)])).completed,1);
+  await retryPaidChestCardJobs({db:s.repo.db,questCardEngine:s.d.presaleEngine.questCardEngine,nowSec:now+10});
+  assert.equal((await s.order()).issuedCards.length,0);
+  s.restart();
+  await s.block(null);
+  s.history=[6,12].map(s.row);
+  await s.tick();await s.tick();
+  assert.deepEqual([s.sends,(await s.order()).issuedCards.length],[1,3]);
+});
+
+test('V2 gap requires a complete batch even after the target appeared in a truncated ASC prefix',async t=>{
+  const s=await backlog(t);
+  await s.block([6,10,12,13].map(s.row));
+  s.restart();
+  await s.block([6,13].map(s.row));
+  await s.block([6,10,12,13].map(s.row));
+  s.history=[13,14].map(s.row);
+  assert.equal((await s.tick()).confirmed,1);
+  assert.equal((await s.repo.getScanCursor(hot)).lt,'14');
+  assert.equal(await s.repo.getScanCursor('v2-gap:'+hot),null);
 });

@@ -50,8 +50,9 @@ export function scanEpoch(env,now=Math.floor(Date.now()/1000)) {
 
 export async function requireCursors(db) {
   const {results} = await db.prepare('SELECT wallet_address,last_lt,last_hash,updated_at FROM chain_scan_cursors').all();
-  if (results?.length !== 2 || !accounts.every(a=>results.some(r=>r.wallet_address===a && ltOk(r.last_lt)
-      && validHash(r.last_hash) && r.updated_at > 0))) throw Error('MISSING_OR_FOREIGN_CURSOR');
+  if (!accounts.every(a=>results?.some(r=>r.wallet_address===a))
+      || !results.every(r=>(accounts.includes(r.wallet_address) || accounts.some(a=>r.wallet_address==='v2-gap:'+a))
+        && ltOk(r.last_lt) && validHash(r.last_hash) && r.updated_at > 0)) throw Error('MISSING_OR_FOREIGN_CURSOR');
 }
 
 // Explicit one-shot, signer-free bootstrap on a pristine release DB. Never jump an existing cursor.

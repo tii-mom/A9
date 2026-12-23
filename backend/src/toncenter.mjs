@@ -417,6 +417,7 @@ export class TonCenterClient {
     this.testnet = this.protocolVersion === 'v17.5' && testnet != null
       ? Boolean(testnet) : Boolean(testnet) || /testnet/i.test(this.apiBase);
     // 真实 TonCenter 节点优先使用基于索引库的 v3 /transactions 扫链，避免 v2 archival=false 命中剪枝块报 HTTP 500 并提供真实 mc_block_seqno 终局性
+    this.inboundGaps = new Map();
     this.preferV3Inbound = preferV3Inbound !== null ? Boolean(preferV3Inbound) : /toncenter\.com/i.test(this.apiBase);
     // Cloudflare workerd 禁止将 globalThis.fetch 挂载到实例上以 this.fetch(...) 方式调用（会触发 Illegal invocation）
     this.fetch = fetchImpl === globalThis.fetch && typeof globalThis.fetch === 'function'
@@ -875,7 +876,8 @@ export class TonCenterClient {
 
   async _fetchInboundTransfersSinceV3(
     hotWalletAddress,
-    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireCursorMatch = false, startUtime = 0 } = {},
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireCursorMatch = false, startUtime = 0,
+      gap = null, covered = false } = {},
   ) {
     if (!Number.isSafeInteger(startUtime) || startUtime < 0) throw new Error('Invalid inbound scan startUtime');
     pageSize = Math.min(100, Math.max(1, Math.floor(Number(pageSize) || 50)));
@@ -883,6 +885,7 @@ export class TonCenterClient {
     const cursorDigest = inboundCursorDigest(cursorLt, cursorHash);
     let highestBlock = 0;
     const stopLt = cursorLt ? BigInt(cursorLt) : 0n;
+    const target = gap && BigInt(gap.lt);
     let currentStartLt = stopLt;
     const collected = [];
     let newestCursor = null;
@@ -923,6 +926,13 @@ export class TonCenterClient {
           break;
         }
         highestBlock = Math.max(highestBlock, tx.mc_block_seqno);
+        // The highest V2 row can be a non-payment. Check raw finalized history,
+        // including the inclusive anchor, before normalizing or skipping any row.
+        if (gap && lt === target) {
+          if (digest !== gap.hash) throw Error('Inbound backlog hash mismatch');
+          covered = true;
+        }
+        if (gap && !covered && lt > target) throw Error('Inbound backlog boundary skipped');
         if (cursorLt && lt === stopLt) {
           if (digest !== cursorDigest) throw new Error('Inbound cursor hash mismatch');
           continue;
@@ -938,7 +948,9 @@ export class TonCenterClient {
       if (page === maxPages - 1) truncated = true;
     }
     const verifiedHead = await this._requireInboundHead(highestBlock);
-    return { verifiedHead, highestBlock, transfers: collected, nextCursor: newestCursor, reachedCursor: true, truncated, hasUnfinalized,
+    if (gap && !covered && !truncated) throw Error('Inbound backlog boundary not reached');
+    return { ...(gap && covered ? { coveredGap:gap } : {}),
+      verifiedHead, highestBlock, transfers: collected, nextCursor: newestCursor, reachedCursor: true, truncated, hasUnfinalized,
       scanComplete: !truncated && !hasUnfinalized,
       canAdvanceCursor: Boolean(newestCursor) || (!truncated && !hasUnfinalized) };
   }
@@ -951,18 +963,24 @@ export class TonCenterClient {
    */
   async fetchInboundTransfersSince(
     hotWalletAddress,
-    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false, requireCursorMatch = false, startUtime = 0 } = {},
+    { cursorLt = null, cursorHash = null, pageSize = 50, maxPages = 20, requireMasterchainFinality = false, requireCursorMatch = false, startUtime = 0,
+      gap = null, coveredGap = null, rememberGap = null } = {},
   ) {
-    if (this.preferV3Inbound || startUtime > 0) {
-      return this._fetchInboundTransfersSinceV3(hotWalletAddress, {
-        cursorLt,
-        cursorHash,
-        pageSize,
-        maxPages,
-        requireCursorMatch,
-        startUtime,
+    const key = addressKey(hotWalletAddress);
+    // Standalone scans retain their boundary locally. The executing runner
+    // additionally persists it before the first request to the other index.
+    gap ||= this.inboundGaps.get(key);
+    const ascending = async () => {
+      if (gap && rememberGap) await rememberGap(gap);
+      const page = await this._fetchInboundTransfersSinceV3(hotWalletAddress, {
+        cursorLt, cursorHash, pageSize, maxPages, startUtime, gap,
+        requireCursorMatch: Boolean(gap) || requireCursorMatch,
+        covered: Boolean(gap && coveredGap?.lt === gap.lt && coveredGap.hash === gap.hash),
       });
-    }
+      if (gap && page.scanComplete) this.inboundGaps.delete(key);
+      return page;
+    };
+    if (gap || this.preferV3Inbound || startUtime > 0) return ascending();
 
     const cursorDigest = inboundCursorDigest(cursorLt, cursorHash);
     const stopLt = cursorLt ? BigInt(cursorLt) : null;
@@ -974,6 +992,14 @@ export class TonCenterClient {
     maxPages = Math.min(100, Math.max(1, Math.floor(Number(maxPages) || 20)));
     let pageLt = null;
     let pageHash = null;
+    const fallback = async () => {
+      if (seenAll.length) {
+        const top = seenAll.reduce((a,b) => BigInt(a.lt) > BigInt(b.lt) ? a : b);
+        gap = { lt:top.lt, hash:fullChainHash(top.hash) };
+        this.inboundGaps.set(key, gap);
+      }
+      return ascending();
+    };
     let reachedCursor = false;
     let truncated = false;
 
@@ -1044,13 +1070,7 @@ export class TonCenterClient {
       if (this.v3ApiBase && /HTTP 5\d\d/.test(String(e?.message || ''))) {
         if (seenAll.some(item => !item.finalized)) throw e;
         if (highestBlock) await this._requireInboundHead(highestBlock);
-        return this._fetchInboundTransfersSinceV3(hotWalletAddress, {
-          cursorLt,
-          cursorHash,
-          pageSize,
-          maxPages,
-          requireCursorMatch,
-        });
+        return fallback();
       }
       throw e;
     }
@@ -1061,8 +1081,7 @@ export class TonCenterClient {
       await this._requireInboundHead(highestBlock);
       this.preferV3Inbound = true;
       try {
-        return await this._fetchInboundTransfersSinceV3(hotWalletAddress,
-          { cursorLt, cursorHash, pageSize, maxPages, requireCursorMatch:true, startUtime });
+        return await fallback();
       } catch {
         throw Object.assign(Error('INBOUND_BACKLOG_UNAVAILABLE'), { code:'INBOUND_BACKLOG_UNAVAILABLE' });
       }

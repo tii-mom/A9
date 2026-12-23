@@ -392,6 +392,7 @@ export async function retryPaidChestCardJobs({ db, questCardEngine, nowSec, only
       `UPDATE quest_card_chest_jobs
        SET lease_owner = ?, lease_until = ?, attempts = attempts + 1
        WHERE order_id = ? AND status = 'PENDING'
+         AND NOT EXISTS (SELECT 1 FROM chain_scan_cursors WHERE wallet_address GLOB 'v2-gap:*')
          AND attempts = ? AND (lease_until IS NULL OR lease_until < ?)`,
     ).bind(workerOwner, leaseUntil, job.order_id, Number(job.attempts || 0), nowSec).run();
     if (Number(claimRes?.meta?.changes ?? claimRes?.changes ?? 0) !== 1) continue;
@@ -2845,8 +2846,17 @@ export class MemoryPresaleRepo {
     return c ? { ...c } : null;
   }
 
-  async saveScanCursor(walletAddress, { lt, hash }, nowSec) {
+  async getInboundGap(address) {
+    return this.getScanCursor('v2-gap:' + addressKey(address));
+  }
+
+  async rememberInboundGap(address, gap, nowSec) {
+    await this.saveScanCursor('v2-gap:' + addressKey(address), gap, nowSec);
+  }
+
+  async saveScanCursor(walletAddress, { lt, hash }, nowSec, gap = null) {
     if (!lt || !hash) return;
+    if (gap) this.cursors.delete('v2-gap:' + addressKey(walletAddress));
     this.cursors.set(addressKey(walletAddress), { lt: String(lt), hash: String(hash), updatedAt: Number(nowSec) });
   }
 

@@ -6,6 +6,7 @@ import {validateDaemonConfig,recordRunnerHeartbeat} from '../../../backend/src/p
 import {TON_CHAIN_IDENTITIES} from '../../../backend/src/v174-chain-reader.mjs';
 import {STANDALONE_RELEASE_MIGRATIONS} from '../../../backend/src/v175/database.mjs';
 import {normalizeTonAddress} from '../../../backend/src/ton-address.mjs';
+import {D1PresaleRepo} from '../../../backend/src/d1-presale-repo.mjs';
 import {bridge} from '../d1-bridge.mjs';
 import {ensureRunner} from '../controller.mjs';
 import {leadership} from '../runtime.mjs';
@@ -187,4 +188,25 @@ test('workerd D1 commits exactly two mainnet anchors once, even on overlapping b
   const rows=await db.prepare('SELECT last_lt, updated_at FROM chain_scan_cursors ORDER BY last_lt').all();
   assert.deepEqual(rows.results.map(row=>row.last_lt),['12','35']);
   assert.equal(rows.results[0].updated_at,rows.results[1].updated_at);
+});
+
+test('private ledger preserves V2 gaps across startup and consumes only the matching proof', async t=>{
+  const db=ledger(t), env=settings(db);
+  await bootstrap(env,mock,now);
+  const client=createRunnerD1Client((url,options)=>bridge(new Request(url,options),db,'live','mainnet'),'mainnet');
+  const repo=new D1PresaleRepo({db:client}), wallet=profile.A9_PRESALE_HOT_WALLET_ADDRESS;
+  const gap={lt:'24',hash:'ac'.repeat(32)}, wrong={...gap,hash:'bc'.repeat(32)};
+  await repo.rememberInboundGap(wallet,gap,now);
+  await requireCursors(db);
+  await assert.rejects(repo.rememberInboundGap(wallet,wrong,now),/not persisted/);
+  await assert.rejects(repo.saveScanCursor(wallet,wrong,now,wrong),/gap changed/);
+  assert.equal((await repo.getScanCursor(wallet)).lt,'12');
+  assert.deepEqual(await repo.getInboundGap(wallet),gap);
+  await assert.rejects(client.prepare('DELETE FROM chain_scan_cursors WHERE wallet_address = ?').bind(wallet).run());
+  await repo.saveScanCursor(wallet,gap,now,gap);
+  assert.equal((await repo.getScanCursor(wallet)).lt,'24');
+  assert.equal(await repo.getInboundGap(wallet),null);
+  await requireCursors(db);
+  await repo.rememberInboundGap('foreign',gap,now);
+  await assert.rejects(requireCursors(db),/FOREIGN_CURSOR/);
 });
