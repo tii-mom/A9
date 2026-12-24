@@ -829,3 +829,88 @@ for(const enabled of [false,true])test('starter chest stays in Vault when openin
   assert.equal(await page.locator('main footer, .links').count(),0);
   assert.equal(state.submissions.length,0);
 });
+
+for (const surface of ['web','mini']) {
+  test(`market tier filter pages before filtering · ${surface}`,async t=>{
+    const {page,state,errors,button,login,expectNoOverflow}=await openCandidate(t,surface,{writeEnabled:true,
+      channels:{web:true,mini:true}});
+    await login();
+    const sample=state.listings[0], synthetic=[];
+    const add=(tier,count,start)=>{
+      for(let i=0;i<count;i++){
+        const serial=String(start+i).padStart(12,'0');
+        synthetic.push({...sample,tier,listingId:'qcl_'+serial,cardId:'qc_'+serial,
+          askA9Raw:(BigInt(start+i)*1000000000n).toString(),
+          faceValueRaw:state.config.questCards.tiers[tier].faceValueRaw,
+          createdAt:sample.createdAt+i});
+      }
+    };
+    add('T1',50,1);
+    add('T2',1,51);
+    add('T3',1,52);
+    add('T4',1,53);
+    add('T5',51,54);
+    state.listings=synthetic;
+    state.listingsPageSize=50;
+    state.requests.length=0;
+    const request=(tier,cursor=null)=>state.requests.some(r=>{
+      if(r.method!=='GET'||r.path!=='/api/market/listings')return false;
+      const params=new URLSearchParams(r.query);
+      return params.get('tier')===tier&&params.get('cursor')===cursor;
+    });
+    const listings=page.locator('.offer-grid .listing');
+    const waitTier=(tier,count)=>page.waitForFunction(({tier,count})=>{
+      const cards=[...document.querySelectorAll('.offer-grid .listing')];
+      return cards.length===count&&cards.every(c=>c.querySelector('.between b').textContent.startsWith(tier+' ·'));
+    },{tier,count});
+    const selectTier=tier=>page.locator('.tier-filter').getByRole('button',{name:tier,exact:true}).click();
+    await page.evaluate(()=>{location.hash='#/market?tab=trade&view=buy';});
+    await waitTier('T1',50);
+    assert.equal(request(null),true);
+    // Sort remains selected across a fresh query; T5 is absent from the first unfiltered page.
+    await page.getByLabel('Sort',{exact:true}).selectOption({index:2});
+    await selectTier('T5');
+    await waitTier('T5',50);
+    assert.equal(request('T5'),true);
+    assert.equal(await page.getByLabel('Sort',{exact:true}).evaluate(e=>e.selectedIndex),2);
+    await button('Load more').click();
+    await waitTier('T5',51);
+    assert.equal(request('T5','50'),true);
+    assert.equal(await button('Load more').count(),0);
+    for(const tier of ['T2','T3','T4']){
+      await selectTier(tier);
+      await waitTier(tier,1);
+      assert.equal(request(tier),true);
+    }
+    // A previous tier's slow response must not repaint or advance the active tier's cursor.
+    let release;
+    const held=new Promise(resolve=>{release=resolve;});
+    state.listingsReadGate=tier=>tier==='T2'?held:undefined;
+    const prior=state.requests.filter(r=>r.path==='/api/market/listings'&&new URLSearchParams(r.query).get('tier')==='T2').length;
+    try {
+      await selectTier('T2');
+      await waitUntil(()=>state.requests.filter(r=>r.path==='/api/market/listings'&&new URLSearchParams(r.query).get('tier')==='T2').length>prior,'delayed T2');
+      await selectTier('T5');
+      await waitTier('T5',50);
+      const returned=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/market/listings'&&
+        new URL(r.url()).searchParams.get('tier')==='T2');
+      release();
+      await returned;
+      await page.evaluate(()=>new Promise(requestAnimationFrame));
+      await waitTier('T5',50);
+      await button('Load more').click();
+      await waitTier('T5',51);
+    } finally {release();state.listingsReadGate=null;}
+    assert.equal(await page.locator('.tier-filter button[aria-pressed=true]').textContent(),'T5');
+    // Direct fusion-to-market tier link uses the same server-side filter.
+    await page.evaluate(()=>{location.hash='#/market?tab=trade&view=sell';});
+    await page.locator('.sale-card').first().waitFor();
+    await page.evaluate(()=>{location.hash='#/market?tab=trade&view=buy&tier=T5';});
+    await waitTier('T5',50);
+    assert.equal(await page.locator('.tier-filter button[aria-pressed=true]').textContent(),'T5');
+    assert.equal(state.requests.filter(r=>r.path.startsWith('/api/market/listings')&&r.method!=='GET').length,0);
+    assert.equal(state.submissions.length,0);
+    assert.deepEqual(errors,[]);
+    await expectNoOverflow(surface+' filtered market');
+  });
+}

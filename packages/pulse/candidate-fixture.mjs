@@ -266,7 +266,17 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       return apiResponse(route,{outputCard:output});
     }
     if (method==='GET'&&path==='/api/market/listings') {
-      return apiResponse(route,{items:structuredClone(state.listings.filter(item=>item.status==='OPEN')),nextCursor:null});
+      // Keep legacy one-page fixtures unchanged unless this test opts into pagination.
+      const pageSize=state.listingsPageSize;
+      if(!pageSize)return apiResponse(route,{items:structuredClone(state.listings.filter(item=>item.status==='OPEN')),nextCursor:null});
+      const tier=url.searchParams.get('tier');
+      const offset=Number(url.searchParams.get('cursor')||0);
+      const items=state.listings.filter(item=>item.status==='OPEN'&&(!tier||item.tier===tier))
+        .sort((a,b)=>BigInt(a.askA9Raw)<BigInt(b.askA9Raw)?-1:BigInt(a.askA9Raw)>BigInt(b.askA9Raw)?1:
+          a.createdAt-b.createdAt||a.listingId.localeCompare(b.listingId));
+      await state.listingsReadGate?.(tier,offset);
+      return apiResponse(route,{items:structuredClone(items.slice(offset,offset+pageSize)),
+        nextCursor:offset+pageSize<items.length?String(offset+pageSize):null});
     }
     if (method==='POST'&&path==='/api/market/listings') {
       const source=state.cards.find(item=>item.cardId===body.cardId);

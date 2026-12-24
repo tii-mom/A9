@@ -538,14 +538,16 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const lists=paths.map(()=>[]);
     const content=node('div','collection');
     parent.append(content);
-    const paint=()=>draw(content,lists,paint);
+    const current=()=>active() && root.contains(parent);
+    const paint=()=>{if(current())draw(content,lists,paint);};
     await Promise.all(paths.map(async(path,i)=>{
       const more=button(t('加载更多','Load more'),next);
-      let cursor;
+      let cursor, initialError;
       async function next(){
-        const result=await client.get(path+(cursor?'?cursor='+encodeURIComponent(cursor):''));
-        if(!active())return;
+        const result=await client.get(path+(cursor?(path.includes('?')?'&':'?')+'cursor='+encodeURIComponent(cursor):''));
+        if(!current())return;
         check(Array.isArray(result?.items));
+        initialError?.remove();
         lists[i].push(...result.items);
         if(result.nextCursor && result.nextCursor!==cursor){
           cursor=result.nextCursor;
@@ -554,7 +556,11 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         paint();
       }
       try {await next();}
-      catch (error) {parent.append(note(failureNotice(error,t) || t('暂时无法读取，请稍后重试。','Could not load. Retry shortly.')),more);}
+      catch (error) {
+        if(!current())return;
+        initialError=note(failureNotice(error,t) || t('暂时无法读取，请稍后重试。','Could not load. Retry shortly.'));
+        parent.append(initialError,more);
+      }
     }));
   }
 
@@ -664,27 +670,45 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     controls.append(choices,sort);
     root.append(controls);
     let selected=tiers.includes(filter)?filter:'';
-    await collection(root,[market],(content,[items],paint)=>{
-      choices.replaceChildren();
-      for(const tier of ['',...tiers]){
-        const chip=node('button','',tier||t('全部','All'));
-        chip.setAttribute('aria-pressed',String(tier===selected));
-        chip.onclick=()=>{selected=tier;paint();};
-        choices.append(chip);
-      }
-      sort.onchange=paint;
-      const matching=items.filter(o=>o.status==='OPEN' && (!selected||o.tier===selected) && tiers.includes(o.tier) &&
-        cardId.test(o.cardId) && listingId.test(o.listingId) && amount(o.askA9Raw) && amount(o.faceValueRaw));
-      matching.sort((a,b)=>{
-        if(sort.selectedIndex===2)return b.createdAt-a.createdAt;
-        const ratio=sort.selectedIndex===1;
-        const delta=BigInt(a.askA9Raw)*(ratio?BigInt(b.faceValueRaw):1n)-BigInt(b.askA9Raw)*(ratio?BigInt(a.faceValueRaw):1n);
-        return delta<0n?-1:delta>0n?1:0;
-      });
-      const grid=node('div','offer-grid');
-      grid.append(...matching.map((item,i)=>purchase(item,i,paint)));
-      content.replaceChildren(matching.length?grid:note(t('暂无挂单。','No listings.')));
+    const results=node('div','tx-list');
+    root.append(results);
+    let repaint=()=>{};
+    sort.onchange=()=>repaint();
+    const chips=['',...tiers].map(tier=>{
+      const chip=node('button','',tier||t('全部','All'));
+      chip.onclick=()=>{if(selected!==tier)void selectTier(tier);};
+      choices.append(chip);
+      return {tier,chip};
     });
+    async function selectTier(tier){
+      selected=tier;
+      for(const {tier:value,chip} of chips)chip.setAttribute('aria-pressed',String(value===selected));
+      // Every tier has its own server-filtered cursor. Detaching the previous
+      // collection also fences off late responses from another tier.
+      repaint=()=>{};
+      const page=node('div','tx-list');
+      const loading=note(t('读取中…','Loading…'));
+      page.append(loading);
+      results.replaceChildren(page);
+      const path=market+(tier?'?tier='+encodeURIComponent(tier):'');
+      await collection(page,[path],(content,[items],paint)=>{
+        loading.remove();
+        repaint=paint;
+        const matching=items.filter(o=>o.status==='OPEN' && (!tier||o.tier===tier) && tiers.includes(o.tier) &&
+          cardId.test(o.cardId) && listingId.test(o.listingId) && amount(o.askA9Raw) && amount(o.faceValueRaw));
+        matching.sort((a,b)=>{
+          if(sort.selectedIndex===2)return b.createdAt-a.createdAt;
+          const ratio=sort.selectedIndex===1;
+          const delta=BigInt(a.askA9Raw)*(ratio?BigInt(b.faceValueRaw):1n)-BigInt(b.askA9Raw)*(ratio?BigInt(a.faceValueRaw):1n);
+          return delta<0n?-1:delta>0n?1:0;
+        });
+        const grid=node('div','offer-grid');
+        grid.append(...matching.map((item,i)=>purchase(item,i,paint)));
+        content.replaceChildren(matching.length?grid:note(t('暂无挂单。','No listings.')));
+      });
+      loading.remove();
+    }
+    await selectTier(selected);
     const caps=node('details','caps panel');
     caps.append(node('summary','',t('官方直购 · T4 / T5 绑定卡','Official · Bound T4 / T5')));
     official(caps,'T4');

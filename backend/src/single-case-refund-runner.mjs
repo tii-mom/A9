@@ -342,7 +342,7 @@ export function createOldPathEngineView(engine, excludedOrderIds) {
     get(target, prop) {
       if (prop === 'listOpenPayouts' && typeof target.listOpenPayouts === 'function') {
         return async (opts) => {
-          const rows = await target.listOpenPayouts(opts);
+          const rows = await target.listOpenPayouts({ ...opts, excludedOrderIds: [...excludedOrderIds] });
           return (rows || []).filter((p) => !(p?.orderId && excludedOrderIds.has(p.orderId)));
         };
       }

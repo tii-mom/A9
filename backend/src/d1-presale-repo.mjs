@@ -737,16 +737,24 @@ export class D1PresaleRepo {
     }
   }
 
-  async listOpenPayouts({ limit = 50, reconcileOnly = false } = {}) {
+  async listOpenPayouts({ limit = 50, reconcileOnly = false, excludedOrderIds = [] } = {}) {
+    if (!Array.isArray(excludedOrderIds) || excludedOrderIds.some(id => typeof id !== 'string' || !id)) {
+      throw new TypeError('invalid excludedOrderIds');
+    }
     const safeLimit = limit === null || limit === undefined ? null : Math.max(1, Math.min(Number(limit) || 50, 500));
     // Filter before LIMIT so a backlog of unsent orders cannot hide a receipt.
     const filter = reconcileOnly
       ? "(status IN ('BROADCASTING', 'SENT') OR (status = 'RETRY' AND ambiguous = 1))"
       : "status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')";
-    const sql = `SELECT * FROM presale_payouts WHERE ${filter} ORDER BY created_at ASC${safeLimit ? ' LIMIT ?' : ''}`;
-    const res = safeLimit
-      ? await this.db.prepare(sql).bind(safeLimit).all()
-      : await this.db.prepare(sql).all();
+    // Exclude approved single-case order IDs before LIMIT. One JSON bind avoids
+    // a placeholder per approval; NULL (unassociated refunds) remains eligible.
+    const exclusion = excludedOrderIds.length
+      ? ' AND (order_id IS NULL OR order_id NOT IN (SELECT value FROM json_each(?)))' : '';
+    const args = excludedOrderIds.length ? [JSON.stringify(excludedOrderIds)] : [];
+    if (safeLimit) args.push(safeLimit);
+    const sql = `SELECT * FROM presale_payouts WHERE ${filter}${exclusion} ORDER BY created_at ASC${safeLimit ? ' LIMIT ?' : ''}`;
+    const stmt = this.db.prepare(sql);
+    const res = args.length ? await stmt.bind(...args).all() : await stmt.all();
     return (res?.results || []).map(rowToPayout);
   }
 

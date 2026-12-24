@@ -2685,8 +2685,13 @@ export class MemoryPresaleRepo {
     return true;
   }
 
-  async listOpenPayouts({ limit = 50, reconcileOnly = false } = {}) {
+  async listOpenPayouts({ limit = 50, reconcileOnly = false, excludedOrderIds = [] } = {}) {
+    if (!Array.isArray(excludedOrderIds) || excludedOrderIds.some(id => typeof id !== 'string' || !id)) {
+      throw new TypeError('invalid excludedOrderIds');
+    }
+    const excluded = new Set(excludedOrderIds);
     const rows = [...this.payouts.values()]
+      .filter(p => !(p.orderId && excluded.has(p.orderId)))
       .filter((p) => reconcileOnly
         ? ['BROADCASTING', 'SENT'].includes(p.status) || (p.status === 'RETRY' && p.ambiguous)
         : ['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status))
