@@ -619,7 +619,7 @@ export function createApiRouter({
         && auth.transport === 'cookie' && policy.web;
       const miniChannel = browserOrigin === 'https://app.a9.lat' && /^Bearer [a-f0-9]{64}$/i.test(authorization)
         && auth.transport === 'bearer' && policy.mini;
-      if (!(webChannel || miniChannel)) return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放支付', 403);
+      if (!(webChannel || (miniChannel && pathname !== '/api/presale/direct-intent'))) return err('CHECKOUT_CHANNEL_CLOSED', '当前渠道暂未开放支付', 403);
       const channelWallet = await auth.wallet();
       if (miniChannel) {
         // D-13：仅凭 app.a9.lat Origin + 任意钱包 Bearer 不再足以使用 Telegram 批准的 mini 渠道。
@@ -650,7 +650,7 @@ export function createApiRouter({
       if (!hardStop.ok) return err(hardStop.code, '库存硬停线配置无效，暂停新增交易', 503);
       const presaleMinRaw = resolvePresaleMinA9Raw(env);
       let requiredA9Raw = 0n;
-      if (pathname === '/api/presale/intent') {
+      if (pathname === '/api/presale/intent' || pathname === '/api/presale/direct-intent') {
         // Exact per-SKU A9 requirement (base + max boost); the hard-stop floor is an
         // additional AND condition, never a replacement for this check.
         const sku = resolveRequestedChestSku(body?.skuId, body?.tonAmount ?? body?.gramAmount);
@@ -1926,7 +1926,7 @@ export function createApiRouter({
       if (e instanceof PresaleError && (e.code === 'SKU_NOT_OPEN' || e.code === 'OPEN_MODE_NOT_OPEN')) {
         return err(e.code, e.message, 403);
       }
-      if (e instanceof PresaleError && (e.code === 'IDEMPOTENCY_CONFLICT' || e.code === 'PAYOUT_CONFLICT')) return err(e.code, e.message, 409);
+      if (e instanceof PresaleError && (e.code === 'DIRECT_ORDER_UNRESOLVED' || e.code === 'IDEMPOTENCY_CONFLICT' || e.code === 'PAYOUT_CONFLICT')) return err(e.code, e.message, 409);
       if (e instanceof PresaleError && e.code === 'PENDING_ORDER_LIMIT') {
         return err(e.code, 'too many unpaid orders for this wallet; finish or wait for expiry', 429);
       }

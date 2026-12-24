@@ -19,6 +19,7 @@ import {privateView, marketTools, decodeChests, mountCatalog, catalogSummary, wa
 
 const surface = __A9_SURFACE__;
 const mini = surface === 'mini';
+const directEnabled = typeof __A9_DIRECT_CHECKOUT_V1__ !== 'undefined' && __A9_DIRECT_CHECKOUT_V1__ === true;
 const channel = mini ? 'mini' : 'web';
 // D-09: initData from hash -> query -> Telegram-injected window.Telegram.WebApp
 // (no external SDK, no CSP change, never logged or persisted; re-read on sign-in).
@@ -323,7 +324,7 @@ const delivery=deliveryObserver({
     return item;
   },
   invalid:reset,
-  changed:(item,finished)=>updateVaultOrder?.(item,finished),
+  changed:(item,finished)=>{ finishDirectAttempt(item,finished,delivery.current()?.state); updateVaultOrder?.(item,finished); },
   clear:()=>{
     deliveryPanel.remove();
     deliveryPanel.replaceChildren();
@@ -436,14 +437,16 @@ function catalogInvites(app,data,openChest) {
     item.append(card,strip);
   }
   if (document.hidden || suspended) return;
+  if (savedDirectSku() && checkingSession) return;
   const resume = returnSku;
-  const id = resume?.id || pendingSku;
+  const id = resume?.id || pendingSku || savedDirectSku();
   if (!id) return;
   const sku = data.skus.find(s=>s.skuId===id);
   forgetSelection();
   if (!sku || document.querySelector('dialog[open]')) return;
   if (resume && (!me || Date.now()>=resume.until || !available(sku,data.config))) return;
   openChest(id);
+  document.querySelector('#direct-recovery')?.remove();
 }
 
 function invitePanel(host, query, write) {
@@ -698,7 +701,7 @@ function present({title,rows,prepare,after,existing=false,config,purchase}) {
     const intent = await prepare();
     let attempted = false, state, returned;
     try {
-      await reviewAndSend({client,wallet,current:sdk.current,intent,send:tx=>{
+      await reviewAndSend({client,wallet,current:sdk.current,intent,strictReview:true,send:tx=>{
         if (purchase) returned=delivery.arm({wallet,config,...purchase});
         attempted = true;
         say(returnNote());
@@ -1437,6 +1440,7 @@ function captureDraft(app) {
   };
 }
 function mount({app,match,data,render:paint,restore,openChest}) {
+  if (!savedDirectSku()) document.querySelector('#direct-recovery')?.remove();
   render = paint;
   refreshWelcome = null;
   resumeVault = null;
@@ -1519,18 +1523,105 @@ function available(sku,config) {
   try { return checkoutPricing(config,sku).totalPayNano===sku.totalPayNano; }
   catch { return false; } // An incomplete or inconsistent fee schedule is view-only.
 }
-function chest({sku,modal,data,render}) {
-  forgetSelection();
-  const thumb=modal.querySelector('.buy-total .m-chest-art');
-  if (thumb) void decodeChests().then(image=>{
-    if (thumb.isConnected && image) thumb.style.setProperty('--atlas','url("'+image.src+'")');
-  });
+
+// This opaque key is scoped to the current browser tab. It contains no wallet,
+// order, credential or receipt data. A retry after a lost response therefore
+// uses the same server idempotency key while another tab gets its own attempt.
+const DIRECT_ATTEMPT_KEY = 'a9.direct.v1';
+const directQuoteKey = (sku, config) => [
+  sku.skuId, sku.priceNano, sku.totalPayNano, sku.baseA9Raw, sku.maxBoostA9Raw, sku.cardQuotaA9Raw, sku.chestRewardVersion,
+  config?.network, config?.protocolVersion,
+  config?.presaleHotWallet?.deliveryFeeNano, config?.presaleHotWallet?.refundFeeNano,
+  config?.presaleHotWallet?.userFaultFeeNano ?? '', config?.presaleHotWallet?.address || '',
+  config?.presaleSaleWallet?.address || '', config?.presaleHotWallet?.open, config?.presaleHotWallet?.enabled,
+  JSON.stringify(config?.presaleHotWallet?.allowedSkus || []), pendingReferrer() || '', 'INSTANT'
+].join('|');
+function directAttempt(sku, wallet, config) {
+  const quote = directQuoteKey(sku, config);
+  let saved;
+  try { saved = JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null'); }
+  catch { throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'}); }
+  if (saved && (saved.wallet !== wallet || saved.quote !== quote || saved.skuId !== sku.skuId || saved.openMode !== 'INSTANT')) {
+    // An unresolved POST may already have reserved an order. Never discard
+    // that attempt merely because the user changed SKU, wallet or quote.
+    throw Object.assign(new Error('ATTEMPT_CONFLICT'), {code:'ATTEMPT_CONFLICT'});
+  }
+  if (!saved) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const suffix = [...bytes].map(v=>v.toString(16).padStart(2,'0')).join('');
+    saved = {key:'a9-direct-'+suffix,wallet,quote,skuId:sku.skuId,openMode:'INSTANT',createdAt:Date.now()};
+    try { sessionStorage.setItem(DIRECT_ATTEMPT_KEY,JSON.stringify(saved)); }
+    catch { throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'}); }
+  }
+  if (typeof saved.key !== 'string' || !/^a9-direct-[a-f0-9]{32}$/.test(saved.key))
+    throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'});
+  return saved.key;
+}
+function clearDirectAttempt() { try { sessionStorage.removeItem(DIRECT_ATTEMPT_KEY); } catch {} }
+function finishDirectAttempt(item,finished,state) { try { const saved=JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null'); if (directEnabled && finished && state === 'done' && saved?.orderId === item?.orderId && saved?.skuId === item?.skuId && saved?.wallet === mainnetKey(item?.walletAddress)) clearDirectAttempt(); } catch {} }
+function directPhase(phase,orderId) {
+  try {
+    const saved=JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null');
+    if (!saved) throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'});
+    saved.phase=phase;
+    if (orderId) saved.orderId=orderId;
+    sessionStorage.setItem(DIRECT_ATTEMPT_KEY,JSON.stringify(saved));
+  } catch (error) {
+    if (error?.code) throw error;
+    throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'});
+  }
+}
+function directSavedPhase() {
+  try { return JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null')?.phase || ''; }
+  catch { return 'unknown'; }
+}
+function savedDirectSku() {
+  try {
+    const saved=JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null');
+    return saved && /^a9-direct-[a-f0-9]{32}$/.test(saved.key) && typeof saved.skuId==='string' ? saved.skuId : null;
+  } catch { return null; }
+}
+function directLabel(phase) {
+  return ({
+    preparing:t('正在准备购买','Preparing purchase'), creating:t('正在创建或恢复订单','Creating or restoring order'),
+    checking:t('正在核验订单与价格','Verifying order and price'), wallet:t('请在钱包确认付款','Confirm payment in your wallet'),
+    submitted:t('付款已提交，正在核验','Payment submitted · Verifying'),
+    unknown:t('付款结果待核验，请勿重复付款','Payment result is unknown · Do not pay again'),
+    retry:t('未建成订单，可用同一次尝试重试','No order response · Retry this attempt'),
+    ready:t('付款前请核对金额和收款条件','Check amount and recipient before payment'),
+  })[phase] || phase;
+}
+function directDetail(sku, config, pricing, t) {
+  const recipient = config?.presaleSaleWallet?.address || config?.presaleHotWallet?.address;
+  let recipientText = t('订单锁定后再次核验','Verified again after order lock');
+  if (recipient) { try { recipientText = shortWallet(recipient); } catch {} }
+  const detailRow = (label,value) => `<div class="buy-line"><span>${label}</span><strong>${value}</strong></div>`;
+  return `<div class="m-live-detail direct-detail">
+    ${buySummary(sku,t,config,String(pricing.totalPayNano),sku.baseA9Raw)}
+    <div class="buy-breakdown">
+      ${detailRow(t('箱价','Chest'),raw(pricing.priceNano)+' GRAM')}
+      ${detailRow(t('配送费','Delivery'),raw(pricing.deliveryFeeNano)+' GRAM')}
+      ${detailRow(t('付款钱包','Payment wallet'),me?.walletKey ? shortWallet(me.walletKey) : t('连接后由本人确认','Confirmed by you after connection'))}
+      ${detailRow(t('收款方','Recipient'),recipientText)}
+      ${detailRow(t('冲关所需 A9','A9 needed for entry'),a9Display(sku.cardQuotaA9Raw).text+' A9')}
+      ${detailRow(t('退款适用费','Refund fee'),raw(pricing.refundFeeNano)+' GRAM')}
+      ${pricing.userFaultFeeNano === null || pricing.userFaultFeeNano === undefined ? '' : detailRow(t('用户原因扣费','User-cause fee'),raw(pricing.userFaultFeeNano)+' GRAM')}
+    </div>
+    <p class="m-note">${t('付款前会再次核对钱包、网络、金额、收款方、备注和有效期。系统或未知异常按适用退款费处理，用户原因按用户原因扣费。结果未知时保留原单，不自动取消、释放或重付。','Before payment we recheck wallet, network, amount, recipient, memo and expiry. System or unknown faults use the applicable refund fee, while user-cause faults use the user-cause fee. An unknown result keeps the original order and never auto-cancels, releases or retries.')}</p>
+    <p class="m-final" role="status"></p>
+  </div>`;
+}
+async function reconnectDirectWallet(wallet) {
+  if (sdk?.current()?.chain === '-239' && mainnetKey(sdk.current().address) === wallet) return;
+  if (!sdk) await provider();
+  sdk.begin?.();
+  const user = await client.login(connect);
+  requireThat(user?.walletKey === wallet && mainnetKey(sdk.current()?.address) === wallet, 'SESSION_CHANGED');
+  me = user;
+}
+function legacyChest({sku,modal,data,render}) {
   const target = modal.querySelector('.m-final');
   const config = data.config;
-  const reward = referralStrip(sku,config,true);
-  if (reward) target.after(reward);
-  if (data?.config) settings = data.config;
-  if (!available(sku,config)) return;
   const wallet = me?.walletKey;
   const button = btn(wallet ? t('创建订单','Create order') : t('连接钱包','Connect wallet'),async ()=>{
     modal.close();
@@ -1546,15 +1637,122 @@ function chest({sku,modal,data,render}) {
     delivery.close();
     await client.check(wallet);
     requireThat(canPay(config),'QUOTE_CHANGED');
-    // D-14: carry the launch invite as the existing `referrerId` field when the
-    // post-login attribution has not consumed it yet. The server resolves it
-    // (and keeps first-touch attribution); self-referral is never sent.
     const referrerId = pendingReferrer();
     const order = await client.post('/api/presale/intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',
       ...(referrerId ? {referrerId} : {})},crypto.randomUUID());
     present({...reviewOrder({order,sku,client,config,wallet,t,channel}),config});
   },'primary wide');
-  target.replaceWith(button);
+  target?.replaceWith(button);
+}
+function chest({sku,modal,data,render}) {
+  if (!directEnabled) return legacyChest({sku,modal,data,render});
+  forgetSelection();
+  const thumb=modal.querySelector('.buy-total .m-chest-art');
+  if (thumb) void decodeChests().then(image=>{
+    if (thumb.isConnected && image) thumb.style.setProperty('--atlas','url("'+image.src+'")');
+  });
+  const config = data.config;
+  const reward = referralStrip(sku,config,true);
+  if (data?.config) settings = data.config;
+  if (!available(sku,config)) return;
+  const pricing = checkoutPricing(config,sku);
+  const detail = modal.querySelector('.m-live-detail');
+  if (!detail) return;
+  detail.outerHTML = directDetail(sku,config,pricing,t);
+  if (reward) modal.querySelector('.direct-detail')?.after(reward);
+  let locked = false;
+  const currentWallet = () => me?.walletKey;
+  const amountLabel = raw(pricing.totalPayNano)+' GRAM';
+  const button = btn(currentWallet() ? t('立即购买 · '+amountLabel,'Buy now · '+amountLabel) : t('连接钱包，继续购买 · '+amountLabel,'Connect wallet to continue · '+amountLabel),async ()=>{
+    if (locked) return;
+    const status = modal.querySelector('.direct-detail .m-final');
+    const set = phase => { status.textContent=directLabel(phase); button.setAttribute('aria-busy',String(!['ready','retry'].includes(phase))); };
+    const wallet = currentWallet();
+    if (!wallet) {
+      locked = true;
+      button.disabled = true;
+      set('preparing');
+      if (me) { returnSku={id:sku.skuId,until:Date.now()+300000}; locked=false; button.disabled=false; return render(); }
+      returnSku={id:sku.skuId,until:Date.now()+300000};
+      return signIn(sku.skuId).then(result=>{
+        if (!modal.isConnected) return;
+        if (!me?.walletKey) { locked=false; button.disabled=false; return result; }
+        locked=false;
+        button.disabled=false;
+        button.textContent=t('立即购买 · '+amountLabel,'Buy now · '+amountLabel);
+        set('ready');
+      });
+    }
+    locked = true;
+    button.disabled = true;
+    let sendEntered = false;
+    try {
+      if (delivery.current() && !delivery.current().finished) {
+        deliveryPanel.classList.remove('compact');
+        set('unknown');
+        return paymentNote();
+      }
+      set('preparing');
+      await reconnectDirectWallet(wallet);
+      verifySession(wallet);
+      await client.check(wallet);
+      requireThat(canPay(config),'QUOTE_CHANGED');
+      const key = directAttempt(sku,wallet,config);
+      if (directSavedPhase() === 'reviewing' || directSavedPhase() === 'sending')
+        throw Object.assign(new Error('ATTEMPT_REVIEW_UNKNOWN'), {code:'ATTEMPT_REVIEW_UNKNOWN'});
+      directPhase('creating');
+      set('creating');
+      const referrerId = pendingReferrer();
+      const order = await client.post('/api/presale/direct-intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',
+        ...(referrerId ? {referrerId} : {})},key);
+      requireThat(order?.orderId && order.walletAddress && mainnetKey(order.walletAddress)===wallet,'SESSION_CHANGED');
+      directPhase('order',order.orderId);
+      if (order.paymentAction !== 'START') throw Object.assign(new Error('ATTEMPT_REVIEW_UNKNOWN'), {code:'ATTEMPT_REVIEW_UNKNOWN'});
+      set('checking');
+      const review = reviewOrder({order,sku,client,config,wallet,t,channel});
+      const intent = await review.prepare();
+      requireThat(/^[a-f0-9]{64}$/.test(order.startProof || ''),'ATTEMPT_REVIEW_UNKNOWN');
+      intent.startProof=order.startProof;
+      directPhase('reviewing');
+      let wake;
+      set('wallet');
+      await reviewAndSend({client,wallet,current:sdk.current,intent,strictReview:true,send:tx=>{
+        directPhase('sending');
+        sendEntered = true;
+        wake = delivery.arm({wallet,config,...review.purchase});
+        set('wallet');
+        say(returnNote());
+        return sdk.send(tx);
+      }});
+      set('submitted');
+      wake?.();
+      // Keep the attempt until authoritative completion.
+      locked = true;
+      button.textContent = t('正在核验原订单','Verifying original order');
+      return t('付款已提交，请勿重复付款。','Payment submitted. Do not pay again.');
+    } catch (error) {
+      const definiteCancel = error?.code === 'WALLET_CANCELLED' || error?.code === 'USER_REJECTED' ||
+        /cancel|reject|declin|not sent/i.test(String(error?.message || ''));
+      const uncertainReview = ['SIGNING_REVIEW_UNKNOWN','SIGNING_ORDER_RECHECK_REQUIRED','ATTEMPT_REVIEW_UNKNOWN'].includes(error?.code);
+      const uncertainSend = sendEntered && !definiteCancel &&
+        (error?.code === 'SUBMISSION_UNKNOWN' || error?.code === 'API_UNAVAILABLE' || error?.code === 'TIMEOUT' || error?.code === 'RATE_LIMITED');
+      if (uncertainReview || uncertainSend || error?.code === 'STORAGE_UNAVAILABLE') {
+        set('unknown');
+        button.textContent = t('查看原单进度','View original order progress');
+        button.disabled = true;
+        locked = true;
+        return paymentNote();
+      }
+      if (error?.code === 'API_UNAVAILABLE' || error?.code === 'TIMEOUT' || error?.code === 'RATE_LIMITED') {
+        set('retry');
+      } else set('ready');
+      button.disabled = false;
+      locked = false;
+      throw error;
+    }
+  },'primary wide');
+  button.dataset.direct='1';
+  modal.querySelector('.m-final').before(button);
 }
 // Theme changes rebuild the header without remounting the current page.
 document.querySelector('#header').addEventListener('click',event=>{

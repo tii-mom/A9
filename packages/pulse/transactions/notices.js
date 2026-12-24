@@ -35,6 +35,10 @@ export function failureNotice(error, t) {
       return t('网络或服务暂不可用，请检查网络后重试。','Could not connect. Check your network and try again.');
     case 'WALLET_CANCELLED':
       return t('已取消连接。','Connection cancelled.');
+    case 'ATTEMPT_CONFLICT':
+      return t('上一笔购买条件仍在核验，请先恢复原单，不要切换条件重付。','The previous purchase is still being checked. Resume that order before changing conditions.');
+    case 'STORAGE_UNAVAILABLE':
+      return t('无法安全保存本次购买尝试，已停止付款。','This purchase cannot be safely resumed, so payment was stopped.');
     // D-12 (d12-newbie contract): starter-card global quota exhausted.
     case 'NEWBIE_CARD_QUOTA_EXHAUSTED':
     case 'PROMO_CARD_QUOTA_EXHAUSTED':

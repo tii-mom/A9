@@ -70,7 +70,10 @@ export async function handleChestPresaleRoutes(ctx) {
     return ok(await presaleEngine.getQuota(walletAddress, nowSec));
   }
 
-  if (method === 'POST' && pathname === '/api/presale/intent') {
+  const direct = pathname === '/api/presale/direct-intent';
+  if (method === 'POST' && (direct || pathname === '/api/presale/intent')) {
+    if (direct && (env.A9_DIRECT_V1 !== '1' || env.A9_NETWORK !== 'mainnet' || env.A9_PROTOCOL_VERSION !== 'v17.5'))
+      return err('CHECKOUT_CHANNEL_CLOSED', 'Direct checkout disabled', 403);
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
     const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
     if (!pilotAllows(env, identity.accountId)) return pilotDenied();
@@ -89,10 +92,13 @@ export async function handleChestPresaleRoutes(ctx) {
       return err('SKU_REQUIRED', 'skuId is required; only the 6 valid Chest Mall SKUs are accepted', 400);
     }
     const idempotencyKey = extractHeader(headers, 'x-idempotency-key') || null;
+    if (direct && (!/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey || '') || !skuId || openMode !== 'INSTANT' ||
+        Object.keys(body).some(k=>!['walletAddress','skuId','openMode','referrerId'].includes(k))))
+      return err('INVALID_DIRECT_INTENT','Invalid purchase attempt',400);
     const ref = await resolveReferrer(body?.referrerId, identity.network);
     const previousRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
     const existing = await presaleEngine.getIdempotentOrder(walletAddress, {
-      idempotencyKey, skuId, amount, openMode,
+      direct, idempotencyKey, skuId, amount, openMode,
       referrerId: socialStore ? (previousRef || ref) : null,
       implicitReferral: !String(body?.referrerId ?? '').trim(),
     });
@@ -116,7 +122,7 @@ export async function handleChestPresaleRoutes(ctx) {
     }
     if (socialStore && ref) await socialStore.bindReferral(walletAddress, ref, nowSec);
     const effectiveRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
-    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey }));
+    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey, direct }));
   }
 
   // 自助取消本人未付款订单（需钱包会话）；已入账或已过期订单拒绝。

@@ -191,7 +191,7 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
   return {revision:()=>revision, get, post, patch:(path,body)=>run('PATCH',path,body),check,restore,login,logout,clear};
 }
 
-export async function reviewAndSend({client, wallet, current, send, intent}) {
+export async function reviewAndSend({client, wallet, current, send, intent, strictReview = false}) {
   const assertConnected = () => {
     const account = current();
     requireThat(account?.chain === '-239' && mainnetKey(account.address) === wallet, 'SESSION_CHANGED');
@@ -201,7 +201,13 @@ export async function reviewAndSend({client, wallet, current, send, intent}) {
   assertConnected();
   const tx = intent.transaction;
   const payload = JSON.stringify(intent);
-  const reviewed = await client.post('/api/wallet/signing-review',intent);
+  let reviewed;
+  try { reviewed = await client.post('/api/wallet/signing-review',intent); }
+  catch (error) {
+    if (strictReview && ['API_UNAVAILABLE','TIMEOUT','RATE_LIMITED'].includes(error?.code))
+      throw Object.assign(error,{code:'SIGNING_REVIEW_UNKNOWN'});
+    throw error;
+  }
   requireThat(reviewed?.intentId && reviewed.expiresAt === tx.validUntil && tx.validUntil > now() &&
     (intent.action !== 'presale' || reviewed.intentId === 'web17-pay:' + intent.refId) &&
     payload === JSON.stringify(intent), 'SIGNING_ORDER_RECHECK_REQUIRED');

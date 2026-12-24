@@ -597,7 +597,7 @@ export class PresaleEngine {
     walletAddress,
     tonAmount,
     nowSec = Math.floor(Date.now() / 1000),
-    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null } = {},
+    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false } = {},
   ) {
     if (!walletAddress) throw new PresaleError('BAD_WALLET', 'walletAddress required');
     if (!this.open) throw new PresaleError('PRESALE_CLOSED', 'presale is closed');
@@ -663,6 +663,8 @@ export class PresaleEngine {
     const promoCardCount = refCardSpecs[0]?.count || 0;
 
     const stableOrderId = await idempotentOrderId(walletKey, idempotencyKey);
+    if (direct && (!stableOrderId || !this.repo.db || !this.repo.createOrderAtomic))
+      throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Atomic checkout unavailable');
     const existingOrder = async () => {
       if (!stableOrderId) return null;
       const existing = await this.repo.getOrder(stableOrderId);
@@ -673,7 +675,7 @@ export class PresaleEngine {
         throw new PresaleError('IDEMPOTENCY_CONFLICT', 'idempotency key was already used with different order details');
       }
       const reservation = typeof this.repo.getReservation === 'function' ? await this.repo.getReservation(stableOrderId) : null;
-      return this.formatOrder(existing, reservation);
+      return this.replayOrder(existing, reservation, direct);
     };
     const prior = await existingOrder();
     if (prior) return prior;
@@ -745,6 +747,12 @@ export class PresaleEngine {
       updatedAt: nowSec,
     };
 
+    order.direct = direct;
+    const startProof = direct ? randomHex(32) : null;
+    if (direct) {
+      const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(startProof));
+      order.directProof = Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');
+    }
     const walletQuota = this._quotaFor(walletKey);
     if (typeof this.repo.createOrderAtomic === 'function') {
       const outcome = await this.repo.createOrderAtomic(order, reservation, {
@@ -759,6 +767,7 @@ export class PresaleEngine {
       if (!outcome?.ok) {
         const replay = await existingOrder();
         if (replay) return replay;
+        if (outcome?.code === 'DIRECT_ORDER_UNRESOLVED') throw new PresaleError(outcome.code,'Check previous order');
         if (outcome?.code === 'PENDING_ORDER_LIMIT') {
           throw new PresaleError('PENDING_ORDER_LIMIT', 'too many unpaid orders for this wallet');
         }
@@ -790,7 +799,8 @@ export class PresaleEngine {
         if (reservedA9Raw >= this.totalCapA9Raw) throw new PresaleError('SOLD_OUT', 'presale sold out');
         throw new PresaleError('EXCEEDS_POOL', 'exceeds remaining presale supply');
       }
-      return this.formatOrder(order, reservation);
+      const result = this.formatOrder(order, reservation);
+      return direct ? {...result,paymentAction:'START',startProof} : result;
     }
 
     const inserted = await this.repo.insertOrderIfCapacity(order, {
@@ -814,7 +824,13 @@ export class PresaleEngine {
     return o ? this.formatOrder(o) : null;
   }
 
-  async getIdempotentOrder(walletAddress, {
+  replayOrder(order, reservation, direct) {
+    if (!!order.direct !== direct) throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Checkout entry mismatch');
+    const result = this.formatOrder(order, reservation);
+    return direct ? {...result,paymentAction:'RECOVER',paymentAvailable:false} : result;
+  }
+
+  async getIdempotentOrder(walletAddress, {direct = false,
     idempotencyKey, skuId, amount, openMode = 'INSTANT', referrerId = null, implicitReferral = false,
   } = {}) {
     const walletKey = addressKey(walletAddress);
@@ -838,7 +854,7 @@ export class PresaleEngine {
       throw new PresaleError('IDEMPOTENCY_CONFLICT', 'idempotency key was already used with different order details');
     }
     const reservation = typeof this.repo.getReservation === 'function' ? await this.repo.getReservation(orderId) : null;
-    return this.formatOrder(order, reservation);
+    return this.replayOrder(order, reservation, direct);
   }
 
   /**

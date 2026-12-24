@@ -86,6 +86,7 @@ function rowToOrder(r) {
   if (!r) return null;
   return {
     orderId: r.order_id,
+    direct: r.direct_entry === 1,
     walletAddress: r.wallet_address,
     walletKey: r.wallet_key || addressKey(r.wallet_address),
     tgUserId: r.tg_user_id || null,
@@ -1599,20 +1600,27 @@ export class D1PresaleRepo {
         tailArgs.push(...gramWhere.args);
       }
 
+      // Tag only rows actually inserted. Missing/partial schema must abort the batch.
+      const directColumns = o.direct ? ', direct_entry, direct_proof' : '';
+      const directValues = o.direct ? `, CASE WHEN EXISTS (
+        SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='direct_wallet_guard'
+        AND tbl_name='presale_orders') AND EXISTS (
+        SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='direct_review_guard'
+        AND tbl_name='wallet_payment_intents') THEN 1 ELSE NULL END, ?` : '';
       const stmts = [
         this.db
           .prepare(
             `INSERT INTO presale_orders
                (order_id, wallet_address, wallet_key, tg_user_id, referrer_id, sku_id, open_mode, ton_nano, a9_amount_raw, memo, status,
-                refund_ton_nano, expires_at, created_at, updated_at, checkout_quote_json)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', '0', ?, ?, ?, ?
+                refund_ton_nano, expires_at, created_at, updated_at, checkout_quote_json${directColumns})
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', '0', ?, ?, ?, ?${directValues}
              ${whereClause}`,
           )
           .bind(
             o.orderId, o.walletAddress, o.walletKey, o.tgUserId, o.referrerId, o.skuId || null, o.openMode || 'INSTANT',
             o.tonNano.toString(), o.a9AmountRaw.toString(), o.memo,
             o.expiresAt, o.createdAt, o.updatedAt, o.checkoutQuoteJson ?? null,
-            ...tailArgs,
+            ...(o.direct ? [o.directProof] : []), ...tailArgs,
           ),
         // Statement 2: base_a9_raw is NOT NULL; if Statement 1 inserted 0 rows, subquery returns NULL -> full batch rollback!
         this.db
@@ -1625,7 +1633,7 @@ export class D1PresaleRepo {
                 snapshot_promo_wallet, snapshot_at, created_at, updated_at)
              VALUES (
                ?, ?,
-               (SELECT a9_amount_raw FROM presale_orders WHERE order_id = ?),
+               (SELECT a9_amount_raw FROM presale_orders WHERE order_id = ?${o.direct?' AND changes()=1':''}),
                ?, '0', '0',
                '0', 0, ?, ?, 'NONE',
                ?, ?, ?, 'ACTIVE',
@@ -1730,6 +1738,7 @@ export class D1PresaleRepo {
         await this.db.batch(stmts);
         return { ok: true };
       } catch (e) {
+        if (/DIRECT_ORDER_UNRESOLVED/.test(String(e))) return {ok:false,code:'DIRECT_ORDER_UNRESOLVED'};
         if (await this.getOrder(o.orderId)) return { ok: false, code: 'ORDER_EXISTS' };
         if (!isNotNullOrConstraint(e)) throw e;
         // Check whether promo_budget_ledger CAS conflicted concurrently -> retry with fresh snapshot

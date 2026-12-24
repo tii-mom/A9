@@ -41,7 +41,7 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
       env.A9_PRESALE_OPEN !== '1' || !approved) throw new Error('SIGNING_ACTION_DISABLED');
   const ref = body.refId;
   if (typeof ref !== 'string' || !/^[0-9a-f]{32}$/.test(ref) || body.queryId !== '0' ||
-      Object.keys(body).some(k => !['action','refId','transaction','queryId'].includes(k))) throw new Error('INVALID_SIGNING_REQUEST');
+      Object.keys(body).some(k => !['action','refId','transaction','queryId','startProof'].includes(k))) throw new Error('INVALID_SIGNING_REQUEST');
   const owner = basechain(wallet.walletAddress, network);
   const hot = basechain(env.A9_PRESALE_HOT_WALLET_ADDRESS, network);
   const master = basechain(env.A9_JETTON_MASTER_ADDRESS, network);
@@ -60,6 +60,14 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
       !['cookie','bearer'].includes(wallet.purpose)) throw new Error('SIGNING_STATE_UNAVAILABLE');
 
   const row = await db.prepare('SELECT * FROM presale_orders WHERE order_id = ? AND wallet_key = ?').bind(ref, owner).first();
+  if (row?.direct_entry === 1) {
+    if (wallet.purpose !== 'cookie' || env.A9_DIRECT_V1 !== '1' ||
+        typeof body.startProof !== 'string' || !/^[a-f0-9]{64}$/.test(body.startProof))
+      throw new Error('SIGNING_INTENT_INVALID');
+    const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body.startProof));
+    if (Array.from(new Uint8Array(bytes),v=>v.toString(16).padStart(2,'0')).join('') !== row.direct_proof)
+      throw new Error('SIGNING_INTENT_INVALID');
+  } else if (Object.hasOwn(body,'startProof')) throw new Error('INVALID_SIGNING_REQUEST');
   if (!row || row.status !== 'PENDING_PAYMENT' || row.inbound_tx_hash !== null || row.payout_tx_hash !== null ||
       row.wallet_key !== owner || basechain(row.wallet_address, network) !== owner ||
       row.memo !== 'buy:' + ref || row.open_mode !== 'INSTANT' || row.refund_ton_nano !== '0' ||
@@ -97,9 +105,10 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
   // Recheck all payment data and any newly observed receipt inside the same D1 statement.
   const intentId = 'web17-pay:' + ref;
   const hash = await digestInput(input);
+  const direct = row.direct_entry === 1;
   const saved = await db.prepare(`INSERT INTO wallet_payment_intents
-    (intent_id, wallet_key, network, action, target_address, amount, payload_hash, expires_at, created_at, status)
-    SELECT ?, ?, ?, 'presale', ?, ?, ?, ?, ?, 'VERIFIED'
+    (intent_id, wallet_key, network, action, target_address, amount, payload_hash, expires_at, created_at, status${direct?', direct_proof':''})
+    SELECT ?, ?, ?, 'presale', ?, ?, ?, ?, ?, 'VERIFIED'${direct?', ?':''}
     FROM presale_orders o
     WHERE order_id=? AND wallet_key=? AND wallet_address=? AND sku_id=? AND open_mode='INSTANT'
       AND ton_nano=? AND a9_amount_raw=? AND memo=? AND created_at=? AND expires_at=? AND checkout_quote_json=?
@@ -109,7 +118,7 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
       AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)
     ON CONFLICT(intent_id) DO NOTHING`)
     .bind(intentId, owner, wallet.network, quotePayTo, quote.payTonNano, hash, input.validUntil, nowSec,
-      ref, owner, row.wallet_address, row.sku_id, row.ton_nano, row.a9_amount_raw, row.memo, row.created_at,
+      ...(direct?[row.direct_proof]:[]), ref, owner, row.wallet_address, row.sku_id, row.ton_nano, row.a9_amount_raw, row.memo, row.created_at,
       row.expires_at, row.checkout_quote_json, input.validUntil).run();
   if (Number(saved?.meta?.changes ?? saved?.changes ?? 0) !== 1) throw new Error('SIGNING_ORDER_RECHECK_REQUIRED');
   return { intentId, expiresAt: input.validUntil };
