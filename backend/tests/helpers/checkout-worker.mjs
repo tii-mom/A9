@@ -63,7 +63,7 @@ export async function isolatedCheckout(t) {
   const http = async (url,options,dispatch=worker) => {
     assert.equal(new URL(url).origin,'https://api.a9.lat');
     const headers=new Headers(options.headers);
-    headers.set('cf-connecting-ip','192.0.2.10');
+    if (!headers.has('cf-connecting-ip')) headers.set('cf-connecting-ip','192.0.2.10');
     return dispatch.fetch(new Request(url,{...options,headers}),env);
   };
   // D-13: app.a9.lat (mini/bearer) logins pass a freshly signed Telegram initData through the

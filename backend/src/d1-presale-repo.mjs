@@ -498,7 +498,6 @@ export class D1PresaleRepo {
     return row && { lt:row.last_lt, hash:row.last_hash };
   }
 
-  // LT zero is a nonce-bound intent, never a consumed LT or a chain proof.
   async _readerColumns() {
     // Never cache absence across migration or rollback.
     return await this._hasTable('direct_authorizations') ? [',direct_reader',',3'] : ['',''];
@@ -1393,11 +1392,20 @@ export class D1PresaleRepo {
    * - Requires the order reservation and payout debit tables before accepting any new order.
    */
   async _hasTable(tableName) {
-    const row = await this.db
-      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-      .bind(tableName)
-      .first();
-    return row?.ok === 1;
+    try {
+      const row = await this.db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+        .bind(tableName)
+        .first();
+      return row?.ok === 1;
+    } catch (error) {
+      // 受限生产容器 D1 bridge（未放行直购表白名单）会返回 STATEMENT_DENIED；
+      // 仅对 direct_* 只读探测返回 false，已迁移直购库仍有数据库触发器强制 fail-closed。
+      if (String(tableName).startsWith('direct_') && String(error?.message || '').includes('STATEMENT_DENIED')) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   /**

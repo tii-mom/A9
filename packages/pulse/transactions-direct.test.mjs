@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import test from 'node:test';
-import {isolatedCheckout} from '../../backend/tests/helpers/checkout-worker.mjs';
+import {guardedCheckout} from '../../backend/tests/helpers/direct-checkout.mjs';
 import {transactions} from './transactions.mjs';
 const {chromium}=createRequire(import.meta.url)('../../.github/ci-tools/node_modules/playwright');
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -18,7 +18,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
   const dir=await mkdtemp(join(tmpdir(),'a9-ui-'));
   const browser=await chromium.launch();
   t.after(async()=>{await browser.close();await rm(dir,{recursive:true,force:true});});
-  const api=await isolatedCheckout(t);
+  const api=await guardedCheckout(t);
   await mkdir(evidence,{recursive:true});
   const manifest={commit:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
     version:browser.version(),transport:'Playwright intercepted HTTPS → local Worker + isolated SQLite, synthetic wallet and node',files:{}};
@@ -86,7 +86,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
         // Advancing a minute in milliseconds must not hit the worker's real-time rate limits.
         const read=req.method()==='GET', urlKey=url.href;
         const res=phase!==undefined && read && captured.has(urlKey) ? captured.get(urlKey).clone() :
-          await api.http('https://api.a9.lat'+path+url.search,{method:req.method(),headers,body:req.postData()??undefined});
+          await api.http('https://api.a9.lat'+path+url.search,{method:req.method(),headers:{...headers,'cf-connecting-ip':web?'192.0.2.21':'192.0.2.22'},body:req.postData()??undefined});
         if(phase===undefined && read && res.ok) captured.set(urlKey,res.clone());
         let body=await res.text();
         if(path==='/api/auth/session') sessions++;
@@ -107,7 +107,7 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
           }
         }
         if(!res.ok) t.diagnostic(path+' '+res.status);
-        if(path==='/api/presale/intent' && req.method()==='POST') order=JSON.parse(body).data;
+        if((path==='/api/presale/intent' || path==='/api/presale/direct-intent') && req.method()==='POST' && res.ok) order=JSON.parse(body).data;
         return route.fulfill({status:res.status,headers:Object.fromEntries(res.headers),body});
       }
       const file=path==='/'?'index.html':path.slice(1);

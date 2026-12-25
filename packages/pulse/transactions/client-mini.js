@@ -91,7 +91,7 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
       const delta = /^\d+$/.test(seconds) ? Number(seconds) :
         / GMT$/.test(seconds) ? Math.ceil((Date.parse(seconds)-Date.now())/1000) : NaN;
       const retryAfterSec = Number.isNaN(delta) ? 60 : Math.max(1,Math.min(300,delta));
-      throw Object.assign(new Error('RATE_LIMITED'), {code:'RATE_LIMITED',retryAfterSec,retryAt:Date.now()+1000*Math.max(retryAfterSec,delta||0)});
+      throw Object.assign(new Error('RATE_LIMITED'), {code:'RATE_LIMITED',status:429,retryAfterSec,retryAt:Date.now()+1000*Math.max(retryAfterSec,delta||0)});
     }
     if (!response.ok || result?.ok !== true) {
       const code = result?.error?.code || 'API_UNAVAILABLE';

@@ -69,7 +69,7 @@ function urlButton() {
 }
 let me, sdk, render, busy = false, dialog;
 let suspended = document.hidden, resumeVersion = 0, checkingSession = false;
-let orderVersion = 0, resumeTimer, resumeAfter=0, resumeFailures=0, masked = false;
+let orderVersion = 0, resumeTimer, resumeAfter=0, resumeFailures=0, resumeFlight=null, masked = false;
 const client = privateClient({surface, origin:location.origin, expired:reset, telegramInitData:()=>initData});
 const canPay = config => (mini || window.top === window) && checkoutAvailable(config, channel);
 const el = (tag,name,text) => {
@@ -134,6 +134,7 @@ function reset() {
   delivery.close();
   clearTimeout(resumeTimer);
   resumeAfter=resumeFailures=0;
+  resumeFlight=null;
   masked = false;
   client.clear();
   me = null;
@@ -805,19 +806,45 @@ function suspend() {
   resumeVersion++;
   stopOrders();
 }
+function scheduleResumeTimer(targetAt) {
+  clearTimeout(resumeTimer);
+  const wait = Math.max(0, Math.min(2147483647, targetAt - Date.now()));
+  resumeTimer = setTimeout(() => {
+    resumeTimer = undefined;
+    void resume();
+  }, wait);
+}
+function syncDeliveryCountdown() {
+  const p = delivery.current();
+  if (!p || p.finished) return;
+  const cooling = Boolean(p.offline || (p.retryAt && Date.now() < p.retryAt));
+  renderDelivery(deliveryPanel, p, t, delivery.close, false, cooling);
+  if (!deliveryPanel.isConnected) document.body.append(deliveryPanel);
+  deliveryPanel.hidden = false;
+}
 async function resume() {
-  if (checkingSession || document.hidden || signingIn || leaving || !official) return;
+  if (document.hidden || signingIn || leaving || !official) return;
   if (signedOut) { suspended = false; return; }
   const wallet = me?.walletKey;
   if (!wallet && mini) { suspended = false; return; }
-  if (Date.now()<resumeAfter) {
-    clearTimeout(resumeTimer);
-    resumeTimer=setTimeout(resume,Math.min(2147483647,resumeAfter-Date.now()));
+  const targetKey = wallet || '__anon__';
+  if (Date.now() < resumeAfter) {
+    // 未到 retryAt：仅恢复状态与倒计时，禁止提前重发请求。
+    syncDeliveryCountdown();
+    scheduleResumeTimer(resumeAfter);
     return;
   }
+  if (resumeFlight && resumeFlight.target === targetKey) {
+    // 已有同类恢复请求在飞行中：不并发重发，等待其落定后再按最新业务状态续接。
+    resumeFlight.pending = true;
+    return;
+  }
+  if (checkingSession) return;
   const checkingPayment=suspended && delivery.current() && !delivery.current().finished;
   if (checkingPayment) say(t('正在核验原单，请勿重复付款。','Verifying your order. Do not pay again.'));
   const version = ++resumeVersion;
+  const flight = { target: targetKey, pending: false };
+  resumeFlight = flight;
   checkingSession = true;
   try {
     if (!wallet) {
@@ -834,25 +861,41 @@ async function resume() {
     }
     resumeAfter=resumeFailures=0;
     if (checkingPayment) say();
+    syncDeliveryCountdown();
     deliveryPanel.hidden=false;
     void delivery.wake();
     // Reuse a still-mounted vault only after checking the same wallet session.
     if (!wallet || !resumeVault?.()) render(true);
     showNext();
   } catch (error) {
+    const sameTarget = !leaving && !signedOut && (wallet ? me?.walletKey === wallet : !me);
+    const isRateLimited = error?.code === 'RATE_LIMITED' || error?.status === 429 ||
+      Number.isFinite(error?.retryAt) || (Number.isFinite(error?.retryAfterSec) && error.retryAfterSec > 0);
+    // 延迟到达的 429 即使对应旧 UI version，也必须由业务层接收并写入 resumeAfter。
+    if (sameTarget && isRateLimited) {
+      const now = Date.now();
+      const until = Number.isFinite(error?.retryAt) && error.retryAt > now ? error.retryAt : 0;
+      const sec = Number.isFinite(error?.retryAfterSec) && error.retryAfterSec > 0 ? error.retryAfterSec : (until ? 0 : 60);
+      resumeAfter = Math.max(resumeAfter, until, now + sec * 1000, now + Math.min(60000, 2000 * 2 ** resumeFailures++));
+    }
     if (version !== resumeVersion) return;
     if (error?.code === 'SESSION_CHANGED' || error?.code === 'AUTH_REQUIRED') reset();
     else {
       suspended=!!wallet;
-      resumeAfter=Math.max(error.retryAt||0,Date.now()+Math.min(60000,2000*2**resumeFailures++));
-      clearTimeout(resumeTimer);
-      resumeTimer=setTimeout(resume,Math.min(2147483647,resumeAfter-Date.now()));
+      if (!isRateLimited) {
+        resumeAfter=Math.max(resumeAfter, error.retryAt||0, Date.now()+Math.min(60000, 2000*2**resumeFailures++));
+      }
+      scheduleResumeTimer(resumeAfter);
     }
     if (!busy) say(failure(error));
   } finally {
+    if (resumeFlight === flight) resumeFlight = null;
     if (version === resumeVersion) {
       checkingSession = false;
       if (suspended && !document.hidden) render();
+    } else if (flight.pending && !document.hidden && !signingIn && !leaving) {
+      checkingSession = false;
+      void resume();
     }
   }
 }
