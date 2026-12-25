@@ -1,3 +1,4 @@
+import {friendlyWallet} from '../../packages/pulse/transactions/client.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -19,7 +20,7 @@ for (const d1 of [false,true]) test('independent: downgrade after review blocks 
   const a=await guardedCheckout(t,d1),{c,body}=await login(t,a);
   const path='/api/presale/direct-intent', key='independent-v3';
   const o=await c.post(path,body,key);
-  const tx=buildV15PresaleTx({payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt});
+  const tx=buildV15PresaleTx({payTo:friendlyWallet(o.payTo),tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt});
   await c.post('/api/wallet/signing-review',{action:'presale',queryId:'0',refId:o.orderId,startProof:o.startProof,transaction:tx});
   const get=()=>c.get('/api/presale/delivery/'+o.orderId+'?review=1');
   assert.equal((await get()).reviewBound,true);

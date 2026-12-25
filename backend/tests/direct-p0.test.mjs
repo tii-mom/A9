@@ -1,3 +1,4 @@
+import {friendlyWallet} from '../../packages/pulse/transactions/client.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {guardedCheckout} from './helpers/direct-checkout.mjs';
@@ -20,7 +21,7 @@ async function setup(t,d1=false){
   const first=()=>post('direct-first');
   const cancel=o=>c.post('/api/presale/orders/'+o.orderId+'/cancel',{walletAddress:wallet});
   const sign=(o,client=c)=>client.post('/api/wallet/signing-review',{action:'presale',queryId:'0',refId:o.orderId,startProof:o.startProof,
-    transaction:buildV15PresaleTx({payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})});
+    transaction:buildV15PresaleTx({payTo:friendlyWallet(o.payTo),tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})});
   return {...api,client:c,login,post,legacy,first,cancel,sign};
 }
 for(const d1 of [false,true]){

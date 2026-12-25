@@ -217,7 +217,7 @@ export async function reviewAndSend({client, wallet, current, send, intent, stri
     const receipt = await client.get('/api/presale/delivery/'+intent.refId+'?review=1');
     requireThat(receipt?.reviewBound===true && receipt.orderId===intent.refId &&
       receipt.quoteState==='LOCKED' && receipt.checkoutQuoteVersion===3 && receipt.paymentAvailable===false &&
-      tx.messages?.length===1 && receipt.payTo===tx.messages[0].address && receipt.payTonNano===tx.messages[0].amount &&
+      tx.messages?.length===1 && friendlyWallet(receipt.payTo)===tx.messages[0].address && receipt.payTonNano===tx.messages[0].amount &&
       receipt.status==='PENDING_PAYMENT' && mainnetKey(receipt.walletAddress)===wallet,'SIGNING_ORDER_RECHECK_REQUIRED');
     assertConnected();
     requireThat(tx.validUntil > now() && payload === JSON.stringify(intent),'SIGNING_ORDER_RECHECK_REQUIRED');

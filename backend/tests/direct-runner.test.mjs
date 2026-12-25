@@ -1,3 +1,4 @@
+import {friendlyWallet} from '../../packages/pulse/transactions/client.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {registerHooks} from 'node:module';
@@ -31,7 +32,7 @@ async function historical(rev){
     return Object.assign({},...mods);
   }finally{hook.deregister();}
 }
-const oldVersions=await Promise.all(['009779e','72071fb'].map(historical));
+const oldVersions=await Promise.all(['009779e056fe8002bae753fb1e9d2ee573789ae5','72071fbd5dc7dbb8ea493ac64d73cb5776b312cc'].map(historical));
 async function fixture(t,d1=false,ordinary=false,registered=false){
   const a=await guardedCheckout(t,d1,false,registered),{wallet,DB,env}=a,origin='https://a9.lat';
   const c=privateClient({surface:'web',origin,request:a.transport(origin)});
@@ -239,7 +240,7 @@ test('cutover stop closes new signing but preserves accepted V3 receipt and one 
   const {buildV15PresaleTx}=await import('../src/vendor/v15-tx.js');
   const o=f.order;
   await f.c.post('/api/wallet/signing-review',{action:'presale',queryId:'0',refId:o.orderId,startProof:o.startProof,
-    transaction:buildV15PresaleTx({payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})});
+    transaction:buildV15PresaleTx({payTo:friendlyWallet(o.payTo),tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})});
   const repo=new D1PresaleRepo({db:f.DB});
   const row=await f.DB.prepare('SELECT direct_session,wallet_key FROM presale_orders').first();
   const identity={purpose:'cookie',sessionHash:row.direct_session,walletKey:row.wallet_key};

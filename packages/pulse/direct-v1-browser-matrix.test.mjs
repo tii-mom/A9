@@ -262,12 +262,76 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       continue;
     }
 
-    // 桌面端测试双击防重 + 一次建单 + 一次签名 + first-read completed 0 泄漏回归
+    // 桌面端测试：钱包拒绝签名 + 断网恢复（同幂等键）+ 双击防重 + 一次建单 + 一次签名 + first-read completed 0 泄漏回归
     if (prof.name === 'desktop-pc-1440') {
+      // 子场景 1：断网/网络不可用后恢复（复用同一幂等键，不丢尝试）
+      let offlineOnce = true;
+      const origRoute = page;
+      void origRoute;
+      await page.route('https://api.a9.lat/api/presale/direct-intent', async route => {
+        if (offlineOnce && route.request().method() === 'POST') {
+          offlineOnce = false;
+          return route.abort('internetdisconnected');
+        }
+        return route.fallback();
+      });
       await page.locator('[data-chest="chest_bronze"]').click();
       const buyBtn = page.locator('dialog[open] button[data-direct="1"]');
+      await buyBtn.click();
+      await page.waitForFunction(() => document.querySelector('.direct-detail .m-final')?.textContent.includes('重试'));
+      const keyAfterOffline = await page.evaluate(() => JSON.parse(sessionStorage.getItem('a9.direct.v1') || 'null')?.key || '');
+      assert.match(keyAfterOffline, /^a9-direct-[a-f0-9]{32}$/);
+      assert.equal(counts.signingReview, 0);
+      assert.equal(counts.submits, 0);
+
+      // 子场景 2：钱包拒绝签名（明确取消不伪造到账、按钮恢复可重新确认，且不重复提交）
+      await page.unroute('https://api.a9.lat/api/presale/direct-intent');
+      await page.evaluate(() => sessionStorage.removeItem('a9.direct.v1'));
+      let rejectOnce = true;
+      await page.exposeFunction('submitMaybeReject', tx => {
+        if (rejectOnce) {
+          rejectOnce = false;
+          throw new Error('User rejected transaction');
+        }
+        assert.equal(tx.from, api.wallet);
+        assert.equal(tx.network, '-239');
+        counts.submits += 1;
+        return { boc: 'matrix-mock-boc' };
+      });
+      // 用独立干净后端完成：钱包拒绝签名验证（验证不会错误展示已到账）
+      const rejApi = await guardedCheckout(t);
+      const rejCtx = await browsers.chromium.newContext({ viewport: prof.viewport, reducedMotion: 'reduce', serviceWorkers: 'block' });
+      const rejPage = await rejCtx.newPage();
+      rejPage.setDefaultTimeout(10000);
+      const rejIssue = rejApi.connect('https://a9.lat');
+      await rejPage.exposeFunction('issueProof', p => p === null ? { account: { address: rejApi.wallet, chain: '-239' } } : rejIssue(p));
+      await rejPage.exposeFunction('rejectTx', () => { throw new Error('User rejected transaction'); });
+      await rejPage.route('**/*', async route => {
+        const req = route.request(), url = new URL(req.url()), path = url.pathname;
+        if (!['https://a9.lat', 'https://api.a9.lat'].includes(url.origin)) return route.abort();
+        if (path.startsWith('/api/')) {
+          const res = await rejApi.http('https://api.a9.lat' + path + url.search, {
+            method: req.method(), headers: { ...(await req.allHeaders()), 'cf-connecting-ip': '198.51.100.199' }, body: req.postData() ?? undefined,
+          });
+          return route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body: await res.text() });
+        }
+        const file = path === '/' ? 'index.html' : path.slice(1);
+        if (file === 'wallet.js') return route.fulfill({ contentType: 'text/javascript', body: 'export function walletProvider(){let account;return {connect:async p=>{const r=await window.issueProof(p??null);account=r.account;return r},current:()=>account,send:window.rejectTx,disconnect:async()=>{account=null}}}' });
+        try { await route.fulfill({ contentType: mime[file.split('.').at(-1)] || 'application/octet-stream', body: await readFile(join(webOut, file)) }); }
+        catch { await route.abort().catch(() => {}); }
+      });
+      await rejPage.goto('https://a9.lat/?pay=1#/market');
+      await rejPage.locator('[data-chest="chest_bronze"]').waitFor();
+      await rejPage.locator('[data-wallet]').click();
+      await rejPage.locator('[data-wallet]').filter({ hasText: /UQ[\w-]{2}…[\w-]{4}/ }).waitFor();
+      await rejPage.locator('[data-chest="chest_bronze"]').click();
+      await rejPage.locator('dialog[open] button[data-direct="1"]').click();
+      await rejPage.waitForFunction(() => !document.querySelector('dialog[open] button[data-direct="1"]')?.disabled);
+      assert.equal(await rejPage.locator('.instant-panel[data-state=done]').count(), 0, 'wallet reject must never display done');
+      await rejCtx.close();
+
+      // 子场景 3：正常极速双击防重 + 一次建单 + 一次签名 + first-read completed 0 泄漏回归
       const tClickStart = Date.now();
-      // 模拟极速双击
       await buyBtn.click();
       await buyBtn.click({ force: true }).catch(() => {});
       await page.locator('.instant-panel[data-state=checking]').waitFor();
@@ -275,18 +339,19 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       assert.equal(counts.directIntent, 1, 'double click must produce exactly 1 direct-intent');
       assert.equal(counts.signingReview, 1, 'double click must produce exactly 1 signing-review');
       assert.equal(counts.submits, 1, 'double click must produce exactly 1 wallet submission');
-      // 模拟结算前先关闭面板再重开页面验证 first-read completed 0 泄漏
       await api.settle(lastOrder);
       await page.locator('.instant-panel[data-state=done]').waitFor({ timeout: 10000 });
       const panelText = await page.locator('.instant-panel').innerText();
       assert.match(panelText, /T2 × 3/);
-      // 重载后不再泄漏已完成的 first-read completed 动画
       await page.reload();
       await page.locator('[data-chest="chest_bronze"]').waitFor();
       assert.equal(await page.locator('.instant-panel').count(), 0, 'completed order must not leak panel on reload');
       assert.equal(await page.evaluate(() => sessionStorage.getItem('a9.pending.v1')), null);
       assert.equal(await page.evaluate(() => sessionStorage.getItem('a9.direct.v1')), null);
-      matrixReport.checks.push({ profile: prof.name, pass: true, clickToCheckingMs: tFeedbackMs, counts, overflow, skusVerified: SKUS.length, firstReadCompletedLeak: 0 });
+      matrixReport.checks.push({
+        profile: prof.name, pass: true, clickToCheckingMs: tFeedbackMs, counts, overflow,
+        skusVerified: SKUS.length, offlineRetryVerified: true, walletRejectVerified: true, firstReadCompletedLeak: 0,
+      });
     } else {
       matrixReport.checks.push({ profile: prof.name, pass: true, counts, overflow, skusVerified: SKUS.length });
     }

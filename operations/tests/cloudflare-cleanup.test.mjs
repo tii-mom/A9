@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,11 +16,13 @@ import {
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const CLEANUP_PATH = join(ROOT, 'operations/cloudflare-cleanup.mjs');
+const ARCHIVE_DIR = join(ROOT, 'release-evidence/cloudflare-20261219');
+const ARCHIVE_PATH = process.env.A9_ARCHIVED_INVENTORY;
 const ACTUAL_INVENTORY_CANDIDATES = [
   join(ROOT, 'output/cloudflare-inventory-20261219.json'),
   join(ROOT, 'output/cloudflare-inventory-20261218-v2.json'),
 ];
-const ACTUAL_INVENTORY_PATH = ACTUAL_INVENTORY_CANDIDATES.find((p) => existsSync(p)) || ACTUAL_INVENTORY_CANDIDATES[0];
+const ACTUAL_INVENTORY_PATH = ARCHIVE_PATH ?? ACTUAL_INVENTORY_CANDIDATES.find((p) => existsSync(p));
 const NOW = new Date('2026-12-18T12:00:00.000Z');
 const FUTURE = '2027-01-01T00:00:00.000Z';
 const PAST = '2026-12-17T00:00:00.000Z';
@@ -431,8 +434,26 @@ test('CLI --check-gate 只校验不执行：合法授权/回执通过；缺/过�
   assert.equal(await readFile(fake.marker, 'utf8'), '');
 });
 
-test('真实盘点文件（若已生成）：保护项与生成计划一致，非 A9 不进入清理目标', { skip: !existsSync(ACTUAL_INVENTORY_PATH) }, async () => {
-  const actual = JSON.parse(await readFile(ACTUAL_INVENTORY_PATH, 'utf8'));
+test('脱敏盘点缺少非 A9 原始记录，保护校验和清理计划都必须拒绝', async () => {
+  const inventory = JSON.parse(await readFile(join(ARCHIVE_DIR, 'inventory-a9-redacted.json'), 'utf8'));
+  assert.ok(inventory.resources.length < inventory.comparison.totals.current);
+  assert.ok(inventory.resources.every((r) => r.inA9Scope === true));
+  expectCode(() => assertInventoryProtections(inventory), 'INVENTORY_PROTECTION_VIOLATION');
+  expectCode(() => buildCleanupPlan({ inventory }), 'INVENTORY_PROTECTION_VIOLATION');
+});
+
+test('真实盘点文件（已生成或指定完整归档）：保护项与生成计划一致，非 A9 不进入清理目标', {
+  skip: ACTUAL_INVENTORY_PATH === undefined && '缺少完整快照，请通过 A9_ARCHIVED_INVENTORY 指定原始归档',
+}, async () => {
+  // An explicit archive must be the reviewed full snapshot. Never fall back
+  // on a missing path or parse unverified bytes as inventory evidence.
+  const raw = await readFile(ACTUAL_INVENTORY_PATH);
+  if (ARCHIVE_PATH !== undefined) {
+    const { hashes } = JSON.parse(await readFile(join(ARCHIVE_DIR, 'inventory-summary.json'), 'utf8'));
+    assert.ok(createHash('sha256').update(raw).digest('hex') === hashes.rawInventorySha256, 'ARCHIVED_INVENTORY_SHA256_MISMATCH');
+  }
+  const actual = JSON.parse(raw.toString('utf8'));
+  if (ARCHIVE_PATH !== undefined) assert.ok(actual.comparison, '完整归档缺少第三轮对比');
   assert.equal(assertInventoryProtections(actual), true);
   const index = loadInventory(actual);
   const prod = actual.resources.find((r) => r.type === 'd1' && r.name === 'a9-v175-prod-ledger');

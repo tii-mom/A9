@@ -1,4 +1,7 @@
+import {friendlyWallet} from '../../packages/pulse/transactions/client.js';
 import test from 'node:test';
+import {createRequire} from 'node:module';
+import {realpathSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {registerHooks} from 'node:module';
@@ -49,7 +52,7 @@ for(const mixed of [false,true]) test(mixed?'P0-4 baseline Worker cannot offer o
     const replay=await old.post('/api/presale/intent',body,'mixed-001');
     assert.equal(replay.orderId,order.orderId);
     assert.equal(replay.startProof,undefined);
-    const transaction=buildV15PresaleTx({payTo:order.payTo,tonNano:order.payTonNano,memo:order.memo,network:'mainnet',expiresAt:order.expiresAt});
+    const transaction=buildV15PresaleTx({payTo:friendlyWallet(order.payTo),tonNano:order.payTonNano,memo:order.memo,network:'mainnet',expiresAt:order.expiresAt});
     await assert.rejects(old.post('/api/wallet/signing-review',{action:'presale',refId:order.orderId,queryId:'0',transaction}));
     await assert.rejects(old.post('/api/presale/intent',body,'mixed-002'));
     assert.equal((await a.DB.prepare('SELECT count(*) n FROM presale_orders').first()).n,1);
@@ -61,8 +64,23 @@ for(const mixed of [false,true]) test(mixed?'P0-4 baseline Worker cannot offer o
   const args={client,wallet,t:(_,en)=>en,sku:skus.find(s=>s.skuId===body.skuId),config};
   const intent=await reviewOrder({...args,order}).prepare();
   intent.startProof=order.startProof;
+  const original=intent.transaction.messages[0];
+  for(const address of [order.payTo,friendlyWallet('0:'+'9'.repeat(64))]){
+    const invalid={...intent,transaction:{...intent.transaction,messages:[{...original,address}]}};
+    await assert.rejects(client.post('/api/wallet/signing-review',invalid),/SIGNING_INTENT_INVALID|SIGNING_TRANSACTION_MISMATCH/);
+  }
   let calls=0;
   await reviewAndSend({client,wallet,current:()=>a.account,intent,strictReview:true,send:async tx=>{
+    // Use the SDK shipped with the pinned UI. Halt immediately after input
+    // validation and before looking up a connection, adapter or wallet.
+    const ui=new URL('../../.github/ci-tools/node_modules/@tonconnect/ui',import.meta.url);
+    const {TonConnect,isQaModeEnabled}=createRequire(realpathSync(ui)+'/package.json')('@tonconnect/sdk');
+    assert.equal(isQaModeEnabled(),false);
+    const validate=msg=>TonConnect.prototype.sendTransaction.call({
+      checkConnection(){throw Error('STOP_BEFORE_WALLET');}
+    },msg);
+    await assert.rejects(validate({...tx,messages:[{...tx.messages[0],address:order.payTo}]}),/Wrong 'address' format/);
+    await assert.rejects(validate(tx),/STOP_BEFORE_WALLET/);
     assert.equal(client.generation(),generation);
     calls++;
     assert.ok(!JSON.stringify(tx).includes(order.startProof));
@@ -91,7 +109,7 @@ for(const change of [{quoteState:'REVIEW_REQUIRED'},{payTo:'0:'+'9'.repeat(64)},
   test('P0-6 final read rejects '+Object.keys(change)[0],async()=>{
     const wallet='0:'+'3'.repeat(64),payTo='0:'+'4'.repeat(64),refId='a'.repeat(32);
     const intent={action:'presale',refId,startProof:'b'.repeat(64),transaction:{
-      validUntil:Math.floor(Date.now()/1000)+60,messages:[{address:payTo,amount:'100'}]}};
+      validUntil:Math.floor(Date.now()/1000)+60,messages:[{address:friendlyWallet(payTo),amount:'100'}]}};
     const client={check:async()=>{},post:async()=>({intentId:'web17-pay:'+refId,expiresAt:intent.transaction.validUntil}),
       get:async()=>({reviewBound:true,orderId:refId,quoteState:'LOCKED',checkoutQuoteVersion:3,paymentAvailable:false,
         payTo,payTonNano:'100',status:'PENDING_PAYMENT',walletAddress:wallet,...change})};

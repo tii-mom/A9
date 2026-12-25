@@ -1,3 +1,8 @@
+import {directRunnerStatements} from '../../backend/src/direct-runner-statements.mjs';
+
+const capabilities = new Set(['direct_authorizations','direct_receipts','direct_refunds','direct_scan_proofs']);
+const directQueries = new Map(Object.values(directRunnerStatements).map(sql => [sql, sql.split('?').length-1]));
+
 // Only invoked by the named container's private outbound intercept. No route, URL,
 // binding name or account identifier is supplied by the caller.
 const tables = new Set((
@@ -23,6 +28,11 @@ function allowed({sql,params}, mode, network) {
       || sql === 'UPDATE runner_leases SET lease_until = lease_until WHERE 0');
   }
   if (mode !== 'live') return false;
+  if (network === 'mainnet') {
+    if (directQueries.get(sql) === params.length) return true;
+    if (sql === "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1"
+        && params.length === 1 && capabilities.has(params[0])) return true;
+  }
   const q = sql.trim().replace(/\s+/g,' ');
   if (q === 'PRAGMA table_info(presale_orders)') return true;
   if (q === "DELETE FROM chain_scan_cursors WHERE wallet_address = 'v2-gap:' || ? AND last_lt = ? AND last_hash = ?")

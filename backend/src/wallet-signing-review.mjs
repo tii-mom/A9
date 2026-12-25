@@ -1,3 +1,4 @@
+import {formatTonAddress} from './vendor/ton-address.js';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { liveFundsAllows } from './live-funds.mjs';
@@ -99,7 +100,10 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
       quote.deliveryFeeNano !== (env.A9_PRESALE_DELIVERY_FEE_NANO || sku.deliveryFeeNano) ||
       quote.refundFeeNano !== (env.A9_PRESALE_REFUND_FEE_NANO || CHEST_REFUND_GAS_NANO) ||
       quote.userFaultFeeNano !== (env.A9_PRESALE_USER_FAULT_FEE_NANO || null)) throw new Error('SIGNING_INTENT_INVALID');
-  const expected = buildV15PresaleTx({ payTo: quote.payTo, tonNano: quote.payTonNano, memo: quote.memo,
+  // V3 stores the raw identity. TonConnect requires an exact, non-bounceable
+  // friendly recipient on the wire. Build it independently before authorization.
+  const payTo = row.direct_entry === 1 ? formatTonAddress(quotePayTo) : quote.payTo;
+  const expected = buildV15PresaleTx({ payTo, tonNano: quote.payTonNano, memo: quote.memo,
     expiresAt: quote.expiresAt, nowSec, network });
   assertMessages(input, expected, network, true);
 

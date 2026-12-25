@@ -1,3 +1,4 @@
+import { directRunnerStatements } from './direct-runner-statements.mjs';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
 import { PresaleError, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt, DELIVERY_GAS_FEE_NANO, REFUND_GAS_FEE_NANO, JETTON_TRANSFER_GAS_NANO, DEFAULT_REFUND_RESERVE_BUFFER_NANO, DEFAULT_MIN_GRAM_FLOOR_NANO, LATE_PAYMENT_RESERVE_GRACE_SEC } from './presale-hotwallet.mjs';
@@ -1126,13 +1127,7 @@ export class D1PresaleRepo {
     // Persist only the validated sender/recipient pair from this successful transition.
     if (await this._hasTable('direct_receipts')) {
       const r = opts.a9Receipt;
-      stmts.push(this.db.prepare(`INSERT INTO direct_receipts
-        (order_id,inbound,debit,credit,message,query_id,recipient,amount,quote)
-        SELECT o.order_id,o.inbound_tx_hash,p.tx_hash,o.payout_tx_hash,?,?,p.recipient,p.amount,o.checkout_quote_json
-        FROM presale_orders o JOIN presale_payouts p ON p.order_id=o.order_id
-        WHERE changes()=1 AND o.order_id=? AND o.status='COMPLETED' AND o.checkout_quote_json IS NOT NULL
-          AND p.payout_id=? AND p.status='CONFIRMED' AND p.tx_hash=? AND o.payout_tx_hash=?
-          AND p.inbound_tx_hash=o.inbound_tx_hash`)
+      stmts.push(this.db.prepare(directRunnerStatements.receipt)
         .bind(r.messageHash,String(r.queryId),orderId,payoutId,r.senderTxHash,r.recipientTxHash));
     }
     if (credit) {
@@ -1200,12 +1195,7 @@ export class D1PresaleRepo {
         ).bind(payoutId, txHash, nowSec, orderId, inboundTxHash, txHash),
       );
       if (opts.directRefundVerified && await this._hasTable('direct_refunds')) {
-        stmts.push(this.db.prepare(`INSERT INTO direct_refunds(order_id,inbound,credit,amount,recipient)
-          SELECT p.order_id,p.inbound_tx_hash,p.tx_hash,p.amount,p.recipient FROM presale_payouts p
-          JOIN presale_orders o ON o.order_id=p.order_id
-          WHERE p.payout_id=? AND p.status='CONFIRMED' AND p.tx_hash=? AND p.updated_at=?
-            AND o.status='REFUNDED' AND o.payout_tx_hash=p.tx_hash AND o.inbound_tx_hash=p.inbound_tx_hash
-          ON CONFLICT(order_id) DO NOTHING`).bind(payoutId,txHash,nowSec));
+        stmts.push(this.db.prepare(directRunnerStatements.refund).bind(payoutId,txHash,nowSec));
       }
       if (await this._hasTable('presale_gram_reservations')) {
         stmts.push(
@@ -2025,8 +2015,7 @@ export class D1PresaleRepo {
           || !/^[a-f0-9]{64}$/.test(anchor.hash) || !/^[1-9]\d*$/.test(anchor.lt)) return;
       const end = next || anchor;
       if (!/^[a-f0-9]{64}$/.test(end.hash) || !/^[1-9]\d*$/.test(end.lt)) return;
-      const prior=await this.db.prepare(`SELECT since_sec,through_sec,block_no FROM direct_scan_proofs
-        WHERE address=? AND lt=? AND hash=?`).bind(address,String(anchor.lt),anchor.hash).first();
+      const prior=await this.db.prepare(directRunnerStatements.previous).bind(address,String(anchor.lt),anchor.hash).first();
       if (end.hash===anchor.hash && String(end.lt)===String(anchor.lt)) {
         if (prior && !s.txs.length) witnesses.push({address,lt:String(end.lt),hash:end.hash,time:prior.through_sec,since:prior.since_sec});
         continue;
@@ -2045,10 +2034,7 @@ export class D1PresaleRepo {
         .bind(address,String(end.lt),end.hash,String(anchor.lt),anchor.hash,anchor.updatedAt).first();
       if(!edge || !Number.isSafeInteger(edge.updated_at) || edge.updated_at<=0) return;
       const since=prior?.since_sec ?? Math.max(tx.utime,edge.updated_at);
-      await this.db.prepare(`INSERT INTO direct_scan_proofs(address,lt,hash,since_sec,through_sec,block_no,prior_lt,prior_hash)
-        SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM chain_scan_cursors WHERE wallet_address=? AND last_lt=? AND last_hash=?)
-        AND NOT EXISTS (SELECT 1 FROM chain_scan_cursors WHERE wallet_address LIKE 'v2-gap:%')
-        ON CONFLICT DO NOTHING`).bind(address,String(end.lt),end.hash,since,tx.utime,tx.mcBlockSeqno,
+      await this.db.prepare(directRunnerStatements.scan).bind(address,String(end.lt),end.hash,since,tx.utime,tx.mcBlockSeqno,
           String(anchor.lt),anchor.hash,address,String(end.lt),end.hash).run();
       witnesses.push({address,lt:String(end.lt),hash:end.hash,time:tx.utime,since});
     }
@@ -2056,16 +2042,7 @@ export class D1PresaleRepo {
     const [a,b] = witnesses;
     if (a.hash===b.hash) return;
     const through = Math.min(a.time,b.time);
-    const committed = 'EXISTS (SELECT 1 FROM chain_scan_cursors WHERE wallet_address=? AND last_lt=? AND last_hash=?)';
-    await this.db.prepare(`INSERT INTO direct_closures(order_id,quote,state,through_sec,witnesses)
-      SELECT order_id,checkout_quote_json,status,?,? FROM presale_orders
-      WHERE status IN ('EXPIRED','CANCELLED','REFUNDED') AND expires_at>0 AND expires_at<? AND created_at>?
-       AND json_valid(checkout_quote_json) AND json_extract(checkout_quote_json,'$.payTo') IN (?,?)
-       AND ${committed} AND ${committed}
-       AND NOT EXISTS (SELECT 1 FROM chain_scan_cursors WHERE wallet_address LIKE 'v2-gap:%')
-       AND NOT EXISTS (SELECT 1 FROM direct_closures x WHERE x.order_id=presale_orders.order_id AND x.state=presale_orders.status)
-       LIMIT 50 ON CONFLICT(order_id) DO UPDATE SET state=excluded.state,through_sec=excluded.through_sec,
-         witnesses=excluded.witnesses WHERE excluded.through_sec>direct_closures.through_sec`)
+    await this.db.prepare(directRunnerStatements.close)
       .bind(through,JSON.stringify(witnesses),through-LATE_PAYMENT_RESERVE_GRACE_SEC,Math.max(a.since,b.since),
         a.address,b.address,a.address,a.lt,a.hash,b.address,b.lt,b.hash).run();
   }

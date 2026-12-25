@@ -1,3 +1,4 @@
+import {friendlyWallet} from './transactions/client.js';
 // Mocked Web contract only. All API replies and the wallet are synthetic.
 // This exercises the browser gate in transactions/experience.js, with no
 // backend, real proof, signature, broadcast or evidence of funds safety.
@@ -157,7 +158,7 @@ test('Web direct checkout · mocked paymentAction contract', async t => {
         assert.equal(reviews[0].refId, orderId);
         assert.equal(sends[0].from, wallet);
         assert.equal(sends[0].network, '-239');
-        assert.equal(sends[0].messages[0].address, sale);
+        assert.equal(sends[0].messages[0].address, friendlyWallet(sale));
         assert.equal(sends[0].messages[0].amount, sku.totalPayNano);
       }
     });

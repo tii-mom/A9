@@ -1,4 +1,4 @@
-import { addressKey } from './ton-address.mjs';
+import { addressKey, parseTonAddress, normalizeTonAddress } from './ton-address.mjs';
 import { FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
 
 const VERSION = 2;
@@ -33,7 +33,16 @@ const identity = (order) => ({
 // (owner decision 2026-12-18: teamWallet). `hotWalletAddress` is kept as the
 // legacy fallback/old-order payTo and as the refund/fulfilment gas wallet.
 export function makeCheckoutQuote(order, { network, jettonMasterAddress, saleWalletAddress, hotWalletAddress, deliveryFeeNano, refundFeeNano, userFaultFeeNano }) {
-  const payTo = saleWalletAddress || hotWalletAddress;
+  let payTo = saleWalletAddress || hotWalletAddress;
+  if (order.direct) {
+    for (const value of [payTo, jettonMasterAddress]) {
+      const parsed = parseTonAddress(value);
+      if (network !== 'mainnet' || parsed?.workchain !== 0 || parsed.testOnly)
+        throw new TypeError('INVALID_CHECKOUT_QUOTE');
+    }
+    payTo = normalizeTonAddress(payTo);
+    jettonMasterAddress = normalizeTonAddress(jettonMasterAddress);
+  }
   const draft = {
     ...(order.direct ? {version:DIRECT_VERSION,entry:'direct-v1'} : {version:VERSION}),
     chestRewardVersion: FIXED_CHEST_VERSION,

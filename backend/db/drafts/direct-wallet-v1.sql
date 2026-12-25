@@ -220,9 +220,16 @@ CREATE TRIGGER direct_ordinary_review BEFORE INSERT ON wallet_payment_intents
 WHEN NEW.action='presale' AND EXISTS(SELECT 1 FROM presale_orders WHERE direct_entry=1)
  AND EXISTS(SELECT 1 FROM presale_orders o WHERE o.order_id=substr(NEW.intent_id,11)
    AND NEW.intent_id='web17-pay:'||o.order_id AND o.direct_entry=0
-   AND NOT EXISTS(SELECT 1 FROM direct_dispatch_ready d
-     WHERE d.sale=json_extract(o.checkout_quote_json,'$.payTo')
-       AND d.master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress')))
+   AND NOT EXISTS(SELECT 1 FROM direct_dispatch_ready d JOIN runner_heartbeats h ON h.runner_id=d.runner_id
+     WHERE (d.sale=json_extract(o.checkout_quote_json,'$.payTo') OR
+       json_extract(h.meta_json,'$.directHot')=json_extract(o.checkout_quote_json,'$.payTo') OR
+       (json_extract(h.meta_json,'$.directHot')=json_extract(h.meta_json,'$.directHotAliases[0]') AND
+        json_extract(o.checkout_quote_json,'$.payTo') IN (SELECT value FROM json_each(h.meta_json,'$.directHotAliases'))) OR
+       (d.sale=json_extract(h.meta_json,'$.directSaleAliases[0]') AND
+        json_extract(o.checkout_quote_json,'$.payTo') IN (SELECT value FROM json_each(h.meta_json,'$.directSaleAliases'))))
+       AND (d.master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress') OR
+       (d.master=json_extract(h.meta_json,'$.directMasterAliases[0]') AND
+        json_extract(o.checkout_quote_json,'$.jettonMasterAddress') IN (SELECT value FROM json_each(h.meta_json,'$.directMasterAliases'))))))
 BEGIN SELECT RAISE(ABORT,'DIRECT_RUNNER_REQUIRED'); END;
 -- statement
 CREATE VIEW direct_runner_ready AS

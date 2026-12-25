@@ -1,5 +1,5 @@
 import {buildV15PresaleTx} from '../../../backend/src/vendor/v15-tx.js';
-import {mainnetKey,requireThat} from './client.js';
+import {mainnetKey,requireThat,friendlyWallet} from './client.js';
 import {raw} from '../js/money.js';
 
 const now = () => Math.floor(Date.now()/1000);
@@ -160,7 +160,7 @@ export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web'}) 
       requireThat(checked.checkoutQuoteVersion===o.checkoutQuoteVersion,'QUOTE_CHANGED');
       requireThat(['payTo','expiresAt','userFaultFeeNano','memo'].every(k=>o[k]===checked[k]),'QUOTE_CHANGED');
       return {action:'presale',refId:o.orderId,queryId:'0',transaction:buildV15PresaleTx({
-        payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})};
+        payTo:o.checkoutQuoteVersion===3 ? friendlyWallet(o.payTo) : o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})};
     },
     async after(){
       return orderState(await find(),t);

@@ -25,7 +25,7 @@ for(const workerd of [false,true]) test('Worker direct race, recovery and closur
   const start=[one,two].find(o=>o.paymentAction==='START');
   const recovered=[one,two].find(o=>o.paymentAction==='RECOVER');
   assert.equal(recovered.startProof,undefined);
-  const transaction=buildV15PresaleTx({payTo:start.payTo,tonNano:start.payTonNano,memo:start.memo,network:'mainnet',expiresAt:start.expiresAt});
+  const transaction=buildV15PresaleTx({payTo:friendlyWallet(start.payTo),tonNano:start.payTonNano,memo:start.memo,network:'mainnet',expiresAt:start.expiresAt});
   const sign=proof=>c.post('/api/wallet/signing-review',{action:'presale',queryId:'0',refId:start.orderId,transaction,startProof:proof});
   await assert.rejects(sign(recovered.startProof),/SIGNING_INTENT_INVALID/);
   await assert.rejects(sign('a'.repeat(64)),/SIGNING_INTENT_INVALID/);
