@@ -20,6 +20,12 @@ const IPHONE_BASE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) Appl
 const IOS_SAFARI_UA = IPHONE_BASE + 'Version/18.2 Mobile/15E148 Safari/604.1';
 const IOS_CHROME_UA = IPHONE_BASE + 'CriOS/131.0.6778.73 Mobile/15E148 Safari/604.1';
 
+// A full browser walkthrough can outlive the active round's 15-second
+// freshness window. Model an active node, keeping the Worker's real checks.
+const browserLedger = t => guardedCheckout(t, false, false, false, {
+  simulatedBlockTime: () => Math.floor(Date.now()/1000),
+});
+
 const matrixReport = {
   generatedAt: new Date().toISOString(),
   note: 'Browser matrix runs on local Playwright Chromium and WebKit with isolated Worker/SQLite. No real iPhone hardware or mainnet wallet was used; physical iOS device behavior remains UNKNOWN.',
@@ -55,7 +61,8 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
   ];
 
   for (const prof of profiles) {
-    const api = await guardedCheckout(t);
+    t.diagnostic('matrix profile '+prof.name);
+    const api = await browserLedger(t);
     const ctxOpts = {
       viewport: prof.viewport,
       hasTouch: prof.hasTouch,
@@ -159,7 +166,8 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
 
     // 验证全部六档宝箱均可打开单一购买面板且仅展示一个主购买 CTA
     for (const skuId of SKUS) {
-      await page.locator('[data-chest="' + skuId + '"]').click();
+      const chest = page.locator('[data-chest="' + skuId + '"]');
+      await chest.click();
       const buyBtn = page.locator('dialog[open] button[data-direct="1"]');
       await buyBtn.waitFor();
       const txt = await buyBtn.innerText();
@@ -169,6 +177,7 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       assert.equal(counts.signingReview, 0);
       await page.keyboard.press('Escape');
       await page.locator('dialog[open]').waitFor({ state: 'detached' });
+      await chest.waitFor({state:'visible'});
     }
 
     // 针对 iOS Safari WebKit 与 iOS Chrome Chromium 额外做安全异常与完整交易回归
@@ -203,7 +212,7 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
 
       // 在该移动端引擎（WebKit iOS Safari UA / Chromium iOS Chrome UA）完成正向直购下单 + 签名前审核 + 提交 + 结算闭环
       await context.close();
-      const buyApi = await guardedCheckout(t);
+      const buyApi = await browserLedger(t);
       const buyCtx = await browsers[prof.engine].newContext(ctxOpts);
       const buyPage = await buyCtx.newPage();
       buyPage.setDefaultTimeout(10000);
@@ -299,7 +308,7 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
         return { boc: 'matrix-mock-boc' };
       });
       // 用独立干净后端完成：钱包拒绝签名验证（验证不会错误展示已到账）
-      const rejApi = await guardedCheckout(t);
+      const rejApi = await browserLedger(t);
       const rejCtx = await browsers.chromium.newContext({ viewport: prof.viewport, reducedMotion: 'reduce', serviceWorkers: 'block' });
       const rejPage = await rejCtx.newPage();
       rejPage.setDefaultTimeout(10000);

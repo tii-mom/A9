@@ -16,7 +16,7 @@ import {pinnedWalletAddress} from '../../src/v175/address.mjs';
 import {reconcile} from '../../../operations/reconcile.mjs';
 import {openReadOnly} from '../../../operations/lib/db.mjs';
 
-export async function isolatedCheckout(t) {
+export async function isolatedCheckout(t,{simulatedBlockTime}={}) {
   const time = Math.floor(Date.now()/1000);
   const dir=mkdtempSync(join(tmpdir(),'a9-checkout-'));
   const file=join(dir,'db.sqlite');
@@ -44,7 +44,7 @@ export async function isolatedCheckout(t) {
     // D-13: mini (bearer) checkout now requires a wallet↔Telegram binding established by a real
     // HMAC-verified initData at login. This fixture token signs only test initData.
     A9_BOT_TOKEN:TEST_BOT_TOKEN};
-  const rpc=await rpcFixture();
+  const rpc=await rpcFixture({simulatedBlockTime});
   // Each new ledger gets its own fixed RPC observation, aged normally thereafter.
   rpc.info.sync_utime=time;
   t.mock.method(TonCenterClient.prototype,'_request',rpc.request);

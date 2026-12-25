@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import { cellFromBits, parseBoc, serializeBoc } from '../../src/ton-cell.mjs';
@@ -24,7 +25,7 @@ const controller = async (p0=116000, min=100000000000n) => {
   const pending = cellFromBits('10'+bits(64,7)+bits(4294967299n,64)+bits(1,32)+encodeAddressBits(owner)+bits(100000000000n,128)+'1');
   return serializeBoc(cellFromBits('1'+pack([1,0,2434000,0,0,0,0,0,0,0],[32,32,128,128,128,128,64,64,128,128])+'1'+bits(0,16),[config,rounds,aux,pending]));
 };
-async function rpcFixture() {
+async function rpcFixture({simulatedBlockTime}={}) {
   const data = await controller();
   const methods = {
     get_jetton_data: [num(0),num(0),['null'],['cell',{}],['cell',{bytes:walletCode}]],
@@ -40,6 +41,17 @@ async function rpcFixture() {
       const a = new URL(path, 'https://rpc.invalid').searchParams.get('address');
       if (a === master) return {ok:true,result:{state:'active',code:masterCode}};
       assert.equal(a,rc);
+      // Only long-running browser scenarios opt into an advancing chain.
+      // Produce distinct synthetic blocks. Never re-date an existing response.
+      if (simulatedBlockTime) {
+        const at = simulatedBlockTime();
+        assert.ok(Number.isSafeInteger(at) && at >= now);
+        const seqno = info.block_id.seqno + at - now;
+        const hash = part => createHash('sha256').update('isolated:'+part+':'+seqno).digest('base64');
+        return {ok:true,result:{...info,sync_utime:at,block_id:{
+          workchain:-1,seqno,root_hash:hash('root'),file_hash:hash('file'),
+        }}};
+      }
       return {ok:true,result:info};
     }
     assert.equal(path,'/runGetMethod');

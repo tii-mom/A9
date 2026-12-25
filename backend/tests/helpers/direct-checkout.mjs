@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {isolatedCheckout} from './checkout-worker.mjs';
 const sql=readFileSync(new URL('../../db/drafts/direct-wallet-v1.sql',import.meta.url),'utf8');
-export async function guardedCheckout(t,workerd=false,baseline=false,registered=false){
+export async function guardedCheckout(t,workerd=false,baseline=false,registered=false,fixtureOptions={}){
   let mf;
   if(workerd){
     const {Miniflare}=createRequire(import.meta.url)('../../../.github/ci-tools/node_modules/miniflare');
@@ -10,7 +10,7 @@ export async function guardedCheckout(t,workerd=false,baseline=false,registered=
     t.after(()=>mf.dispose());
     await mf.ready;
   }
-  const api=await isolatedCheckout(t);
+  const api=await isolatedCheckout(t,fixtureOptions);
   if(mf){
     const db=await mf.getD1Database('DB');
     const {results}=await api.DB.prepare("SELECT name,sql,type FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY type='table' DESC").all();
