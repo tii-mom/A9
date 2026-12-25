@@ -45,14 +45,21 @@ function privateWalletLinks(b) {
   });
   b.onEnd(()=>{ if (!ui || !sdk) throw Error('Missing TonConnect privacy checks'); });
 }
-async function compile(surface,entry) {
+async function compile(surface,entry,direct=false) {
   const result = await build({absWorkingDir:root,entryPoints:[entry],nodePaths:[deps],write:false,bundle:true,
     format:'esm',platform:'browser',minify:true,metafile:true,charset:'utf8',target:'es2022',
-    define:{__A9_NETWORK__:'"mainnet"',__A9_SURFACE__:JSON.stringify(surface)},
+    define:{__A9_NETWORK__:'"mainnet"',__A9_SURFACE__:JSON.stringify(surface),__A9_DIRECT_CHECKOUT_V1__:String(surface==='web' && direct)},
     plugins:[{name:'candidate-only',setup(b){
       if (entry === 'transactions/wallet.js') privateWalletLinks(b);
-      b.onResolve({filter:/^\.\/experience\.js$/},()=>({path:resolve(root,'transactions/experience.js')}));
-      b.onResolve({filter:/^\.\/wallet\.js$/},args=>args.importer===resolve(root,'transactions/experience.js') ? {path:'./wallet.js',external:true} : undefined);
+      b.onResolve({filter:/^\.\/experience\.js$/},()=>({path:resolve(root,'transactions', surface === 'mini' || !direct ? 'experience-mini.js' : 'experience.js')}));
+      b.onResolve({filter:/^\.\/wallet\.js$/},args=>[
+        resolve(root,'transactions/experience.js'),resolve(root,'transactions/experience-mini.js')
+      ].includes(args.importer) ? {path:'./wallet.js',external:true} : undefined);
+      if (surface === 'mini' || !direct) {
+        b.onResolve({filter:/^\.\/(client|notices)\.js$/},args=>({
+          path:resolve(root,'transactions',args.path.slice(2).replace('.js','-mini.js'))
+        }));
+      }
     }}]});
   for(const [path,input] of Object.entries(result.metafile.inputs)) {
     if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
@@ -60,10 +67,10 @@ async function compile(surface,entry) {
   if(result.warnings.length || result.outputFiles.length!==1) throw Error('Review bundle');
   return result.outputFiles[0].text;
 }
-export async function transactions({surface,out}) {
+export async function transactions({surface,out,direct=false}) {
   const network='mainnet';
   const files=await collectAssets({network,surface,out});
-  const compiled=await compile(surface,'js/live.js');
+  const compiled=await compile(surface,'js/live.js',direct);
   if (!compiled.includes('/api/wallet/signing-review') || !compiled.includes('/api/auth/ton-proof/verify')) throw Error('Missing client');
   files.set('live.js',compiled);
   files.set('wallet.js',await compile(surface,'transactions/wallet.js'));
@@ -86,8 +93,9 @@ export async function transactions({surface,out}) {
   const policy = s=>s.replace("connect-src 'self'",connect).replace("img-src 'self' data:", "img-src 'self' data: https:");
   // Render the transaction shell before the first module, using the same geometry as the live view.
   const {questFrame}=await import('./transactions/dashboard.js');
+  const recoveryFrame = web && direct ? '<p id="direct-recovery" class="direct-recovery" role="status">正在恢复购买进度 · Restoring purchase progress</p>' : '';
   files.set('index.html',policy(files.get('index.html')).replace('<head>', '<head><style>html{background:#03090c}</style>')
-    .replace(/<main id="app"[^>]*>.*?<\/main>/,'<main id="app" tabindex="-1">'+questFrame(zh=>zh)+'</main>'));
+    .replace(/<main id="app"[^>]*>.*?<\/main>/,'<main id="app" tabindex="-1">'+questFrame(zh=>zh)+recoveryFrame+'</main>'));
 
   const versions = versionAssets(files);
   const worker=policy(releaseWorker(network,surface,versions))
@@ -101,6 +109,6 @@ export async function transactions({surface,out}) {
   return { ...result, version: manifest.version, treeSha256: manifest.treeSha256, manifest: manifestPath };
 }
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const {values}=parseArgs({options:{surface:{type:'string'},out:{type:'string'}}});
+  const {values}=parseArgs({options:{surface:{type:'string'},out:{type:'string'},direct:{type:'boolean',default:false}}});
   console.log(await transactions(values));
 }

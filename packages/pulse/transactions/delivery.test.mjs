@@ -307,3 +307,162 @@ test('quota error removes a shorter stored marker while memory still enforces th
   await tick(1);
   assert.equal(calls,2);
 });
+
+test('P1 business state is isolated from UI version: re-arm same wallet+order never bypasses retryAt or duplicates in-flight',async t=>{
+  const {tick,count}=clock(t), store=storage(t), held=Promise.withResolvers();
+  const starts=[];
+  const o=observe(t,async path=>{
+    assert.equal(path,'/api/presale/delivery/'+order.orderId);
+    starts.push(Date.now());
+    return starts.length===1?held.promise:done;
+  });
+  o.watch.arm(purchase)();
+  await settleDigest(()=>store.value);
+  // 同一 wallet+order 在请求飞行中重复 arm 不得并发重复请求
+  o.watch.arm(purchase)();
+  assert.equal(starts.length,1);
+  assert.equal(o.watch.state().inFlight,true);
+
+  await tick(100);
+  background(o);
+  const vAfterBg=o.watch.state().uiVersion;
+  await tick(800);
+  held.reject({status:429,headers:{get:name=>name.toLowerCase()==='retry-after'?'60':null}});
+  await flush();
+  assert.equal(o.watch.state().failures,1);
+  assert.equal(o.watch.state().retryAt,1060900);
+  assert.equal(o.watch.state().uiVersion,vAfterBg);
+  assert.ok(store.value.endsWith('|1060900|1'));
+
+  // 回到前台并再次 arm 同一 wallet+order：不得清零 retryAt，不得提前重发
+  resume(o);
+  o.watch.arm(purchase)();
+  assert.equal(starts.length,1);
+  assert.equal(count(),1);
+  await tick(59999);
+  assert.equal(starts.length,1);
+  await tick(1);
+  assert.deepEqual(starts,[1000000,1060900]);
+  assert.equal(o.watch.state().failures,0);
+  assert.equal(o.watch.state().retryAt,0);
+  assert.equal(store.value,null);
+});
+
+test('P1 scenario B order invariance: 429-before-bg vs bg-before-429 vs bg-fg-before-429 produce identical business state',async t=>{
+  async function runOrder(mode){
+    const {tick,count}=clock(t), store=storage(t), held=Promise.withResolvers();
+    const starts=[];
+    const o=observe(t,async ()=>{
+      starts.push(Date.now());
+      return starts.length===1?held.promise:done;
+    });
+    o.watch.arm(purchase)();
+    await settleDigest(()=>store.value);
+    if (mode==='429-first') {
+      await tick(900);
+      held.reject({code:'RATE_LIMITED',status:429,retryAfterSec:'60'});
+      await flush();
+      background(o);
+      await tick(1000);
+      resume(o);
+    } else if (mode==='bg-first') {
+      await tick(100);
+      background(o);
+      await tick(800);
+      held.reject({code:'RATE_LIMITED',status:429,retryAfterSec:'60'});
+      await flush();
+      await tick(1000);
+      resume(o);
+    } else {
+      await tick(100);
+      background(o);
+      await tick(300);
+      resume(o);
+      await tick(500);
+      held.reject({code:'RATE_LIMITED',status:429,retryAfterSec:'60'});
+      await flush();
+      await tick(1000);
+    }
+    const midState={...o.watch.state(),markerVal:store.value,timers:count()};
+    assert.equal(starts.length,1);
+    assert.equal(midState.retryAt,1060900);
+    assert.equal(midState.failures,1);
+    assert.equal(midState.timers,1);
+    await tick(58999);
+    assert.equal(starts.length,1);
+    await tick(1);
+    assert.deepEqual(starts,[1000000,1060900]);
+    assert.equal(store.value,null);
+    o.watch.close();
+    t.mock.timers.reset();
+    return {retryAt:midState.retryAt,failures:midState.failures,timers:midState.timers,starts};
+  }
+  const r1=await runOrder('429-first');
+  const r2=await runOrder('bg-first');
+  const r3=await runOrder('bg-fg-first');
+  assert.deepEqual(r1,r2);
+  assert.deepEqual(r2,r3);
+});
+
+test('P1 scenario C consecutive 429s update backoff, failures and marker with at most one active timer',async t=>{
+  const {tick,count}=clock(t), store=storage(t);
+  const starts=[];
+  const o=observe(t,async ()=>{
+    starts.push(Date.now());
+    if (starts.length===1) throw {status:429,code:'RATE_LIMITED',retryAfterSec:60};
+    if (starts.length===2) throw {status:429,code:'RATE_LIMITED',retryAfterSec:90};
+    return done;
+  });
+  o.watch.arm(purchase)();
+  await settleDigest(()=>store.value?.endsWith('|1060000|1'));
+  assert.equal(count(),1);
+  assert.equal(o.watch.state().failures,1);
+  background(o);
+  await tick(30000);
+  resume(o);
+  assert.equal(count(),1);
+  assert.equal(starts.length,1);
+  await tick(29999);
+  assert.equal(starts.length,1);
+  await tick(1);
+  assert.equal(starts.length,2);
+  assert.equal(o.watch.state().failures,2);
+  assert.equal(o.watch.state().retryAt,1150000);
+  assert.ok(store.value.endsWith('|1150000|2'));
+  assert.equal(count(),1);
+  for (let i=0;i<5;i++) { background(o); resume(o); }
+  assert.equal(count(),1);
+  await tick(89999);
+  assert.equal(starts.length,2);
+  await tick(1);
+  assert.deepEqual(starts,[1000000,1060000,1150000]);
+  assert.equal(count(),0);
+  assert.equal(store.value,null);
+});
+
+test('P1 explicit cancel or order switch clears business marker immediately without relying on UI version',async t=>{
+  const {tick,count}=clock(t), store=storage(t), held=Promise.withResolvers();
+  const orderB={...order,orderId:'b'.repeat(32),memo:'buy:'+'b'.repeat(32)};
+  const doneB={...done,orderId:orderB.orderId,memo:orderB.memo};
+  const paths=[];
+  const o=observe(t,async path=>{
+    paths.push(path);
+    if (path.endsWith(order.orderId)) return held.promise;
+    return doneB;
+  });
+  o.watch.arm(purchase)();
+  await settleDigest(()=>store.value);
+  const oldMarker=store.value;
+  // 切换订单：显式清理旧订单 marker 并为新订单建立独立业务状态
+  o.watch.arm({...purchase,order:orderB})();
+  await settleDigest(()=>o.watch.current()?.order?.orderId===orderB.orderId);
+  assert.notEqual(store.value,oldMarker);
+  // 旧订单迟到的 429 绝不能污染新订单
+  held.reject({status:429,code:'RATE_LIMITED',retryAfterSec:60});
+  await flush();
+  await tick(10);
+  assert.equal(o.watch.state().failures,0);
+  assert.equal(o.watch.state().retryAt,0);
+  assert.equal(count(),0);
+  assert.deepEqual(paths,['/api/presale/delivery/'+order.orderId,'/api/presale/delivery/'+orderB.orderId]);
+});

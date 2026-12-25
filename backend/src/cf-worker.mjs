@@ -145,6 +145,8 @@ export function routeNeedsChainState(pathname, request = null, body = null, env 
     pathname.startsWith('/api/warmup/') ||
     pathname.startsWith('/api/admin/warmup/') ||
     pathname === '/api/admin/prediction/settle' ||
+    (request?.method==='GET' && /^\/api\/presale\/delivery\/[a-f0-9]{32}$/.test(pathname)
+      && new URL(request.url).searchParams.get('review')==='1') ||
     (['POST','PATCH'].includes(request?.method) && newCheckout(pathname, body?.action)) ||
     pathname === '/api/cards/stake-intent' ||
     pathname === '/api/cards/stake-verify' ||
@@ -751,6 +753,7 @@ const RATE_LIMIT_RULES = Object.freeze([
   { method: 'GET', prefix: '/api/warmup/rewards', limit: 60, windowSec: 60 },
   { method: 'POST', prefix: '/api/prediction/bet', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/prediction/activate', limit: 20, windowSec: 60 },
+  { method: 'POST', prefix: '/api/presale/direct-intent', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/intent', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/orders/', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/promo/intent', limit: 20, windowSec: 60 },
@@ -1013,6 +1016,10 @@ export default {
           ...(corsOrigin ? { 'access-control-expose-headers': 'Retry-After' } : {}),
         }, corsOrigin) },
       );
+    }
+    if (url.pathname.startsWith('/api/presale/delivery/') && url.searchParams.getAll('review').length>1) {
+      return new Response(JSON.stringify({ok:false,error:{code:'INVALID_QUERY',message:'Duplicate review selector'}}),
+        {status:400,headers:corsHeaders(undefined,{'cache-control':'no-store'},corsOrigin)});
     }
     const query = Object.fromEntries(url.searchParams.entries());
     const headers = Object.fromEntries(request.headers.entries());

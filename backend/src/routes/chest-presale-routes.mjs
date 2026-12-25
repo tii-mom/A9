@@ -5,7 +5,7 @@ import {
   summarizeUserChestHoldings,
 } from '../chest-engine.mjs';
 import { FREE_CHEST_CARD_REWARDS } from '../quest-card-engine.mjs';
-import { addressKey } from '../ton-address.mjs';
+import { addressKey, normalizeTonAddress, parseTonAddress } from '../ton-address.mjs';
 import { BRONZE_LAUNCH_SKU_ID } from '../presale-hotwallet.mjs';
 
 export async function handleChestPresaleRoutes(ctx) {
@@ -70,7 +70,10 @@ export async function handleChestPresaleRoutes(ctx) {
     return ok(await presaleEngine.getQuota(walletAddress, nowSec));
   }
 
-  if (method === 'POST' && pathname === '/api/presale/intent') {
+  const direct = pathname === '/api/presale/direct-intent';
+  if (method === 'POST' && (direct || pathname === '/api/presale/intent')) {
+    if (direct && (env.A9_DIRECT_V1 !== '1' || env.A9_NETWORK !== 'mainnet' || env.A9_PROTOCOL_VERSION !== 'v17.5'))
+      return err('CHECKOUT_CHANNEL_CLOSED', 'Direct checkout disabled', 403);
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
     const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
     if (!pilotAllows(env, identity.accountId)) return pilotDenied();
@@ -89,14 +92,19 @@ export async function handleChestPresaleRoutes(ctx) {
       return err('SKU_REQUIRED', 'skuId is required; only the 6 valid Chest Mall SKUs are accepted', 400);
     }
     const idempotencyKey = extractHeader(headers, 'x-idempotency-key') || null;
+    if (direct && (identity.purpose !== 'cookie' || !identity.sessionHash || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey || '') || !skuId || openMode !== 'INSTANT' ||
+        (Object.hasOwn(body,'recoverOnly') && body.recoverOnly!==true) ||
+        Object.keys(body).some(k=>!['walletAddress','skuId','openMode','referrerId','recoverOnly'].includes(k))))
+      return err('INVALID_DIRECT_INTENT','Invalid purchase attempt',400);
     const ref = await resolveReferrer(body?.referrerId, identity.network);
     const previousRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
     const existing = await presaleEngine.getIdempotentOrder(walletAddress, {
-      idempotencyKey, skuId, amount, openMode,
+      direct, idempotencyKey, skuId, amount, openMode,
       referrerId: socialStore ? (previousRef || ref) : null,
       implicitReferral: !String(body?.referrerId ?? '').trim(),
     });
     if (existing) return ok(existing);
+    if (direct && body.recoverOnly) return err('ORDER_NOT_FOUND','Original order unavailable',404);
     let inventorySnapshot = null;
     if (presaleEngine.open) {
       const matchedSku = resolveRequestedChestSku(skuId, amount);
@@ -116,7 +124,7 @@ export async function handleChestPresaleRoutes(ctx) {
     }
     if (socialStore && ref) await socialStore.bindReferral(walletAddress, ref, nowSec);
     const effectiveRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
-    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey }));
+    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey, direct, directSession: identity.sessionHash }));
   }
 
   // 自助取消本人未付款订单（需钱包会话）；已入账或已过期订单拒绝。
@@ -150,7 +158,17 @@ export async function handleChestPresaleRoutes(ctx) {
       'deliveryFeeNano','refundPolicyVersion','refundFeeNano','userFaultFeeNano','refundTonNano',
       'chestRewardVersion','baseA9Raw','bonusA9Raw','totalA9Raw','cardQuotaA9Raw','inboundTxHash',
       'payoutTxHash','cardDeliveryStatus','issuedCards'];
-    return ok(Object.fromEntries(fields.map(key => [key, order[key]])));
+    const receipt=Object.fromEntries(fields.map(key => [key, order[key]]));
+    if (query?.review==='1' && order.checkoutQuoteVersion===3 && order.status==='PENDING_PAYMENT') {
+      const currentPayee=presaleEngine.saleWalletAddress || presaleEngine.hotWalletAddress;
+      const payee=parseTonAddress(currentPayee);
+      receipt.reviewBound = payee?.workchain===0 && !payee.testOnly &&
+        normalizeTonAddress(currentPayee)===normalizeTonAddress(order.payTo) &&
+        order.quoteState==='LOCKED' && env.A9_DIRECT_V1==='1' && env.A9_WEB_CHECKOUT_APPROVED==='1'
+        && env.A9_PRESALE_OPEN==='1' && pilotAllows(env,identity.accountId)
+        && await presaleEngine.repo.directReviewBound(order.orderId,identity);
+    }
+    return ok(receipt);
   }
 
   const poMatch = method === 'GET' && pathname.match(/^\/api\/presale\/orders\/(.+)$/);

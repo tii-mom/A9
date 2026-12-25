@@ -29,7 +29,8 @@ import { PresalePayoutRunner, UNKNOWN_HISTORY } from './presale-runner.mjs';
 import { resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
 import { resolveInventoryHardStop, resolvePresaleMinA9Raw } from './live-funds.mjs';
 import { checkActonSigner, createActonPromoBroadcaster, createActonGramRefundBroadcaster } from './acton-broadcaster.mjs';
-import { addressKey, parseTonAddress } from './ton-address.mjs';
+import { directRunnerStatements } from './direct-runner-statements.mjs';
+import { addressKey, parseTonAddress, addressAliases } from './ton-address.mjs';
 import { isV174Protocol } from './v15-indexer.mjs';
 import { ledgerObligations } from './operator-overview.mjs';
 import { computeRefundReserve } from './refund-reserve.mjs';
@@ -791,6 +792,21 @@ export function createPayoutDaemon({
     // Timestamp actual progress after a slow send. Never keep a hung signer alive
     // with a timer or extend the heartbeat budget using an old inventory snapshot.
     const heartbeatAt = signer ? out.inventory?.presale?.fetchedAt ?? nowSec : nowSec;
+    // A successful ordinary tick does not establish V3 support. A missing or
+    // denied capability must never advertise readiness for a new direct payment.
+    let directV3 = false;
+    if (cfg.network==='mainnet' && cfg.executeLive && totalErrors===0 && out.presale
+        && !out.presale.reconcileOnly && !out.presale.anomalies && !out.presale.rejected
+        && out.inventory?.presale?.ok === true
+        && (!isRunnerD1Client(ledger) || (signer?.signerReady && signer.walletMatched && broadcastEnabled))) {
+      try {
+        const cap = await ledger.prepare(directRunnerStatements.capability).first();
+        directV3 = cap?.n === 5 && await presaleEngine.repo._hasTable('direct_authorizations');
+      } catch { /* keep direct checkout closed, leave ordinary processing available */ }
+    }
+    const inventory = directV3 ? {...out.inventory, presale:{...out.inventory.presale,
+      walletAddress:addressKey(out.inventory.presale.walletAddress),
+      jettonMaster:addressKey(out.inventory.presale.jettonMaster)}} : out.inventory;
     const heartbeat = await recordRunnerHeartbeat(ledger, {
       runnerId: cfg.runnerId,
       role: 'payout_daemon',
@@ -798,6 +814,17 @@ export function createPayoutDaemon({
       nowSec: heartbeatAt,
       meta: {
         status: totalErrors === 0 ? 'ok' : 'degraded',
+        directSale: addressKey(presaleEngine.saleWalletAddress),
+        directHot: addressKey(presaleEngine.hotWalletAddress),
+        directMaster: addressKey(presaleEngine.jettonMasterAddress),
+        directV3,
+        // Preserve immutable V2 quotes. Bind each mainnet alias list to its
+        // canonical first element so a changed destination cannot reuse it.
+        ...(directV3 ? {
+          directHotAliases:addressAliases(presaleEngine.hotWalletAddress).slice(0,3),
+          directSaleAliases:addressAliases(presaleEngine.saleWalletAddress).slice(0,3),
+          directMasterAliases:addressAliases(presaleEngine.jettonMasterAddress).slice(0,3),
+        } : {}),
         executeLive: cfg.executeLive,
         ...(signer ? { signerReady: signer.signerReady, actonVersion: signer.actonVersion,
           walletMatched: signer.walletMatched, lastPreflightError: signer.lastPreflightError,
@@ -805,7 +832,7 @@ export function createPayoutDaemon({
         presaleErrors,
         lastError,
         ...(out.queue ? { queue: out.queue } : {}),
-        ...(out.inventory ? { inventory: out.inventory } : {}),
+        ...(inventory ? { inventory } : {}),
       },
     });
     // A tie may revoke execution, never restore it or clear a degraded observation.

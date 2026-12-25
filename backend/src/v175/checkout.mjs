@@ -22,7 +22,7 @@ export function checkoutStateFresh(stateStore, nowSec) {
     && syncedAt <= nowSec * 1000 + 5000 && nowSec * 1000 - syncedAt <= 60000;
 }
 export function newCheckout(path, action) {
-  return path === '/api/presale/intent' || path === '/api/cards/payment-intents'
+  return path === '/api/presale/intent' || path === '/api/presale/direct-intent' || path === '/api/cards/payment-intents'
     || path === '/api/cards/fuse' || path === '/api/market/official-cap'
     || path === '/api/cards/stake-intent'
     || /^\/api\/cards\/stake-intent\/[^/]+\/signing-prepare$/.test(path)

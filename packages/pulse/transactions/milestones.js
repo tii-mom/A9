@@ -19,7 +19,7 @@ export function creditSku(o,wallet,data) {
   if (config?.network!=='mainnet' || o?.network!=='mainnet' || o.status!=='COMPLETED' ||
       !hash(o.inboundTxHash) || !hash(o.payoutTxHash) || o.inboundTxHash===o.payoutTxHash || o.refundTonNano!=='0' ||
       typeof o.orderId!=='string' || !/^[a-f0-9]{32}$/.test(o.orderId) || o.memo!=='buy:'+o.orderId ||
-      o.quoteState!=='LOCKED' || o.paymentAvailable!==false || o.checkoutQuoteVersion!==2 ||
+      o.quoteState!=='LOCKED' || o.paymentAvailable!==false || ![2,3].includes(o.checkoutQuoteVersion) ||
       o.chestRewardVersion!=='fixed-2x-v1' || o.openMode!=='INSTANT' ||
       !Array.isArray(data.skus) || !Array.isArray(config.presaleHotWallet?.allowedSkus) ||
       !config.presaleHotWallet.allowedSkus.includes(o.skuId)) return null;

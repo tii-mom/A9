@@ -60,11 +60,16 @@ export default {
   }
 };`;
 
-test('workerd enforces the actual staging allowlist and rejects redirected requests',()=>{
+test('workerd enforces the actual staging allowlist and rejects redirected requests',async()=>{
   const dir=mkdtempSync(join(tmpdir(),'runner-egress-'));
   try {
     const sources=['worker.mjs','staging.mjs','controller.mjs','d1-bridge.mjs'];
-    for(const file of sources) writeFileSync(join(dir,file),read(file));
+    const {build}=await import('../../../.github/ci-tools/node_modules/esbuild/lib/main.js');
+    for(const file of sources) {
+      if(file==='d1-bridge.mjs') await build({entryPoints:[join(import.meta.dirname,'..',file)],
+        bundle:true,format:'esm',outfile:join(dir,file)});
+      else writeFileSync(join(dir,file),read(file));
+    }
     writeFileSync(join(dir,'suite.mjs'),suite);
     writeFileSync(join(dir,'mock.mjs'),mock);
     const modules=names=>names.map(n=>`(name="${n}",esModule=embed "${n}")`).join(',');

@@ -64,7 +64,7 @@ jobs:
       - name: Install pinned build/test tools (esbuild, miniflare, playwright)
         run: |
           pnpm --dir .github/ci-tools install --frozen-lockfile --ignore-scripts
-          .github/ci-tools/node_modules/.bin/playwright install chromium
+          .github/ci-tools/node_modules/.bin/playwright install --with-deps chromium webkit
       - name: Build, demo, release and test both surfaces
         env:
           NODE_PATH: ${{ github.workspace }}/.github/ci-tools/node_modules

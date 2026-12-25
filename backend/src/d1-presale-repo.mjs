@@ -1,3 +1,5 @@
+import { directRunnerStatements } from './direct-runner-statements.mjs';
+import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
 import { PresaleError, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt, DELIVERY_GAS_FEE_NANO, REFUND_GAS_FEE_NANO, JETTON_TRANSFER_GAS_NANO, DEFAULT_REFUND_RESERVE_BUFFER_NANO, DEFAULT_MIN_GRAM_FLOOR_NANO, LATE_PAYMENT_RESERVE_GRACE_SEC } from './presale-hotwallet.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
@@ -86,6 +88,7 @@ function rowToOrder(r) {
   if (!r) return null;
   return {
     orderId: r.order_id,
+    direct: r.direct_entry === 1,
     walletAddress: r.wallet_address,
     walletKey: r.wallet_key || addressKey(r.wallet_address),
     tgUserId: r.tg_user_id || null,
@@ -254,6 +257,8 @@ export class D1PresaleRepo {
   }
 
   async insertOrderIfCapacity(o, { capA9Raw, userQuotaNano, nowSec }) {
+    if (o.direct) throw new PresaleError('CHECKOUT_CHANNEL_CLOSED','Direct checkout requires atomic reservations');
+    const migrated = await this._hasTable('direct_authorizations');
     // 将十进制大整数按 10^9 拆分高位（整币）与低位（纳币）在单语句中精确比较，
     // 彻底规避 SQLite 有符号 INT64（9.223×10^18 < 10,000,000,000 A9 raw = 10^19）溢出与截断风险。
     const DEC9 = 1_000_000_000n;
@@ -309,12 +314,12 @@ export class D1PresaleRepo {
              (order_id, wallet_address, wallet_key, tg_user_id, referrer_id, sku_id, open_mode, ton_nano, a9_amount_raw, memo, status,
               refund_ton_nano, expires_at, created_at, updated_at, checkout_quote_json)
            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', '0', ?, ?, ?, ?
-           ${whereClause}`,
+           ${whereClause}${migrated ? ` AND ${directSchemaCheck}` : ''}`,
         )
         .bind(
           o.orderId, o.walletAddress, o.walletKey, o.tgUserId, o.referrerId, o.skuId || null, o.openMode || 'INSTANT', o.tonNano.toString(), o.a9AmountRaw.toString(), o.memo,
           o.expiresAt, o.createdAt, o.updatedAt, o.checkoutQuoteJson ?? null,
-          ...tailArgs,
+          ...tailArgs, ...(migrated ? [directManifest] : []),
         )
         .run();
       return changes(res) === 1;
@@ -348,6 +353,33 @@ export class D1PresaleRepo {
     return rowToOrder(rows.results?.[0]);
   }
 
+  async directReviewBound(orderId, identity) {
+    if (identity.purpose!=='cookie' || !identity.sessionHash) return false;
+    const row = await this.db.prepare(`SELECT 1 AS ok FROM presale_orders o
+      JOIN direct_authorizations a ON a.order_id=o.order_id
+      JOIN wallet_payment_intents w ON w.intent_id='web17-pay:'||o.order_id
+      JOIN auth_wallet_sessions s ON s.token_hash=o.direct_session
+      WHERE o.order_id=? AND o.direct_entry=1 AND o.direct_session=? AND o.wallet_key=?
+        AND o.status='PENDING_PAYMENT' AND o.inbound_tx_hash IS NULL AND o.payout_tx_hash IS NULL
+        AND o.direct_cancelled_at IS NULL AND o.expires_at>unixepoch()
+        AND s.wallet_key=o.wallet_key AND s.purpose='cookie' AND s.network='-239'
+        AND s.revoked_at IS NULL AND s.expires_at>unixepoch()
+        AND w.status='VERIFIED' AND w.consumed_at IS NULL AND w.wallet_key=o.wallet_key
+        AND w.direct_proof=o.direct_proof AND w.payload_hash=a.payload_hash
+        AND w.expires_at=a.valid_until AND a.valid_until>unixepoch()
+        AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)
+        AND NOT EXISTS (SELECT 1 FROM presale_payouts WHERE order_id=o.order_id)
+        AND EXISTS(SELECT 1 FROM direct_active_orders WHERE order_id=o.order_id) AND EXISTS(SELECT 1 FROM direct_runner_ready
+          WHERE sale=json_extract(o.checkout_quote_json,'$.payTo') AND master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress')) AND ${directSchemaCheck}`).bind(orderId,identity.sessionHash,identity.walletKey,directManifest).first();
+    return row?.ok===1;
+  }
+
+  async directClosed(orderId) {
+    const row = await this.db.prepare(`SELECT 1 AS ok FROM direct_closed
+      WHERE order_id=? AND ${directSchemaCheck}`).bind(orderId,directManifest).first();
+    return row?.ok === 1;
+  }
+
   async getOrderByMemo(memo) {
     return rowToOrder(await this.db.prepare('SELECT * FROM presale_orders WHERE memo = ?').bind(memo).first());
   }
@@ -356,7 +388,19 @@ export class D1PresaleRepo {
    * 用户自助取消未付款订单：仅把到期时间提前到当前时刻之前，状态仍交由既有过期释放流程处理。
    * 条件更新保证已检测到入账或已过期的订单不会被改动；取消后迟到的精确付款按既有过期规则原路退款。
    */
-  async expireUnpaidOrder(orderId, walletKey, nowSec) {
+  async expireUnpaidOrder(orderId, walletKey, nowSec, direct = false) {
+    if (direct) {
+      const result = await this.db.prepare(`UPDATE presale_orders
+        SET status='EXPIRED', direct_cancelled_at=?, updated_at=?
+        WHERE order_id=? AND wallet_key=? AND direct_entry=1 AND status='PENDING_PAYMENT'
+          AND expires_at>=? AND inbound_tx_hash IS NULL AND payout_tx_hash IS NULL
+          AND NOT EXISTS (SELECT 1 FROM direct_authorizations WHERE order_id=presale_orders.order_id)
+          AND NOT EXISTS (SELECT 1 FROM wallet_payment_intents WHERE intent_id='web17-pay:'||presale_orders.order_id)
+          AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs i WHERE i.order_id=presale_orders.order_id OR i.memo=presale_orders.memo)
+          AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=presale_orders.order_id)`)
+        .bind(nowSec,nowSec,orderId,walletKey,nowSec).run();
+      return changes(result) === 1;
+    }
     const res = await this.db.prepare(
       `UPDATE presale_orders SET status = 'EXPIRED', expires_at = ?, updated_at = ?
         WHERE order_id = ? AND wallet_key = ?
@@ -455,9 +499,14 @@ export class D1PresaleRepo {
     return row && { lt:row.last_lt, hash:row.last_hash };
   }
 
-  // LT zero is a nonce-bound intent, never a consumed LT or a chain proof.
+  async _readerColumns() {
+    // Never cache absence across migration or rollback.
+    return await this._hasTable('direct_authorizations') ? [',direct_reader',',3'] : ['',''];
+  }
+
   async beginInboundScan(address, nonce, nowSec) {
-    const result = await this.db.prepare("INSERT OR IGNORE INTO chain_scan_cursors(wallet_address,last_lt,last_hash,updated_at) VALUES ('v2-gap:' || ?,'0',?,?)")
+    const [col,val]=await this._readerColumns();
+    const result = await this.db.prepare(`INSERT OR IGNORE INTO chain_scan_cursors(wallet_address,last_lt,last_hash,updated_at${col}) VALUES ('v2-gap:' || ?,'0',?,?${val})`)
       .bind(addressKey(address),nonce,nowSec).run();
     if (changes(result) !== 1) throw Error('Inbound scan already pending');
   }
@@ -474,7 +523,8 @@ export class D1PresaleRepo {
         .bind(lt,hash,nowSec,addressKey(address),nonce).run();
       if (changes(result) !== 1) throw Error('Inbound scan changed');
     } else {
-      await this.db.prepare("INSERT OR IGNORE INTO chain_scan_cursors(wallet_address,last_lt,last_hash,updated_at) VALUES ('v2-gap:' || ?,?,?,?)")
+      const [col,val]=await this._readerColumns();
+      await this.db.prepare(`INSERT OR IGNORE INTO chain_scan_cursors(wallet_address,last_lt,last_hash,updated_at${col}) VALUES ('v2-gap:' || ?,?,?,?${val})`)
         .bind(addressKey(address),lt,hash,nowSec).run();
     }
     const stored = await this.getInboundGap(address);
@@ -488,11 +538,16 @@ export class D1PresaleRepo {
     try {
       const match = "FROM chain_scan_cursors WHERE wallet_address = 'v2-gap:' || ? AND last_lt = ? AND last_hash = ?";
       const args = gap ? [key, gap.lt, gap.hash] : [];
+      const [col,val]=await this._readerColumns();
+      const lineage = col ? `direct_reader=excluded.direct_reader,
+        direct_prior_lt=CASE WHEN last_lt<>excluded.last_lt THEN last_lt ELSE direct_prior_lt END,
+        direct_prior_hash=CASE WHEN last_lt<>excluded.last_lt THEN last_hash ELSE direct_prior_hash END,
+        direct_prior_time=CASE WHEN last_lt<>excluded.last_lt THEN updated_at ELSE direct_prior_time END,` : '';
       const save = this.db.prepare(
-        `INSERT INTO chain_scan_cursors (wallet_address, last_lt, last_hash, updated_at)
-         ${gap ? 'SELECT ?, ?, ?, ? ' + match : 'VALUES (?, ?, ?, ?)'}
+        `INSERT INTO chain_scan_cursors (wallet_address, last_lt, last_hash, updated_at${col})
+         ${gap ? `SELECT ?, ?, ?, ?${val} ` + match : `VALUES (?, ?, ?, ?${val})`}
          ON CONFLICT(wallet_address) DO UPDATE SET
-           last_lt = excluded.last_lt, last_hash = excluded.last_hash, updated_at = excluded.updated_at`,
+           ${lineage} last_lt = excluded.last_lt, last_hash = excluded.last_hash, updated_at = excluded.updated_at`,
       ).bind(key, String(lt), String(hash), nowSec, ...args);
       if (!gap) return await save.run();
       // Both statements match the same proof. A stale completion updates neither row.
@@ -597,6 +652,7 @@ export class D1PresaleRepo {
    */
   async commitInbound({ inbound, orderUpdate, payout }) {
     const stmts = [];
+    const [col,val]=await this._readerColumns();
     // If a concurrent scan claimed any spelling after planning, deliberately hit
     // the existing primary key so D1 rolls back the order update and payout too.
     const { sql, keys } = inboundMatch(inbound.txHash);
@@ -624,14 +680,14 @@ export class D1PresaleRepo {
         this.db
           .prepare(
             `INSERT INTO presale_inbound_txs
-               (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
+               (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at${col})
              SELECT
                ${claim}, ?, ?, ?, ?, ?,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'ANOMALY' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'order_state_race' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'OPEN' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE ? END,
-               ?`,
+               ?${val}`,
           )
           .bind(
             ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.toAddress || null, inbound.valueNano, inbound.memo,
@@ -646,8 +702,8 @@ export class D1PresaleRepo {
       stmts.push(
         this.db
           .prepare(
-            `INSERT INTO presale_inbound_txs (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at)
-             VALUES (${claim}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO presale_inbound_txs (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at${col})
+             VALUES (${claim}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${val})`,
           )
           .bind(
             ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.toAddress || null, inbound.valueNano, inbound.memo, inbound.decision, inbound.reason,
@@ -1068,6 +1124,12 @@ export class D1PresaleRepo {
         .prepare(`UPDATE presale_orders SET status = 'COMPLETED', payout_tx_hash = ?, last_error = NULL, updated_at = ? WHERE order_id = ? AND status IN ('PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT')${linked.sql}`)
         .bind(txHash, nowSec, orderId, ...linked.vals),
     ];
+    // Persist only the validated sender/recipient pair from this successful transition.
+    if (await this._hasTable('direct_receipts')) {
+      const r = opts.a9Receipt;
+      stmts.push(this.db.prepare(directRunnerStatements.receipt)
+        .bind(r.messageHash,String(r.queryId),orderId,payoutId,r.senderTxHash,r.recipientTxHash));
+    }
     if (credit) {
       stmts.push(
         this.db
@@ -1132,6 +1194,9 @@ export class D1PresaleRepo {
                WHERE order_id = ? AND inbound_tx_hash = ? AND status = 'REFUNDED' AND payout_tx_hash = ?)`,
         ).bind(payoutId, txHash, nowSec, orderId, inboundTxHash, txHash),
       );
+      if (opts.directRefundVerified && await this._hasTable('direct_refunds')) {
+        stmts.push(this.db.prepare(directRunnerStatements.refund).bind(payoutId,txHash,nowSec));
+      }
       if (await this._hasTable('presale_gram_reservations')) {
         stmts.push(
           this.db.prepare(
@@ -1317,11 +1382,20 @@ export class D1PresaleRepo {
    * - Requires the order reservation and payout debit tables before accepting any new order.
    */
   async _hasTable(tableName) {
-    const row = await this.db
-      .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-      .bind(tableName)
-      .first();
-    return row?.ok === 1;
+    try {
+      const row = await this.db
+        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+        .bind(tableName)
+        .first();
+      return row?.ok === 1;
+    } catch (error) {
+      // 受限生产容器 D1 bridge（未放行直购表白名单）会返回 STATEMENT_DENIED；
+      // 仅对 direct_* 只读探测返回 false，已迁移直购库仍有数据库触发器强制 fail-closed。
+      if (String(tableName).startsWith('direct_') && String(error?.message || '').includes('STATEMENT_DENIED')) {
+        return false;
+      }
+      throw error;
+    }
   }
 
   /**
@@ -1599,20 +1673,25 @@ export class D1PresaleRepo {
         tailArgs.push(...gramWhere.args);
       }
 
+      // Tag only rows actually inserted. Missing/partial schema must abort the batch.
+      const migrated = !o.direct && await this._hasTable('direct_authorizations');
+      const directColumns = o.direct ? ', direct_entry, direct_proof, direct_session' : migrated ? ', direct_entry' : '';
+      const directValues = o.direct ? `, CASE WHEN ${directSchemaCheck} THEN 1 ELSE NULL END, ?, ?` :
+        migrated ? `, CASE WHEN ${directSchemaCheck} THEN 0 ELSE NULL END` : '';
       const stmts = [
         this.db
           .prepare(
             `INSERT INTO presale_orders
                (order_id, wallet_address, wallet_key, tg_user_id, referrer_id, sku_id, open_mode, ton_nano, a9_amount_raw, memo, status,
-                refund_ton_nano, expires_at, created_at, updated_at, checkout_quote_json)
-             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', '0', ?, ?, ?, ?
+                refund_ton_nano, expires_at, created_at, updated_at, checkout_quote_json${directColumns})
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', '0', ?, ?, ?, ?${directValues}
              ${whereClause}`,
           )
           .bind(
             o.orderId, o.walletAddress, o.walletKey, o.tgUserId, o.referrerId, o.skuId || null, o.openMode || 'INSTANT',
             o.tonNano.toString(), o.a9AmountRaw.toString(), o.memo,
             o.expiresAt, o.createdAt, o.updatedAt, o.checkoutQuoteJson ?? null,
-            ...tailArgs,
+            ...(o.direct ? [directManifest,o.directProof,o.directSession] : migrated ? [directManifest] : []), ...tailArgs,
           ),
         // Statement 2: base_a9_raw is NOT NULL; if Statement 1 inserted 0 rows, subquery returns NULL -> full batch rollback!
         this.db
@@ -1625,7 +1704,7 @@ export class D1PresaleRepo {
                 snapshot_promo_wallet, snapshot_at, created_at, updated_at)
              VALUES (
                ?, ?,
-               (SELECT a9_amount_raw FROM presale_orders WHERE order_id = ?),
+               (SELECT a9_amount_raw FROM presale_orders WHERE order_id = ?${o.direct?' AND changes()=1':''}),
                ?, '0', '0',
                '0', 0, ?, ?, 'NONE',
                ?, ?, ?, 'ACTIVE',
@@ -1730,6 +1809,10 @@ export class D1PresaleRepo {
         await this.db.batch(stmts);
         return { ok: true };
       } catch (e) {
+        if (/NOT NULL constraint failed: presale_orders.direct_entry/.test(String(e)))
+          return {ok:false,code:'CHECKOUT_CHANNEL_CLOSED'};
+        if (/DIRECT_RUNNER_REQUIRED/.test(String(e))) return {ok:false,code:'CHECKOUT_CHANNEL_CLOSED'};
+        if (/DIRECT_ORDER_UNRESOLVED/.test(String(e))) return {ok:false,code:'DIRECT_ORDER_UNRESOLVED'};
         if (await this.getOrder(o.orderId)) return { ok: false, code: 'ORDER_EXISTS' };
         if (!isNotNullOrConstraint(e)) throw e;
         // Check whether promo_budget_ledger CAS conflicted concurrently -> retry with fresh snapshot
@@ -1916,6 +1999,54 @@ export class D1PresaleRepo {
 
   // Runner only, after a complete scan of both wallets. An earlier cancellation
   // may already have released the distinct promotion/card reservation.
+  // A local tick or an empty page is never evidence of chain time. Require
+  // finalized cursor transactions from both continuously scanned accounts.
+  async closeDirectScans(scans, now, targets) {
+    if (scans.length !== 2 || !Number.isSafeInteger(now)) return;
+    const accounts = scans.map(s=>addressKey(s.address));
+    if (!targets || !accounts.includes(addressKey(targets.sale)) || !accounts.includes(addressKey(targets.hot))
+        || addressKey(targets.hot)===addressKey(targets.sale) || new Set(accounts).size!==2 || !accounts.every(k=>/^0:[0-9a-f]{64}$/.test(k))
+        || !await this._hasTable('direct_scan_proofs')) return;
+    const witnesses = [];
+    for (const s of scans) {
+      const {anchor,nextCursor:next} = s;
+      const address = addressKey(s.address);
+      if (!s.ok || !s.anchored || !Number.isSafeInteger(anchor?.updatedAt) || anchor.updatedAt<=0
+          || !/^[a-f0-9]{64}$/.test(anchor.hash) || !/^[1-9]\d*$/.test(anchor.lt)) return;
+      const end = next || anchor;
+      if (!/^[a-f0-9]{64}$/.test(end.hash) || !/^[1-9]\d*$/.test(end.lt)) return;
+      const prior=await this.db.prepare(directRunnerStatements.previous).bind(address,String(anchor.lt),anchor.hash).first();
+      if (end.hash===anchor.hash && String(end.lt)===String(anchor.lt)) {
+        if (prior && !s.txs.length) witnesses.push({address,lt:String(end.lt),hash:end.hash,time:prior.through_sec,since:prior.since_sec});
+        continue;
+      }
+      const tx = s.txs.find(t => t.txHash === end.hash && String(t.lt) === String(end.lt));
+      if (!tx || BigInt(end.lt)<=BigInt(anchor.lt) || !Number.isSafeInteger(s.verifiedHead)
+          || addressKey(tx.to)!==address || tx.finality!=='finalized'
+          || !Number.isSafeInteger(tx.mcBlockSeqno) || tx.mcBlockSeqno<=0 || tx.mcBlockSeqno>s.verifiedHead
+          || !Number.isSafeInteger(tx.utime) || tx.utime>now || tx.utime<=0
+          || (prior && (prior.block_no>tx.mcBlockSeqno || prior.through_sec>tx.utime))) continue;
+      // A timestamp on a caller-provided anchor is not a chain observation.
+      // Only extend a persisted chain segment across an actual committed edge.
+      const edge=await this.db.prepare(`SELECT updated_at FROM chain_scan_cursors
+        WHERE wallet_address=? AND last_lt=? AND last_hash=? AND direct_reader=3
+          AND direct_prior_lt=? AND direct_prior_hash=? AND direct_prior_time=?`)
+        .bind(address,String(end.lt),end.hash,String(anchor.lt),anchor.hash,anchor.updatedAt).first();
+      if(!edge || !Number.isSafeInteger(edge.updated_at) || edge.updated_at<=0) return;
+      const since=prior?.since_sec ?? Math.max(tx.utime,edge.updated_at);
+      await this.db.prepare(directRunnerStatements.scan).bind(address,String(end.lt),end.hash,since,tx.utime,tx.mcBlockSeqno,
+          String(anchor.lt),anchor.hash,address,String(end.lt),end.hash).run();
+      witnesses.push({address,lt:String(end.lt),hash:end.hash,time:tx.utime,since});
+    }
+    if (witnesses.length!==2) return;
+    const [a,b] = witnesses;
+    if (a.hash===b.hash) return;
+    const through = Math.min(a.time,b.time);
+    await this.db.prepare(directRunnerStatements.close)
+      .bind(through,JSON.stringify(witnesses),through-LATE_PAYMENT_RESERVE_GRACE_SEC,Math.max(a.since,b.since),
+        a.address,b.address,a.address,a.lt,a.hash,b.address,b.lt,b.hash).run();
+  }
+
   async releaseExpiredGramReservations(scanThroughSec) {
     if (!await this._hasTable('presale_gram_reservations')) return 0;
     const result = await this.db.prepare(

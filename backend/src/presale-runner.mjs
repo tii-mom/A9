@@ -4,7 +4,7 @@
 // (3) move PAYMENT_CONFIRMED orders to PAYOUT_PENDING, (4) drive persisted payouts
 // (broadcast / verify / retry), (5) run buyer chest card & referral promo card jobs
 // (independent of A9_PRESALE_OPEN).
-import { retryPaidChestCardJobs, fullChainHash } from './presale-hotwallet.mjs';
+import { retryPaidChestCardJobs, fullChainHash, conflictingScan } from './presale-hotwallet.mjs';
 import { randomHex } from './auth.mjs';
 import { addressKey } from './ton-address.mjs';
 import {
@@ -141,6 +141,8 @@ export class PresalePayoutRunner {
           const flags = ['canAdvanceCursor', 'scanComplete', 'reachedCursor', 'truncated', 'hasUnfinalized'];
           if (flags.some(k => page?.[k] !== undefined && typeof page[k] !== 'boolean'))
             throw new Error('Invalid inbound scan flags');
+          if (page?.rpcError || page?.error || page?.ambiguous || (page?.scanComplete===true && conflictingScan(page)))
+            throw new Error('Conflicting inbound coverage evidence');
           const rows = page?.transfers;
           if (!Array.isArray(rows)) throw new Error('Invalid inbound transfer list');
           if (rows.some(tx => !fullChainHash(tx?.txHash))) {
@@ -193,7 +195,7 @@ export class PresalePayoutRunner {
           // Keep a completed wallet's prefix while another wallet catches up.
           // The final page is always fetched again against the same boundary.
           if (resume) this.scanPrefixes.set(address, resume);
-          scanResults.push({ address, gap, ok: true, highestBlock, verifiedHead:page.verifiedHead, txs: pending.concat(rows), nextCursor: next || resume?.next });
+          scanResults.push({ address, gap, anchor, anchored: Boolean(anchor && (!this.startUtime || this.startUtime <= anchor.updatedAt) && page.reachedCursor && !page.hasUnfinalized), ok: true, highestBlock, verifiedHead:page.verifiedHead, txs: pending.concat(rows), nextCursor: next || resume?.next });
         } catch (e) {
           // A failed write or lost acknowledgement is uncertain until reread.
           scanResults.push({ address, ok: false, error:e, uncertain:Boolean(nonce) });
@@ -287,6 +289,10 @@ export class PresalePayoutRunner {
           if (canUseCursor) {
             const repo = this.engine.repo;
             summary.gramReleased = await repo.releaseExpiredGramReservations?.(baseSec) ?? 0;
+            if (!summary.anomalies && !summary.rejected && !summary.errors.length)
+              await repo.closeDirectScans?.(scanResults, baseSec, {
+                hot:this.engine.hotWalletAddress, sale:this.engine.saleWalletAddress,
+              });
             if (baseSec >= this.nextErrorSweep && repo.clearCompletedPayoutErrors) {
               summary.errorsCleared = await repo.clearCompletedPayoutErrors();
               this.nextErrorSweep = baseSec + 3600;
