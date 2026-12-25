@@ -34,7 +34,7 @@ function mockConfig() {
 function mockOrder() {
   return {orderId, walletAddress:wallet, network:'mainnet', skuId:sku.skuId, memo:'buy:'+orderId,
     payTo:sale, openMode:'INSTANT', quoteState:'LOCKED', status:'PENDING_PAYMENT',
-    paymentAvailable:true, checkoutQuoteVersion:2, chestRewardVersion:sku.chestRewardVersion,
+    paymentAvailable:false, checkoutQuoteVersion:3, chestRewardVersion:sku.chestRewardVersion,
     cardQuotaA9Raw:sku.cardQuotaA9Raw, baseA9Raw:sku.baseA9Raw, totalA9Raw:sku.baseA9Raw, bonusA9Raw:'0',
     tonNano:sku.priceNano, payTonNano:sku.totalPayNano, deliveryFeeNano:sku.deliveryFeeNano,
     refundTonNano:'0', refundFeeNano:'30000000', refundPolicyVersion:'return-gas-minimum-v1',
@@ -78,7 +78,7 @@ async function interceptCheckout(page, out, assets, action) {
       if (pathname === '/api/auth/session') return reply({...user, authenticated:signedIn});
       if (pathname === '/api/me') return reply({...user, purpose:'cookie'});
       if (pathname === '/api/cards/supply-transparency') return reply({});
-      if (pathname === '/api/presale/delivery/'+orderId) return reply(order);
+      if (pathname === '/api/presale/delivery/'+orderId) return reply({...order,reviewBound:reviews.length===1});
     }
     if (origin === api && req.method() === 'POST') {
       if (pathname === '/api/auth/ton-proof/payload') return reply({payload:'mock', expiresAt:order.expiresAt});
@@ -88,7 +88,7 @@ async function interceptCheckout(page, out, assets, action) {
       }
       if (pathname === '/api/presale/direct-intent') {
         intents.push(req.postDataJSON());
-        return reply({...order, ...action});
+        return reply({...order,paymentAvailable:action.paymentAction==='START', ...action});
       }
       if (pathname === '/api/wallet/signing-review') {
         const intent = req.postDataJSON();

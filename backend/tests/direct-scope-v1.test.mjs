@@ -42,8 +42,11 @@ test('legacy NULL and mismatched rows isolate only implicated addresses',async t
   await assert.rejects(post(),/DIRECT_ORDER_UNRESOLVED/);
   await change(null,friendlyWallet(other));
   await assert.rejects(post(),/DIRECT_ORDER_UNRESOLVED/);
+  await assert.rejects(normalizeFixture(api.DB),/UNVERIFIED_HISTORY/);
+  await change(null,friendlyWallet(api.wallet));
   await normalizeFixture(api.DB);
-  assert.equal((await post()).paymentAction,'START');
+  await assert.rejects(post(),/DIRECT_ORDER_UNRESOLVED/);
+  assert.equal((await api.DB.prepare('SELECT wallet_key FROM presale_orders').first()).wallet_key,api.wallet);
 });
 
 for(const mode of ['direct','legacy','cross-key'])test('Miniflare D1 two independent sessions '+mode,async t=>{
@@ -91,7 +94,26 @@ test('old writer inserts NULL with friendly alias after preflight, and cannot by
   await normalizeFixture(DB);
   await old('1'.repeat(32),friendlyWallet('0:'+'9'.repeat(64)));
   await assert.rejects(post(),/DIRECT_ORDER_UNRESOLVED/);
+  await assert.rejects(normalizeFixture(DB),/UNVERIFIED_HISTORY/);
+  assert.ok((await c.post('/api/presale/intent',body,'ordinary-02')).orderId);
+});
+
+test('unrelated verified historical alias permits direct and fences old NULL writes',async t=>{
+  const {DB,wallet,connect,transport}=await guardedCheckout(t,true);
+  const origin='https://a9.lat',c=privateClient({surface:'web',origin,request:transport(origin)});
+  t.after(()=>c.clear());
+  await c.login(connect(origin));
+  const body={walletAddress:wallet,skuId:'chest_bronze',openMode:'INSTANT'};
+  const other='0:'+'9'.repeat(64);
+  const old=(id,address)=>DB.prepare(`INSERT INTO presale_orders
+    (order_id,wallet_address,ton_nano,a9_amount_raw,memo,status,created_at,updated_at,expires_at,sku_id,open_mode,checkout_quote_json)
+    VALUES (?,?,'1','1',?,'EXPIRED',1,1,2,'chest_bronze','INSTANT',?)`).bind(id,address,'buy:'+id,JSON.stringify({
+      version:2,chestRewardVersion:'fixed-2x-v1',policy:'return-gas-minimum-v1',network:'mainnet',
+      walletKey:other,orderId:id,skuId:'chest_bronze',openMode:'INSTANT',baseA9Raw:'1',memo:'buy:'+id,
+      createdAt:1,expiresAt:2,principalNano:'1',payTo:'0:'+'4'.repeat(64),jettonMasterAddress:null,
+      deliveryFeeNano:'0',payTonNano:'1',refundFeeNano:'0',userFaultFeeNano:null})).run();
+  await old('1'.repeat(32),friendlyWallet(other));
   await normalizeFixture(DB);
-  assert.equal((await post()).paymentAction,'START');
+  assert.equal((await c.post('/api/presale/direct-intent',body,'fresh-002')).paymentAction,'START');
   await assert.rejects(old('2'.repeat(32),friendlyWallet(wallet)),/DIRECT_ORDER_UNRESOLVED/);
 });

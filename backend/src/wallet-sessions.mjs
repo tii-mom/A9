@@ -125,7 +125,7 @@ export class WalletSessions {
     const rowPurpose = row.purpose === 'bearer' ? 'bearer' : 'cookie';
     if (purpose && rowPurpose !== purpose) return null;
     const telegramUserId = row.tg_user_id ? String(row.tg_user_id) : null;
-    return { accountId: row.wallet_key, walletKey: row.wallet_key, walletAddress: row.wallet_address, network, purpose: rowPurpose, telegramUserId, telegramBound: Boolean(telegramUserId) };
+    return Object.defineProperty({ accountId: row.wallet_key, walletKey: row.wallet_key, walletAddress: row.wallet_address, network, purpose: rowPurpose, telegramUserId, telegramBound: Boolean(telegramUserId) }, 'sessionHash', {value:hash});
   }
 
   async revoke(value, now) {

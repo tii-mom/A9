@@ -16,6 +16,13 @@ export const RELEASE_HASHES = Object.freeze([
   '96fe644f625c4e8347ee8a26e107862d24914c2f28a50a8c5a4f610c050f2257',
   '58f6b12370878da9c998e86f4c40362d6652d86d2c75351a7259385b06bff865',
 ]);
+// Candidate only, never append to the Wrangler release list.
+export const DIRECT_MIGRATION='0006_direct_v3.sql';
+export const DIRECT_HASH='e3704c2c85c3ee5cad897f7c3dcfdc1d325c8ab9f1ee2eca47d2e4ed4a14a290';
+const directFingerprints=new Map([
+  [4,'765213849f1f5ca0e247b4405af593d1cbe64ddddede208d3c65b020ebeb413b'],
+  [5,'fd056452ee97c6c1dbb0f3d8c492b503609aa0f0b233c5b6d0ec2928b27b0d5b'],
+]);
 const names = [...STANDALONE_RELEASE_MIGRATIONS, ORACLE_MIGRATION];
 const fingerprints = new Map([
   [4, '96693b4ec91efde4fe3593813b2ae7ff7be428214ab3afca405fc5ff033baa9b'],
@@ -47,15 +54,18 @@ export async function checkStandaloneD1(db) {
   const rows = results.filter(row => row.part === 0);
   const missing = [];
   if (rows[0]?.name !== BASELINE_MIGRATION) missing.push('MIGRATION_BASELINE_MISSING');
-  if (!fingerprints.has(rows.length) || rows.some((r,i) => r.id !== i+1 || r.name !== names[i])) {
+  const direct=rows.at(-1)?.name===DIRECT_MIGRATION;
+  const prefix=rows.length-Number(direct);
+  const expected=(direct?directFingerprints:fingerprints).get(prefix);
+  if (!expected || rows.some((r,i) => r.id !== i+1 || r.name !== (i===prefix?DIRECT_MIGRATION:names[i]))) {
     return [...missing, 'MIGRATION_LATEST_MISMATCH'];
   }
-  const manifest = rows.map(({name},i) => [name, RELEASE_HASHES[i]]);
+  const manifest = rows.map(({name},i) => [name, i===prefix?DIRECT_HASH:RELEASE_HASHES[i]]);
   const catalog = results.filter(r => r.part === 1 && !isD1Metadata(r)).map(({type,name,sql}) => [type,name,canonicalDDL(sql)]);
   const bytes = new TextEncoder().encode(JSON.stringify([manifest,catalog]));
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
   const hash = Array.from(digest, b => b.toString(16).padStart(2,'0')).join('');
-  if (hash !== fingerprints.get(rows.length)) return ['MIGRATION_SCHEMA_MISMATCH'];
+  if (hash !== expected) return ['MIGRATION_SCHEMA_MISMATCH'];
   return checkStandaloneSeeds(db);
 }
 

@@ -2,7 +2,7 @@ import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {isolatedCheckout} from './checkout-worker.mjs';
 const sql=readFileSync(new URL('../../db/drafts/direct-wallet-v1.sql',import.meta.url),'utf8');
-export async function guardedCheckout(t,workerd=false){
+export async function guardedCheckout(t,workerd=false,baseline=false,registered=false){
   let mf;
   if(workerd){
     const {Miniflare}=createRequire(import.meta.url)('../../../.github/ci-tools/node_modules/miniflare');
@@ -26,7 +26,24 @@ export async function guardedCheckout(t,workerd=false){
     if(seed.length)await db.batch(seed);
     api.env.DB=api.DB=db;
   }
-  await api.DB.batch(sql.split('-- statement').map(s=>api.DB.prepare(s.trim())));
+  if(baseline)return api;
+  if(registered){
+    const {upgrade}=await import('../../db/drafts/direct-upgrade.mjs');
+    await upgrade(api.DB);
+  }else await api.DB.batch(sql.split('-- statement').map(s=>api.DB.prepare(s.trim())));
+  if(registered)await api.DB.prepare('UPDATE direct_control SET enabled=1,epoch=1').run();
+  else await api.DB.prepare('INSERT INTO direct_control VALUES(1,1,1)').run();
+  await api.DB.prepare("UPDATE runner_heartbeats SET meta_json=json_set(meta_json,'$.directV3',json('true'),'$.directSale',?,'$.directHot',?,'$.directMaster',?) WHERE runner_id='isolated'")
+    .bind(api.env.A9_TEAM_WALLET_ADDRESS,api.env.A9_PRESALE_HOT_WALLET_ADDRESS,api.env.A9_JETTON_MASTER_ADDRESS).run();
+  // The isolated daemon advances its own replay clock. Retire that fixture
+  // before switching back to the Worker's independent heartbeat and clock.
+  if (!mf) {
+    const settle=api.settle;
+    api.settle=async order=>{
+      await settle(order);
+      await api.DB.prepare("UPDATE runner_heartbeats SET last_seen_at=1 WHERE runner_id<>'isolated'").run();
+    };
+  }
   api.env.A9_DIRECT_V1='1';
   return api;
 }

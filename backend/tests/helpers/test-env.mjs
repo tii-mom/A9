@@ -134,6 +134,7 @@ export async function dumpDb(db) {
 }
 
 let cachedMiniflareClass;
+let cachedMiniflareConverter;
 async function resolveMiniflareClass() {
   if (cachedMiniflareClass !== undefined) return cachedMiniflareClass;
   const override = process.env.MINIFLARE_MODULE;
@@ -145,11 +146,13 @@ async function resolveMiniflareClass() {
     try {
       const mod = await import(override);
       cachedMiniflareClass = mod.Miniflare || mod.default?.Miniflare || null;
+      cachedMiniflareConverter = mod.convertV4MiniflareOptions || mod.default?.convertV4MiniflareOptions || null;
       return cachedMiniflareClass;
     } catch {
       try {
         const mod = require(override);
         cachedMiniflareClass = mod.Miniflare || null;
+        cachedMiniflareConverter = mod.convertV4MiniflareOptions || null;
         return cachedMiniflareClass;
       } catch {
         cachedMiniflareClass = null;
@@ -161,6 +164,7 @@ async function resolveMiniflareClass() {
     const mod = require('miniflare');
     if (mod?.Miniflare) {
       cachedMiniflareClass = mod.Miniflare;
+      cachedMiniflareConverter = mod.convertV4MiniflareOptions || null;
       return cachedMiniflareClass;
     }
   } catch {}
@@ -181,6 +185,7 @@ async function resolveMiniflareClass() {
     if (found.length) {
       const mod = require(found[0].path);
       cachedMiniflareClass = mod?.Miniflare || null;
+      cachedMiniflareConverter = mod?.convertV4MiniflareOptions || null;
       return cachedMiniflareClass;
     }
   } catch {}
@@ -196,7 +201,8 @@ async function resolveMiniflareClass() {
 export async function createMiniflareD1(sqlFiles = FRESH_SCHEMA) {
   const Miniflare = await resolveMiniflareClass();
   if (!Miniflare) return null;
-  const mf = new Miniflare({ modules: true, script: 'export default { fetch() { return new Response(null); } }', d1Databases: ['DB'] });
+  const options = { modules: true, script: 'export default { fetch() { return new Response(null); } }', d1Databases: ['DB'] };
+  const mf = new Miniflare(cachedMiniflareConverter ? cachedMiniflareConverter(options) : options);
   const db = await mf.getD1Database('DB');
   for (const f of sqlFiles) {
     const sql = readFileSync(new URL(f, import.meta.url), 'utf8').replace(/--[^\n]*/g, '');

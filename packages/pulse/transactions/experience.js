@@ -1685,7 +1685,8 @@ function chest({sku,modal,data,render}) {
     }
     locked = true;
     button.disabled = true;
-    let sendEntered = false;
+    let sendEntered = false, wake;
+    const here=visit;
     try {
       if (delivery.current() && !delivery.current().finished) {
         deliveryPanel.classList.remove('compact');
@@ -1694,29 +1695,48 @@ function chest({sku,modal,data,render}) {
       }
       set('preparing');
       await reconnectDirectWallet(wallet);
+      const generation=client.generation();
       verifySession(wallet);
       await client.check(wallet);
       requireThat(canPay(config),'QUOTE_CHANGED');
       const key = directAttempt(sku,wallet,config);
-      if (directSavedPhase() === 'reviewing' || directSavedPhase() === 'sending')
-        throw Object.assign(new Error('ATTEMPT_REVIEW_UNKNOWN'), {code:'ATTEMPT_REVIEW_UNKNOWN'});
-      directPhase('creating');
+      const recoverOnly = ['reviewing','sending','order','recovering','unknown'].includes(directSavedPhase());
+      directPhase(recoverOnly?'recovering':'creating');
       set('creating');
       const referrerId = pendingReferrer();
-      const order = await client.post('/api/presale/direct-intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',
+      const order = await client.post('/api/presale/direct-intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',...(recoverOnly?{recoverOnly:true}:{}),
         ...(referrerId ? {referrerId} : {})},key);
       requireThat(order?.orderId && order.walletAddress && mainnetKey(order.walletAddress)===wallet,'SESSION_CHANGED');
       directPhase('order',order.orderId);
-      if (order.paymentAction !== 'START') throw Object.assign(new Error('ATTEMPT_REVIEW_UNKNOWN'), {code:'ATTEMPT_REVIEW_UNKNOWN'});
+      if (order.paymentAction === 'RECOVER' && order.paymentAvailable === false && !order.startProof && order.skuId === sku.skuId) {
+        verifySession(wallet);
+        if (order.directClosed === true && ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status)) {
+          clearDirectAttempt();
+          set('ready');
+          locked = false;
+          button.disabled = false;
+          button.textContent = t('重新购买','Buy again');
+          return t('原单已核查关闭。如需购买，请重新确认。','Order closed. Confirm again to make a new purchase.');
+        }
+        set('unknown');
+        delivery.arm({wallet,config,order,sku,live:false})();
+        locked = true;
+        button.disabled = true;
+        button.textContent = t('正在核验原订单','Verifying original order');
+        return t('已恢复原订单，请查看交付进度。','Original order restored. Check delivery progress.');
+      }
+      if (recoverOnly || order.paymentAction !== 'START') throw Object.assign(new Error('ATTEMPT_REVIEW_UNKNOWN'), {code:'ATTEMPT_REVIEW_UNKNOWN'});
       set('checking');
       const review = reviewOrder({order,sku,client,config,wallet,t,channel});
       const intent = await review.prepare();
       requireThat(/^[a-f0-9]{64}$/.test(order.startProof || ''),'ATTEMPT_REVIEW_UNKNOWN');
       intent.startProof=order.startProof;
       directPhase('reviewing');
-      let wake;
       set('wallet');
       await reviewAndSend({client,wallet,current:sdk.current,intent,strictReview:true,send:tx=>{
+        verifySession(wallet);
+        requireThat(here===visit && client.generation()===generation && modal.isConnected && modal.open &&
+          button.isConnected && directSavedPhase()==='reviewing','SESSION_CHANGED');
         directPhase('sending');
         sendEntered = true;
         wake = delivery.arm({wallet,config,...review.purchase});
@@ -1731,6 +1751,7 @@ function chest({sku,modal,data,render}) {
       button.textContent = t('正在核验原订单','Verifying original order');
       return t('付款已提交，请勿重复付款。','Payment submitted. Do not pay again.');
     } catch (error) {
+      if (sendEntered) wake?.();
       const definiteCancel = error?.code === 'WALLET_CANCELLED' || error?.code === 'USER_REJECTED' ||
         /cancel|reject|declin|not sent/i.test(String(error?.message || ''));
       const uncertainReview = ['SIGNING_REVIEW_UNKNOWN','SIGNING_ORDER_RECHECK_REQUIRED','ATTEMPT_REVIEW_UNKNOWN'].includes(error?.code);

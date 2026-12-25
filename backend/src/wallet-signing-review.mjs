@@ -1,3 +1,4 @@
+import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { liveFundsAllows } from './live-funds.mjs';
 import { CHEST_MALL_CATALOG, CHEST_REFUND_GAS_NANO } from './chest-engine.mjs';
@@ -61,7 +62,7 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
 
   const row = await db.prepare('SELECT * FROM presale_orders WHERE order_id = ? AND wallet_key = ?').bind(ref, owner).first();
   if (row?.direct_entry === 1) {
-    if (wallet.purpose !== 'cookie' || env.A9_DIRECT_V1 !== '1' ||
+    if (!wallet.sessionHash || wallet.sessionHash !== row.direct_session || wallet.purpose !== 'cookie' || env.A9_DIRECT_V1 !== '1' ||
         typeof body.startProof !== 'string' || !/^[a-f0-9]{64}$/.test(body.startProof))
       throw new Error('SIGNING_INTENT_INVALID');
     const bytes = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body.startProof));
@@ -88,9 +89,10 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
   // for new orders, or presaleHotWallet for old orders quoted before the switch.
   // This path never creates or re-quotes an order; it only prepares payment for an
   // existing PENDING_PAYMENT order.
-  if (!quote || quote.version !== 2 || quote.chestRewardVersion !== sku.chestRewardVersion ||
+  if (!quote || quote.version !== (row.direct_entry === 1 ? 3 : 2) || quote.chestRewardVersion !== sku.chestRewardVersion ||
       quote.expiresAt !== row.expires_at || quote.network !== network ||
-      !quotePayTo || (quotePayTo !== hot && (!sale || quotePayTo !== sale)) ||
+      !quotePayTo || (row.direct_entry===1 && quotePayTo!==(sale || hot)) ||
+      (quotePayTo !== hot && (!sale || quotePayTo !== sale)) ||
       basechain(quote.jettonMasterAddress, network) !== master ||
       quote.principalNano !== sku.priceNano || quote.baseA9Raw !== sku.baseA9Raw || quote.payTonNano !== sku.totalPayNano ||
       quote.deliveryFeeNano !== sku.deliveryFeeNano || quote.refundFeeNano !== CHEST_REFUND_GAS_NANO ||
@@ -106,7 +108,7 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
   const intentId = 'web17-pay:' + ref;
   const hash = await digestInput(input);
   const direct = row.direct_entry === 1;
-  const saved = await db.prepare(`INSERT INTO wallet_payment_intents
+  const statement = db.prepare(`INSERT INTO wallet_payment_intents
     (intent_id, wallet_key, network, action, target_address, amount, payload_hash, expires_at, created_at, status${direct?', direct_proof':''})
     SELECT ?, ?, ?, 'presale', ?, ?, ?, ?, ?, 'VERIFIED'${direct?', ?':''}
     FROM presale_orders o
@@ -116,11 +118,17 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
       AND ? > unixepoch('now') AND expires_at > unixepoch('now') + 30
       AND NOT EXISTS (SELECT 1 FROM presale_payouts WHERE order_id=o.order_id)
       AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)
-    ON CONFLICT(intent_id) DO NOTHING`)
+      ${direct ? `AND direct_session=? AND EXISTS(SELECT 1 FROM direct_active_orders WHERE order_id=o.order_id) AND EXISTS(SELECT 1 FROM direct_runner_ready
+          WHERE sale=json_extract(o.checkout_quote_json,'$.payTo') AND master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress')) AND ${directSchemaCheck}
+        AND NOT EXISTS (SELECT 1 FROM direct_authorizations WHERE order_id=o.order_id)` : ''}
+    ON CONFLICT(intent_id) DO NOTHING ${direct ? 'RETURNING intent_id' : ''}`)
     .bind(intentId, owner, wallet.network, quotePayTo, quote.payTonNano, hash, input.validUntil, nowSec,
       ...(direct?[row.direct_proof]:[]), ref, owner, row.wallet_address, row.sku_id, row.ton_nano, row.a9_amount_raw, row.memo, row.created_at,
-      row.expires_at, row.checkout_quote_json, input.validUntil).run();
-  if (Number(saved?.meta?.changes ?? saved?.changes ?? 0) !== 1) throw new Error('SIGNING_ORDER_RECHECK_REQUIRED');
+      row.expires_at, row.checkout_quote_json, input.validUntil, ...(direct?[wallet.sessionHash,directManifest]:[]));
+  // D1 changes can include the durable authorization created by the trigger.
+  const saved = direct ? await statement.all() : await statement.run();
+  if (direct ? saved.results?.length !== 1 || saved.results[0].intent_id !== intentId
+             : Number(saved?.meta?.changes ?? saved?.changes ?? 0) !== 1) throw new Error('SIGNING_ORDER_RECHECK_REQUIRED');
   return { intentId, expiresAt: input.validUntil };
 }
 

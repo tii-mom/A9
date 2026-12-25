@@ -36,7 +36,7 @@ for(const workerd of [false,true]) test('Worker direct race, recovery and closur
   await sign(start.startProof);
   await assert.rejects(sign(start.startProof),/SIGNING_ORDER_RECHECK_REQUIRED/);
   if(workerd){
-    await c.post('/api/presale/orders/'+one.orderId+'/cancel',{walletAddress:wallet});
+    await assert.rejects(c.post('/api/presale/orders/'+one.orderId+'/cancel',{walletAddress:wallet}),/ORDER_NOT_CANCELLABLE/);
     await assert.rejects(post('direct-03'),/DIRECT_ORDER_UNRESOLVED/);
   } else {
     await api.settle(one);

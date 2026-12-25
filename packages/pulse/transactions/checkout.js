@@ -79,6 +79,10 @@ function amountEquals(a, b) {
 }
 
 export function verifyOrder(o,sku,config,wallet,channel = 'web') {
+  return checkSnapshot(o,sku,config,wallet,channel,false);
+}
+
+function checkSnapshot(o,sku,config,wallet,channel,directReadback) {
   const hot = config.presaleHotWallet;
   // The order snapshot (o.payTo) is authoritative. New orders are paid to the
   // configured sale wallet (teamWallet); orders pending from before the D-03
@@ -98,8 +102,10 @@ export function verifyOrder(o,sku,config,wallet,channel = 'web') {
     o?.skuId === sku.skuId && o.network === 'mainnet' && mainnetKey(o.walletAddress) === wallet &&
     payToAllowed(o.payTo) && mainnetKey(o.payTo) !== wallet &&
     /^[a-f0-9]{32}$/.test(o.orderId) && o.memo === 'buy:'+o.orderId && o.openMode === 'INSTANT' &&
-    o.quoteState === 'LOCKED' && o.status === 'PENDING_PAYMENT' && o.paymentAvailable === true &&
-    o.checkoutQuoteVersion === 2 && !o.inboundTxHash && !o.payoutTxHash &&
+    o.quoteState === 'LOCKED' && o.status === 'PENDING_PAYMENT' && o.paymentAvailable === !directReadback &&
+    (directReadback ? o.checkoutQuoteVersion === 3 && !o.startProof && !o.paymentAction :
+      o.checkoutQuoteVersion === 2 ? !o.paymentAction && !o.startProof :
+      o.checkoutQuoteVersion === 3 && channel === 'web' && o.paymentAction === 'START' && /^[a-f0-9]{64}$/.test(o.startProof)) && !o.inboundTxHash && !o.payoutTxHash &&
     o.chestRewardVersion === 'fixed-2x-v1' && sku.chestRewardVersion === o.chestRewardVersion &&
     o.cardQuotaA9Raw === String(sku.cardQuotaA9Raw) && o.baseA9Raw === String(sku.baseA9Raw) &&
     o.totalA9Raw === o.baseA9Raw && o.bonusA9Raw === '0' && o.tonNano === String(pricing.priceNano) &&
@@ -150,7 +156,8 @@ export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web'}) 
       [t('付款时限','Expires'),new Date(o.expiresAt*1000).toISOString()],
       [t('风险','Risk'),t('付款后自动开箱，链上转账不可撤销。','Opens after payment. Transfers are final.')]],
     async prepare() {
-      const checked = verifyOrder(await find(),sku,config,wallet,channel);
+      const checked = checkSnapshot(await find(),sku,config,wallet,channel,o.checkoutQuoteVersion===3);
+      requireThat(checked.checkoutQuoteVersion===o.checkoutQuoteVersion,'QUOTE_CHANGED');
       requireThat(['payTo','expiresAt','userFaultFeeNano','memo'].every(k=>o[k]===checked[k]),'QUOTE_CHANGED');
       return {action:'presale',refId:o.orderId,queryId:'0',transaction:buildV15PresaleTx({
         payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})};

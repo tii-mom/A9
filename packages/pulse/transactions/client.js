@@ -188,7 +188,7 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     try { if (key) await post('/api/auth/logout', {transport}); }
     finally { clear(); }
   }
-  return {revision:()=>revision, get, post, patch:(path,body)=>run('PATCH',path,body),check,restore,login,logout,clear};
+  return {generation:()=>generation,revision:()=>revision, get, post, patch:(path,body)=>run('PATCH',path,body),check,restore,login,logout,clear};
 }
 
 export async function reviewAndSend({client, wallet, current, send, intent, strictReview = false}) {
@@ -212,6 +212,16 @@ export async function reviewAndSend({client, wallet, current, send, intent, stri
     (intent.action !== 'presale' || reviewed.intentId === 'web17-pay:' + intent.refId) &&
     payload === JSON.stringify(intent), 'SIGNING_ORDER_RECHECK_REQUIRED');
   assertConnected();
+  if (strictReview && intent.startProof) {
+    await client.check(wallet);
+    const receipt = await client.get('/api/presale/delivery/'+intent.refId+'?review=1');
+    requireThat(receipt?.reviewBound===true && receipt.orderId===intent.refId &&
+      receipt.quoteState==='LOCKED' && receipt.checkoutQuoteVersion===3 && receipt.paymentAvailable===false &&
+      tx.messages?.length===1 && receipt.payTo===tx.messages[0].address && receipt.payTonNano===tx.messages[0].amount &&
+      receipt.status==='PENDING_PAYMENT' && mainnetKey(receipt.walletAddress)===wallet,'SIGNING_ORDER_RECHECK_REQUIRED');
+    assertConnected();
+    requireThat(tx.validUntil > now() && payload === JSON.stringify(intent),'SIGNING_ORDER_RECHECK_REQUIRED');
+  }
   const submitted = await send({...tx,from:wallet,network:'-239'});
   requireThat(submitted?.boc, 'SUBMISSION_UNKNOWN');
 }

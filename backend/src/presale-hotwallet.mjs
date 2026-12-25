@@ -134,6 +134,15 @@ export const DEFAULT_MIN_GRAM_FLOOR_NANO = 100_000_000n;
 export const LATE_PAYMENT_RESERVE_GRACE_SEC = 3600;
 
 /** Structural guard for a receipt produced by the trusted TON reader, not by any request body. */
+// A positive status cannot override contradictory transport or coverage evidence.
+export function conflictingScan(result) {
+  return !result || Boolean(result.rpcError || result.error || result.scanIncomplete || result.truncated ||
+    result.hasUnfinalized || result.reachedCursor===false || result.canAdvanceCursor===false ||
+    result.scanComplete===false || result.ambiguous || result.emulated || result.trace_incomplete) ||
+    ['scanComplete','scanIncomplete','truncated','hasUnfinalized','reachedCursor','canAdvanceCursor']
+      .some(k=>result[k]!==undefined && typeof result[k]!=='boolean');
+}
+
 export function validA9Receipt(receipt, recipientHash, payout) {
   const hash = /^[a-f0-9]{64}$/;
   const wallet = /^0:[a-f0-9]{64}$/;
@@ -597,7 +606,7 @@ export class PresaleEngine {
     walletAddress,
     tonAmount,
     nowSec = Math.floor(Date.now() / 1000),
-    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false } = {},
+    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false, directSession = null } = {},
   ) {
     if (!walletAddress) throw new PresaleError('BAD_WALLET', 'walletAddress required');
     if (!this.open) throw new PresaleError('PRESALE_CLOSED', 'presale is closed');
@@ -719,6 +728,7 @@ export class PresaleEngine {
       createdAt: nowSec,
       updatedAt: nowSec,
     };
+    order.direct = direct;
     try { order.checkoutQuoteJson = makeCheckoutQuote(order, this); }
     catch { throw new PresaleError('INVALID_CHECKOUT_QUOTE', '订单报价暂不可用，请稍后重试', 503); }
     const reservation = {
@@ -747,7 +757,7 @@ export class PresaleEngine {
       updatedAt: nowSec,
     };
 
-    order.direct = direct;
+    if (direct) order.directSession = directSession;
     const startProof = direct ? randomHex(32) : null;
     if (direct) {
       const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(startProof));
@@ -767,6 +777,7 @@ export class PresaleEngine {
       if (!outcome?.ok) {
         const replay = await existingOrder();
         if (replay) return replay;
+        if (outcome?.code === 'CHECKOUT_CHANNEL_CLOSED') throw new PresaleError(outcome.code,'Direct checkout unavailable');
         if (outcome?.code === 'DIRECT_ORDER_UNRESOLVED') throw new PresaleError(outcome.code,'Check previous order');
         if (outcome?.code === 'PENDING_ORDER_LIMIT') {
           throw new PresaleError('PENDING_ORDER_LIMIT', 'too many unpaid orders for this wallet');
@@ -800,7 +811,7 @@ export class PresaleEngine {
         throw new PresaleError('EXCEEDS_POOL', 'exceeds remaining presale supply');
       }
       const result = this.formatOrder(order, reservation);
-      return direct ? {...result,paymentAction:'START',startProof} : result;
+      return direct ? {...result,paymentAction:'START',paymentAvailable:result.quoteState==='LOCKED',startProof} : result;
     }
 
     const inserted = await this.repo.insertOrderIfCapacity(order, {
@@ -824,10 +835,12 @@ export class PresaleEngine {
     return o ? this.formatOrder(o) : null;
   }
 
-  replayOrder(order, reservation, direct) {
+  async replayOrder(order, reservation, direct) {
     if (!!order.direct !== direct) throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Checkout entry mismatch');
     const result = this.formatOrder(order, reservation);
-    return direct ? {...result,paymentAction:'RECOVER',paymentAvailable:false} : result;
+    return direct ? {...result,paymentAction:'RECOVER',paymentAvailable:false,
+      directClosed: ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status) &&
+        (await this.repo.directClosed?.(order.orderId)) === true} : result;
   }
 
   async getIdempotentOrder(walletAddress, {direct = false,
@@ -866,7 +879,7 @@ export class PresaleEngine {
     const order = await this.repo.getOrder(orderId);
     if (!order || order.walletKey !== walletKey) throw new PresaleError('ORDER_NOT_FOUND', 'order not found');
     if (typeof this.repo.expireUnpaidOrder !== 'function') throw new PresaleError('CANCEL_UNSUPPORTED', 'order cancel unsupported');
-    const changed = await this.repo.expireUnpaidOrder(orderId, walletKey, nowSec);
+    const changed = await this.repo.expireUnpaidOrder(orderId, walletKey, nowSec, order.direct);
     if (!changed) throw new PresaleError('ORDER_NOT_CANCELLABLE', 'only unpaid pending orders can be cancelled');
     if (typeof this.releaseExpiredOrRefundedReservations === 'function') {
       await this.releaseExpiredOrRefundedReservations(nowSec).catch(() => null);
@@ -1452,9 +1465,21 @@ export class PresaleEngine {
     };
   }
 
-  async _verifyReceipt(payout, verifier, logger, options) {
+  async _verifyReceipt(payout, verifier, logger, options, direct = false) {
     const startedAt = Date.now();
     let result = await verifier(payout, options);
+    // A negative lookup, bounce diagnostic or transport failure cannot
+    // revoke an in-flight V3 payment. Only accept a complete bound receipt.
+    const negative = ['FAILED','NOT_FOUND'].includes(result?.state);
+    if ((negative && conflictingScan(result)) ||
+        (direct && (result?.scanComplete!==true || result.state==='FAILED' ||
+          (result.state==='CONFIRMED' && (String(result.matchedQueryId)!==String(payout.queryId) ||
+           !/^[a-f0-9]{64}$/.test(result.txHash) || result.txHash===payout.inboundTxHash))))) {
+      result={state:'PENDING',scanComplete:false,scanIncomplete:true,reason:'PAYMENT_EVIDENCE_UNCERTAIN'};
+    }
+    if (result?.state==='CONFIRMED' && conflictingScan(result)) {
+      result={state:'PENDING',scanComplete:false,scanIncomplete:true,reason:'CONTRADICTORY_RECEIPT'};
+    }
     if (payout.kind === 'REFUND' && result?.state === 'CONFIRMED'
         && (typeof result.txHash !== 'string' || !result.txHash.trim()
             || result.rpcError || result.error || result.scanIncomplete || result.scanComplete === false)) {
@@ -1486,7 +1511,7 @@ export class PresaleEngine {
     return result;
   }
 
-  async _markConfirmed(p, txHash, nowSec, logger = null, lease = null, a9Receipt = null) {
+  async _markConfirmed(p, txHash, nowSec, logger = null, lease = null, a9Receipt = null, evidence = null) {
     const lock = {};
     if (p.attempts !== undefined && p.attempts !== null) lock.expectAttempts = Number(p.attempts);
     if (p.queryId !== undefined && p.queryId !== null) lock.expectQueryId = p.queryId;
@@ -1603,6 +1628,10 @@ export class PresaleEngine {
     if (typeof txHash !== 'string' || !txHash.trim()) {
       throw new PresaleError('REFUND_RECEIPT_REQUIRED', '退款缺少已核实的到账交易号', 409);
     }
+    lock.directRefundVerified = evidence?.state === 'CONFIRMED' && evidence.scanComplete === true
+      && evidence.txHash === txHash && !conflictingScan(evidence)
+      && String(evidence.matchedQueryId) === String(p.queryId) && p.queryId != null
+      && /^[a-f0-9]{64}$/.test(txHash) && txHash !== p.inboundTxHash;
     const ok = await this.repo.completeRefund(p.payoutId, p.orderId, p.inboundTxHash, txHash, nowSec, lock);
     if (!ok) throw new PresaleError('PAYOUT_CONFLICT', `退款 ${p.payoutId} 乐观锁冲突，停止重复推进`, 409);
   }
@@ -1634,11 +1663,12 @@ export class PresaleEngine {
     const liveNowSec = () => nowSec + Math.floor(Math.max(0, Date.now() - tickStartMs) / 1000);
     const s = { broadcast: 0, confirmed: 0, retry: 0, review: 0, waiting: 0, skipped: false, errors: [] };
     const leaseKey = `presale_payout:${addressKey(this.hotWalletAddress)}`;
-    const leaseOwner = String(leaseOwnerId || `${this.instanceId}_${randomHex(8)}`).trim();
+    const runnerPrefix = this.repo.db && await this.repo._hasTable?.('direct_authorizations') ? 'v3:' : '';
+    const leaseOwner = runnerPrefix + String(leaseOwnerId || `${this.instanceId}_${randomHex(8)}`).trim();
     let leaseHeld = false;
     let lease = null;
     const confirm = async (p, evidence, at) => {
-      await this._markConfirmed(p, evidence.txHash, at, logger, lease, evidence.a9Receipt);
+      await this._markConfirmed(p, evidence.txHash, at, logger, lease, evidence.a9Receipt, evidence);
       // The credit already committed. A card outage must never re-enter payment retry.
       if (p.kind === 'A9' && afterCredit) {
         try { await afterCredit(p.orderId, liveNowSec()); }
@@ -1739,6 +1769,11 @@ export class PresaleEngine {
               checkout = order;
             }
           }
+          const direct = checkout?.direct === true;
+          if (direct && typeof verifier!=='function') {
+            s.waiting += 1;
+            continue;
+          }
           const lockOpts = () => ({ expectAttempts: Number(p.attempts || 0), expectQueryId: p.queryId, lease });
           const age = curSec - Number(p.updatedAt || 0);
           if (p.status === PAYOUT_STATUS.RETRY && !p.ambiguous && age < payoutRetryDelaySec(p.attempts)) {
@@ -1756,7 +1791,7 @@ export class PresaleEngine {
               s.review += 1;
               continue;
             }
-            const v = await this._verifyReceipt(p, verifier, logger);
+            const v = await this._verifyReceipt(p, verifier, logger, undefined, direct);
             // 核链等待可能跨越租约到期：所有资金状态写入必须用「写入点」的实时时间，
             // 否则旧 daemon 拿着核链前的 curSec 仍能通过 lease_until > nowSec 的数据库守卫。
             const verifyWriteSec = liveNowSec();
@@ -1809,7 +1844,7 @@ export class PresaleEngine {
             // Preflight before claiming/broadcasting; RPC failures and unknown results never authorize a send.
             let observedFailedAttempt = 0;
             if (typeof verifier === 'function') {
-              const prior = await this._verifyReceipt(p, verifier, logger, { preflight: true, nowSec: curSec });
+              const prior = await this._verifyReceipt(p, verifier, logger, { preflight: true, nowSec: curSec }, direct);
               if (prior?.reason === 'LEGACY_QUERY_ID_REQUIRES_RECONCILIATION') {
                 await this._needsReview(p, prior.reason, liveNowSec(), lease);
                 s.review += 1;
@@ -2015,7 +2050,7 @@ export class PresaleEngine {
             }
             // 刚广播完成时若立即核验：允许命中 CONFIRMED，但严禁在同一 tick 内因索引延迟被判 FAILED 触发重发
             if (justBroadcast && typeof verifier === 'function') {
-              const v = await this._verifyReceipt(p, verifier, logger);
+              const v = await this._verifyReceipt(p, verifier, logger, undefined, direct);
               if (v?.state === 'CONFIRMED') {
                 await confirm(p, v, liveNowSec());
                 s.confirmed += 1;
@@ -2032,7 +2067,7 @@ export class PresaleEngine {
               s.waiting += 1;
               continue;
             }
-            const v = await this._verifyReceipt(p, verifier, logger);
+            const v = await this._verifyReceipt(p, verifier, logger, undefined, direct);
             if (v?.state === 'CONFIRMED') {
               await confirm(p, v, liveNowSec());
               s.confirmed += 1;
@@ -2131,7 +2166,7 @@ export class PresaleEngine {
       refundFeeNano: quote?.refundFeeNano ?? null,
       userFaultFeeNano: quote?.userFaultFeeNano ?? null,
       quoteState,
-      paymentAvailable: sourceAvailable && status === PRESALE_STATUS.PENDING_PAYMENT,
+      paymentAvailable: !o.direct && sourceAvailable && status === PRESALE_STATUS.PENDING_PAYMENT,
       a9AmountRaw: baseA9Big.toString(),
       baseA9Raw: baseA9Big.toString(),
       bonusA9Raw: bonusA9Big.toString(),

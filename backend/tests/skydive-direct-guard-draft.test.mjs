@@ -15,7 +15,7 @@ test('candidate guard: distinct keys race must leave one unresolved order',async
     await b.login(api.connect(origin));
     const input={walletAddress:wallet,skuId:'chest_bronze',openMode:'INSTANT'};
     const keys=['a9-direct-'+'a'.repeat(32),'a9-direct-'+'b'.repeat(32)];
-    const results=await Promise.allSettled([a.post('/api/presale/intent',input,keys[0]),b.post('/api/presale/intent',input,keys[1])]);
+    const results=await Promise.allSettled([a.post('/api/presale/direct-intent',input,keys[0]),b.post('/api/presale/direct-intent',input,keys[1])]);
     assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
     assert.equal(results.filter(x=>x.status==='rejected').length,1);
     assert.equal(results.find(x=>x.status==='rejected').reason.code,'DIRECT_ORDER_UNRESOLVED');

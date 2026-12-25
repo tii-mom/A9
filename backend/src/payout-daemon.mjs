@@ -798,6 +798,11 @@ export function createPayoutDaemon({
       nowSec: heartbeatAt,
       meta: {
         status: totalErrors === 0 ? 'ok' : 'degraded',
+        directSale: addressKey(presaleEngine.saleWalletAddress),
+        directHot: addressKey(presaleEngine.hotWalletAddress),
+        directMaster: addressKey(presaleEngine.jettonMasterAddress),
+        directV3: Boolean(cfg.executeLive && totalErrors===0 && out.presale && !out.presale.skipped
+          && !out.presale.reconcileOnly && !out.presale.anomalies && !out.presale.rejected),
         executeLive: cfg.executeLive,
         ...(signer ? { signerReady: signer.signerReady, actonVersion: signer.actonVersion,
           walletMatched: signer.walletMatched, lastPreflightError: signer.lastPreflightError,

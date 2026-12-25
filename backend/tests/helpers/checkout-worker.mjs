@@ -45,6 +45,8 @@ export async function isolatedCheckout(t) {
     // HMAC-verified initData at login. This fixture token signs only test initData.
     A9_BOT_TOKEN:TEST_BOT_TOKEN};
   const rpc=await rpcFixture();
+  // Each new ledger gets its own fixed RPC observation, aged normally thereafter.
+  rpc.info.sync_utime=time;
   t.mock.method(TonCenterClient.prototype,'_request',rpc.request);
   const readState=TonCenterClient.prototype.fetchWalletAccountState;
   t.mock.method(TonCenterClient.prototype,'fetchWalletAccountState',async function(key){
@@ -58,16 +60,16 @@ export async function isolatedCheckout(t) {
     a9Raw:'9000000000000000',a9AvailableRaw:'9000000000000000',gramNano:'600000000000',gramAvailableNano:'600000000000',fetchedAt:time}};
   await DB.prepare('INSERT INTO runner_heartbeats(runner_id,role,network,last_seen_at,meta_json) VALUES(?,?,?,?,?)')
     .bind('isolated','payout_daemon','mainnet',time,JSON.stringify({status:'ok',executeLive:true,inventory})).run();
-  const http = async (url,options) => {
+  const http = async (url,options,dispatch=worker) => {
     assert.equal(new URL(url).origin,'https://api.a9.lat');
     const headers=new Headers(options.headers);
     headers.set('cf-connecting-ip','192.0.2.10');
-    return worker.fetch(new Request(url,{...options,headers}),env);
+    return dispatch.fetch(new Request(url,{...options,headers}),env);
   };
   // D-13: app.a9.lat (mini/bearer) logins pass a freshly signed Telegram initData through the
   // real verify path, so the wallet gets a verified Telegram binding. Pass {telegramUserId:null}
   // to simulate an ordinary browser that has no Telegram identity (mini checkout must be refused).
-  function transport(origin, {telegramUserId = origin === 'https://app.a9.lat' ? '7001' : null, initData = undefined} = {}) {
+  function transport(origin, {telegramUserId = origin === 'https://app.a9.lat' ? '7001' : null, initData = undefined,dispatch=worker} = {}) {
     let cookie = '';
     return async (path,options={})=>{
       const headers=new Headers(options.headers);
@@ -84,7 +86,7 @@ export async function isolatedCheckout(t) {
             }, TEST_BOT_TOKEN);
         outgoing={...outgoing,body:JSON.stringify(verifyBody)};
       }
-      const response=await http(new URL(path,'https://api.a9.lat'),outgoing);
+      const response=await http(new URL(path,'https://api.a9.lat'),outgoing,dispatch);
       const token=response.headers.get('set-cookie');
       if (options.credentials==='include' && token) cookie=token.split(';')[0];
       if (!response.ok) t.diagnostic(new URL(path,'https://api.a9.lat').pathname+' '+JSON.stringify((await response.clone().json()).error));
@@ -125,5 +127,5 @@ export async function isolatedCheckout(t) {
       assert.deepEqual(result.anomalies,[]);
     } finally { db.close(); }
   }
-  return {DB,env,wallet,account,connect,http,transport,settle};
+  return {file,DB,env,wallet,account,connect,http,transport,settle};
 }

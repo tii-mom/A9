@@ -2,11 +2,15 @@ import { addressKey } from './ton-address.mjs';
 import { FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
 
 const VERSION = 2;
+// Older workers cannot treat a direct quote as a new payment authorization.
+const DIRECT_VERSION = 3;
 
 // Version 2 requires an explicit offer. A damaged v2 must never fall back to v1,
 // and v1-only checkout readers must not accept a v2 order.
 export function chestRewardVersion(quote) {
   if (quote?.version === 1 && !Object.hasOwn(quote, 'chestRewardVersion')) return LEGACY_CHEST_VERSION;
+  if (quote?.version === DIRECT_VERSION && quote.entry === 'direct-v1' &&
+      quote.chestRewardVersion === FIXED_CHEST_VERSION) return FIXED_CHEST_VERSION;
   if (quote?.version === VERSION && quote.chestRewardVersion === FIXED_CHEST_VERSION) return FIXED_CHEST_VERSION;
   return null;
 }
@@ -31,7 +35,7 @@ const identity = (order) => ({
 export function makeCheckoutQuote(order, { network, jettonMasterAddress, saleWalletAddress, hotWalletAddress, deliveryFeeNano, refundFeeNano, userFaultFeeNano }) {
   const payTo = saleWalletAddress || hotWalletAddress;
   const draft = {
-    version: VERSION,
+    ...(order.direct ? {version:DIRECT_VERSION,entry:'direct-v1'} : {version:VERSION}),
     chestRewardVersion: FIXED_CHEST_VERSION,
     policy: REFUND_POLICY,
     ...identity(order),
@@ -52,6 +56,7 @@ export function readCheckoutQuote(order) {
   if (typeof order?.checkoutQuoteJson !== 'string' || order.checkoutQuoteJson.length > 4096) return null;
   try {
     const quote = JSON.parse(order.checkoutQuoteJson);
+    if (typeof order.direct === 'boolean' && order.direct !== (quote.version === DIRECT_VERSION)) return null;
     if (!chestRewardVersion(quote) || quote.policy !== REFUND_POLICY ||
         !net(quote.network) || typeof quote.payTo !== 'string' || !addressKey(quote.payTo) ||
         !(quote.jettonMasterAddress === null || (typeof quote.jettonMasterAddress === 'string' && addressKey(quote.jettonMasterAddress))) ||
