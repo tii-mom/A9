@@ -141,7 +141,7 @@ test('P0-1 Miniflare concurrent cancellation and signing linearize',async t=>{
   assert.equal(row.expires_at,o.expiresAt);
 });
 
-const cursorCases=['cursor-base64','cursor-duplicate','cursor-padding','cursor-mismatch','cursor-emulated','cursor-gap'];
+const cursorCases=['cursor-base64','friendly-v2','cursor-duplicate','cursor-padding','cursor-mismatch','cursor-emulated','cursor-gap'];
 const base64Hash=hex=>Buffer.from(hex,'hex').toString('base64');
 for (const mode of [...cursorCases,'expired','refund','unverified','timely-seen-late','missing-prefix','continued','forged','uncommitted','wrong-target','clock-backdated']) test('P0-3 historical '+mode,async t=>{
   const a=await setup(t,mode==='refund'),repo=new D1PresaleRepo({db:a.DB});
@@ -149,14 +149,20 @@ for (const mode of [...cursorCases,'expired','refund','unverified','timely-seen-
   const settings={hotWalletAddress,saleWalletAddress,network:'mainnet',jettonMasterAddress:a.env.A9_JETTON_MASTER_ADDRESS};
   const engine=new PresaleEngine({repo,...settings,open:true});
   const now=Math.floor(Date.now()/1000),orderId='7'.repeat(32),memo='buy:'+orderId;
-  const order={direct:true,orderId,walletKey:a.wallet,skuId:'chest_bronze',openMode:'INSTANT',a9AmountRaw:'2002000000000',
+  const ordinary=mode==='friendly-v2';
+  const order={direct:!ordinary,orderId,walletKey:a.wallet,skuId:'chest_bronze',openMode:'INSTANT',a9AmountRaw:'2002000000000',
     memo,createdAt:now-6000,expiresAt:now-5000,tonNano:'1000000000'};
-  const quote=makeCheckoutQuote(order,{...settings,deliveryFeeNano:100000000n,refundFeeNano:30000000n,userFaultFeeNano:null});
+  const quote=makeCheckoutQuote(order,{...settings,saleWalletAddress:ordinary?friendlyWallet(saleWalletAddress):saleWalletAddress,
+    deliveryFeeNano:100000000n,refundFeeNano:30000000n,userFaultFeeNano:null});
+  if(ordinary){
+    assert.equal(JSON.parse(quote).payTo,friendlyWallet(saleWalletAddress));
+    assert.equal(JSON.parse(quote).version,2);
+  }
   await a.DB.prepare(`INSERT INTO presale_orders(order_id,wallet_key,wallet_address,sku_id,open_mode,a9_amount_raw,
     memo,created_at,updated_at,expires_at,ton_nano,checkout_quote_json,status,refund_ton_nano,direct_entry,direct_proof,direct_session)
-    SELECT ?,?,?,'chest_bronze','INSTANT',?,?,?,?,?,?,?,'EXPIRED','0',1,?,token_hash FROM auth_wallet_sessions`)
+    SELECT ?,?,?,'chest_bronze','INSTANT',?,?,?,?,?,?,?,'EXPIRED','0',?,?,CASE WHEN ?=1 THEN token_hash END FROM auth_wallet_sessions`)
     .bind(orderId,a.wallet,a.wallet,order.a9AmountRaw,memo,order.createdAt,order.expiresAt,order.expiresAt,
-      order.tonNano,quote,'e'.repeat(64)).run();
+      order.tonNano,quote,Number(!ordinary),ordinary?null:'e'.repeat(64),Number(!ordinary)).run();
   const scans=[saleWalletAddress,hotWalletAddress].map((address,i)=>{
     const hash=String(i+1).repeat(64);
     return {address,ok:true,anchored:true,anchor:{updatedAt:1,lt:'10',hash:'f'.repeat(64)},verifiedHead:10,nextCursor:{hash,lt:'20'},txs:[
@@ -204,8 +210,12 @@ for (const mode of [...cursorCases,'expired','refund','unverified','timely-seen-
   }
   await repo.closeDirectScans(scans,now,targets);
   if(mode==='forged')await a.DB.prepare("UPDATE direct_closures SET witnesses='[]'").run();
-  const allow=['expired','refund','continued','cursor-base64'].includes(mode);
+  const allow=['expired','refund','continued','cursor-base64','friendly-v2'].includes(mode);
   assert.equal(await repo.directClosed(orderId),allow);
+  if(ordinary){
+    assert.equal((await a.post()).paymentAction,'START');
+    return;
+  }
   const delivery=await a.client.get('/api/presale/delivery/'+orderId);
   assert.equal(delivery.checkoutQuoteVersion,3);
   assert.equal(delivery.directClosed,allow);

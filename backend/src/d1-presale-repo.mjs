@@ -25,6 +25,14 @@ function unpaidGramSql(hasReservations) {
         WHERE g.order_id=o.order_id AND g.status='RESERVED')` : ''}))`;
 }
 
+// Derive only canonical mainnet forms of the observed account. A test-only
+// tag, arbitrary caller spelling or differently cased Base64 is never included.
+function paymentAddresses(raw) {
+  if (typeof raw !== 'string' || !/^0:[0-9a-f]{64}$/.test(raw)) return [];
+  const friendly = addressAliases(raw).slice(1,3);
+  return [raw, ...new Set(friendly.flatMap(s => [s,s.replace(/-/g,'+').replace(/_/g,'/')]))];
+}
+
 // Use the primary key for Base64 and narrow the mixed-case legacy hex
 // lookup to indexed prefixes. Do not apply NOCASE to a Base64 key.
 function inboundMatch(hash, mode = 'inbound') {
@@ -682,6 +690,22 @@ export class D1PresaleRepo {
           )
           .bind(...set.vals, orderUpdate.orderId, ...orderUpdate.from, ...expArgs, inbound.txHash),
       );
+      // Existing guard and refund views compare the stored destination to
+      // the immutable quote byte-for-byte. For newly applied ordinary V2
+      // payments only, carry the quote spelling of this exact raw payee.
+      // Re-read under the order claim in the same transaction. A losing
+      // claim, anomaly, V3 or unrelated destination keeps the observed value.
+      const aliases = col && inbound.orderId === orderUpdate.orderId &&
+        (inbound.decision === 'CONFIRM' || inbound.decision === 'REFUND')
+        ? paymentAddresses(inbound.toAddress) : [];
+      const receiver = aliases.length ? `COALESCE((SELECT json_extract(checkout_quote_json,'$.payTo')
+          FROM presale_orders WHERE order_id=? AND inbound_tx_hash=? AND direct_entry=0
+            AND wallet_key=? AND memo=?
+            AND json_extract(checkout_quote_json,'$.version')=2
+            AND json_extract(checkout_quote_json,'$.network')='mainnet'
+            AND json_extract(checkout_quote_json,'$.payTo') IN (SELECT value FROM json_each(?))), ?)` : '?';
+      const receiverArgs = aliases.length
+        ? [inbound.orderId,inbound.txHash,inbound.sender,inbound.memo,JSON.stringify(aliases)] : [];
       const plannedAnomalyStatus = inbound.anomaly ? inbound.anomaly.status : null;
       const plannedRefundTo = inbound.anomaly ? inbound.anomaly.refundTo : null;
       const raceRefundTo = inbound.sender || null;
@@ -691,7 +715,7 @@ export class D1PresaleRepo {
             `INSERT INTO presale_inbound_txs
                (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at${col})
              SELECT
-               ${claim}, ?, ?, ?, ?, ?,
+               ${claim}, ?, ?, ${receiver}, ?, ?,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'ANOMALY' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'order_state_race' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'OPEN' END,
@@ -699,7 +723,7 @@ export class D1PresaleRepo {
                ?${val}`,
           )
           .bind(
-            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.toAddress || null, inbound.valueNano, inbound.memo,
+            ...keys, inbound.txHash, inbound.orderId, inbound.sender, ...receiverArgs, inbound.toAddress || null, inbound.valueNano, inbound.memo,
             orderUpdate.orderId, inbound.txHash, inbound.decision,
             orderUpdate.orderId, inbound.txHash, inbound.reason,
             orderUpdate.orderId, inbound.txHash, plannedAnomalyStatus,
@@ -2065,9 +2089,16 @@ export class D1PresaleRepo {
     const [a,b] = witnesses;
     if (scanHash(a.hash)===scanHash(b.hash)) return;
     const through = Math.min(a.time,b.time);
-    await this.db.prepare(directRunnerStatements.close)
-      .bind(through,JSON.stringify(witnesses),through-LATE_PAYMENT_RESERVE_GRACE_SEC,Math.max(a.since,b.since),
-        a.address,b.address,a.address,a.lt,a.hash,b.address,b.lt,b.hash).run();
+    // Keep both committed cursor comparisons and witnesses raw. Only the
+    // quote spellings vary; all are generated from these same two accounts.
+    const left = paymentAddresses(a.address), right = paymentAddresses(b.address);
+    const close = [];
+    for (let i=0; i<Math.max(left.length,right.length); i++) {
+      close.push(this.db.prepare(directRunnerStatements.close)
+        .bind(through,JSON.stringify(witnesses),through-LATE_PAYMENT_RESERVE_GRACE_SEC,Math.max(a.since,b.since),
+          left[i] ?? a.address,right[i] ?? b.address,a.address,a.lt,a.hash,b.address,b.lt,b.hash));
+    }
+    await this.db.batch(close);
   }
 
   async releaseExpiredGramReservations(scanThroughSec) {

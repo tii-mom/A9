@@ -25,6 +25,7 @@ backend/tests/direct-history.test.mjs
 backend/tests/direct-inbound-format.test.mjs
 backend/tests/direct-independent-v3.test.mjs
 backend/tests/direct-mixed.test.mjs
+backend/tests/direct-ordinary-transition.test.mjs
 backend/tests/direct-p0.test.mjs
 backend/tests/direct-recovery.test.mjs
 backend/tests/direct-runner.test.mjs
@@ -52,6 +53,7 @@ operations/tests/retained-assets.test.mjs
 operations/verify-retained-assets.mjs
 packages/pulse/direct-recovery.test.mjs
 packages/pulse/direct-v1-browser-matrix.test.mjs
+packages/pulse/interactions-candidate.test.mjs
 packages/pulse/p1-retry-after-visibility.test.mjs
 packages/pulse/qa-login.test.mjs
 packages/pulse/qa/README.md
