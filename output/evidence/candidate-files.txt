@@ -21,6 +21,7 @@ backend/src/v175/database.mjs
 backend/src/wallet-sessions.mjs
 backend/src/wallet-signing-review.mjs
 backend/tests/direct-browser-rpc.test.mjs
+backend/tests/direct-cutover-funds.test.mjs
 backend/tests/direct-history.test.mjs
 backend/tests/direct-inbound-format.test.mjs
 backend/tests/direct-independent-v3.test.mjs

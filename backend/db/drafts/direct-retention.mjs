@@ -1,11 +1,13 @@
 // Offline rehearsal only. No writer, deployment adapter, production bindings or credentials.
 // A local observation can veto a cutover. It cannot authorize an actual change.
+import { fullChainHash } from '../../src/presale-hotwallet.mjs';
 import { rollbackPlan } from './direct-upgrade.mjs';
 import { addressKey } from '../../src/ton-address.mjs';
 
 const blocked = reason => ({mode:'BLOCKED', reason, fullLegacyStackReady:false});
 const cursorOK = row => row?.direct_reader === 3 && /^[1-9][0-9]*$/.test(row.last_lt)
-  && /^[0-9a-f]{64}$/i.test(row.last_hash);
+  && typeof row.last_hash==='string' && /^(?:[0-9a-fA-F]{64}|[A-Za-z0-9+/]{43}=)$/.test(row.last_hash)
+  && fullChainHash(row.last_hash)!==null;
 
 // Capture AFTER acquiring the next lease, BEFORE its first tick. The previous
 // process can publish a newer heartbeat between the two samples. Never count
@@ -55,7 +57,8 @@ export async function observeRetention(db, {expectedEpoch, runnerId, leader, sal
         AND x.runner_id<>d.runner_id AND x.last_seen_at>=unixepoch()-180)
     ORDER BY s.wallet_address`).bind(expectedEpoch,runnerId,sale,master,hot,...keys).all();
   await leader.assertOwner();
-  if (results?.length !== 2 || !results.every(cursorOK)) return blocked('SERVICE_EVIDENCE_MISSING');
+  if (results?.length !== 2 || !results.every(cursorOK)
+      || fullChainHash(results[0].last_hash)===fullChainHash(results[1].last_hash)) return blocked('SERVICE_EVIDENCE_MISSING');
   const [{lease_epoch:term,last_seen_at:heartbeat}] = results;
   if (previous) {
     if (previous.mode!=='RETAIN_V3' || previous.epoch!==expectedEpoch || previous.runnerId!==runnerId ||

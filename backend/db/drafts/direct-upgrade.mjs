@@ -16,11 +16,30 @@ async function inspect(db){
 }
 // Planning and execution use exactly the same atomic batch. Splitting this DDL
 // into smaller commits would invalidate the guard on the starting schema.
+// Isolated cutover candidate. No bindings or credentials. Check the funding boundary
+// inside the first DDL assertion so a concurrent accepted transfer aborts the whole batch.
+// A payout queued with zero attempts is still unsettled. No repeat sending or ledger changes.
+const unsettledAtCutover=`EXISTS (SELECT 1 FROM (
+SELECT
+ (SELECT count(*) FROM presale_payouts
+    WHERE status IS NOT 'CONFIRMED' OR ambiguous IS NOT 0 OR last_error IS NOT NULL
+       OR length(trim(coalesce(tx_hash,'')))=0) AS openPayouts,
+ (SELECT count(*) FROM presale_orders
+    WHERE inbound_tx_hash IS NOT NULL AND status NOT IN ('COMPLETED','REFUNDED')) AS openPaidOrders,
+ (SELECT count(*) FROM presale_inbound_txs i
+    WHERE i.decision IN ('CONFIRM','REFUND') AND NOT EXISTS (
+      SELECT 1 FROM presale_orders o JOIN presale_payouts p ON p.order_id=o.order_id
+      WHERE o.order_id=i.order_id AND o.inbound_tx_hash=i.tx_hash AND p.inbound_tx_hash=i.tx_hash
+        AND p.status='CONFIRMED' AND p.ambiguous=0 AND p.last_error IS NULL
+        AND ((i.decision='CONFIRM' AND o.status='COMPLETED' AND p.kind='A9')
+          OR (i.decision='REFUND' AND o.status='REFUNDED' AND p.kind='REFUND')))) AS unmatchedPaidTransfers
+) WHERE openPayouts<>0 OR openPaidOrders<>0 OR unmatchedPaidTransfers<>0)`;
+
 function upgradeStatements({state,n}){
   const sql=readFileSync(new URL('./direct-wallet-v1.sql',import.meta.url),'utf8');
   if(createHash('sha256').update(sql).digest('hex')!==DIRECT_HASH)throw Error('DIRECT_SOURCE_DRIFT');
   return [
-    [`INSERT INTO d1_migrations(id,name) SELECT 1,'stale' WHERE (${snapshot}) IS NOT ?`,state],
+    [`INSERT INTO d1_migrations(id,name) SELECT 1,'stale' WHERE (${snapshot}) IS NOT ? OR ${unsettledAtCutover}`,state],
     ...sql.split('-- statement').map(s=>[s.trim()]),
     ['INSERT INTO direct_control VALUES(1,0,0)'],
     ['INSERT INTO d1_migrations(id,name) VALUES(?,?)',n+1,DIRECT_MIGRATION]
