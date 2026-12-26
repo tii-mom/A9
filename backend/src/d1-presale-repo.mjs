@@ -1,4 +1,4 @@
-import { conflictingCheckout } from './ordinary-checkout-guard.mjs';
+import { ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import { directRunnerStatements } from './direct-runner-statements.mjs';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
@@ -654,6 +654,14 @@ export class D1PresaleRepo {
   async commitInbound({ inbound, orderUpdate, payout }) {
     const stmts = [];
     const [col,val]=await this._readerColumns();
+    // The V3 receipt/closure views compare basechain addresses byte-for-byte.
+    // Normalize only exact raw addresses from verified order transfers. Never
+    // rewrite existing rows, case-fold Base64 or change the observed hash/ID.
+    if (col && orderUpdate && (inbound.decision === 'CONFIRM' || inbound.decision === 'REFUND')) {
+      const raw = value => typeof value === 'string' && /^0:[0-9A-Fa-f]{64}$/.test(value) ? value.toLowerCase() : value;
+      inbound = { ...inbound, sender: raw(inbound.sender), toAddress: raw(inbound.toAddress) };
+      if (payout?.kind === 'REFUND') payout = { ...payout, recipient: raw(payout.recipient) };
+    }
     // If a concurrent scan claimed any spelling after planning, deliberately hit
     // the existing primary key so D1 rolls back the order update and payout too.
     const { sql, keys } = inboundMatch(inbound.txHash);
@@ -1596,7 +1604,7 @@ export class D1PresaleRepo {
         WHERE (wallet_key = ? OR (wallet_key IS NULL AND wallet_address IN (${pendingPlaceholders})))
           AND status IN ('PENDING_PAYMENT', 'PENDING_TON') AND (expires_at = 0 OR expires_at >= ?)) < ?`;
       tailArgs.push(o.walletKey, ...pendingAliases, nowSec, MAX_UNPAID_ORDERS_PER_WALLET);
-      const conflict = guardOrdinary ? conflictingCheckout(o) : null;
+      const conflict = guardOrdinary ? await ordinaryCheckoutConflict(this.db, o) : null;
       if (conflict) {
         whereClause += ` AND NOT EXISTS (${conflict.sql})`;
         tailArgs.push(...conflict.args);

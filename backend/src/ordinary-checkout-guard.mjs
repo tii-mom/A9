@@ -1,3 +1,4 @@
+import { ordinarySettlementIdentity } from './presale-hotwallet.mjs';
 import { addressAliases } from './ton-address.mjs';
 
 // The ordinary pilot can be enabled before Direct. A Direct cutover or
@@ -7,11 +8,52 @@ export function protectOrdinary(env) {
     (env.A9_ORDINARY_ORDER_GUARD === '1' || ['1','recover'].includes(env.A9_DIRECT_V1));
 }
 
+// Only the Worker can normalize TON addresses and 32-byte chain hashes.
+// Bind the exact, DB-serialized tuple back into the INSERT. Identity changes
+// between the two statements therefore invalidate the evidence. All financial
+// predicates and the scan for newly conflicting orders stay in the INSERT.
+const identity = `json_array(previous.order_id,previous.status,previous.wallet_key,
+  json_extract(previous.checkout_quote_json,'$.payTo'),i.tx_hash,i.sender,i.to_address,i.refund_to,
+  p.tx_hash,p.recipient,previous.payout_tx_hash,
+  (SELECT target_address FROM wallet_payment_intents WHERE intent_id='web17-pay:'||previous.order_id))`;
+
+export async function ordinaryCheckoutConflict(db, order) {
+  const result = await db.prepare(`SELECT ${identity} AS evidence FROM presale_orders previous
+    JOIN presale_inbound_txs i ON i.tx_hash=previous.inbound_tx_hash AND i.order_id=previous.order_id
+    JOIN presale_payouts p ON p.order_id=i.order_id AND p.inbound_tx_hash=i.tx_hash
+    WHERE previous.wallet_key=? AND previous.sku_id=? AND COALESCE(previous.open_mode,'INSTANT')=?
+      AND previous.status IN ('COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE')`)
+    .bind(order.walletKey,order.skuId,order.openMode || 'INSTANT').all();
+  if (result?.success === false || !Array.isArray(result?.results)) throw Error('ORDER_HISTORY_UNAVAILABLE');
+  const verified = [];
+  for (const {evidence} of result.results) {
+    const [,status,walletKey,payTo,inbound,sender,destination,refundTo,payout,recipient,receipt,reviewedTarget] = JSON.parse(evidence);
+    if (ordinarySettlementIdentity({walletKey,payTo,inbound,sender,destination,refundTo,payout,recipient,receipt,
+          reviewedTarget,completed:status==='COMPLETED'})) verified.push(evidence);
+  }
+  // One additional bound value for the entire set, never an unbounded list of
+  // SQL parameters. A D1 read or binding failure must never bypass the guard.
+  return conflictingCheckout(order, verified);
+}
+
 // Part of the INSERT itself, never a read-then-write decision. During review,
 // two *existing* orders must not deadlock: the first verified intent wins.
 // Do not infer a safe release from the browser clock, cancellation or TTL.
-export function conflictingCheckout({walletKey,skuId,openMode,reviewOrderId}) {
+export function conflictingCheckout({walletKey,skuId,openMode,reviewOrderId}, verified = null) {
   const aliases = addressAliases(walletKey);
+  // The synchronous SQL-only probe accepts only the original exact raw/hex
+  // shape. The live writer always supplies the independently verified set.
+  const linked = verified === null ? `
+    length(previous.inbound_tx_hash)=64 AND length(previous.payout_tx_hash)=64
+    AND previous.inbound_tx_hash NOT GLOB '*[^0-9a-fA-F]*'
+    AND previous.payout_tx_hash NOT GLOB '*[^0-9a-fA-F]*'
+    AND length(p.tx_hash)=64 AND p.tx_hash NOT GLOB '*[^0-9a-fA-F]*'
+    AND i.sender=previous.wallet_key AND p.recipient=previous.wallet_key
+    AND i.to_address=json_extract(previous.checkout_quote_json,'$.payTo')
+    AND COALESCE(i.refund_to,i.sender)=p.recipient
+    AND lower(previous.inbound_tx_hash) NOT IN (lower(previous.payout_tx_hash),lower(p.tx_hash))
+    AND (previous.status='COMPLETED')=(lower(p.tx_hash)<>lower(previous.payout_tx_hash))`
+    : `EXISTS (SELECT 1 FROM json_each(?) AS seen WHERE seen.value=${identity})`;
   const sql = `SELECT 1 FROM presale_orders previous
     WHERE (previous.wallet_key=? OR previous.wallet_address IN (${aliases.map(()=>'?').join(',')}))
       AND previous.sku_id=? AND COALESCE(previous.open_mode,'INSTANT')=?
@@ -20,10 +62,6 @@ export function conflictingCheckout({walletKey,skuId,openMode,reviewOrderId}) {
       AND NOT COALESCE((
         (previous.status IN ('COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE')
            AND previous.last_error IS NULL AND previous.wallet_address=previous.wallet_key
-           AND length(previous.inbound_tx_hash)=64 AND length(previous.payout_tx_hash)=64
-           AND previous.inbound_tx_hash NOT GLOB '*[^0-9a-fA-F]*'
-           AND previous.payout_tx_hash NOT GLOB '*[^0-9a-fA-F]*'
-           AND previous.inbound_tx_hash<>previous.payout_tx_hash
            AND json_extract(previous.checkout_quote_json,'$.network')='mainnet'
            AND json_extract(previous.checkout_quote_json,'$.principalNano')=previous.ton_nano
            AND json_extract(previous.checkout_quote_json,'$.createdAt')=previous.created_at
@@ -41,20 +79,17 @@ export function conflictingCheckout({walletKey,skuId,openMode,reviewOrderId}) {
            AND EXISTS (SELECT 1 FROM presale_inbound_txs i JOIN presale_payouts p
              ON p.order_id=i.order_id AND p.inbound_tx_hash=i.tx_hash
              WHERE i.order_id=previous.order_id AND i.tx_hash=previous.inbound_tx_hash
-             AND i.memo=previous.memo AND i.sender=previous.wallet_key AND i.anomaly_status IS NULL
-             AND i.to_address=json_extract(previous.checkout_quote_json,'$.payTo')
+             AND i.memo=previous.memo AND i.anomaly_status IS NULL
+             AND (${linked})
              AND i.value_nano=json_extract(previous.checkout_quote_json,'$.payTonNano')
              AND p.status='CONFIRMED' AND p.ambiguous=0 AND p.last_error IS NULL
-             AND p.recipient=previous.wallet_key AND length(p.tx_hash)=64
-             AND p.tx_hash NOT GLOB '*[^0-9a-fA-F]*' AND p.tx_hash<>i.tx_hash
              AND ((previous.status='COMPLETED' AND i.decision='CONFIRM' AND p.kind='A9'
-               AND p.payout_id='a9:'||previous.order_id AND p.tx_hash<>previous.payout_tx_hash
+               AND p.payout_id='a9:'||previous.order_id
                AND (previous.bonus_a9_raw='0' OR (previous.open_mode='BOOST' AND previous.bonus_rolled=1
                  AND previous.bonus_a9_raw NOT GLOB '*[^0-9]*' AND length(previous.bonus_a9_raw) BETWEEN 1 AND 18))
                AND p.amount=CAST(previous.a9_amount_raw+previous.bonus_a9_raw AS TEXT))
              OR (previous.status<>'COMPLETED' AND i.decision='REFUND' AND p.kind='REFUND'
-               AND p.payout_id='refund:'||i.tx_hash AND p.tx_hash=previous.payout_tx_hash
-               AND COALESCE(i.refund_to,i.sender)=p.recipient
+               AND p.payout_id='refund:'||i.tx_hash
                AND p.amount=previous.refund_ton_nano AND CAST(p.amount AS INTEGER)>0
                AND p.amount=CAST(i.value_nano-json_extract(previous.checkout_quote_json,'$.refundFeeNano') AS TEXT)))))
         OR (previous.status IN ('CANCELLED','EXPIRED') AND previous.expires_at>0
@@ -68,5 +103,6 @@ export function conflictingCheckout({walletKey,skuId,openMode,reviewOrderId}) {
           AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=previous.order_id)
           AND NOT EXISTS (SELECT 1 FROM presale_referral_credits c WHERE c.order_id=previous.order_id))
       ),0)`;
-  return {sql,args:[walletKey,...aliases,skuId,openMode || 'INSTANT',...(reviewOrderId?[reviewOrderId]:[])]};
+  return {sql,args:[walletKey,...aliases,skuId,openMode || 'INSTANT',...(reviewOrderId?[reviewOrderId]:[]),
+      ...(verified === null ? [] : [JSON.stringify(verified)])]};
 }

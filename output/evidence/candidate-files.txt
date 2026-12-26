@@ -22,6 +22,7 @@ backend/src/wallet-sessions.mjs
 backend/src/wallet-signing-review.mjs
 backend/tests/direct-browser-rpc.test.mjs
 backend/tests/direct-history.test.mjs
+backend/tests/direct-inbound-format.test.mjs
 backend/tests/direct-independent-v3.test.mjs
 backend/tests/direct-mixed.test.mjs
 backend/tests/direct-p0.test.mjs
@@ -38,6 +39,7 @@ backend/tests/helpers/direct-preflight.mjs
 backend/tests/helpers/test-env.mjs
 backend/tests/helpers/v175-rpc.mjs
 backend/tests/ordinary-checkout-race.test.mjs
+backend/tests/ordinary-history-encoding.test.mjs
 backend/tests/shadow-performance-sample.mjs
 backend/tests/skydive-direct-guard-draft.test.mjs
 docs/direct-r4-release.md

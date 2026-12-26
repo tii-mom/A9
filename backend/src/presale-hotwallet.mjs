@@ -42,6 +42,25 @@ export function fullChainHash(value) {
   return Array.from(bytes, c => c.charCodeAt(0).toString(16).padStart(2, '0')).join('');
 }
 
+// Compare a finalized ordinary transfer by its actual chain identities.
+// These spellings are evidence, not permission to rewrite an old order.
+export function ordinarySettlementIdentity({walletKey, payTo, sender, destination, recipient, refundTo,
+  inbound, payout, receipt, completed, reviewedTarget = null}) {
+  const raw = value => {
+    if (typeof value !== 'string' || value !== value.trim()) return null;
+    const parsed = parseTonAddress(value);
+    return parsed?.workchain === 0 && !parsed.testOnly ? normalizeTonAddress(value) : null;
+  };
+  const payer = raw(walletKey), target = raw(payTo);
+  const paid = fullChainHash(inbound), sent = fullChainHash(payout), received = fullChainHash(receipt);
+  return Boolean(payer && payer === walletKey && target && payer === raw(sender) &&
+    target === raw(destination) && payer === raw(recipient) &&
+    (refundTo == null || raw(refundTo) === payer) &&
+    (reviewedTarget == null || raw(reviewedTarget) === target) &&
+    paid && sent && received && paid !== sent && paid !== received &&
+    (completed ? sent !== received : sent === received));
+}
+
 // Keep the first observed key for order links and v1 payout IDs. Only hex
 // is case insensitive. Legacy 0x values may omit leading zeroes.
 export function inboundHashKeys(hash) {
@@ -152,6 +171,7 @@ export function validA9Receipt(receipt, recipientHash, payout) {
       || ![receipt.senderTxHash, receipt.recipientTxHash, receipt.messageHash]
         .every((value) => typeof value === 'string' && hash.test(value))
       || new Set([receipt.senderTxHash, receipt.recipientTxHash, receipt.messageHash]).size !== 3
+      || [receipt.senderTxHash, receipt.recipientTxHash, receipt.messageHash].includes(fullChainHash(payout.inboundTxHash))
       || receipt.recipientTxHash !== recipientHash || receipt.recipientOwner !== addressKey(payout.recipient)
       || !/^[1-9][0-9]*$/.test(receipt.amountRaw || '') || receipt.amountRaw !== String(payout.amount)
       || !/^(?:0|[1-9][0-9]{0,19})$/.test(receipt.queryId || '')) return false;
@@ -1482,7 +1502,7 @@ export class PresaleEngine {
     if ((negative && conflictingScan(result)) ||
         (direct && (result?.scanComplete!==true || result.state==='FAILED' ||
           (result.state==='CONFIRMED' && (String(result.matchedQueryId)!==String(payout.queryId) ||
-           !/^[a-f0-9]{64}$/.test(result.txHash) || result.txHash===payout.inboundTxHash))))) {
+           !/^[a-f0-9]{64}$/.test(result.txHash) || !fullChainHash(payout.inboundTxHash) || result.txHash===fullChainHash(payout.inboundTxHash)))))) {
       result={state:'PENDING',scanComplete:false,scanIncomplete:true,reason:'PAYMENT_EVIDENCE_UNCERTAIN'};
     }
     if (result?.state==='CONFIRMED' && conflictingScan(result)) {
@@ -1639,7 +1659,7 @@ export class PresaleEngine {
     lock.directRefundVerified = evidence?.state === 'CONFIRMED' && evidence.scanComplete === true
       && evidence.txHash === txHash && !conflictingScan(evidence)
       && String(evidence.matchedQueryId) === String(p.queryId) && p.queryId != null
-      && /^[a-f0-9]{64}$/.test(txHash) && txHash !== p.inboundTxHash;
+      && /^[a-f0-9]{64}$/.test(txHash) && Boolean(fullChainHash(p.inboundTxHash)) && txHash !== fullChainHash(p.inboundTxHash);
     const ok = await this.repo.completeRefund(p.payoutId, p.orderId, p.inboundTxHash, txHash, nowSec, lock);
     if (!ok) throw new PresaleError('PAYOUT_CONFLICT', `退款 ${p.payoutId} 乐观锁冲突，停止重复推进`, 409);
   }
@@ -2430,19 +2450,20 @@ export class MemoryPresaleRepo {
         if (quote?.network !== 'mainnet' || other.lastError || other.walletAddress !== other.walletKey ||
             intake.length !== 1 || payouts.length !== 1) return true;
         const [i] = intake, [p] = payouts;
-        if (![i.txHash, p.txHash, other.payoutTxHash].every(v => /^[0-9a-f]{64}$/i.test(v)) ||
-            i.txHash !== other.inboundTxHash || i.orderId !== other.orderId || i.sender !== other.walletKey ||
-            i.memo !== other.memo || i.anomalyStatus || i.toAddress !== quote.payTo || String(i.valueNano) !== quote.payTonNano ||
-            p.inboundTxHash !== i.txHash || p.orderId !== other.orderId || p.recipient !== other.walletKey ||
-            p.status !== 'CONFIRMED' || p.ambiguous || p.lastError || [other.payoutTxHash,p.txHash].includes(i.txHash)) return true;
+        if (!ordinarySettlementIdentity({walletKey:other.walletKey, payTo:quote.payTo, sender:i.sender,
+              destination:i.toAddress, recipient:p.recipient, refundTo:i.refundTo, inbound:i.txHash,
+              payout:p.txHash, receipt:other.payoutTxHash, completed:other.status==='COMPLETED'}) ||
+            i.txHash !== other.inboundTxHash || i.orderId !== other.orderId ||
+            i.memo !== other.memo || i.anomalyStatus || String(i.valueNano) !== quote.payTonNano ||
+            p.inboundTxHash !== i.txHash || p.orderId !== other.orderId ||
+            p.status !== 'CONFIRMED' || p.ambiguous || p.lastError) return true;
         if (other.status === 'COMPLETED') {
           const bonus = BigInt(other.bonusA9Raw ?? 0n);
           return i.decision !== 'CONFIRM' || p.kind !== 'A9' || p.payoutId !== 'a9:'+other.orderId ||
-            p.txHash === other.payoutTxHash || (bonus !== 0n && (other.openMode !== 'BOOST' || !other.bonusRolled)) ||
+            (bonus !== 0n && (other.openMode !== 'BOOST' || !other.bonusRolled)) ||
             String(p.amount) !== String(BigInt(other.a9AmountRaw)+bonus);
         }
         return i.decision !== 'REFUND' || p.kind !== 'REFUND' || p.payoutId !== 'refund:'+i.txHash ||
-          p.txHash !== other.payoutTxHash || (i.refundTo ?? i.sender) !== p.recipient ||
           String(p.amount) !== String(other.refundTonNano) || BigInt(p.amount) <= 0n ||
           String(p.amount) !== String(BigInt(i.valueNano)-BigInt(quote.refundFeeNano));
       }

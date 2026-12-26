@@ -14,10 +14,10 @@ const pack = (values, widths) => values.map((v,i) => bits(v,widths[i])).join('')
 const address = async value => ['slice', { bytes: await serializeBoc(cellFromBits(encodeAddressBits(value))) }];
 const now = Math.floor(Date.now()/1000);
 const round = [1,174000,116000,now-50,now+86350,0,300000000000n,100000000000n,1000,0,0,0,1209600,21600,0,3,1];
-const controller = async (p0=116000, min=100000000000n) => {
+const controller = async (p0=116000, min=100000000000n, teamAddress=addr('4')) => {
   const codes = cellFromBits('', [parseBoc(walletCode)[0], parseBoc(ticketCode)[0]]);
   const timing = cellFromBits(pack([86400,21600,43200,12,8,604800,1209600,172800], [32,32,32,8,8,32,32,32]));
-  const econ = cellFromBits(encodeAddressBits(addr('4'))+bits(p0,128)+bits(min,128));
+  const econ = cellFromBits(encodeAddressBits(teamAddress)+bits(p0,128)+bits(min,128));
   const config = cellFromBits([addr('5'),addr('5'),master].map(a=>encodeAddressBits(a)).join(''), [econ,timing,codes]);
   const meta = cellFromBits(pack([0,0,3,1000,1,3], [256,16,32,128,32,32]));
   const rounds = cellFromBits('10'+bits(32,6)+bits(1,32)+pack(round.slice(0,10),[8,128,128,64,64,64,128,128,128,8]),[meta]);
@@ -25,8 +25,8 @@ const controller = async (p0=116000, min=100000000000n) => {
   const pending = cellFromBits('10'+bits(64,7)+bits(4294967299n,64)+bits(1,32)+encodeAddressBits(owner)+bits(100000000000n,128)+'1');
   return serializeBoc(cellFromBits('1'+pack([1,0,2434000,0,0,0,0,0,0,0],[32,32,128,128,128,128,64,64,128,128])+'1'+bits(0,16),[config,rounds,aux,pending]));
 };
-async function rpcFixture({simulatedBlockTime}={}) {
-  const data = await controller();
+async function rpcFixture({simulatedBlockTime,teamAddress}={}) {
+  const data = await controller(undefined,undefined,teamAddress);
   const methods = {
     get_jetton_data: [num(0),num(0),['null'],['cell',{}],['cell',{bytes:walletCode}]],
     get_protocol_state: [1,0,2434000,0,0,0,0,0,0,0].map(num),
