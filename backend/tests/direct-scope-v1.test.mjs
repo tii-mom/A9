@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import {guardedCheckout} from './helpers/direct-checkout.mjs';
 import {privateClient,friendlyWallet} from '../../packages/pulse/transactions/client.js';
 
-test('ordinary Web and Mini remain independent without a direct attempt',async t=>{
+test('before cutover ordinary Web and Mini remain independent with both guards disabled',async t=>{
   const api=await guardedCheckout(t,true);
   api.env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED='1';
+  api.env.A9_DIRECT_V1='0';
   const clients=[];
   for(const [surface,origin] of [['web','https://a9.lat'],['mini','https://app.a9.lat']]){
     const c=privateClient({surface,origin,request:api.transport(origin)});
@@ -19,6 +20,7 @@ test('ordinary Web and Mini remain independent without a direct attempt',async t
   await assert.rejects(clients[1].post(direct,body,'mini-direct'),/CHECKOUT_CHANNEL_CLOSED/);
   const orders=await Promise.all(clients.map((c,i)=>c.post(old,body,'ordinary-'+i)));
   assert.notEqual(orders[0].orderId,orders[1].orderId);
+  api.env.A9_DIRECT_V1='1';
   await assert.rejects(clients[0].post(direct,body,'direct-03'),/DIRECT_ORDER_UNRESOLVED/);
 });
 

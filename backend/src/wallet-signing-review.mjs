@@ -1,3 +1,4 @@
+import { protectOrdinary, conflictingCheckout } from './ordinary-checkout-guard.mjs';
 import {formatTonAddress} from './vendor/ton-address.js';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
@@ -112,6 +113,9 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
   const intentId = 'web17-pay:' + ref;
   const hash = await digestInput(input);
   const direct = row.direct_entry === 1;
+  const conflict = !direct && protectOrdinary(env) ? conflictingCheckout({
+    walletKey: owner, skuId: row.sku_id, openMode: row.open_mode, reviewOrderId: ref,
+  }) : null;
   const statement = db.prepare(`INSERT INTO wallet_payment_intents
     (intent_id, wallet_key, network, action, target_address, amount, payload_hash, expires_at, created_at, status${direct?', direct_proof':''})
     SELECT ?, ?, ?, 'presale', ?, ?, ?, ?, ?, 'VERIFIED'${direct?', ?':''}
@@ -122,13 +126,14 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
       AND ? > unixepoch('now') AND expires_at > unixepoch('now') + 30
       AND NOT EXISTS (SELECT 1 FROM presale_payouts WHERE order_id=o.order_id)
       AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)
+      ${conflict ? `AND NOT EXISTS (${conflict.sql})` : ''}
       ${direct ? `AND direct_session=? AND EXISTS(SELECT 1 FROM direct_active_orders WHERE order_id=o.order_id) AND EXISTS(SELECT 1 FROM direct_runner_ready
           WHERE sale=json_extract(o.checkout_quote_json,'$.payTo') AND master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress')) AND ${directSchemaCheck}
         AND NOT EXISTS (SELECT 1 FROM direct_authorizations WHERE order_id=o.order_id)` : ''}
     ON CONFLICT(intent_id) DO NOTHING ${direct ? 'RETURNING intent_id' : ''}`)
     .bind(intentId, owner, wallet.network, quotePayTo, quote.payTonNano, hash, input.validUntil, nowSec,
       ...(direct?[row.direct_proof]:[]), ref, owner, row.wallet_address, row.sku_id, row.ton_nano, row.a9_amount_raw, row.memo, row.created_at,
-      row.expires_at, row.checkout_quote_json, input.validUntil, ...(direct?[wallet.sessionHash,directManifest]:[]));
+      row.expires_at, row.checkout_quote_json, input.validUntil, ...(conflict?.args || []), ...(direct?[wallet.sessionHash,directManifest]:[]));
   // D1 changes can include the durable authorization created by the trigger.
   const saved = direct ? await statement.all() : await statement.run();
   if (direct ? saved.results?.length !== 1 || saved.results[0].intent_id !== intentId

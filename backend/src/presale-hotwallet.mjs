@@ -165,6 +165,12 @@ export class PresaleError extends Error {
   }
 }
 
+// A terminal status alone does not prove late payment / refund reconciliation.
+export async function isDirectClosed(order, repo) {
+  return order.checkoutQuoteVersion === 3 && ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status)
+    && (await repo?.directClosed?.(order.orderId)) === true;
+}
+
 async function idempotentOrderId(walletKey, key) {
   if (key === null || key === undefined) return null;
   // 统一契约：长度 8–128，字符集 [A-Za-z0-9._:-]（前后端共用前端 js/data.js 的校验）。
@@ -606,7 +612,7 @@ export class PresaleEngine {
     walletAddress,
     tonAmount,
     nowSec = Math.floor(Date.now() / 1000),
-    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false, directSession = null } = {},
+    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false, directSession = null, guardOrdinary = false } = {},
   ) {
     if (!walletAddress) throw new PresaleError('BAD_WALLET', 'walletAddress required');
     if (!this.open) throw new PresaleError('PRESALE_CLOSED', 'presale is closed');
@@ -672,6 +678,8 @@ export class PresaleEngine {
     const promoCardCount = refCardSpecs[0]?.count || 0;
 
     const stableOrderId = await idempotentOrderId(walletKey, idempotencyKey);
+    if (guardOrdinary && typeof this.repo.createOrderAtomic !== 'function')
+      throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Atomic checkout unavailable');
     if (direct && (!stableOrderId || !this.repo.db || !this.repo.createOrderAtomic))
       throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Atomic checkout unavailable');
     const existingOrder = async () => {
@@ -766,6 +774,7 @@ export class PresaleEngine {
     const walletQuota = this._quotaFor(walletKey);
     if (typeof this.repo.createOrderAtomic === 'function') {
       const outcome = await this.repo.createOrderAtomic(order, reservation, {
+        guardOrdinary,
         capA9Raw: this.totalCapA9Raw,
         userQuotaNano: walletQuota,
         nowSec,
@@ -839,8 +848,7 @@ export class PresaleEngine {
     if (!!order.direct !== direct) throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Checkout entry mismatch');
     const result = this.formatOrder(order, reservation);
     return direct ? {...result,paymentAction:'RECOVER',paymentAvailable:false,
-      directClosed: ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status) &&
-        (await this.repo.directClosed?.(order.orderId)) === true} : result;
+      directClosed: await isDirectClosed(result, this.repo)} : result;
   }
 
   async getIdempotentOrder(walletAddress, {direct = false,
@@ -2214,6 +2222,7 @@ export class MemoryPresaleRepo {
     this.orders = new Map();
     this.reservations = new Map();
     this.gramReservations = new Set();
+    this.releasedUnpaid = new Set();
     this.memoIndex = new Map();
     this.inbound = new Map();
     this.payouts = new Map();
@@ -2403,7 +2412,7 @@ export class MemoryPresaleRepo {
     return pending;
   }
 
-  async _createOrderAtomic(order, reservation, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, questCardEngine = null, gasOnly = false }) {
+  async _createOrderAtomic(order, reservation, { guardOrdinary = false, capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, questCardEngine = null, gasOnly = false }) {
     if (this.orders.has(order.orderId)) return { ok: false, code: 'ORDER_EXISTS' };
     const { reservedA9Raw, userReservedNano } = this._sumReservedSync(nowSec, order.walletKey);
     if (userQuotaNano !== null && userQuotaNano !== undefined && userReservedNano + BigInt(order.tonNano) > userQuotaNano) {
@@ -2411,6 +2420,35 @@ export class MemoryPresaleRepo {
     }
     if (reservedA9Raw >= capA9Raw) return { ok: false, code: 'SOLD_OUT' };
     if (reservedA9Raw + BigInt(order.a9AmountRaw) > capA9Raw) return { ok: false, code: 'EXCEEDS_POOL' };
+    if (guardOrdinary && [...this.orders.values()].some(other => {
+      if (other.walletKey !== order.walletKey || other.skuId !== order.skuId ||
+          (other.openMode || 'INSTANT') !== (order.openMode || 'INSTANT')) return false;
+      if (['COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE'].includes(other.status)) {
+        const quote = readCheckoutQuote(other);
+        const intake = [...this.inbound.values()].filter(i => i.orderId === other.orderId || i.memo === other.memo);
+        const payouts = [...this.payouts.values()].filter(p => p.orderId === other.orderId || p.inboundTxHash === other.inboundTxHash);
+        if (quote?.network !== 'mainnet' || other.lastError || other.walletAddress !== other.walletKey ||
+            intake.length !== 1 || payouts.length !== 1) return true;
+        const [i] = intake, [p] = payouts;
+        if (![i.txHash, p.txHash, other.payoutTxHash].every(v => /^[0-9a-f]{64}$/i.test(v)) ||
+            i.txHash !== other.inboundTxHash || i.orderId !== other.orderId || i.sender !== other.walletKey ||
+            i.memo !== other.memo || i.anomalyStatus || i.toAddress !== quote.payTo || String(i.valueNano) !== quote.payTonNano ||
+            p.inboundTxHash !== i.txHash || p.orderId !== other.orderId || p.recipient !== other.walletKey ||
+            p.status !== 'CONFIRMED' || p.ambiguous || p.lastError || [other.payoutTxHash,p.txHash].includes(i.txHash)) return true;
+        if (other.status === 'COMPLETED') {
+          const bonus = BigInt(other.bonusA9Raw ?? 0n);
+          return i.decision !== 'CONFIRM' || p.kind !== 'A9' || p.payoutId !== 'a9:'+other.orderId ||
+            p.txHash === other.payoutTxHash || (bonus !== 0n && (other.openMode !== 'BOOST' || !other.bonusRolled)) ||
+            String(p.amount) !== String(BigInt(other.a9AmountRaw)+bonus);
+        }
+        return i.decision !== 'REFUND' || p.kind !== 'REFUND' || p.payoutId !== 'refund:'+i.txHash ||
+          p.txHash !== other.payoutTxHash || (i.refundTo ?? i.sender) !== p.recipient ||
+          String(p.amount) !== String(other.refundTonNano) || BigInt(p.amount) <= 0n ||
+          String(p.amount) !== String(BigInt(i.valueNano)-BigInt(quote.refundFeeNano));
+      }
+      return !(['EXPIRED','CANCELLED'].includes(other.status) && this.releasedUnpaid.has(other.orderId)
+        && !other.inboundTxHash && !other.payoutTxHash && !other.lastError);
+    })) return {ok:false, code:'DIRECT_ORDER_UNRESOLVED'};
     const unpaid = [...this.orders.values()].filter((o) => o.walletKey === order.walletKey &&
       ['PENDING_PAYMENT', 'PENDING_TON'].includes(o.status) && (!o.expiresAt || Number(o.expiresAt) >= nowSec)).length;
     if (unpaid >= MAX_UNPAID_ORDERS_PER_WALLET) return { ok: false, code: 'PENDING_ORDER_LIMIT' };
@@ -2542,6 +2580,7 @@ export class MemoryPresaleRepo {
           || [...this.inbound.values()].some(i => i.orderId === id || i.memo === o.memo)
           || [...this.payouts.values()].some(p => p.orderId === id) || this.credits.has(id)) continue;
       this.gramReservations.delete(id);
+      this.releasedUnpaid.add(id);
       if (++count === 50) break;
     }
     return count;

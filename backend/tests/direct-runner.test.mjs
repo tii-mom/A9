@@ -10,11 +10,13 @@ import {D1PresaleRepo} from '../src/d1-presale-repo.mjs';
 import {PresalePayoutRunner} from '../src/presale-runner.mjs';
 
 const current={PresaleEngine,D1PresaleRepo,PresalePayoutRunner};
-async function historical(rev){
-  const root=new URL('../../',import.meta.url),tag='?runner='+rev;
+async function historical(rev,{worker=false}={}){
+  const root=new URL('../../',import.meta.url),tag=(worker?'?worker=':'?runner=')+rev;
   const hook=registerHooks({
     resolve(name,ctx,next){
       const r=next(name,ctx);
+      // Share only the isolated transport mock with the historical Worker.
+      if(worker && r.url.endsWith('/toncenter.mjs'))return r;
       if(ctx.parentURL?.endsWith(tag)&&r.url.startsWith(root.href+'backend/src/')&&r.url.endsWith('.mjs'))
         return {...r,url:r.url+tag};
       return r;
@@ -28,11 +30,13 @@ async function historical(rev){
     }
   });
   try{
+    if(worker)return (await import('../src/cf-worker.mjs'+tag)).default;
     const mods=await Promise.all(['presale-hotwallet','d1-presale-repo','presale-runner'].map(n=>import('../src/'+n+'.mjs'+tag)));
     return Object.assign({},...mods);
   }finally{hook.deregister();}
 }
-const oldVersions=await Promise.all(['009779e056fe8002bae753fb1e9d2ee573789ae5','72071fbd5dc7dbb8ea493ac64d73cb5776b312cc'].map(historical));
+const oldRevisions=['009779e056fe8002bae753fb1e9d2ee573789ae5','72071fbd5dc7dbb8ea493ac64d73cb5776b312cc'];
+const oldVersions=await Promise.all(oldRevisions.map(rev=>historical(rev)));
 async function fixture(t,d1=false,ordinary=false,registered=false){
   const a=await guardedCheckout(t,d1,false,registered),{wallet,DB,env}=a,origin='https://a9.lat';
   const c=privateClient({surface:'web',origin,request:a.transport(origin)});
@@ -257,14 +261,22 @@ test('cutover stop closes new signing but preserves accepted V3 receipt and one 
 
 import {isolatedCheckout} from './helpers/checkout-worker.mjs';
 import {buildV15PresaleTx as rollbackTx} from '../src/vendor/v15-tx.js';
-async function ordinaryPair(t,f){
-  const a=await isolatedCheckout(t);a.env.DB=f.DB;a.env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED='1';
+async function ordinaryPair(t,f,dispatch){
+  const web=await isolatedCheckout(t);
+  const recovering=f.env.A9_DIRECT_V1==='recover';
   const pair=[];
   for(const [surface,origin] of [['web','https://a9.lat'],['mini','https://app.a9.lat']]){
-    const c=privateClient({surface,origin,request:a.transport(origin)});
+    // The old writer allowed two simultaneous orders from one buyer. During
+    // recovery use distinct buyers so the takeover still settles all three.
+    const a=recovering && surface==='mini' ? await isolatedCheckout(t) : web;
+    if(a!==web)assert.notEqual(a.wallet,web.wallet);
+    a.env.DB=f.DB;
+    a.env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED='1';
+    if(recovering)a.env.A9_DIRECT_V1='recover';
+    const c=privateClient({surface,origin,request:a.transport(origin,{dispatch})});
     t.after(()=>c.clear());await c.login(a.connect(origin));
     const o=await c.post('/api/presale/intent',{...f.body,walletAddress:a.wallet},'return-'+surface);
-    pair.push({o,sign:()=>c.post('/api/wallet/signing-review',{action:'presale',queryId:'0',refId:o.orderId,
+    pair.push({surface,o,sign:()=>c.post('/api/wallet/signing-review',{action:'presale',queryId:'0',refId:o.orderId,
       transaction:rollbackTx({payTo:o.payTo,tonNano:o.payTonNano,memo:o.memo,network:'mainnet',expiresAt:o.expiresAt})}),
       tx:{...f.tx,memo:o.memo,from:a.wallet,utime:Math.floor(Date.now()/1000),
         lt:String(18+pair.length),txHash:('d'+pair.length).repeat(32)}});
@@ -323,14 +335,176 @@ test('fallback rollback plan requires compatible service only when V3 exists',as
   }
 });
 
-test('full old rollback with V3 ledger fails closed before ordinary signing',async t=>{
-  const f=await fixture(t,true);
-  const a=await isolatedCheckout(t),origin='https://a9.lat';
-  const c=privateClient({surface:'web',origin,request:a.transport(origin)});
-  t.after(()=>c.clear());await c.login(a.connect(origin));
+test('full old rollback with V3 ledger pauses valid Web and Mini signing until compatible heartbeat',async t=>{
+  const worker=await historical(oldRevisions[0],{worker:true});
+  const f=await fixture(t,true,false,true);
+  const saved=await f.DB.prepare("SELECT meta_json FROM runner_heartbeats WHERE runner_id='isolated'").first();
   await f.DB.prepare('UPDATE direct_control SET enabled=0,epoch=epoch+1').run();
   await f.DB.prepare("UPDATE runner_heartbeats SET meta_json=json_remove(meta_json,'$.directV3')").run();
-  const o=await c.post('/api/presale/intent',{walletAddress:a.wallet,skuId:'chest_silver',openMode:'INSTANT'},'rollback-ordinary');
-  await assert.rejects(c.post('/api/wallet/signing-review',{action:'presale',queryId:'0',refId:o.orderId,transaction:{}}));
-  assert.equal((await f.DB.prepare('SELECT COUNT(*) n FROM wallet_payment_intents').first()).n,0);
+  await f.runner(oldVersions[0],'legacy').tick(f.now+1);
+  assert.deepEqual(f.calls,[]);
+  assert.equal(await f.status(),'PENDING_PAYMENT');
+
+  const pair=await ordinaryPair(t,f,worker);
+  const orders=await f.DB.prepare('SELECT order_id,direct_entry FROM presale_orders').all();
+  assert.equal(orders.results.length,3);
+  assert.deepEqual(orders.results.filter(o=>o.direct_entry===0).map(o=>o.order_id).sort(),
+    pair.map(p=>p.o.orderId).sort(),'Both ordinary orders must be on the V3 rollback ledger');
+  const approvals=()=>f.DB.prepare('SELECT intent_id FROM wallet_payment_intents').all();
+  for(const p of pair){
+    await assert.rejects(p.sign(),{code:'SIGNING_STATE_UNAVAILABLE'},p.surface);
+    assert.deepEqual((await approvals()).results,[]);
+  }
+  // Change only the runner evidence. Retrying both unchanged signing requests
+  // with the old Worker must now succeed for the very same order IDs.
+  await f.DB.prepare("UPDATE runner_heartbeats SET meta_json=? WHERE runner_id='isolated'").bind(saved.meta_json).run();
+  for(const p of pair)await p.sign();
+  assert.deepEqual((await approvals()).results.map(row=>row.intent_id).sort(),
+    pair.map(p=>'web17-pay:'+p.o.orderId).sort());
+  assert.deepEqual(f.calls,[]);
+});
+
+import { leadership } from '../../runner/containers/runtime.mjs';
+import { observeRetention, captureTakeover } from '../db/drafts/direct-retention.mjs';
+import { switchDirect } from '../db/drafts/direct-upgrade.mjs';
+
+test('R1 retained V3 handover fences previous instance, preserves both cursors and settles three orders once', async t=>{
+  const f=await fixture(t,true,false,true);
+  const {DB,env,order,body,c}=f;
+  const runnerId='isolated', sale=order.payTo, hot=env.A9_PRESALE_HOT_WALLET_ADDRESS;
+  const master=env.A9_JETTON_MASTER_ADDRESS;
+  const first=leadership(DB,{runnerId}), next=leadership(DB,{runnerId});
+  try {
+    assert.equal(await first.acquire(),true);
+    assert.equal(await next.acquire(),false);
+    const repo=new D1PresaleRepo({db:DB});
+    const cursor=(n,b)=>({lt:String(n),hash:b.repeat(32)});
+    const oldSale=cursor(12,'12'),oldHot=cursor(7,'07');
+    const anchor=async a=>{const {lt,hash}=await repo.getScanCursor(a);return {lt,hash};};
+    await repo.saveScanCursor(sale,oldSale,f.now);
+    await repo.saveScanCursor(hot,oldHot,f.now);
+    const post='/api/presale/direct-intent';
+    env.A9_DIRECT_V1='recover';
+    const expectedEpoch=await switchDirect(DB,1,false);
+    const scope={expectedEpoch,runnerId,sale,hot,master};
+    const observe=(leader,opts={})=>observeRetention(DB,{...scope,leader,...opts});
+    await assert.rejects(c.post(post,body,'r1-another-key'),{code:'CHECKOUT_CHANNEL_CLOSED'});
+    const recovered=await c.post(post,{...body,recoverOnly:true},'runner-001');
+    assert.equal(recovered.orderId,order.orderId);
+    assert.equal(recovered.paymentAvailable,false);
+    assert.equal(recovered.paymentAction,'RECOVER');
+    // Leave room for a final valid heartbeat by the outgoing instance.
+    await DB.prepare("UPDATE runner_heartbeats SET last_seen_at=last_seen_at-2 WHERE runner_id='isolated'").run();
+    const previous=await observe(first);
+    assert.equal(previous.mode,'RETAIN_V3',previous.reason);
+    assert.equal((await observe(first,{expectedEpoch:1})).mode,'BLOCKED');
+    const rogue=leadership(DB,{runnerId:'conflicting'});
+    try{
+      assert.equal(await rogue.acquire(),true);
+      assert.equal((await observe(first)).mode,'BLOCKED');
+    }finally{await rogue.close();}
+    const pair=await ordinaryPair(t,f);
+    await pair[0].sign();
+    const forbidden=first.guard(()=>assert.fail('stale sender called'));
+    await DB.prepare("UPDATE runner_heartbeats SET last_seen_at=unixepoch() WHERE runner_id='isolated'").run();
+    first.drain();
+    assert.equal(await next.acquire(),false);
+    await first.close();
+    assert.equal(await next.acquire(),true);
+    const takeover=await captureTakeover(DB,{runnerId,leader:next,previous});
+    await assert.rejects(forbidden(),/FENCED/);
+    await assert.rejects(observe(first),/FENCED/);
+    assert.equal((await observe(next,{previous,takeover})).mode,'BLOCKED','successor needs a fresh heartbeat');
+    // Run the real daemon once against the synthetic D1 ledger, without a signer or network.
+    const jettonWallet=await pinnedWalletAddress({owner:hot,jettonMaster:master});
+    const tc={fetchInboundTransfersSince:async()=>({transfers:[],scanComplete:true,reachedCursor:true}),
+      fetchAccountBalanceNano:async()=>600000000000n,fetchHotWalletInventoryState:async()=>({
+        jettonWallet,walletLt:'100',a9BalanceRaw:'9000000000000000'}),fetchHotWalletPayoutDebitLt:async()=>'99'};
+    const deny=async()=>assert.fail('no payment during empty scan');
+    const daemon=createPayoutDaemon({db:DB,env:{...env,A9_RUNNER_ID:runnerId,TONCENTER_API_BASE:'https://offline.invalid',
+      CLOUDFLARE_ACCOUNT_ID:'isolated',CLOUDFLARE_D1_DATABASE_ID:'isolated',CLOUDFLARE_API_TOKEN:'isolated',
+      A9_PRESALE_HOT_WALLET_NAME:'isolated',OPS_EXECUTE:'1',OPS_CONFIRM:'YES',OPS_CONFIRM_MAINNET:'YES'},
+      tonCenter:tc,executeFlag:true,presaleA9Broadcaster:deny,presaleRefundBroadcaster:deny,payoutVerifier:deny});
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,(takeover.acquired+1)*1000-Date.now()+25)));
+    const tick=await daemon.runOnce();
+    assert.deepEqual(tick.presale.errors,[]);
+    assert.equal((await observe(next,{previous})).mode,'BLOCKED','missing takeover sample');
+    assert.equal((await observe(next,{previous,takeover:{...takeover,term:takeover.term+1}})).mode,'BLOCKED');
+    const successor=await observe(next,{previous,takeover});
+    assert.equal(successor.mode,'RETAIN_V3',successor.reason);
+    await pair[1].sign();
+    const orders=[...pair.map(p=>p.o),order],ids=orders.map(o=>o.orderId);
+    const transfers=[...pair.map(p=>p.tx),f.tx], calls=[];
+    const currentSale=cursor(20,'bc'), currentHot=cursor(8,'08');
+    const at=Math.floor(Date.now()/1000);
+    const make=(initial,partial=false)=>{
+      const r=f.runner(current,'unexpected');
+      r.tonCenter.fetchInboundTransfersSince=async(address,opts)=>{
+        const primary=address===sale;
+        assert.ok(primary || address===hot);
+        const prior=initial?(primary?oldSale:oldHot):(primary?currentSale:currentHot);
+        assert.deepEqual({lt:opts.cursorLt,hash:opts.cursorHash},prior);
+        return {transfers:primary && initial?transfers:[],nextCursor:primary?currentSale:currentHot,
+          scanComplete:primary || !partial,reachedCursor:true,verifiedHead:10,highestBlock:2};
+      };
+      r.a9Broadcaster=next.guard(async p=>{
+        assert.ok(ids.includes(p.orderId)); calls.push(p.orderId);
+        return {txHash:('e'+ids.indexOf(p.orderId)).repeat(32)};
+      });
+      r.payoutVerifier=async(p,opts)=>{
+        if(opts?.preflight)return {state:'NOT_FOUND',scanComplete:true};
+        if(initial)return {state:'PENDING'};
+        const i=ids.indexOf(p.orderId),queryId=String(p.queryId),txHash=('f'+i).repeat(32);
+        const wallet=owner=>pinnedWalletAddress({owner,jettonMaster:master});
+        return {state:'CONFIRMED',scanComplete:true,matchedQueryId:queryId,txHash,
+          a9Receipt:{chainId:'-239',master,senderOwner:hot,recipientOwner:p.recipient,
+          senderWallet:await wallet(hot),recipientWallet:await wallet(p.recipient),queryId,amountRaw:String(p.amount),
+          messageHash:('a'+i).repeat(32),senderTxHash:('e'+i).repeat(32),recipientTxHash:txHash}};
+      };
+      return r;
+    };
+    const partial=await make(true,true).tick(at);
+    assert.ok(partial.errors.length);
+    assert.deepEqual(calls,[]);
+    assert.deepEqual(await anchor(sale),oldSale);
+    assert.deepEqual(await anchor(hot),oldHot);
+    const sent=await make(true).tick(at+2);
+    assert.deepEqual([...calls].sort(),[...ids].sort(),JSON.stringify(sent.errors));
+    assert.deepEqual(await anchor(sale),currentSale);
+    assert.deepEqual(await anchor(hot),currentHot);
+    assert.equal((await observe(next,{previous,takeover})).mode,'RETAIN_V3');
+    const broken=structuredClone(previous);
+    Object.values(broken.cursors)[0].last_hash='ff'.repeat(32);
+    assert.equal((await observe(next,{previous:broken,takeover})).reason,'CURSOR_DISCONTINUITY');
+    for(const offset of [30,60])await make(false).tick(at+offset);
+    assert.deepEqual(f.calls,[]);
+    assert.equal(calls.length,3);
+    const rows=async sql=>(await DB.prepare(sql).all()).results;
+    const inputs=await rows('SELECT order_id,value_nano,decision FROM presale_inbound_txs');
+    const outputs=await rows('SELECT order_id,amount,status,attempts FROM presale_payouts');
+    assert.equal(inputs.length,3);
+    assert.equal(outputs.length,3);
+    for(const o of orders){
+      const tx=inputs.find(x=>x.order_id===o.orderId),paid=outputs.find(x=>x.order_id===o.orderId);
+      assert.equal(tx.decision,'CONFIRM');
+      assert.equal(tx.value_nano,o.payTonNano);
+      assert.equal(paid.status,'CONFIRMED');
+      assert.equal(paid.attempts,1);
+      assert.equal(paid.amount,o.totalA9Raw);
+    }
+    assert.equal((await rows("SELECT 1 FROM presale_orders WHERE status='COMPLETED'")).length,3);
+    // direct_receipts stores evidence for ordinary orders too on an upgraded ledger.
+    const receipts=await rows(`SELECT o.order_id,o.direct_entry FROM direct_receipts r
+      JOIN presale_orders o USING(order_id) JOIN presale_payouts p USING(order_id)
+      WHERE r.inbound=o.inbound_tx_hash AND p.inbound_tx_hash=r.inbound AND r.debit=p.tx_hash
+        AND r.credit=o.payout_tx_hash AND r.amount=p.amount AND r.recipient=o.wallet_key
+        AND r.query_id=CAST(p.query_id AS TEXT) AND r.quote=o.checkout_quote_json`);
+    assert.deepEqual(receipts.map(r=>r.order_id).sort(),[...ids].sort());
+    assert.deepEqual(receipts.filter(r=>r.direct_entry===1).map(r=>r.order_id),[order.orderId]);
+    assert.equal((await rows('SELECT 1 FROM wallet_payment_intents')).length,2);
+    t.diagnostic('3 matched orders, 3 debits, 3 receipts (1 direct), 2 ordinary reviews, 2 advancing cursors');
+  } finally {
+    await first.close();
+    await next.close();
+  }
 });

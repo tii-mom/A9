@@ -76,10 +76,10 @@ async function interceptCheckout(page, out, assets, action) {
       if (assets.has(file)) return route.fulfill({path:join(out, file)});
     }
     if (origin === api && req.method() === 'GET') {
-      if (pathname === '/api/auth/session') return reply({...user, authenticated:signedIn});
+      if (pathname === '/api/auth/session') return reply({...user, authenticated:signedIn, directSessionCheck:'b'.repeat(64)});
       if (pathname === '/api/me') return reply({...user, purpose:'cookie'});
       if (pathname === '/api/cards/supply-transparency') return reply({});
-      if (pathname === '/api/presale/delivery/'+orderId) return reply({...order,reviewBound:reviews.length===1});
+      if (pathname === '/api/presale/delivery/'+orderId) return reply({...order,directSessionCheck:'b'.repeat(64),reviewBound:reviews.length===1});
     }
     if (origin === api && req.method() === 'POST') {
       if (pathname === '/api/auth/ton-proof/payload') return reply({payload:'mock', expiresAt:order.expiresAt});

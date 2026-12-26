@@ -733,6 +733,9 @@ function present({title,rows,prepare,after,existing=false,config,purchase}) {
 let offers, repaintShares, refreshWelcome;
 function updateOffers(data) {
   offers=data;
+  // The authenticated Vault stays mounted while the public feed warms up.
+  // Keep its catalog current without restarting history or the delivery observer.
+  if (data?.config) settings=data.config;
   refreshWelcome?.(data?.config);
   repaintShares?.();
 }
@@ -764,7 +767,20 @@ async function watchOrders(wallet,host,refreshHoldings,focus=false) {
     if (!list.length) contents.append(el('p','',t('暂无订单','No orders yet')));
     const actions=list.map(o=>orderActions(contents,o,wallet));
     host.replaceChildren(host.querySelector('h2'),contents);
-    repaintShares=()=>{ if (active()) for (const paint of actions) paint?.(); };
+    repaintShares=()=>{
+      if (!active()) return;
+      // An order may arrive before its catalog entry. Rebuild just that row
+      // once the SKU is available, retaining the user's expanded details.
+      for (const item of host.querySelectorAll(':scope > article[data-awaiting-sku]')) {
+        const i=list.findIndex(o=>o.orderId===item.dataset.awaitingSku);
+        if (i<0 || !settings?.chestMall?.skus?.some(s=>s.skuId===list[i].skuId)) continue;
+        const fragment=document.createDocumentFragment();
+        actions[i]=orderActions(fragment,list[i],wallet);
+        if (item.querySelector('details[open]')) fragment.querySelector('details').open=true;
+        item.replaceWith(fragment);
+      }
+      for (const paint of actions) paint?.();
+    };
     repaintShares();
     updateVaultOrder=(item,finished)=>{
       if (!active()) return;
@@ -949,8 +965,13 @@ function orderActions(host,o,wallet) {
   }
   host.append(item);
   if (step!==3) {
-    if (['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_SENT','PENDING_PAYMENT','COMPLETED','REFUND_SENT','REFUND_PENDING'].includes(o.status))
-      item.append(btn(t('查看交付','Track delivery'),()=>{
+    if (['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_SENT','PENDING_PAYMENT','COMPLETED','REFUND_SENT','REFUND_PENDING'].includes(o.status)) {
+      if (!settings?.chestMall?.skus?.some(s=>s.skuId===o.skuId)) {
+        item.dataset.awaitingSku=o.orderId;
+        const waiting=el('p','muted',t('正在等候商品信息，暂时无法查看交付。请勿重复付款。','Waiting for product details before tracking delivery. Do not pay again.'));
+        waiting.setAttribute('role','status');
+        item.append(waiting);
+      } else item.append(btn(t('查看交付','Track delivery'),()=>{
         verifySession(wallet);
         const sku=settings?.chestMall?.skus?.find(s=>s.skuId===o.skuId);
         if (!sku) return failure();
@@ -959,6 +980,7 @@ function orderActions(host,o,wallet) {
           void delivery.wake();
         } else delivery.arm({wallet,sku,order:o,config:settings,live:false})();
       }));
+    }
     return;
   }
   refs.append(btn(t('查看收据','View receipt'),()=>{

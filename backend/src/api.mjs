@@ -613,9 +613,12 @@ export function createApiRouter({
     // Only the final pre-dispatch read takes on new risk. Tracking stays available.
     const directReview = method==='GET' && query?.review==='1' &&
       /^\/api\/presale\/delivery\/[a-f0-9]{32}$/.test(pathname);
-    if (directReview || (env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5'
+    const directRecovery = method === 'POST' && pathname === '/api/presale/direct-intent'
+      && Object.hasOwn(body ?? {}, 'recoverOnly') && body.recoverOnly === true;
+    const gatedCheckout = directReview || (env.A9_NETWORK === 'mainnet' && env.A9_PROTOCOL_VERSION === 'v17.5'
         && ['POST','PATCH'].includes(method) && (newCheckout(pathname, body?.action)
-          || (method === 'PATCH' && pathname.startsWith('/api/market/listings/'))))) {
+          || (method === 'PATCH' && pathname.startsWith('/api/market/listings/'))));
+    if (gatedCheckout) {
       const authorization = extractHeader(headers, 'authorization') || '';
       const policy = checkoutPolicy(env);
       const webChannel = browserOrigin === 'https://a9.lat' && !authorization
@@ -643,6 +646,10 @@ export function createApiRouter({
       if (await hasUnresolvedReceipts(dbHandle, String(env.A9_NETWORK || '').trim().toLowerCase())) {
         return err('RECONCILIATION_REQUIRED', '账目待核对，暂停新增交易', 503);
       }
+    }
+    // An authenticated lookup by original key cannot create or authorize a payment.
+    // Pass the same decision to the route so it must stop before the write path.
+    if (gatedCheckout && !directRecovery) {
       // D-05/D-06: EVERY new-risk checkout path shares one Runner heartbeat + fresh
       // inventory gate, not just presale. Card/fuse/market/stake do not pay out through
       // the Runner, but we still refuse new risk while the Runner is stale, the
@@ -699,8 +706,19 @@ export function createApiRouter({
       const code = await getReferralCode(wallet);
       return code ? ogWebEntry('warmup', String(roundId), code, env) : null;
     };
+    // Opaque per-attempt comparison only. Both endpoints use the same
+    // authenticated cookie session. Neither endpoint accepts the tag as auth.
+    const directCheckTag = async (identity, transport) => {
+      const nonce = query?.directCheck;
+      if (!identity?.sessionHash || transport !== 'cookie' || identity.purpose !== 'cookie' ||
+          browserOrigin !== 'https://a9.lat' || env.A9_DIRECT_V1 !== '1' ||
+          env.A9_NETWORK !== 'mainnet' || env.A9_PROTOCOL_VERSION !== 'v17.5' ||
+          identity.network !== '-239' || typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return null;
+      return sha256HexStr('a9:direct:continuity:v1:' + nonce + ':' + identity.sessionHash);
+    };
     const routeCtx = {
-      method, pathname, query, body, headers, origin, nowSec, browserOrigin,
+      directCheckTag,
+      method, pathname, query, body, headers, origin, nowSec, browserOrigin, directRecovery,
       env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine,
       progressionEngine, chestEngine, questCardEngine, budgetLedger, v17RewardEngine, rewardChainReader,
       userReader, identityStore, walletSessions, auditLog, healthChecker,
@@ -1049,9 +1067,13 @@ export function createApiRouter({
         // telegramWalletLinked 仅作历史绑定提示，不代表当前会话持有 Telegram 支付权限。
         const probeSessionTg = Boolean(probe?.telegramUserId);
         const probeWalletLinked = probe ? Boolean(await readTelegramBinding(probe.walletAddress)) : false;
+        // Only a Web direct checkout can request this per-attempt comparison.
+        // It is not the session hash, a credential or a stable cross-attempt ID.
+        const directSessionCheck = await directCheckTag(probe, probeTransport);
         return ok(probe
           ? {
               authenticated: true,
+              ...(directSessionCheck ? {directSessionCheck} : {}),
               walletKey: probe.walletKey,
               walletAddress: probe.walletAddress,
               network: probeNetwork,
