@@ -108,3 +108,24 @@ test('ordinary normalized old purchase does not allow two simultaneous new purch
   assert.equal(pair.find(o=>o.status==='rejected').reason.code,'DIRECT_ORDER_UNRESOLVED');
   assert.equal((await DB.prepare('SELECT count(*) n FROM presale_orders').first()).n,2);
 });
+
+test('legacy address spellings and stale owner fields cannot hide an existing reviewed order',async t=>{
+  const a=await isolatedCheckout(t),{DB,wallet,env}=a;
+  env.A9_DIRECT_V1='0';env.A9_ORDINARY_ORDER_GUARD='0';
+  const c=privateClient({surface:'web',origin,request:a.transport(origin)});
+  t.after(()=>c.clear());await c.login(a.connect(origin));
+  const create=k=>c.post('/api/presale/intent',{walletAddress:wallet,skuId:'chest_silver',openMode:'INSTANT'},k);
+  const first=await create('initial-silver');
+  await c.post('/api/wallet/signing-review',{action:'presale',queryId:'0',refId:first.orderId,
+    transaction:buildV15PresaleTx({payTo:first.payTo,tonNano:first.payTonNano,memo:first.memo,network:'mainnet',expiresAt:first.expiresAt})});
+  env.A9_ORDINARY_ORDER_GUARD='1';
+  const uppercase=wallet.toUpperCase(),f=friendlyWallet(wallet),other='0:'+'12'.repeat(32);
+  const forms=[[wallet,wallet],[uppercase,uppercase],[null,wallet],[null,uppercase],[null,f],
+    [null,f.replace(/-/g,'+').replace(/_/g,'/')],[other,other]];
+  for(const [i,form] of forms.entries()){
+    await DB.prepare("UPDATE presale_orders SET wallet_key=?,wallet_address=?").bind(...form).run();
+    await assert.rejects(create('attempt-key-'+i),{code:'DIRECT_ORDER_UNRESOLVED'});
+    assert.equal((await DB.prepare('SELECT count(*) n FROM wallet_payment_intents').first()).n,1);
+    assert.equal((await DB.prepare('SELECT count(*) n FROM presale_orders').first()).n,1);
+  }
+});

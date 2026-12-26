@@ -40,7 +40,9 @@ export async function ordinaryCheckoutConflict(db, order) {
 // two *existing* orders must not deadlock: the first verified intent wins.
 // Do not infer a safe release from the browser clock, cancellation or TTL.
 export function conflictingCheckout({walletKey,skuId,openMode,reviewOrderId}, verified = null) {
-  const aliases = addressAliases(walletKey);
+  // A legacy row can be missing its canonical key. Never case-fold a
+  // friendly address. Only raw ASCII hex has case-insensitive identity.
+  const aliases = [...new Set(addressAliases(walletKey).flatMap(x => [x,x.replace(/-/g,'+').replace(/_/g,'/')]))];
   // The synchronous SQL-only probe accepts only the original exact raw/hex
   // shape. The live writer always supplies the independently verified set.
   const linked = verified === null ? `
@@ -55,7 +57,11 @@ export function conflictingCheckout({walletKey,skuId,openMode,reviewOrderId}, ve
     AND (previous.status='COMPLETED')=(lower(p.tx_hash)<>lower(previous.payout_tx_hash))`
     : `EXISTS (SELECT 1 FROM json_each(?) AS seen WHERE seen.value=${identity})`;
   const sql = `SELECT 1 FROM presale_orders previous
-    WHERE (previous.wallet_key=? OR previous.wallet_address IN (${aliases.map(()=>'?').join(',')}))
+    WHERE (previous.wallet_key=? COLLATE NOCASE OR previous.wallet_address=? COLLATE NOCASE
+      OR previous.wallet_address IN (${aliases.map(()=>'?').join(',')})
+      OR json_extract(previous.checkout_quote_json,'$.walletKey')=? COLLATE NOCASE
+      OR EXISTS (SELECT 1 FROM wallet_payment_intents prior
+        WHERE prior.intent_id='web17-pay:'||previous.order_id AND prior.wallet_key=? COLLATE NOCASE))
       AND previous.sku_id=? AND COALESCE(previous.open_mode,'INSTANT')=?
       ${reviewOrderId ? `AND previous.order_id<>? AND EXISTS (
         SELECT 1 FROM wallet_payment_intents w WHERE w.intent_id='web17-pay:'||previous.order_id)` : ''}
@@ -103,6 +109,6 @@ export function conflictingCheckout({walletKey,skuId,openMode,reviewOrderId}, ve
           AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=previous.order_id)
           AND NOT EXISTS (SELECT 1 FROM presale_referral_credits c WHERE c.order_id=previous.order_id))
       ),0)`;
-  return {sql,args:[walletKey,...aliases,skuId,openMode || 'INSTANT',...(reviewOrderId?[reviewOrderId]:[]),
+  return {sql,args:[walletKey,walletKey,...aliases,walletKey,walletKey,skuId,openMode || 'INSTANT',...(reviewOrderId?[reviewOrderId]:[]),
       ...(verified === null ? [] : [JSON.stringify(verified)])]};
 }
