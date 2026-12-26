@@ -164,7 +164,9 @@ function storage(t) {
   return store;
 }
 async function settleDigest(check){
-  for(let i=0;i<100 && !check();i++)await flush();
+  // WebCrypto completion is independent of the mocked business clock and loop count.
+  const deadline=performance.now()+2000;
+  while(!check() && performance.now()<deadline) await flush();
   assert.ok(check());
 }
 

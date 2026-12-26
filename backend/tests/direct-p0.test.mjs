@@ -34,6 +34,8 @@ for(const d1 of [false,true]){
   test('P0-1 cancel wins, preserve original cutoff D1='+d1,async t=>{
     const a=await setup(t,d1),o=await a.first();
     await a.cancel(o);
+    const cancelled=await a.client.get('/api/presale/delivery/'+o.orderId);
+    assert.equal(cancelled.directClosed,false);
     assert.equal((await a.DB.prepare('SELECT expires_at FROM presale_orders').first()).expires_at,o.expiresAt);
     await assert.rejects(a.sign(o));
     await assert.rejects(a.post(),/DIRECT_ORDER_UNRESOLVED/);
@@ -194,6 +196,11 @@ for (const mode of ['expired','refund','unverified','timely-seen-late','missing-
   if(mode==='forged')await a.DB.prepare("UPDATE direct_closures SET witnesses='[]'").run();
   const allow=['expired','refund','continued'].includes(mode);
   assert.equal(await repo.directClosed(orderId),allow);
+  const delivery=await a.client.get('/api/presale/delivery/'+orderId);
+  assert.equal(delivery.checkoutQuoteVersion,3);
+  assert.equal(delivery.directClosed,allow);
+  assert.equal(delivery.paymentAvailable,false);
+  assert.equal(Object.hasOwn(delivery,'startProof'),false);
   assert.equal((await a.DB.prepare('SELECT count(*) n FROM direct_closed').first()).n,Number(allow));
   if(allow)assert.equal((await a.post()).paymentAction,'START');
   else await assert.rejects(a.post(),/RECONCILIATION_REQUIRED|DIRECT_ORDER_UNRESOLVED/);

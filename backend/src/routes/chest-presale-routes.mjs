@@ -6,7 +6,7 @@ import {
 } from '../chest-engine.mjs';
 import { FREE_CHEST_CARD_REWARDS } from '../quest-card-engine.mjs';
 import { addressKey, normalizeTonAddress, parseTonAddress } from '../ton-address.mjs';
-import { BRONZE_LAUNCH_SKU_ID } from '../presale-hotwallet.mjs';
+import { BRONZE_LAUNCH_SKU_ID, isDirectClosed } from '../presale-hotwallet.mjs';
 
 export async function handleChestPresaleRoutes(ctx) {
   const {
@@ -72,7 +72,11 @@ export async function handleChestPresaleRoutes(ctx) {
 
   const direct = pathname === '/api/presale/direct-intent';
   if (method === 'POST' && (direct || pathname === '/api/presale/intent')) {
-    if (direct && (env.A9_DIRECT_V1 !== '1' || env.A9_NETWORK !== 'mainnet' || env.A9_PROTOCOL_VERSION !== 'v17.5'))
+    // 'recover' is an explicit drain mode. '0', missing and unknown values still
+    // close this endpoint. Use the dispatcher's exact authenticated lookup path.
+    const drain = direct && env.A9_DIRECT_V1 === 'recover' && ctx.directRecovery === true
+      && Object.hasOwn(body ?? {}, 'recoverOnly') && body.recoverOnly === true;
+    if (direct && ((!drain && env.A9_DIRECT_V1 !== '1') || env.A9_NETWORK !== 'mainnet' || env.A9_PROTOCOL_VERSION !== 'v17.5'))
       return err('CHECKOUT_CHANNEL_CLOSED', 'Direct checkout disabled', 403);
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
     const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
@@ -103,8 +107,27 @@ export async function handleChestPresaleRoutes(ctx) {
       referrerId: socialStore ? (previousRef || ref) : null,
       implicitReferral: !String(body?.referrerId ?? '').trim(),
     });
+    // A lookup is terminal even on a miss. Never return a payment capability
+    // or enter admission if the repository does not return a matching V3 replay.
+    if (drain) {
+      if (!existing || identity.network !== '-239' || existing.network !== 'mainnet'
+          || addressKey(existing.walletAddress) !== identity.walletKey || existing.skuId !== skuId
+          || existing.openMode !== 'INSTANT' || existing.checkoutQuoteVersion !== 3
+          || existing.paymentAction !== 'RECOVER' || existing.paymentAvailable !== false
+          || Object.hasOwn(existing, 'startProof')) {
+        return err('ORDER_NOT_FOUND', 'Original order unavailable', 404);
+      }
+      // Only the identity, tracking snapshot and final-state evidence needed by
+      // the direct Web client. The authenticated delivery GET supplies the receipt.
+      const fields = ['orderId', 'network', 'walletAddress', 'skuId', 'openMode', 'status',
+        'checkoutQuoteVersion', 'paymentAction', 'paymentAvailable', 'directClosed',
+        'payTo', 'payTonNano', 'totalA9Raw', 'expiresAt'];
+      return ok(Object.fromEntries(fields.map(key => [key, existing[key]])));
+    }
     if (existing) return ok(existing);
-    if (direct && body.recoverOnly) return err('ORDER_NOT_FOUND','Original order unavailable',404);
+    if (ctx.directRecovery || (direct && body.recoverOnly === true)) {
+      return err('ORDER_NOT_FOUND','Original order unavailable',404);
+    }
     let inventorySnapshot = null;
     if (presaleEngine.open) {
       const matchedSku = resolveRequestedChestSku(skuId, amount);
@@ -159,6 +182,7 @@ export async function handleChestPresaleRoutes(ctx) {
       'chestRewardVersion','baseA9Raw','bonusA9Raw','totalA9Raw','cardQuotaA9Raw','inboundTxHash',
       'payoutTxHash','cardDeliveryStatus','issuedCards'];
     const receipt=Object.fromEntries(fields.map(key => [key, order[key]]));
+    if (order.checkoutQuoteVersion === 3) receipt.directClosed = await isDirectClosed(order, presaleEngine.repo);
     if (query?.review==='1' && order.checkoutQuoteVersion===3 && order.status==='PENDING_PAYMENT') {
       const currentPayee=presaleEngine.saleWalletAddress || presaleEngine.hotWalletAddress;
       const payee=parseTonAddress(currentPayee);

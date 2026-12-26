@@ -165,6 +165,12 @@ export class PresaleError extends Error {
   }
 }
 
+// A terminal status alone does not prove late payment / refund reconciliation.
+export async function isDirectClosed(order, repo) {
+  return order.checkoutQuoteVersion === 3 && ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status)
+    && (await repo?.directClosed?.(order.orderId)) === true;
+}
+
 async function idempotentOrderId(walletKey, key) {
   if (key === null || key === undefined) return null;
   // 统一契约：长度 8–128，字符集 [A-Za-z0-9._:-]（前后端共用前端 js/data.js 的校验）。
@@ -839,8 +845,7 @@ export class PresaleEngine {
     if (!!order.direct !== direct) throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Checkout entry mismatch');
     const result = this.formatOrder(order, reservation);
     return direct ? {...result,paymentAction:'RECOVER',paymentAvailable:false,
-      directClosed: ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status) &&
-        (await this.repo.directClosed?.(order.orderId)) === true} : result;
+      directClosed: await isDirectClosed(result, this.repo)} : result;
   }
 
   async getIdempotentOrder(walletAddress, {direct = false,

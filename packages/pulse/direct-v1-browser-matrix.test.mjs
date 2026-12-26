@@ -186,7 +186,8 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       faultMode = 'out-of-stock';
       await page.locator('[data-chest="chest_silver"]').click();
       await page.locator('dialog[open] button[data-direct="1"]').click();
-      await page.waitForFunction(() => !document.querySelector('dialog[open] button[data-direct="1"]')?.disabled);
+      await page.locator('dialog[open] [data-direct-progress]:enabled').waitFor();
+      assert.equal(await page.locator('dialog[open] [data-direct="1"]').isDisabled(),true);
       assert.equal(counts.signingReview, 0);
       assert.equal(counts.submits, 0);
       await page.evaluate(() => sessionStorage.removeItem('a9.direct.v1'));
@@ -196,7 +197,8 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       faultMode = 'quote-drift';
       await page.locator('[data-chest="chest_bronze"]').click();
       await page.locator('dialog[open] button[data-direct="1"]').click();
-      await page.waitForFunction(() => !document.querySelector('dialog[open] button[data-direct="1"]')?.disabled);
+      await page.locator('dialog[open] [data-direct-progress]:enabled').waitFor();
+      assert.equal(await page.locator('dialog[open] [data-direct="1"]').isDisabled(),true);
       assert.equal(counts.signingReview, 0, prof.name + ' quote drift must stop before signing review');
       assert.equal(counts.submits, 0, prof.name + ' quote drift must never submit wallet tx');
       await page.evaluate(() => sessionStorage.removeItem('a9.direct.v1'));
@@ -293,7 +295,7 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       assert.equal(counts.signingReview, 0);
       assert.equal(counts.submits, 0);
 
-      // 子场景 2：钱包拒绝签名（明确取消不伪造到账、按钮恢复可重新确认，且不重复提交）
+      // 子场景 2：钱包拒绝签名（明确取消不伪造到账、原单可查且付款继续锁定，且不重复提交）
       await page.unroute('https://api.a9.lat/api/presale/direct-intent');
       await page.evaluate(() => sessionStorage.removeItem('a9.direct.v1'));
       let rejectOnce = true;
@@ -335,11 +337,15 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       await rejPage.locator('[data-wallet]').filter({ hasText: /UQ[\w-]{2}…[\w-]{4}/ }).waitFor();
       await rejPage.locator('[data-chest="chest_bronze"]').click();
       await rejPage.locator('dialog[open] button[data-direct="1"]').click();
-      await rejPage.waitForFunction(() => !document.querySelector('dialog[open] button[data-direct="1"]')?.disabled);
+      await rejPage.locator('dialog[open] [data-direct-progress]:enabled').waitFor();
+      assert.equal(await rejPage.locator('dialog[open] [data-direct="1"]').isDisabled(),true);
       assert.equal(await rejPage.locator('.instant-panel[data-state=done]').count(), 0, 'wallet reject must never display done');
       await rejCtx.close();
 
       // 子场景 3：正常极速双击防重 + 一次建单 + 一次签名 + first-read completed 0 泄漏回归
+      // A separate fixture scenario must not reuse the previous locked button.
+      await page.keyboard.press('Escape');
+      await page.locator('[data-chest="chest_bronze"]').click();
       const tClickStart = Date.now();
       await buyBtn.click();
       await buyBtn.click({ force: true }).catch(() => {});

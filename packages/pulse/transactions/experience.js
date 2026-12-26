@@ -5,7 +5,7 @@ import {buySummary} from '../js/live-market.js';
 import {openPoster} from './poster.js';
 import {supplyPanel} from './supply.js';
 import {privateClient, reviewAndSend, requireThat, mainnetKey, friendlyWallet, shortWallet} from './client.js';
-import {reviewOrder, ordersPath, orderState, deliveryStep, checkoutAvailable, checkoutPricing} from './checkout.js';
+import {reviewOrder, deliveryPath, ordersPath, orderState, deliveryStep, checkoutAvailable, checkoutPricing} from './checkout.js';
 import {renderCards} from './cards.js';
 import {renderRound} from './round.js';
 import {failureNotice} from './notices.js';
@@ -114,11 +114,16 @@ function failure(e) {
 }
 async function run(fn) {
   if (busy) return;
-  busy = true;
+  // A wallet bridge can outlive this view. A detached action must never
+  // clear a later action's lock or overwrite its status when it returns.
+  const action = {};
+  busy = action;
   say();
-  try { const result = await fn(); say(typeof result === 'string' ? result : ''); }
-  catch(e) { say(failure(e)); }
-  finally { busy = false; }
+  try {
+    const result = await fn();
+    if (busy === action) say(typeof result === 'string' ? result : '');
+  } catch(e) { if (busy === action) say(failure(e)); }
+  finally { if (busy === action) busy = false; }
 }
 let snapshot, resumeVault;
 function reset() {
@@ -313,6 +318,8 @@ function posterButton(sku,label=t('生成邀请海报','Create poster')) {
 
 const deliveryPanel=el('aside','instant-panel');
 let updateVaultOrder;
+// A verified GET may supply the observer's first read in this call stack only.
+let initialReceipt;
 const delivery=deliveryObserver({
   session:()=>me,
   owner:()=>me?.walletKey,
@@ -320,9 +327,23 @@ const delivery=deliveryObserver({
   read:async path=>{
     const wallet=me?.walletKey;
     verifySession(wallet);
-    const item=await client.get(path);
-    verifySession(wallet);
-    return item;
+    let attempt;
+    try {
+      const saved=readAttempt();
+      if (saved?.orderId && saved.wallet===wallet && path===deliveryPath(saved.orderId)) attempt=saved;
+    } catch {} // A storage fault must not prevent the authenticated observer from reading.
+    // The digest that backs the observer marker might still be pending on reload.
+    if (attempt?.retryAt>Date.now()) throw Object.assign(new Error('RATE_LIMITED'),
+      {code:'RATE_LIMITED',retryAt:attempt.retryAt});
+    try {
+      const item=initialReceipt && path===deliveryPath(initialReceipt.orderId)
+        ? initialReceipt : await client.get(path);
+      verifySession(wallet);
+      return item;
+    } catch (error) {
+      try { rememberLimit(attempt,error); } catch {} // Preserve the original retry deadline for the observer.
+      throw error;
+    }
   },
   invalid:reset,
   changed:(item,finished)=>{ finishDirectAttempt(item,finished,delivery.current()?.state); updateVaultOrder?.(item,finished); },
@@ -736,6 +757,9 @@ function present({title,rows,prepare,after,existing=false,config,purchase}) {
 let offers, repaintShares, refreshWelcome;
 function updateOffers(data) {
   offers=data;
+  // The authenticated Vault stays mounted while the public feed warms up.
+  // Keep its catalog current without restarting history or the delivery observer.
+  if (data?.config) settings=data.config;
   refreshWelcome?.(data?.config);
   repaintShares?.();
 }
@@ -767,7 +791,20 @@ async function watchOrders(wallet,host,refreshHoldings,focus=false) {
     if (!list.length) contents.append(el('p','',t('暂无订单','No orders yet')));
     const actions=list.map(o=>orderActions(contents,o,wallet));
     host.replaceChildren(host.querySelector('h2'),contents);
-    repaintShares=()=>{ if (active()) for (const paint of actions) paint?.(); };
+    repaintShares=()=>{
+      if (!active()) return;
+      // An order may arrive before its catalog entry. Rebuild just that row
+      // once the SKU is available, retaining the user's expanded details.
+      for (const item of host.querySelectorAll(':scope > article[data-awaiting-sku]')) {
+        const i=list.findIndex(o=>o.orderId===item.dataset.awaitingSku);
+        if (i<0 || !settings?.chestMall?.skus?.some(s=>s.skuId===list[i].skuId)) continue;
+        const fragment=document.createDocumentFragment();
+        actions[i]=orderActions(fragment,list[i],wallet);
+        if (item.querySelector('details[open]')) fragment.querySelector('details').open=true;
+        item.replaceWith(fragment);
+      }
+      for (const paint of actions) paint?.();
+    };
     repaintShares();
     updateVaultOrder=(item,finished)=>{
       if (!active()) return;
@@ -865,6 +902,7 @@ async function resume() {
     deliveryPanel.hidden=false;
     void delivery.wake();
     // Reuse a still-mounted vault only after checking the same wallet session.
+    checkingSession=false;
     if (!wallet || !resumeVault?.()) render(true);
     showNext();
   } catch (error) {
@@ -952,8 +990,13 @@ function orderActions(host,o,wallet) {
   }
   host.append(item);
   if (step!==3) {
-    if (['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_SENT','PENDING_PAYMENT','COMPLETED','REFUND_SENT','REFUND_PENDING'].includes(o.status))
-      item.append(btn(t('查看交付','Track delivery'),()=>{
+    if (['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_SENT','PENDING_PAYMENT','COMPLETED','REFUND_SENT','REFUND_PENDING'].includes(o.status)) {
+      if (!settings?.chestMall?.skus?.some(s=>s.skuId===o.skuId)) {
+        item.dataset.awaitingSku=o.orderId;
+        const waiting=el('p','muted',t('正在等候商品信息，暂时无法查看交付。请勿重复付款。','Waiting for product details before tracking delivery. Do not pay again.'));
+        waiting.setAttribute('role','status');
+        item.append(waiting);
+      } else item.append(btn(t('查看交付','Track delivery'),()=>{
         verifySession(wallet);
         const sku=settings?.chestMall?.skus?.find(s=>s.skuId===o.skuId);
         if (!sku) return failure();
@@ -962,6 +1005,7 @@ function orderActions(host,o,wallet) {
           void delivery.wake();
         } else delivery.arm({wallet,sku,order:o,config:settings,live:false})();
       }));
+    }
     return;
   }
   refs.append(btn(t('查看收据','View receipt'),()=>{
@@ -1567,9 +1611,8 @@ function available(sku,config) {
   catch { return false; } // An incomplete or inconsistent fee schedule is view-only.
 }
 
-// This opaque key is scoped to the current browser tab. It contains no wallet,
-// order, credential or receipt data. A retry after a lost response therefore
-// uses the same server idempotency key while another tab gets its own attempt.
+// Per-tab recovery hint only. Identity and order state always come from the
+// authenticated API. Never persist the START proof or wallet submission.
 const DIRECT_ATTEMPT_KEY = 'a9.direct.v1';
 const directQuoteKey = (sku, config) => [
   sku.skuId, sku.priceNano, sku.totalPayNano, sku.baseA9Raw, sku.maxBoostA9Raw, sku.cardQuotaA9Raw, sku.chestRewardVersion,
@@ -1579,50 +1622,136 @@ const directQuoteKey = (sku, config) => [
   config?.presaleSaleWallet?.address || '', config?.presaleHotWallet?.open, config?.presaleHotWallet?.enabled,
   JSON.stringify(config?.presaleHotWallet?.allowedSkus || []), pendingReferrer() || '', 'INSTANT'
 ].join('|');
-function directAttempt(sku, wallet, config) {
-  const quote = directQuoteKey(sku, config);
-  let saved;
-  try { saved = JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null'); }
-  catch { throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'}); }
-  if (saved && (saved.wallet !== wallet || saved.quote !== quote || saved.skuId !== sku.skuId || saved.openMode !== 'INSTANT')) {
-    // An unresolved POST may already have reserved an order. Never discard
-    // that attempt merely because the user changed SKU, wallet or quote.
-    throw Object.assign(new Error('ATTEMPT_CONFLICT'), {code:'ATTEMPT_CONFLICT'});
-  }
-  if (!saved) {
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
-    const suffix = [...bytes].map(v=>v.toString(16).padStart(2,'0')).join('');
-    saved = {key:'a9-direct-'+suffix,wallet,quote,skuId:sku.skuId,openMode:'INSTANT',createdAt:Date.now()};
-    try { sessionStorage.setItem(DIRECT_ATTEMPT_KEY,JSON.stringify(saved)); }
-    catch { throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'}); }
-  }
-  if (typeof saved.key !== 'string' || !/^a9-direct-[a-f0-9]{32}$/.test(saved.key))
-    throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'});
-  return saved.key;
-}
-function clearDirectAttempt() { try { sessionStorage.removeItem(DIRECT_ATTEMPT_KEY); } catch {} }
-function finishDirectAttempt(item,finished,state) { try { const saved=JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null'); if (directEnabled && finished && state === 'done' && saved?.orderId === item?.orderId && saved?.skuId === item?.skuId && saved?.wallet === mainnetKey(item?.walletAddress)) clearDirectAttempt(); } catch {} }
-function directPhase(phase,orderId) {
+function readAttempt() {
   try {
-    const saved=JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null');
-    if (!saved) throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'});
-    saved.phase=phase;
-    if (orderId) saved.orderId=orderId;
-    sessionStorage.setItem(DIRECT_ATTEMPT_KEY,JSON.stringify(saved));
-  } catch (error) {
-    if (error?.code) throw error;
-    throw Object.assign(new Error('STORAGE_UNAVAILABLE'), {code:'STORAGE_UNAVAILABLE'});
-  }
+    const text=sessionStorage.getItem(DIRECT_ATTEMPT_KEY);
+    if (text===null) return null;
+    const item=JSON.parse(text);
+    requireThat(/^a9-direct-[a-f0-9]{32}$/.test(item?.key) && typeof item.skuId==='string' &&
+      typeof item.quote==='string' && typeof item.wallet==='string' && item.openMode==='INSTANT' &&
+      (!Object.hasOwn(item,'orderId') || /^[a-f0-9]{32}$/.test(item.orderId)), 'STORAGE_UNAVAILABLE');
+    return item;
+  } catch { throw Object.assign(new Error('STORAGE_UNAVAILABLE'),{code:'STORAGE_UNAVAILABLE'}); }
 }
-function directSavedPhase() {
-  try { return JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null')?.phase || ''; }
-  catch { return 'unknown'; }
+function sameAttempt(item) {
+  return JSON.stringify(readAttempt())===JSON.stringify(item);
+}
+// An async completion cannot overwrite a different attempt, even for the same SKU.
+function updateAttempt(previous,next) {
+  requireThat(sameAttempt(previous),'ATTEMPT_CONFLICT');
+  try {
+    if (next) sessionStorage.setItem(DIRECT_ATTEMPT_KEY,JSON.stringify(next));
+    else sessionStorage.removeItem(DIRECT_ATTEMPT_KEY);
+    requireThat(sameAttempt(next),'STORAGE_UNAVAILABLE');
+  } catch { throw Object.assign(new Error('STORAGE_UNAVAILABLE'),{code:'STORAGE_UNAVAILABLE'}); }
+  return next;
+}
+function directNonce() {
+  return [...crypto.getRandomValues(new Uint8Array(16))].map(v=>v.toString(16).padStart(2,'0')).join('');
+}
+function startAttempt(sku,wallet,config) {
+  return updateAttempt(null,{key:'a9-direct-'+directNonce(),wallet,quote:directQuoteKey(sku,config),
+    skuId:sku.skuId,openMode:'INSTANT',createdAt:Date.now(),phase:'creating'});
 }
 function savedDirectSku() {
   try {
-    const saved=JSON.parse(sessionStorage.getItem(DIRECT_ATTEMPT_KEY) || 'null');
-    return saved && /^a9-direct-[a-f0-9]{32}$/.test(saved.key) && typeof saved.skuId==='string' ? saved.skuId : null;
+    const saved=readAttempt();
+    return saved && saved.wallet===me?.walletKey ? saved.skuId : null;
   } catch { return null; }
+}
+function finishDirectAttempt(item,finished,state) {
+  if (!directEnabled || !finished || !(state==='done' || (state==='closed' && item?.directClosed===true))) return;
+  try {
+    const saved=readAttempt();
+    if (saved && saved.orderId===item.orderId && saved.skuId===item.skuId &&
+        saved.wallet===mainnetKey(item.walletAddress)) {
+      updateAttempt(saved,null);
+      // A modal dialog makes the verified receipt behind it inert. Dismiss
+      // only the matching purchase sheet, never another dialog or a new buy.
+      const progress=document.querySelector('#modal[open] [data-direct-progress]');
+      if (progress && progressAttempt.get(progress)===saved.key) progress.closest('dialog').close();
+    }
+  } catch {} // A failed storage operation must never restart checkout.
+}
+function rememberLimit(saved,error) {
+  if (!saved || !(error?.retryAt>Date.now())) return;
+  if (sameAttempt(saved)) updateAttempt(saved,{...saved,retryAt:Math.max(saved.retryAt||0,error.retryAt)});
+}
+function checkProgressLimit(saved) {
+  const until=Math.max(saved.retryAt||0,delivery.state()?.retryAt||0);
+  if (until>Date.now()) throw Object.assign(new Error('RATE_LIMITED'),
+    {code:'RATE_LIMITED',retryAfterSec:Math.ceil((until-Date.now())/1000)});
+}
+function checkDirectOrder(order,saved) {
+  requireThat(/^[a-f0-9]{32}$/.test(order?.orderId) && (!saved.orderId || order.orderId===saved.orderId) &&
+    order.network==='mainnet' && order.openMode==='INSTANT' && order.skuId===saved.skuId &&
+    order.checkoutQuoteVersion===3 && mainnetKey(order.walletAddress)===saved.wallet,'SESSION_CHANGED');
+}
+// Separate from the purchase handler. No provider/login, review, cancel or send.
+// An unknown id can only be looked up by the original key, never by latest SKU.
+const progressAttempt=new WeakMap();
+function progressButton(modal,sku,config,status) {
+  const button=btn(t('查看原单进度','View original order progress'),async()=>{
+    let saved;
+    try {
+      saved=readAttempt();
+      requireThat(saved && saved.key===progressAttempt.get(button) && saved.skuId===sku.skuId,'ATTEMPT_CONFLICT');
+      const wallet=saved.wallet, generation=client.generation(), here=visit, user=me;
+      const current=()=>{
+        verifySession(wallet);
+        requireThat(me===user && client.generation()===generation && here===visit &&
+          button.isConnected && modal.open && sameAttempt(saved),'SESSION_CHANGED');
+        checkProgressLimit(saved);
+      };
+      current();
+      await client.check(wallet);
+      current();
+      const running=delivery.state();
+      if (running && !running.finished) {
+        requireThat(running.wallet===wallet && (running.orderId===saved.orderId || !running.orderId),'ATTEMPT_CONFLICT');
+        deliveryPanel.classList.remove('compact');
+        modal.close();
+        await delivery.wake();
+        return paymentNote();
+      }
+      let order;
+      const byId=!!saved.orderId;
+      if (byId) {
+        order=await client.get(deliveryPath(saved.orderId));
+        current();
+        checkDirectOrder(order,saved);
+      } else {
+        const referrerId=saved.quote.split('|').at(-2);
+        order=await client.post('/api/presale/direct-intent',{walletAddress:wallet,skuId:sku.skuId,
+          openMode:'INSTANT',recoverOnly:true,...(/^[A-Z0-9]{6}$/.test(referrerId)?{referrerId}:{})},saved.key);
+        current();
+        checkDirectOrder(order,saved);
+        requireThat(order.paymentAction==='RECOVER' && order.paymentAvailable===false && !order.startProof,'ATTEMPT_CONFLICT');
+        saved=updateAttempt(saved,{...saved,phase:'order',orderId:order.orderId});
+      }
+      if (order.directClosed===true && ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status)) {
+        updateAttempt(saved,null);
+        modal.close();
+        return t('已核查原单关闭。如需购买，请重新确认。','Order closed. Confirm again to make a new purchase.');
+      }
+      modal.close();
+      const wake=delivery.arm({wallet,config,order,sku,live:false});
+      try {
+        if (byId) initialReceipt=order;
+        wake();
+      } finally { initialReceipt=undefined; }
+      return t('已找到原订单，请查看交付进度。','Original order found. Check delivery progress.');
+    } catch (error) {
+      rememberLimit(saved,error);
+      status.textContent=error?.status===404 ? paymentNote() : failure(error);
+      throw error;
+    }
+  },'wide');
+  const active=readAttempt();
+  if (!active || active.wallet!==me?.walletKey || active.skuId!==sku.skuId) return;
+  progressAttempt.set(button,active.key);
+  button.dataset.directProgress='1';
+  status.before(button);
 }
 function directLabel(phase) {
   return ({
@@ -1630,7 +1759,7 @@ function directLabel(phase) {
     checking:t('正在核验订单与价格','Verifying order and price'), wallet:t('请在钱包确认付款','Confirm payment in your wallet'),
     submitted:t('付款已提交，正在核验','Payment submitted · Verifying'),
     unknown:t('付款结果待核验，请勿重复付款','Payment result is unknown · Do not pay again'),
-    retry:t('未建成订单，可用同一次尝试重试','No order response · Retry this attempt'),
+    retry:t('建单结果未知，请重试查询原单，勿重复付款','Order result unknown · Retry lookup only. Do not pay again.'),
     ready:t('付款前请核对金额和收款条件','Check amount and recipient before payment'),
   })[phase] || phase;
 }
@@ -1697,7 +1826,15 @@ function chest({sku,modal,data,render}) {
   const config = data.config;
   const reward = referralStrip(sku,config,true);
   if (data?.config) settings = data.config;
-  if (!available(sku,config)) return;
+  const savedSku=savedDirectSku();
+  if (!available(sku,config)) {
+    if (savedSku===sku.skuId && me?.walletKey) {
+      const status=el('p','m-final',directLabel('unknown'));
+      modal.append(status);
+      progressButton(modal,sku,config,status);
+    }
+    return;
+  }
   const pricing = checkoutPricing(config,sku);
   const detail = modal.querySelector('.m-live-detail');
   if (!detail) return;
@@ -1706,9 +1843,18 @@ function chest({sku,modal,data,render}) {
   let locked = false;
   const currentWallet = () => me?.walletKey;
   const amountLabel = raw(pricing.totalPayNano)+' GRAM';
+  const status=modal.querySelector('.direct-detail .m-final');
+  const hold=(phase='unknown')=>{
+    locked=true;
+    button.disabled=true;
+    button.setAttribute('aria-busy','false');
+    button.textContent=phase==='submitted' ? t('正在核验原订单','Verifying original order') : t('已暂停付款','Payment paused');
+    const own=savedDirectSku()===sku.skuId;
+    status.textContent=own ? directLabel(phase) : failure({code:'ATTEMPT_CONFLICT'});
+    if (own && !modal.querySelector('[data-direct-progress]')) progressButton(modal,sku,config,status);
+  };
   const button = btn(currentWallet() ? t('立即购买 · '+amountLabel,'Buy now · '+amountLabel) : t('连接钱包，继续购买 · '+amountLabel,'Connect wallet to continue · '+amountLabel),async ()=>{
     if (locked) return;
-    const status = modal.querySelector('.direct-detail .m-final');
     const set = phase => { status.textContent=directLabel(phase); button.setAttribute('aria-busy',String(!['ready','retry'].includes(phase))); };
     const wallet = currentWallet();
     if (!wallet) {
@@ -1717,106 +1863,132 @@ function chest({sku,modal,data,render}) {
       set('preparing');
       if (me) { returnSku={id:sku.skuId,until:Date.now()+300000}; locked=false; button.disabled=false; return render(); }
       returnSku={id:sku.skuId,until:Date.now()+300000};
-      return signIn(sku.skuId).then(result=>{
-        if (!modal.isConnected) return;
+      let result;
+      try { result=await signIn(sku.skuId); }
+      catch (error) {
+        // No payment attempt starts during login. Allow a new connection
+        // gesture only while this same, signed-out sheet is still active.
+        if (button.isConnected && modal.open && !me) {
+          returnSku=null;
+          locked=false;
+          button.disabled=false;
+          button.setAttribute('aria-busy','false');
+          status.textContent=failure(error);
+        }
+        throw error;
+      }
+      if (button.isConnected && modal.open) {
         if (!me?.walletKey) { locked=false; button.disabled=false; return result; }
+        if (savedDirectSku()) return hold();
         locked=false;
         button.disabled=false;
         button.textContent=t('立即购买 · '+amountLabel,'Buy now · '+amountLabel);
         set('ready');
-      });
+      }
+      return result;
     }
     locked = true;
     button.disabled = true;
-    let sendEntered = false, wake;
+    let attempt,wake;
     const here=visit;
     try {
+      if (readAttempt()) return hold();
       if (delivery.current() && !delivery.current().finished) {
         deliveryPanel.classList.remove('compact');
-        set('unknown');
+        modal.close();
         return paymentNote();
       }
       set('preparing');
       await reconnectDirectWallet(wallet);
-      const generation=client.generation();
-      verifySession(wallet);
-      await client.check(wallet);
-      requireThat(canPay(config),'QUOTE_CHANGED');
-      const key = directAttempt(sku,wallet,config);
-      const recoverOnly = ['reviewing','sending','order','recovering','unknown'].includes(directSavedPhase());
-      directPhase(recoverOnly?'recovering':'creating');
-      set('creating');
-      const referrerId = pendingReferrer();
-      const order = await client.post('/api/presale/direct-intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',...(recoverOnly?{recoverOnly:true}:{}),
-        ...(referrerId ? {referrerId} : {})},key);
-      requireThat(order?.orderId && order.walletAddress && mainnetKey(order.walletAddress)===wallet,'SESSION_CHANGED');
-      directPhase('order',order.orderId);
-      if (order.paymentAction === 'RECOVER' && order.paymentAvailable === false && !order.startProof && order.skuId === sku.skuId) {
+      // Never store this comparison alongside the order or idempotency key.
+      const continuity={nonce:directNonce()};
+      const generation=client.generation(), user=me;
+      const current=()=>{
         verifySession(wallet);
-        if (order.directClosed === true && ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status)) {
-          clearDirectAttempt();
-          set('ready');
-          locked = false;
-          button.disabled = false;
-          button.textContent = t('重新购买','Buy again');
-          return t('原单已核查关闭。如需购买，请重新确认。','Order closed. Confirm again to make a new purchase.');
+        requireThat(me===user && client.generation()===generation && here===visit && modal.open &&
+          button.isConnected && sdk.current()?.chain==='-239' &&
+          mainnetKey(sdk.current().address)===wallet,'SESSION_CHANGED');
+      };
+      current();
+      await client.check(wallet,continuity);
+      current();
+      requireThat(canPay(config),'QUOTE_CHANGED');
+      attempt=startAttempt(sku,wallet,config);
+      set('creating');
+      const referrerId=pendingReferrer();
+      let order;
+      try {
+        order=await client.post('/api/presale/direct-intent',{walletAddress:wallet,skuId:sku.skuId,
+          openMode:'INSTANT',...(referrerId ? {referrerId} : {})},attempt.key);
+      } catch (error) {
+        // The risk gate can also reject a replay with an existing order. Only
+        // this brand-new request can release its own unchanged creating record.
+        const cardShortage=(error.status===503 && error.code==='CARD_SUPPLY_EXHAUSTED') ||
+          (error.status===400 && error.code==='PROMO_CARD_QUOTA_EXHAUSTED');
+        if (cardShortage || (error.status===503 && ['HOT_WALLET_LOW_INVENTORY','HOT_WALLET_BELOW_HARD_STOP'].includes(error.code))) {
+          current();
+          await client.check(wallet,continuity);
+          current();
+          const latestConfig=offers?.config || settings;
+          const latest=latestConfig?.chestMall?.skus?.find(item=>item.skuId===sku.skuId);
+          requireThat(attempt.phase==='creating' && !attempt.orderId && latest &&
+            directQuoteKey(latest,latestConfig)===attempt.quote && directQuoteKey(sku,config)===attempt.quote,'ATTEMPT_CONFLICT');
+          attempt=updateAttempt(attempt,null);
+          // This quota is for chest rewards, not the new-user card grant.
+          if (cardShortage) throw Object.assign(new Error('CHEST_CARD_SHORTAGE'),{code:'CHEST_CARD_SHORTAGE'});
         }
-        set('unknown');
-        delivery.arm({wallet,config,order,sku,live:false})();
-        locked = true;
-        button.disabled = true;
-        button.textContent = t('正在核验原订单','Verifying original order');
-        return t('已恢复原订单，请查看交付进度。','Original order restored. Check delivery progress.');
+        throw error;
       }
-      if (recoverOnly || order.paymentAction !== 'START') throw Object.assign(new Error('ATTEMPT_REVIEW_UNKNOWN'), {code:'ATTEMPT_REVIEW_UNKNOWN'});
+      current();
+      checkDirectOrder(order,attempt);
+      attempt=updateAttempt(attempt,{...attempt,phase:'order',orderId:order.orderId});
+      requireThat(order.paymentAction==='START','ATTEMPT_REVIEW_UNKNOWN');
       set('checking');
       const review = reviewOrder({order,sku,client,config,wallet,t,channel});
       const intent = await review.prepare();
       requireThat(/^[a-f0-9]{64}$/.test(order.startProof || ''),'ATTEMPT_REVIEW_UNKNOWN');
       intent.startProof=order.startProof;
-      directPhase('reviewing');
+      current();
+      attempt=updateAttempt(attempt,{...attempt,phase:'reviewing'});
       set('wallet');
-      await reviewAndSend({client,wallet,current:sdk.current,intent,strictReview:true,send:tx=>{
-        verifySession(wallet);
-        requireThat(here===visit && client.generation()===generation && modal.isConnected && modal.open &&
-          button.isConnected && directSavedPhase()==='reviewing','SESSION_CHANGED');
-        directPhase('sending');
-        sendEntered = true;
+      await reviewAndSend({client,wallet,current:sdk.current,intent,strictReview:true,continuity,send:tx=>{
+        current();
+        attempt=updateAttempt(attempt,{...attempt,phase:'sending'});
         wake = delivery.arm({wallet,config,...review.purchase});
-        set('wallet');
+        // Lock the attempt, not the whole application. Even a never-settling
+        // wallet promise must leave the original order readable and logout usable.
+        hold('wallet');
         say(returnNote());
-        return sdk.send(tx);
+        const response=sdk.send(tx);
+        busy=false;
+        return response;
       }});
-      set('submitted');
       wake?.();
-      // Keep the attempt until authoritative completion.
-      locked = true;
-      button.textContent = t('正在核验原订单','Verifying original order');
+      if (here===visit && modal.open && button.isConnected && me===user &&
+          client.generation()===generation && sameAttempt(attempt)) hold('submitted');
       return t('付款已提交，请勿重复付款。','Payment submitted. Do not pay again.');
     } catch (error) {
-      if (sendEntered) wake?.();
-      const definiteCancel = error?.code === 'WALLET_CANCELLED' || error?.code === 'USER_REJECTED' ||
-        /cancel|reject|declin|not sent/i.test(String(error?.message || ''));
-      const uncertainReview = ['SIGNING_REVIEW_UNKNOWN','SIGNING_ORDER_RECHECK_REQUIRED','ATTEMPT_REVIEW_UNKNOWN'].includes(error?.code);
-      const uncertainSend = sendEntered && !definiteCancel &&
-        (error?.code === 'SUBMISSION_UNKNOWN' || error?.code === 'API_UNAVAILABLE' || error?.code === 'TIMEOUT' || error?.code === 'RATE_LIMITED');
-      if (uncertainReview || uncertainSend || error?.code === 'STORAGE_UNAVAILABLE') {
-        set('unknown');
-        button.textContent = t('查看原单进度','View original order progress');
-        button.disabled = true;
-        locked = true;
-        return paymentNote();
+      wake?.();
+      if (attempt || error?.code==='STORAGE_UNAVAILABLE' || savedDirectSku()) {
+        if (here===visit && modal.open && button.isConnected && (!wake || sameAttempt(attempt))) {
+          hold(attempt && !attempt.orderId ? 'retry':'unknown');
+          if (error?.code==='DIRECT_ORDER_UNRESOLVED') status.textContent=paymentNote();
+          else if (error?.code==='QUOTE_CHANGED' || error?.retryAt || error?.code==='STORAGE_UNAVAILABLE')
+            status.textContent=failure(error);
+        }
+        rememberLimit(attempt,error);
+        return error?.retryAt || failureNotice(error,t) ? failure(error) : paymentNote();
       }
-      if (error?.code === 'API_UNAVAILABLE' || error?.code === 'TIMEOUT' || error?.code === 'RATE_LIMITED') {
-        set('retry');
-      } else set('ready');
-      button.disabled = false;
-      locked = false;
+      status.textContent=failure(error);
+      button.setAttribute('aria-busy','false');
+      button.disabled=false;
+      locked=false;
       throw error;
     }
   },'primary wide');
   button.dataset.direct='1';
-  modal.querySelector('.m-final').before(button);
+  status.before(button);
+  if (currentWallet() && savedSku) hold();
 }
 // Theme changes rebuild the header without remounting the current page.
 document.querySelector('#header').addEventListener('click',event=>{

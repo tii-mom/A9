@@ -111,12 +111,18 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
     return pending;
   }
   const post = (path,body = {},id) => run('POST',path,body,id);
-  async function check(wallet) {
-    const session = await get('/api/auth/session');
+  async function check(wallet, continuity) {
+    const session = await get('/api/auth/session'+(continuity ? '?directCheck='+continuity.nonce : ''));
     if (session?.authenticated !== true || key !== wallet || session.walletKey !== wallet ||
         session.transport !== transport || session.network !== '-239') {
       expire();
       requireThat(false, 'SESSION_CHANGED');
+    }
+    if (continuity) {
+      const tag=session.directSessionCheck;
+      requireThat(typeof tag==='string' && /^[a-f0-9]{64}$/.test(tag) &&
+        (continuity.tag===undefined || tag===continuity.tag),'SESSION_CHANGED');
+      continuity.tag=tag;
     }
     return session;
   }
@@ -191,13 +197,13 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
   return {generation:()=>generation,revision:()=>revision, get, post, patch:(path,body)=>run('PATCH',path,body),check,restore,login,logout,clear};
 }
 
-export async function reviewAndSend({client, wallet, current, send, intent, strictReview = false}) {
+export async function reviewAndSend({client, wallet, current, send, intent, strictReview = false, continuity}) {
   const assertConnected = () => {
     const account = current();
     requireThat(account?.chain === '-239' && mainnetKey(account.address) === wallet, 'SESSION_CHANGED');
   };
   assertConnected();
-  await client.check(wallet);
+  await client.check(wallet,continuity);
   assertConnected();
   const tx = intent.transaction;
   const payload = JSON.stringify(intent);
@@ -213,7 +219,7 @@ export async function reviewAndSend({client, wallet, current, send, intent, stri
     payload === JSON.stringify(intent), 'SIGNING_ORDER_RECHECK_REQUIRED');
   assertConnected();
   if (strictReview && intent.startProof) {
-    await client.check(wallet);
+    await client.check(wallet,continuity);
     const receipt = await client.get('/api/presale/delivery/'+intent.refId+'?review=1');
     requireThat(receipt?.reviewBound===true && receipt.orderId===intent.refId &&
       receipt.quoteState==='LOCKED' && receipt.checkoutQuoteVersion===3 && receipt.paymentAvailable===false &&

@@ -59,7 +59,7 @@ async function seedMiniOrder(api, keySuffix) {
 
 let ipCounter = 10;
 // 构造双端真实浏览器 P1 429 + 前后台切换测试环境
-async function setupSurface(t, browser, api, out, surface) {
+async function setupSurface(t, browser, api, out, surface, configGate) {
   const web = surface === 'web';
   const origin = web ? 'https://a9.lat' : 'https://app.a9.lat';
   const clientIp = '198.51.100.' + (++ipCounter);
@@ -102,13 +102,16 @@ async function setupSurface(t, browser, api, out, surface) {
     return { boc: 'isolated-mock-boc' };
   });
 
-  await page.route('**/*', async route => {
+  const activeRoutes = new Set();
+  let stopped = false;
+  async function respond(route) {
     const req = route.request();
     const url = new URL(req.url());
     const path = url.pathname;
     if (![origin, 'https://api.a9.lat'].includes(url.origin)) return route.abort();
 
     if (path.startsWith('/api/')) {
+      if (configGate && path==='/api/config') await configGate.promise;
       const headers = await req.allHeaders();
       if (path === '/api/presale/direct-intent' && req.method() === 'POST') counts.directIntent += 1;
       if (path === '/api/presale/intent' && req.method() === 'POST') counts.legacyIntent += 1;
@@ -154,6 +157,12 @@ async function setupSurface(t, browser, api, out, surface) {
     } catch {
       await route.abort().catch(() => {});
     }
+  }
+  await page.route('**/*', async route => {
+    if (stopped) return route.abort();
+    const pending = respond(route);
+    activeRoutes.add(pending);
+    try { await pending; } finally { activeRoutes.delete(pending); }
   });
 
   const setHidden = hidden => page.evaluate(val => {
@@ -172,6 +181,11 @@ async function setupSurface(t, browser, api, out, surface) {
     origin,
     counts,
     pageErrors,
+    async stopRequests() {
+      stopped = true;
+      await Promise.all([...activeRoutes]);
+      await page.close();
+    },
     setHidden,
     readMarker,
     readPanelText,
@@ -232,6 +246,12 @@ const make429 = (origin, retryAfterSec) => ({
   body: JSON.stringify({ ok: false, error: { code: 'RATE_LIMITED' } }),
 });
 
+// Freeze while the first response is still gated. Worker latency must not use up
+// the last 200–500 ms of simulated time before the retry deadline.
+async function pauseRetryClock(ctx) {
+  await ctx.page.clock.pauseAt(new Date((await ctx.nowMs()) + 500));
+}
+
 const report = { generatedAt: new Date().toISOString(), surfaces: { web: {}, mini: {} } };
 
 test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in real Chromium', async t => {
@@ -269,6 +289,7 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
 
       const order = await startDeliveryTrack(ctx, surface, seedOrder);
       await waitDeliveryCalls(ctx, 1);
+      await pauseRetryClock(ctx);
       const t0 = ctx.counts.deliveryReads[0];
 
       // 100ms 后进入后台
@@ -366,6 +387,7 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
 
         const order = await startDeliveryTrack(ctx, surface, seedOrder);
         await waitDeliveryCalls(ctx, 1);
+        await pauseRetryClock(ctx);
 
         let t429;
         if (orderMode === '429-before-bg') {
@@ -433,6 +455,7 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
         await account.press('Enter');
         await account.filter({ hasText: /UQ[\w-]{2}…[\w-]{4}/ }).waitFor();
 
+        await pauseRetryClock(ctx);
         const session429Gate = Promise.withResolvers();
         ctx.setSessionPlan(async n => {
           if (n === 1) {
@@ -508,6 +531,7 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
 
       const order = await startDeliveryTrack(ctx, surface, seedOrder);
       await waitDeliveryCalls(ctx, 1);
+      await pauseRetryClock(ctx);
 
       // 第 1 次 429 (60s) 叠加切后台
       await ctx.page.clock.runFor(100);
@@ -582,5 +606,51 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
         },
       };
     }
+  }
+});
+
+// No refresh or navigation: the private order history can win the race with
+// the public feed on a cold Vault. A late catalog must also restore receipts.
+test('Vault history before the first public catalog stays read-only and usable',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'a9-vault-cold-'));
+  const browser=await chromium.launch();
+  t.after(async()=>{await browser.close();await rm(dir,{recursive:true,force:true});});
+  for (const kind of ['mini','web','direct']) {
+    const surface=kind==='mini'?'mini':'web', out=join(dir,kind);
+    await transactions({out,surface,direct:kind==='direct'});
+    for (const completed of [false,true]) await t.test(kind+(completed?' receipt':' pending'),async t=>{
+      const gate=Promise.withResolvers();
+      let ctx;
+      // Register before guardedCheckout closes SQLite. Drain in-flight history and refresh calls.
+      t.after(async()=>{gate.resolve();await ctx?.stopRequests();});
+      const api=await guardedCheckout(t,false,false,false,{simulatedBlockTime:()=>Math.floor(Date.now()/1000)});
+      ctx=await setupSurface(t,browser,api,out,surface,gate);
+      const order=await seedMiniOrder(api,'vault-'+kind+'-'+Number(completed));
+      if (completed) await api.settle(order);
+      const {page,origin,counts}=ctx;
+      await page.goto(origin+'/?pay=1&lang=en#/rewards');
+      const account=page.locator('[data-wallet]');
+      await account.press('Enter');
+      await account.filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();
+      const row=page.locator('#chest-orders article.tx-item');
+      await row.getByText(/Waiting for product details/).waitFor();
+      await row.locator('details.refs summary').click();
+      assert.equal(await row.getByRole('button',{name:'Track delivery'}).count(),0);
+      ctx.armDeliveryIntercept();
+      gate.resolve();
+      await row.getByText(/Waiting for product details/).waitFor({state:'detached'});
+      assert.equal(await row.locator('details[open]').count(),1);
+      assert.equal(counts.deliveryReads.length,0);
+      if (completed) {
+        await row.getByText('View receipt').click();
+        await page.locator('dialog[open] .moment-receipt').filter({hasText:'T2 × 3'}).waitFor();
+      } else {
+        await row.getByRole('button',{name:'Track delivery'}).click();
+        await page.locator('.instant-panel[data-state=checking]').waitFor();
+        await waitDeliveryCalls(ctx,1);
+      }
+      assert.deepEqual([counts.deliveryReads.length,counts.directIntent,counts.legacyIntent,
+        counts.signingReview,counts.walletSubmissions,ctx.pageErrors.length],[completed?0:1,0,0,0,0,0]);
+    });
   }
 });

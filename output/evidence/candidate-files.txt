@@ -2,6 +2,7 @@
 backend/db/check-schema.mjs
 backend/db/drafts/direct-cutover.md
 backend/db/drafts/direct-history.mjs
+backend/db/drafts/direct-retention.mjs
 backend/db/drafts/direct-upgrade.mjs
 backend/db/drafts/direct-wallet-v1.sql
 backend/src/api.mjs
@@ -23,6 +24,7 @@ backend/tests/direct-history.test.mjs
 backend/tests/direct-independent-v3.test.mjs
 backend/tests/direct-mixed.test.mjs
 backend/tests/direct-p0.test.mjs
+backend/tests/direct-recovery.test.mjs
 backend/tests/direct-runner.test.mjs
 backend/tests/direct-scale.test.mjs
 backend/tests/direct-scope-v1.test.mjs
@@ -37,9 +39,19 @@ backend/tests/helpers/v175-rpc.mjs
 backend/tests/shadow-performance-sample.mjs
 backend/tests/skydive-direct-guard-draft.test.mjs
 docs/direct-wallet-v1-review.md
+docs/r1-retained-assets.md
+docs/r1-retention.md
+operations/lib/retained-assets.mjs
 operations/tests/cloudflare-cleanup.test.mjs
+operations/tests/retained-assets.test.mjs
+operations/verify-retained-assets.mjs
+packages/pulse/direct-recovery.test.mjs
 packages/pulse/direct-v1-browser-matrix.test.mjs
 packages/pulse/p1-retry-after-visibility.test.mjs
+packages/pulse/qa-login.test.mjs
+packages/pulse/qa/README.md
+packages/pulse/qa/build-login.mjs
+packages/pulse/qa/offline-wallet.js
 packages/pulse/skydive-direct-payment-action.test.mjs
 packages/pulse/transactions-direct.test.mjs
 packages/pulse/transactions.mjs

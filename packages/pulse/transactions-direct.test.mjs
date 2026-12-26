@@ -158,9 +158,11 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
         assert.equal((await page.evaluate(()=>JSON.parse(sessionStorage.getItem('a9.direct.v1') || 'null')))?.phase,'sending');
         assert.equal(submissions,1,'reload must not resubmit');
         const retryPosts=[]; page.on('request',req=>{if(req.method()==='POST' && new URL(req.url()).pathname.startsWith('/api/')) retryPosts.push(new URL(req.url()).pathname);});
-        await chest.click();
-        await page.getByRole('button',{name:/立即购买/}).click();
-        await page.waitForFunction(()=>document.querySelector('.direct-detail .m-final')?.textContent.includes('付款结果待核验'));
+        await page.locator('dialog[open] [data-direct-progress]:enabled').waitFor();
+        assert.equal(await page.locator('dialog[open] [data-direct="1"]').isDisabled(),true);
+        await page.locator('dialog[open] [data-direct-progress]').click();
+        await page.locator('dialog[open]').waitFor({state:'detached'});
+        await page.locator('.instant-panel[data-state="checking"]').waitFor();
         assert.deepEqual(retryPosts,[],'retry must not create or review an order');
         assert.equal(submissions,1,'retry after reload must not resubmit');
         assert.equal(JSON.parse(await page.evaluate(()=>sessionStorage.getItem('a9.direct.v1'))).key,attempt.key,'retry must keep the original intent');
