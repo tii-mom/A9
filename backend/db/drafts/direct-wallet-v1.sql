@@ -45,7 +45,7 @@ CREATE VIEW direct_fixed_rewards(sku,tier,qty) AS VALUES
 CREATE TABLE direct_receipts (
  order_id TEXT PRIMARY KEY NOT NULL, inbound TEXT UNIQUE NOT NULL, debit TEXT UNIQUE NOT NULL,
  credit TEXT UNIQUE NOT NULL, message TEXT UNIQUE NOT NULL, query_id TEXT NOT NULL,
- recipient TEXT NOT NULL, amount TEXT NOT NULL, quote TEXT NOT NULL
+ recipient TEXT NOT NULL, amount TEXT NOT NULL, quote TEXT NOT NULL, legacy_binding TEXT
 );
 -- statement
 CREATE TRIGGER direct_receipt_lock BEFORE UPDATE ON direct_receipts
@@ -135,13 +135,33 @@ OR EXISTS (
      WHERE r.order_id=o.order_id AND r.inbound=o.inbound_tx_hash AND r.debit=p.tx_hash
        AND r.credit=o.payout_tx_hash AND r.quote=o.checkout_quote_json AND r.recipient=o.wallet_key
        AND r.amount=p.amount AND r.query_id=CAST(p.query_id AS TEXT) AND p.inbound_tx_hash=r.inbound
+       AND (r.legacy_binding IS NULL OR (p.payout_id='a9:'||o.order_id
+         AND p.payout_id=json_extract(r.legacy_binding,'$.payout')))
        AND p.last_error IS NULL AND r.debit<>r.credit AND r.inbound NOT IN (r.debit,r.credit))
     AND length(coalesce(o.inbound_tx_hash,''))>=43
    AND length(coalesce(o.payout_tx_hash,''))>=43 AND o.refund_ton_nano='0'
-   AND EXISTS (SELECT 1 FROM presale_inbound_txs i WHERE i.tx_hash=o.inbound_tx_hash
-     AND i.order_id=o.order_id AND i.memo=o.memo AND i.decision='CONFIRM' AND i.sender=o.wallet_key
+   AND EXISTS (SELECT 1 FROM presale_inbound_txs i JOIN direct_receipts r ON r.order_id=i.order_id
+     WHERE i.tx_hash=o.inbound_tx_hash AND i.order_id=o.order_id AND i.memo=o.memo AND i.decision='CONFIRM'
      AND i.value_nano=json_extract(o.checkout_quote_json,'$.payTonNano')
-     AND i.to_address=json_extract(o.checkout_quote_json,'$.payTo')
+     AND (r.legacy_binding IS NULL OR (i.created_at=json_extract(r.legacy_binding,'$.paidAt')
+       AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs other WHERE other.tx_hash IS NOT r.inbound
+         AND (other.tx_hash IN (SELECT value FROM json_each(r.legacy_binding,'$.exact'))
+           OR lower(other.tx_hash) IN (SELECT value FROM json_each(r.legacy_binding,'$.hex'))))
+       AND NOT EXISTS (SELECT 1 FROM presale_payouts other WHERE other.payout_id IS NOT 'a9:'||o.order_id
+         AND (other.inbound_tx_hash IN (SELECT value FROM json_each(r.legacy_binding,'$.exact'))
+           OR lower(other.inbound_tx_hash) IN (SELECT value FROM json_each(r.legacy_binding,'$.hex'))))))
+     AND CASE WHEN r.legacy_binding IS NULL OR json_type(r.legacy_binding,'$.review')='null' THEN
+       i.sender=o.wallet_key AND i.to_address=json_extract(o.checkout_quote_json,'$.payTo')
+     ELSE o.direct_entry=0 AND i.direct_reader=0 AND json_extract(o.checkout_quote_json,'$.version')=2
+       AND o.open_mode='INSTANT' AND o.bonus_a9_raw='0'
+       AND i.sender=upper(o.wallet_key) AND i.refund_to IS NULL AND i.anomaly_status IS NULL
+       AND EXISTS (SELECT 1 FROM wallet_payment_intents w WHERE w.intent_id='web17-pay:'||o.order_id
+         AND w.wallet_key=o.wallet_key AND w.network='-239' AND w.action='presale' AND w.status='VERIFIED'
+         AND w.direct_proof IS NULL AND w.consumed_at IS NULL AND w.amount=i.value_nano
+         AND i.to_address=upper(w.target_address)
+         AND json_extract(r.legacy_binding,'$.review')=json_array(i.sender,i.to_address,i.created_at,w.target_address,
+           w.payload_hash,w.created_at,w.expires_at,o.created_at,o.expires_at,o.ton_nano,o.sku_id,o.memo))
+     END
      AND json_extract(o.checkout_quote_json,'$.chestRewardVersion')='fixed-2x-v1')
    AND EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=o.order_id AND p.kind='A9'
      AND p.status='CONFIRMED' AND p.ambiguous=0 AND p.recipient=o.wallet_key AND p.amount=o.a9_amount_raw

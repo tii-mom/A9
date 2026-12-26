@@ -368,7 +368,7 @@ import { leadership } from '../../runner/containers/runtime.mjs';
 import { observeRetention, captureTakeover } from '../db/drafts/direct-retention.mjs';
 import { switchDirect } from '../db/drafts/direct-upgrade.mjs';
 
-test('R1 retained V3 handover fences previous instance, preserves both cursors and settles three orders once', async t=>{
+for(const padded of [false,true])test('R1 retained V3 handover fences previous instance, preserves both cursors and settles three orders once'+(padded?' (Base64)':''), async t=>{
   const f=await fixture(t,true,false,true);
   const {DB,env,order,body,c}=f;
   const runnerId='isolated', sale=order.payTo, hot=env.A9_PRESALE_HOT_WALLET_ADDRESS;
@@ -378,7 +378,7 @@ test('R1 retained V3 handover fences previous instance, preserves both cursors a
     assert.equal(await first.acquire(),true);
     assert.equal(await next.acquire(),false);
     const repo=new D1PresaleRepo({db:DB});
-    const cursor=(n,b)=>({lt:String(n),hash:b.repeat(32)});
+    const cursor=(n,b)=>({lt:String(n),hash:padded?Buffer.from(b.repeat(32),'hex').toString('base64'):b.repeat(32)});
     const oldSale=cursor(12,'12'),oldHot=cursor(7,'07');
     const anchor=async a=>{const {lt,hash}=await repo.getScanCursor(a);return {lt,hash};};
     await repo.saveScanCursor(sale,oldSale,f.now);
