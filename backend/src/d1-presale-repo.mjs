@@ -2,7 +2,7 @@ import { ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import { directRunnerStatements } from './direct-runner-statements.mjs';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
-import { PresaleError, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt, DELIVERY_GAS_FEE_NANO, REFUND_GAS_FEE_NANO, JETTON_TRANSFER_GAS_NANO, DEFAULT_REFUND_RESERVE_BUFFER_NANO, DEFAULT_MIN_GRAM_FLOOR_NANO, LATE_PAYMENT_RESERVE_GRACE_SEC } from './presale-hotwallet.mjs';
+import { PresaleError, fullChainHash, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt, DELIVERY_GAS_FEE_NANO, REFUND_GAS_FEE_NANO, JETTON_TRANSFER_GAS_NANO, DEFAULT_REFUND_RESERVE_BUFFER_NANO, DEFAULT_MIN_GRAM_FLOOR_NANO, LATE_PAYMENT_RESERVE_GRACE_SEC } from './presale-hotwallet.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
 import { readCheckoutQuote, chestRewardVersion } from './presale-checkout-quote.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
@@ -2024,21 +2024,27 @@ export class D1PresaleRepo {
     if (!targets || !accounts.includes(addressKey(targets.sale)) || !accounts.includes(addressKey(targets.hot))
         || addressKey(targets.hot)===addressKey(targets.sale) || new Set(accounts).size!==2 || !accounts.every(k=>/^0:[0-9a-f]{64}$/.test(k))
         || !await this._hasTable('direct_scan_proofs')) return;
+    // The indexer persists padded Base64. Keep every SQL cursor and edge byte-exact.
+    // Compare the decoded identities before accepting either witness for a pair.
+    const scanHash = h => typeof h==='string' && /^(?:[a-f0-9]{64}|[A-Za-z0-9+/]{43}=)$/.test(h) ? fullChainHash(h) : null;
+    const ends=scans.map(s=>scanHash((s.nextCursor||s.anchor)?.hash));
+    if (!ends.every(Boolean) || ends[0]===ends[1]) return;
     const witnesses = [];
     for (const s of scans) {
       const {anchor,nextCursor:next} = s;
       const address = addressKey(s.address);
       if (!s.ok || !s.anchored || !Number.isSafeInteger(anchor?.updatedAt) || anchor.updatedAt<=0
-          || !/^[a-f0-9]{64}$/.test(anchor.hash) || !/^[1-9]\d*$/.test(anchor.lt)) return;
+          || !scanHash(anchor.hash) || !/^[1-9]\d*$/.test(anchor.lt)) return;
       const end = next || anchor;
-      if (!/^[a-f0-9]{64}$/.test(end.hash) || !/^[1-9]\d*$/.test(end.lt)) return;
+      if (!scanHash(end.hash) || !/^[1-9]\d*$/.test(end.lt)) return;
       const prior=await this.db.prepare(directRunnerStatements.previous).bind(address,String(anchor.lt),anchor.hash).first();
       if (end.hash===anchor.hash && String(end.lt)===String(anchor.lt)) {
         if (prior && !s.txs.length) witnesses.push({address,lt:String(end.lt),hash:end.hash,time:prior.through_sec,since:prior.since_sec});
         continue;
       }
       const tx = s.txs.find(t => t.txHash === end.hash && String(t.lt) === String(end.lt));
-      if (!tx || BigInt(end.lt)<=BigInt(anchor.lt) || !Number.isSafeInteger(s.verifiedHead)
+      if (!tx || tx.emulated || tx.trace_incomplete || scanHash(end.hash)===scanHash(anchor.hash)
+          || BigInt(end.lt)<=BigInt(anchor.lt) || !Number.isSafeInteger(s.verifiedHead)
           || addressKey(tx.to)!==address || tx.finality!=='finalized'
           || !Number.isSafeInteger(tx.mcBlockSeqno) || tx.mcBlockSeqno<=0 || tx.mcBlockSeqno>s.verifiedHead
           || !Number.isSafeInteger(tx.utime) || tx.utime>now || tx.utime<=0
@@ -2057,7 +2063,7 @@ export class D1PresaleRepo {
     }
     if (witnesses.length!==2) return;
     const [a,b] = witnesses;
-    if (a.hash===b.hash) return;
+    if (scanHash(a.hash)===scanHash(b.hash)) return;
     const through = Math.min(a.time,b.time);
     await this.db.prepare(directRunnerStatements.close)
       .bind(through,JSON.stringify(witnesses),through-LATE_PAYMENT_RESERVE_GRACE_SEC,Math.max(a.since,b.since),

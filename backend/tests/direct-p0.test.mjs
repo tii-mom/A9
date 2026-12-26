@@ -141,7 +141,9 @@ test('P0-1 Miniflare concurrent cancellation and signing linearize',async t=>{
   assert.equal(row.expires_at,o.expiresAt);
 });
 
-for (const mode of ['expired','refund','unverified','timely-seen-late','missing-prefix','continued','forged','uncommitted','wrong-target','clock-backdated']) test('P0-3 historical '+mode,async t=>{
+const cursorCases=['cursor-base64','cursor-duplicate','cursor-padding','cursor-mismatch','cursor-emulated','cursor-gap'];
+const base64Hash=hex=>Buffer.from(hex,'hex').toString('base64');
+for (const mode of [...cursorCases,'expired','refund','unverified','timely-seen-late','missing-prefix','continued','forged','uncommitted','wrong-target','clock-backdated']) test('P0-3 historical '+mode,async t=>{
   const a=await setup(t,mode==='refund'),repo=new D1PresaleRepo({db:a.DB});
   const hotWalletAddress=a.env.A9_PRESALE_HOT_WALLET_ADDRESS,saleWalletAddress=a.env.A9_TEAM_WALLET_ADDRESS;
   const settings={hotWalletAddress,saleWalletAddress,network:'mainnet',jettonMasterAddress:a.env.A9_JETTON_MASTER_ADDRESS};
@@ -163,7 +165,15 @@ for (const mode of ['expired','refund','unverified','timely-seen-late','missing-
   const targets={sale:saleWalletAddress,hot:hotWalletAddress};
   if(mode==='wrong-target')scans[1].address=scans[1].txs[0].to='0:'+'6'.repeat(64);
   if(mode==='missing-prefix')scans[0].anchor.updatedAt=order.createdAt+10;
-  if(mode!=='uncommitted')await seedCoverage(repo,scans,order.createdAt,targets,mode==='clock-backdated');
+  const mixed=cursorCases.includes(mode);
+  if(mixed){
+    for(const s of scans)s.nextCursor.hash=s.txs[0].txHash=base64Hash(s.nextCursor.hash);
+    if(mode==='cursor-duplicate')scans[1].nextCursor.hash=scans[1].txs[0].txHash='1'.repeat(64);
+    if(mode==='cursor-padding')scans[0].nextCursor.hash=scans[0].txs[0].txHash='A'.repeat(42)+'B=';
+    if(mode==='cursor-mismatch')scans[1].txs[0].txHash=base64Hash('3'.repeat(64));
+    if(mode==='cursor-emulated')scans[1].txs[0].emulated=true;
+  }
+  if(mode!=='uncommitted'&&mode!=='cursor-gap')await seedCoverage(repo,scans,order.createdAt,targets,mode==='clock-backdated',mixed);
   for(const s of scans) await repo.saveScanCursor(s.address,s.nextCursor,now);
   await assert.rejects(a.post(),/DIRECT_ORDER_UNRESOLVED/);
   if(mode==='continued'){
@@ -178,7 +188,7 @@ for (const mode of ['expired','refund','unverified','timely-seen-late','missing-
     Object.assign(scans[1].txs[0],{lt:'30',txHash:scans[1].nextCursor.hash});
     await repo.saveScanCursor(scans[1].address,scans[1].nextCursor,now);
   }
-  if(!['expired','missing-prefix','continued','forged','uncommitted','wrong-target','clock-backdated'].includes(mode)){
+  if(!mixed&&!['expired','missing-prefix','continued','forged','uncommitted','wrong-target','clock-backdated'].includes(mode)){
     const txHash='b'.repeat(64);
     const result=await engine.ingestInbound({txHash,from:a.wallet,to:saleWalletAddress,valueNano:'1100000000',
       utime:order.expiresAt+(mode==='timely-seen-late'?-1:1),memo,finality:'finalized',mcBlockSeqno:4},now-30,{requireIndexedTime:true});
@@ -194,7 +204,7 @@ for (const mode of ['expired','refund','unverified','timely-seen-late','missing-
   }
   await repo.closeDirectScans(scans,now,targets);
   if(mode==='forged')await a.DB.prepare("UPDATE direct_closures SET witnesses='[]'").run();
-  const allow=['expired','refund','continued'].includes(mode);
+  const allow=['expired','refund','continued','cursor-base64'].includes(mode);
   assert.equal(await repo.directClosed(orderId),allow);
   const delivery=await a.client.get('/api/presale/delivery/'+orderId);
   assert.equal(delivery.checkoutQuoteVersion,3);
@@ -267,9 +277,10 @@ test('P0-6 route isolates historical hot payee after rotation',async t=>{
   assert.equal((await read()).reviewBound,false);
 });
 
-async function seedCoverage(repo,scans,created,targets,backdate){
+async function seedCoverage(repo,scans,created,targets,backdate,mixed=false){
   const first=scans.map((s,i)=>{
-    const hash=(i?'e':'f').repeat(64),anchor={updatedAt:1,hash:(i?'b':'c').repeat(64),lt:'5'};
+    const encode=h=>mixed?base64Hash(h):h;
+    const hash=encode((i?'e':'f').repeat(64)),anchor={updatedAt:1,hash:encode((i?'b':'c').repeat(64)),lt:'5'};
     const utime=backdate?created+30:created-1;
     s.anchor.hash=hash;
     if(s.anchor.updatedAt===1)s.anchor.updatedAt=backdate?created-1:utime;
