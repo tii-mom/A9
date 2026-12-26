@@ -59,7 +59,12 @@ export async function isolatedCheckout(t,{simulatedBlockTime,formatTransfer=tx=>
   const inventory={presale:{ok:true,network:'mainnet',walletAddress:hot,jettonMaster:master,jettonWallet,walletLt:'100',
     a9Raw:'9000000000000000',a9AvailableRaw:'9000000000000000',gramNano:'600000000000',gramAvailableNano:'600000000000',fetchedAt:time}};
   await DB.prepare('INSERT INTO runner_heartbeats(runner_id,role,network,last_seen_at,meta_json) VALUES(?,?,?,?,?)')
-    .bind('isolated','payout_daemon','mainnet',time,JSON.stringify({status:'ok',executeLive:true,inventory})).run();
+    .bind('isolated','payout_daemon','mainnet',time,JSON.stringify({status:'ok',executeLive:true,inventory,
+      signerReady:true,walletMatched:true,broadcastEnabled:true,
+      checkoutRunnerVersion:'a9-v175-r4-lease-v1',checkoutLeaseEpoch:1})).run();
+  // A synthetic, independent lease in the private fixture. Production has no test exception.
+  await DB.prepare("INSERT INTO runner_leases VALUES('container:isolated','local-only',?,?,1)")
+    .bind(time+600,time).run();
   const http = async (url,options,dispatch=worker) => {
     assert.equal(new URL(url).origin,'https://api.a9.lat');
     const headers=new Headers(options.headers);

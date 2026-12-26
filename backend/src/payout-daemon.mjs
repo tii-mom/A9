@@ -296,6 +296,7 @@ export function createPayoutDaemon({
   presaleA9Broadcaster = null,
   presaleRefundBroadcaster = null,
   signerCheck = null,
+  checkoutTerm = null,
   payoutVerifier = null,
   logger = console,
 } = {}) {
@@ -807,6 +808,14 @@ export function createPayoutDaemon({
     const inventory = directV3 ? {...out.inventory, presale:{...out.inventory.presale,
       walletAddress:addressKey(out.inventory.presale.walletAddress),
       jettonMaster:addressKey(out.inventory.presale.jettonMaster)}} : out.inventory;
+    // A lost checkout witness only closes new purchases. Keep ordinary health,
+    // receipts and already accepted deliveries independent of this read.
+    let checkoutLeaseEpoch = null;
+    if (cfg.network==='mainnet' && cfg.executeLive && totalErrors===0 && checkoutTerm &&
+        signer?.signerReady===true && signer.walletMatched===true && broadcastEnabled===true) {
+      try { checkoutLeaseEpoch = await checkoutTerm(cfg.runnerId); }
+      catch { /* fail closed for admission, never suppress a reconciliation tick */ }
+    }
     const heartbeat = await recordRunnerHeartbeat(ledger, {
       runnerId: cfg.runnerId,
       role: 'payout_daemon',
@@ -818,6 +827,8 @@ export function createPayoutDaemon({
         directHot: addressKey(presaleEngine.hotWalletAddress),
         directMaster: addressKey(presaleEngine.jettonMasterAddress),
         directV3,
+        ...(Number.isSafeInteger(checkoutLeaseEpoch) && checkoutLeaseEpoch>0
+          ? {checkoutRunnerVersion:'a9-v175-r4-lease-v1',checkoutLeaseEpoch} : {}),
         // Preserve immutable V2 quotes. Bind each mainnet alias list to its
         // canonical first element so a changed destination cannot reuse it.
         ...(directV3 ? {

@@ -5,6 +5,7 @@ backend/db/drafts/direct-history.mjs
 backend/db/drafts/direct-retention.mjs
 backend/db/drafts/direct-upgrade.mjs
 backend/db/drafts/direct-wallet-v1.sql
+backend/db/drafts/direct-window.mjs
 backend/src/api.mjs
 backend/src/cf-worker.mjs
 backend/src/d1-presale-repo.mjs
@@ -29,10 +30,12 @@ backend/tests/direct-mixed.test.mjs
 backend/tests/direct-ordinary-transition.test.mjs
 backend/tests/direct-p0.test.mjs
 backend/tests/direct-recovery.test.mjs
+backend/tests/direct-runner-lease.test.mjs
 backend/tests/direct-runner.test.mjs
 backend/tests/direct-scale.test.mjs
 backend/tests/direct-scope-v1.test.mjs
 backend/tests/direct-upgrade.test.mjs
+backend/tests/direct-window.test.mjs
 backend/tests/direct-worker-v1.test.mjs
 backend/tests/helpers/build-direct-manifest.mjs
 backend/tests/helpers/checkout-worker.mjs
@@ -74,5 +77,7 @@ packages/pulse/transactions/milestones.js
 packages/pulse/transactions/notices-mini.js
 packages/pulse/transactions/notices.js
 runner/containers/d1-bridge.mjs
+runner/containers/entrypoint.mjs
+runner/containers/runtime.mjs
 runner/containers/tests/direct-ledger.test.mjs
 runner/containers/tests/outbound.workerd.mjs

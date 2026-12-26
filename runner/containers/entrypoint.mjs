@@ -80,6 +80,7 @@ async function main() {
     const leader = leadership(db, {runnerId:profile.A9_RUNNER_ID});
     if (process.env.A9_DELIVERY_EVENTS_V2==='1') env.A9_DELIVERY_EVENTS_V2='1';
     const daemon = createPayoutDaemon({db, env, executeFlag:true, logger:{},
+      ...(prod ? { checkoutTerm:leader.checkoutTerm } : {}),
       presaleA9Broadcaster:leader.guard(createActonPromoBroadcaster({...signer,jettonMasterAddress:env.A9_JETTON_MASTER_ADDRESS})),
       presaleRefundBroadcaster:leader.guard(createActonGramRefundBroadcaster(signer)),
       signerCheck:() => checkActonSigner(signer),

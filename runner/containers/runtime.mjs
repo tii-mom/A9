@@ -42,7 +42,14 @@ export function leadership(db, { runnerId = 'a9-v175-testnet-staging-runner', tt
       return send(instruction);
     };
   }
-  return {acquire, assertOwner, guard, drain, close};
+  // A read-only witness for this instance, never an instruction to acquire,
+  // renew or release. A draining/expired/stale leader cannot claim a new term.
+  async function checkoutTerm(id) {
+    if (id !== runnerId || draining || epoch === null) return null;
+    const row = await repo.getRunnerLease(key);
+    return active(row) ? epoch : null;
+  }
+  return {acquire, assertOwner, guard, drain, close, checkoutTerm};
 }
 
 export async function supervise({ daemon, leader, signal, report, interval = 10000 }) {
