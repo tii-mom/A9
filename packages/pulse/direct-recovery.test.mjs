@@ -87,6 +87,7 @@ async function fixture(t, fault = {}) {
   const issue = api.connect(origin);
   await page.exposeFunction('issueProof', payload => {
     wallet.connect++;
+    if (fault.cancelFirst && wallet.connect === 1) throw Error('cancelled');
     return payload === null ? {account:api.account} : issue(payload);
   });
   await page.exposeFunction('submitTest', () => {
@@ -110,7 +111,7 @@ async function fixture(t, fault = {}) {
         intents.push(event);
       }
       if (method !== 'OPTIONS' && fault.before && await fault.before(event, route)) return;
-      const res = otherSession && method==='GET' && path===sessionPath && fault.rotateSession()
+      const res = otherSession && method==='GET' && (path===sessionPath || (path.startsWith(deliveryPath) && url.searchParams.has('directCheck'))) && fault.rotateSession()
         ? await otherSession(path+url.search,{method,credentials:'include'})
         : await api.http(apiOrigin + path + url.search, {
         method, headers:await req.allHeaders(), body:req.postData() ?? undefined,
@@ -169,12 +170,38 @@ async function fixture(t, fault = {}) {
   };
   await page.goto(origin+'/?pay=1#/market');
   await page.locator('[data-chest="chest_bronze"]').waitFor();
-  const account = page.locator('[data-wallet]');
-  await account.click();
-  await account.filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();
-  await select('legendary');
+  if (fault.signedOut) await select('silver');
+  else {
+    const account = page.locator('[data-wallet]');
+    await account.click();
+    await account.filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();
+    await select('legendary');
+  }
   return {api, page, advance, stock, orders, events, intents, reviews, wallet, select, buy, progress, notice, saved, purchase};
 }
+
+test('V1 first connection can be cancelled and retried without authorizing a purchase', async t=>{
+  const f = await fixture(t,{signedOut:true,cancelFirst:true});
+  assert.match(await f.buy.innerText(),/连接钱包，继续购买 · 5\.05 GRAM/);
+  await f.buy.click();
+  await f.notice.filter({hasText:/已取消连接/}).waitFor({state:'attached'});
+  assert.equal(await f.buy.isEnabled(),true);
+  assert.equal(await f.orders(),0);
+  assert.equal(f.intents.length,0);
+  await f.buy.click();
+  await f.buy.filter({hasText:/立即购买 · 5\.05 GRAM/}).waitFor();
+  assert.equal(f.wallet.connect,2);
+  assert.equal(await f.orders(),0);
+  assert.equal(f.intents.length,0);
+  assert.equal(f.reviews(),0);
+  assert.equal(f.wallet.send,0);
+  await f.purchase();
+  assert.equal(f.intents.length,1);
+  assert.equal(f.intents[0].sku,'chest_silver');
+  assert.equal(await f.orders(),1);
+  assert.equal(f.reviews(),1);
+  assert.equal(f.wallet.send,1);
+});
 
 test('unresolved bridge permits original read only and ignores a late return after navigation', async t => {
   let release;
@@ -764,4 +791,76 @@ test('verified completion reveals the receipt and its vault link without manuall
   await receipt.locator('a[href="#/rewards?view=orders"]').click({trial:true});
   assert.equal(await f.orders(),1);
   assert.equal(f.wallet.send,1);
+});
+
+test('V1 hot path binds six calls to one purchase and performs the final authoritative check',async t=>{
+  const f=await fixture(t);
+  const from=f.events.length;
+  await f.purchase();
+  assert.equal(f.wallet.send,1);
+  const single=deliveryPath+f.intents[0].orderId;
+  const route=f.events.slice(from).filter(e=>[sessionPath,directPath,single,reviewPath].includes(e.path));
+  assert.deepEqual(route.slice(0,6).map(e=>[e.method,e.path,e.review]),[
+    ['GET',sessionPath,false],['POST',directPath,false],['GET',single,false],
+    ['POST',reviewPath,false],['GET',sessionPath,false],['GET',single,true],
+  ]);
+  assert.equal(f.reviews(),1);
+  assert.equal(await f.orders(),1);
+});
+for(const change of ['missing','mismatched']) test('V1 fails closed on '+change+' pre-review continuity proof',async t=>{
+  let changed=false;
+  const f=await fixture(t,{after:async(e,route,text)=>{
+    if (e.method!=='GET'||!e.path.startsWith(deliveryPath)||e.review) return;
+    const json=JSON.parse(text);
+    if(!json.data?.directSessionCheck) return;
+    changed=true;
+    if (change==='missing') delete json.data.directSessionCheck;
+    else json.data.directSessionCheck='0'.repeat(64);
+    await route.fulfill({status:200,headers:{'access-control-allow-origin':origin,
+      'access-control-allow-credentials':'true','content-type':'application/json'},body:JSON.stringify(json)});
+    return true;
+  }});
+  await f.purchase();
+  assert.ok(changed);
+  assert.equal(f.reviews(),0);
+  assert.equal(f.wallet.send,0);
+  assert.equal(await f.orders(),1);
+  assert.equal((await f.saved()).key,f.intents[0].key);
+});
+
+test('direct bridge reauthentication invalidates the other cookie tab without disclosing identity', async t => {
+  const f = await fixture(t);
+  const ctx = f.page.context();
+  const peer = await ctx.newPage();
+  peer.setDefaultTimeout(5000);
+  const loaded = page => page.locator('[data-wallet]').filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();
+  await peer.goto(origin+'/?pay=1#/market');
+  await loaded(peer);
+  await peer.evaluate(() => {
+    window.notices = [];
+    window.observer = new BroadcastChannel('a9-session');
+    window.observer.onmessage = e => window.notices.push(e.data === null);
+  });
+  await f.page.reload();
+  await loaded(f.page);
+  await f.select('silver');
+  // The page lost its in-memory bridge. Restoring the cookie alone must
+  // neither invalidate a peer nor create a payable order.
+  assert.deepEqual(await peer.evaluate(()=>window.notices), []);
+  assert.equal(f.intents.length,0);
+  assert.equal(f.wallet.connect,1);
+  const verifyCount = () => f.events.filter(e=>e.path==='/api/auth/ton-proof/verify' && e.method==='POST' && e.status===200).length;
+  assert.equal(verifyCount(),1);
+  await f.purchase();
+  assert.equal(verifyCount(),2, 'the same-wallet reconnect must establish a new cookie session');
+  assert.equal(f.wallet.connect,2);
+  await peer.waitForFunction(()=>window.notices.length>0);
+  assert.deepEqual(await peer.evaluate(()=>window.notices), [true], 'only a single null invalidation is allowed');
+  await peer.locator('[data-wallet]').filter({hasText:/连接钱包|Connect wallet/}).waitFor();
+  assert.equal(await peer.locator('dialog[open]').count(),0);
+  await loaded(f.page);
+  assert.equal(f.intents.length,1);
+  assert.equal(f.reviews(),1);
+  assert.equal(f.wallet.send,1);
+  assert.equal(await f.orders(),1);
 });

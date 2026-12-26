@@ -538,6 +538,7 @@ async function provider() {
   const {walletProvider} = await preload();
   return sdk ??= walletProvider(account=>{
     if (!me || reconnecting || leaving) return;
+    if (directEnabled) document.querySelector('#modal[open] button[data-direct]')?.dispatchEvent(new Event('bridgechange'));
     if (account?.chain === '-239' && account.address === me.walletKey) return void delivery.wake();
     // A lost bridge must not silently change the server identity.
     if (!mini && !account) return;
@@ -1783,11 +1784,20 @@ function directDetail(sku, config, pricing, t) {
     <p class="m-final" role="status"></p>
   </div>`;
 }
+function directConnected(wallet) {
+  const account=sdk?.current();
+  if (!wallet || account?.chain !== '-239') return false;
+  try { return mainnetKey(account.address) === wallet; }
+  catch { return false; }
+}
 async function reconnectDirectWallet(wallet) {
-  if (sdk?.current()?.chain === '-239' && mainnetKey(sdk.current().address) === wallet) return;
+  if (directConnected(wallet)) return;
   if (!sdk) await provider();
   sdk.begin?.();
   const user = await client.login(connect);
+  // Reauthentication replaces the shared cookie even for the same wallet.
+  // Invalidate peer views without sharing an account or any proof.
+  sessionBus?.postMessage(null);
   requireThat(user?.walletKey === wallet && mainnetKey(sdk.current()?.address) === wallet, 'SESSION_CHANGED');
   me = user;
 }
@@ -1853,7 +1863,16 @@ function chest({sku,modal,data,render}) {
     status.textContent=own ? directLabel(phase) : failure({code:'ATTEMPT_CONFLICT'});
     if (own && !modal.querySelector('[data-direct-progress]')) progressButton(modal,sku,config,status);
   };
-  const button = btn(currentWallet() ? t('立即购买 · '+amountLabel,'Buy now · '+amountLabel) : t('连接钱包，继续购买 · '+amountLabel,'Connect wallet to continue · '+amountLabel),async ()=>{
+  function showConnection() {
+    if (locked) return;
+    const wallet=currentWallet(), connected=directConnected(wallet);
+    button.textContent=connected ? t('立即购买 · '+amountLabel,'Buy now · '+amountLabel)
+      : t('连接钱包，继续购买 · '+amountLabel,'Connect wallet to continue · '+amountLabel);
+    status.textContent=connected ? t('钱包已连接，付款需在钱包内确认。','Wallet connected. Confirm payment in your wallet.')
+      : wallet ? t('网站已登录，钱包未连接。连接后仍需本人确认付款。','Signed in. Reconnect your wallet, then confirm payment there.')
+      : t('先连接钱包登录。付款仍需本人确认。','Connect your wallet to sign in. Payment requires separate confirmation.');
+  }
+  const button = btn('',async ()=>{
     if (locked) return;
     const set = phase => { status.textContent=directLabel(phase); button.setAttribute('aria-busy',String(!['ready','retry'].includes(phase))); };
     const wallet = currentWallet();
@@ -1878,12 +1897,18 @@ function chest({sku,modal,data,render}) {
         throw error;
       }
       if (button.isConnected && modal.open) {
-        if (!me?.walletKey) { locked=false; button.disabled=false; return result; }
+        if (!me?.walletKey) {
+          locked=false;
+          button.disabled=false;
+          button.setAttribute('aria-busy','false');
+          showConnection();
+          return result;
+        }
         if (savedDirectSku()) return hold();
         locked=false;
         button.disabled=false;
-        button.textContent=t('立即购买 · '+amountLabel,'Buy now · '+amountLabel);
-        set('ready');
+        button.setAttribute('aria-busy','false');
+        showConnection();
       }
       return result;
     }
@@ -1944,14 +1969,18 @@ function chest({sku,modal,data,render}) {
       attempt=updateAttempt(attempt,{...attempt,phase:'order',orderId:order.orderId});
       requireThat(order.paymentAction==='START','ATTEMPT_REVIEW_UNKNOWN');
       set('checking');
-      const review = reviewOrder({order,sku,client,config,wallet,t,channel});
-      const intent = await review.prepare();
-      requireThat(/^[a-f0-9]{64}$/.test(order.startProof || ''),'ATTEMPT_REVIEW_UNKNOWN');
-      intent.startProof=order.startProof;
-      current();
-      attempt=updateAttempt(attempt,{...attempt,phase:'reviewing'});
-      set('wallet');
-      await reviewAndSend({client,wallet,current:sdk.current,intent,strictReview:true,continuity,send:tx=>{
+      let review;
+      const prepareDirect = async checkedReader => {
+        review = reviewOrder({order,sku,client:checkedReader,config,wallet,t,channel});
+        const intent = await review.prepare();
+        requireThat(/^[a-f0-9]{64}$/.test(order.startProof || ''),'ATTEMPT_REVIEW_UNKNOWN');
+        intent.startProof=order.startProof;
+        current();
+        attempt=updateAttempt(attempt,{...attempt,phase:'reviewing'});
+        set('wallet');
+        return intent;
+      };
+      await reviewAndSend({client,wallet,current:sdk.current,prepareDirect,strictReview:true,continuity,send:tx=>{
         current();
         attempt=updateAttempt(attempt,{...attempt,phase:'sending'});
         wake = delivery.arm({wallet,config,...review.purchase});
@@ -1987,6 +2016,8 @@ function chest({sku,modal,data,render}) {
     }
   },'primary wide');
   button.dataset.direct='1';
+  button.addEventListener('bridgechange',showConnection);
+  showConnection();
   status.before(button);
   if (currentWallet() && savedSku) hold();
 }

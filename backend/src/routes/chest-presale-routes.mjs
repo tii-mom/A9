@@ -1,3 +1,4 @@
+import { protectOrdinary } from '../ordinary-checkout-guard.mjs';
 // A9 Protocol v17.3 — 宝箱商城 (/api/presale/*)、免费/助力宝箱 (/api/chests/*) 与退役旧推广查询路由模块。
 import {
   CHEST_MALL_CATALOG,
@@ -147,7 +148,7 @@ export async function handleChestPresaleRoutes(ctx) {
     }
     if (socialStore && ref) await socialStore.bindReferral(walletAddress, ref, nowSec);
     const effectiveRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
-    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey, direct, directSession: identity.sessionHash }));
+    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey, direct, directSession: identity.sessionHash, guardOrdinary: !direct && protectOrdinary(env) }));
   }
 
   // 自助取消本人未付款订单（需钱包会话）；已入账或已过期订单拒绝。
@@ -183,6 +184,13 @@ export async function handleChestPresaleRoutes(ctx) {
       'payoutTxHash','cardDeliveryStatus','issuedCards'];
     const receipt=Object.fromEntries(fields.map(key => [key, order[key]]));
     if (order.checkoutQuoteVersion === 3) receipt.directClosed = await isDirectClosed(order, presaleEngine.repo);
+    // The pre-review order read doubles as the intermediate session check.
+    // Leave tracking, final receipt reads, Mini and older orders unchanged.
+    if (query?.directCheck && query.review === undefined && order.checkoutQuoteVersion === 3 &&
+        order.status === 'PENDING_PAYMENT' && !receipt.directClosed) {
+      const tag = await ctx.directCheckTag(identity, auth.transport);
+      if (tag) receipt.directSessionCheck = tag;
+    }
     if (query?.review==='1' && order.checkoutQuoteVersion===3 && order.status==='PENDING_PAYMENT') {
       const currentPayee=presaleEngine.saleWalletAddress || presaleEngine.hotWalletAddress;
       const payee=parseTonAddress(currentPayee);

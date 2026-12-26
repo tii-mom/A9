@@ -1,3 +1,4 @@
+import { conflictingCheckout } from './ordinary-checkout-guard.mjs';
 import { directRunnerStatements } from './direct-runner-statements.mjs';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
@@ -1508,7 +1509,7 @@ export class D1PresaleRepo {
     return { sql, args };
   }
 
-  async createOrderAtomic(o, resv, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, gasOnly = false } = {}) {
+  async createOrderAtomic(o, resv, { guardOrdinary = false, capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, gasOnly = false } = {}) {
     await this._assertOrderSchema();
 
     const version = chestRewardVersion(readCheckoutQuote(o));
@@ -1595,6 +1596,11 @@ export class D1PresaleRepo {
         WHERE (wallet_key = ? OR (wallet_key IS NULL AND wallet_address IN (${pendingPlaceholders})))
           AND status IN ('PENDING_PAYMENT', 'PENDING_TON') AND (expires_at = 0 OR expires_at >= ?)) < ?`;
       tailArgs.push(o.walletKey, ...pendingAliases, nowSec, MAX_UNPAID_ORDERS_PER_WALLET);
+      const conflict = guardOrdinary ? conflictingCheckout(o) : null;
+      if (conflict) {
+        whereClause += ` AND NOT EXISTS (${conflict.sql})`;
+        tailArgs.push(...conflict.args);
+      }
 
       if (hasUserQuota) {
         const addTon = split9(o.tonNano);
@@ -1704,7 +1710,7 @@ export class D1PresaleRepo {
                 snapshot_promo_wallet, snapshot_at, created_at, updated_at)
              VALUES (
                ?, ?,
-               (SELECT a9_amount_raw FROM presale_orders WHERE order_id = ?${o.direct?' AND changes()=1':''}),
+               (SELECT a9_amount_raw FROM presale_orders WHERE order_id = ?${o.direct || guardOrdinary ? ' AND changes()=1' : ''}),
                ?, '0', '0',
                '0', 0, ?, ?, 'NONE',
                ?, ?, ?, 'ACTIVE',
@@ -1815,6 +1821,9 @@ export class D1PresaleRepo {
         if (/DIRECT_ORDER_UNRESOLVED/.test(String(e))) return {ok:false,code:'DIRECT_ORDER_UNRESOLVED'};
         if (await this.getOrder(o.orderId)) return { ok: false, code: 'ORDER_EXISTS' };
         if (!isNotNullOrConstraint(e)) throw e;
+        // Diagnostic only. Authorization was decided inside INSERT above.
+        if (conflict && await this.db.prepare(conflict.sql+' LIMIT 1').bind(...conflict.args).first())
+          return {ok:false,code:'DIRECT_ORDER_UNRESOLVED'};
         // Check whether promo_budget_ledger CAS conflicted concurrently -> retry with fresh snapshot
         if (budgetPrep && budgetLedger && typeof budgetLedger.getBucket === 'function') {
           const curBucket = await budgetLedger.getBucket('presale_promo');

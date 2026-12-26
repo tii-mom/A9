@@ -303,3 +303,26 @@ test('R1 lookup fails closed outside the exact Web recovery policy', async t => 
   await assert.rejects(owner.post(direct, read, key), /PILOT_ACCESS_DENIED/);
   assert.deepEqual(await snapshot(DB), before);
 });
+
+test('V1 intermediate delivery read compares only a matching authenticated Web session', async t => {
+  const api = await guardedCheckout(t,true,false,true);
+  const a = await login(t,api), b = await login(t,api);
+  const order = await a.post(direct,{walletAddress:api.wallet,skuId:'chest_bronze',openMode:'INSTANT'},key);
+  const path = '/api/presale/delivery/'+order.orderId;
+  const nonce = '4'.repeat(32), query = '?directCheck='+nonce;
+  const {directSessionCheck: tag} = await a.get('/api/auth/session'+query);
+  assert.match(tag,/^[a-f0-9]{64}$/);
+  const before = await snapshot(api.DB);
+  const receipt = await a.get(path+query);
+  assert.equal(receipt.directSessionCheck,tag);
+  assert.equal(receipt.paymentAvailable,false);
+  for (const field of ['sessionHash','startProof','paymentAction','reviewBound']) assert.ok(!(field in receipt));
+  const other = await b.get(path+query);
+  assert.notEqual(other.directSessionCheck,tag);
+  for (const suffix of ['',query+'a',query+'&review=1','?directCheck=none']) {
+    assert.equal((await a.get(path+suffix)).directSessionCheck,undefined);
+  }
+  api.env.A9_DIRECT_V1='recover';
+  assert.equal((await a.get(path+query)).directSessionCheck,undefined);
+  assert.deepEqual(await snapshot(api.DB),before);
+});

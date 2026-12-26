@@ -706,7 +706,18 @@ export function createApiRouter({
       const code = await getReferralCode(wallet);
       return code ? ogWebEntry('warmup', String(roundId), code, env) : null;
     };
+    // Opaque per-attempt comparison only. Both endpoints use the same
+    // authenticated cookie session. Neither endpoint accepts the tag as auth.
+    const directCheckTag = async (identity, transport) => {
+      const nonce = query?.directCheck;
+      if (!identity?.sessionHash || transport !== 'cookie' || identity.purpose !== 'cookie' ||
+          browserOrigin !== 'https://a9.lat' || env.A9_DIRECT_V1 !== '1' ||
+          env.A9_NETWORK !== 'mainnet' || env.A9_PROTOCOL_VERSION !== 'v17.5' ||
+          identity.network !== '-239' || typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return null;
+      return sha256HexStr('a9:direct:continuity:v1:' + nonce + ':' + identity.sessionHash);
+    };
     const routeCtx = {
+      directCheckTag,
       method, pathname, query, body, headers, origin, nowSec, browserOrigin, directRecovery,
       env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine,
       progressionEngine, chestEngine, questCardEngine, budgetLedger, v17RewardEngine, rewardChainReader,
@@ -1058,12 +1069,7 @@ export function createApiRouter({
         const probeWalletLinked = probe ? Boolean(await readTelegramBinding(probe.walletAddress)) : false;
         // Only a Web direct checkout can request this per-attempt comparison.
         // It is not the session hash, a credential or a stable cross-attempt ID.
-        const directCheck = query?.directCheck;
-        const directSessionCheck = probe?.sessionHash && probeTransport === 'cookie' &&
-          browserOrigin === 'https://a9.lat' && env.A9_DIRECT_V1 === '1' &&
-          typeof directCheck === 'string' && /^[a-f0-9]{32}$/.test(directCheck)
-          ? await sha256HexStr('a9:direct:continuity:v1:' + directCheck + ':' + probe.sessionHash)
-          : null;
+        const directSessionCheck = await directCheckTag(probe, probeTransport);
         return ok(probe
           ? {
               authenticated: true,

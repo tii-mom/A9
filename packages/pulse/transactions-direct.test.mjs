@@ -142,7 +142,13 @@ test('separate candidate · browser sessions, single wallet review, delayed cred
       await snap('catalog');
       await chest.click();
       if(web){
-        assert.ok((await page.getByRole('button',{name:/立即购买/}).innerText()).includes('1.05 GRAM')); await page.getByRole('button',{name:/立即购买/}).click();
+        const reconnect = page.getByRole('button',{name:'连接钱包，继续购买 · 1.05 GRAM',exact:true});
+        assert.equal(await reconnect.count(),1);
+        assert.equal(await page.getByRole('button',{name:/立即购买/}).count(),0);
+        assert.match(await page.locator('.direct-detail .m-final').innerText(),/网站已登录，钱包未连接.*本人确认付款/);
+        assert.equal(proofs,1);
+        assert.equal(submissions,0);
+        await reconnect.click();
                 await page.locator('.instant-panel[data-state=checking]').waitFor();
         assert.match(await page.locator('.instant-panel').innerText(),/请勿重复付款/);
         await page.getByRole('button',{name:'正在核验原订单'}).waitFor();
@@ -299,19 +305,22 @@ test('Tonkeeper · original app return, Safari guidance and Telegram launch priv
   const browser=await chromium.launch({args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND']});
   t.after(async()=>{await browser.close();await rm(temp,{recursive:true,force:true});});
   for(const surface of ['web','mini']) await transactions({surface,out:join(temp,surface)});
+  await transactions({surface:'web',direct:true,out:join(temp,'direct')});
   const iphone='Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/605.1.15 ';
   const safari=iphone+'Version/18.2 Mobile/15E148 Safari/604.1';
   const chrome='Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36';
-  for(const [surface,userAgent,platform,expected] of [
+  for(const [surface,userAgent,platform,expected,direct=false] of [
+    ['web',safari,'','none',true],['web',iphone+'CriOS/131.0 Mobile/15E148 Safari/604.1','','googlechrome://',true],
     ['web',safari,'','none'],['web',iphone+'CriOS/131.0 Mobile/15E148 Safari/604.1','','googlechrome://'],
     ['web',chrome,'','googlechrome://'],['mini',iphone+'Mobile/15E148','ios','tg://resolve'],
     ['mini',chrome,'android','tg://resolve'],['mini',chrome,'','tg://resolve'],
     ['mini',safari,'weba','none'],['mini',safari,'web','none'],
   ]){
     const origin=surface==='web'?'https://a9.lat':'https://app.a9.lat';
-    const page=await browser.newPage({userAgent,isMobile:true,hasTouch:true,viewport:{width:390,height:844},serviceWorkers:'block'});
+    const build=direct?'direct':surface;
+    const page=await browser.newPage({offline:true,userAgent,isMobile:true,hasTouch:true,viewport:{width:390,height:844},serviceWorkers:'block'});
     page.setDefaultTimeout(6000);
-    const csp=JSON.parse((await readFile(join(temp,surface,'_worker.js'),'utf8')).match(/^const CSP = (".*");$/m)[1]);
+    const csp=JSON.parse((await readFile(join(temp,build,'_worker.js'),'utf8')).match(/^const CSP = (".*");$/m)[1]);
     assert.ok(csp.includes("font-src 'self';") && !csp.includes("script-src 'self' 'unsafe-inline'"));
     await page.addInitScript(()=>{
       window.violations=0;
@@ -336,12 +345,12 @@ test('Tonkeeper · original app return, Safari guidance and Telegram launch priv
           'access-control-allow-methods':'POST,OPTIONS','access-control-allow-headers':'content-type'};
         if(req.method()==='OPTIONS') return route.fulfill({status:204,headers});
         await stalled;
-        return route.fulfill({headers,json:{ok:true,data:{payload:'offline',attemptToken:req.postDataJSON().attempt,
+        return route.fulfill({headers,json:{ok:true,data:{payload:'offline_challenge_sentinel',attemptToken:req.postDataJSON().attempt,
           expiresAt:Math.floor(Date.now()/1000)+60}}});
       }
       if(site!==origin || req.method()!=='GET') return route.abort();
       const file=path==='/'?'index.html':path.slice(1);
-      try {await route.fulfill({contentType:mime[file.split('.').at(-1)],body:await readFile(join(temp,surface,file)),
+      try {await route.fulfill({contentType:mime[file.split('.').at(-1)],body:await readFile(join(temp,build,file)),
         headers:path==='/'?{'content-security-policy':csp}:{}});}
       catch {await route.abort();}
     });
@@ -353,14 +362,26 @@ test('Tonkeeper · original app return, Safari guidance and Telegram launch priv
       const set=Storage.prototype.setItem;
       window.leaked=false;
       Storage.prototype.setItem=function(key,value){
-        if(unsafe(key)||unsafe(value)) window.leaked=true;
+        if(unsafe(key)||unsafe(value)||String(value).includes('offline_challenge_sentinel')) window.leaked=true;
         return set.call(this,key,value);
       };
+      // Collect booleans only. Never forward an SDK log, wallet URL or proof to the test process.
+      window.sensitiveLog=false;
+      for (const name of ['debug','log','warn','info','error']) {
+        console[name]=(...args)=>{
+          for (const arg of args) {
+            try {
+              if (/offline_challenge_sentinel|canary(Query|Old|Start|Hash)/.test(JSON.stringify(arg))) window.sensitiveLog=true;
+            } catch { /* unrelated cyclic SDK objects */ }
+          }
+        };
+      }
       window.open=url=>{
         const u=new URL(url);
         window.safeLink=!unsafe(url) && u.hostname==='app.tonkeeper.com' && !u.hash &&
           u.searchParams.getAll('ret').length===1 && u.searchParams.get('ret')===expected &&
-          u.searchParams.get('r')?.includes('ton_proof') && !sessionStorage.getItem(legacy) &&
+          u.searchParams.get('r')?.includes('ton_proof') && u.searchParams.get('r')?.includes('offline_challenge_sentinel') &&
+          !sessionStorage.getItem(legacy) &&
           sessionStorage.getItem('unrelated')==='keep';
         return null;
       };
@@ -385,6 +406,7 @@ test('Tonkeeper · original app return, Safari guidance and Telegram launch priv
     await page.waitForFunction(()=>window.safeLink!==undefined);
     assert.equal(await page.evaluate(()=>window.violations),0);
     assert.ok(await page.evaluate(()=>window.safeLink&&!window.leaked),surface+' '+(platform||'browser')+' '+expected);
+    if (direct) assert.equal(await page.evaluate(()=>window.sensitiveLog),false,'direct Web must not log proof challenges or launch data');
     await page.close();
   }
 });

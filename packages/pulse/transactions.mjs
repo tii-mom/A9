@@ -48,6 +48,10 @@ function privateWalletLinks(b) {
 async function compile(surface,entry,direct=false) {
   const result = await build({absWorkingDir:root,entryPoints:[entry],nodePaths:[deps],write:false,bundle:true,
     format:'esm',platform:'browser',minify:true,metafile:true,charset:'utf8',target:'es2022',
+    // TonConnect's debug logs can contain proof links and bridge events.
+    // Remove console calls only in the opt-in Web wallet asset. Keep eval and
+    // all SDK navigation semantics unchanged, including the Mini build.
+    ...(surface==='web' && direct && entry==='transactions/wallet.js' ? {drop:['console']} : {}),
     define:{__A9_NETWORK__:'"mainnet"',__A9_SURFACE__:JSON.stringify(surface),__A9_DIRECT_CHECKOUT_V1__:String(surface==='web' && direct)},
     plugins:[{name:'candidate-only',setup(b){
       if (entry === 'transactions/wallet.js') privateWalletLinks(b);
@@ -73,7 +77,7 @@ export async function transactions({surface,out,direct=false}) {
   const compiled=await compile(surface,'js/live.js',direct);
   if (!compiled.includes('/api/wallet/signing-review') || !compiled.includes('/api/auth/ton-proof/verify')) throw Error('Missing client');
   files.set('live.js',compiled);
-  files.set('wallet.js',await compile(surface,'transactions/wallet.js'));
+  files.set('wallet.js',await compile(surface,'transactions/wallet.js',direct));
   // Only local visual layers. No extra public paths, imports or CSP sources.
   const web = surface==='web';
   const styles = ['quest-mini.css','mini-pages.css',

@@ -197,13 +197,32 @@ export function privateClient({surface, origin, request = fetch, expired = () =>
   return {generation:()=>generation,revision:()=>revision, get, post, patch:(path,body)=>run('PATCH',path,body),check,restore,login,logout,clear};
 }
 
-export async function reviewAndSend({client, wallet, current, send, intent, strictReview = false, continuity}) {
+export async function reviewAndSend({client, wallet, current, send, intent, strictReview = false, continuity, prepareDirect}) {
   const assertConnected = () => {
     const account = current();
     requireThat(account?.chain === '-239' && mainnetKey(account.address) === wallet, 'SESSION_CHANGED');
   };
   assertConnected();
-  await client.check(wallet,continuity);
+  if (prepareDirect) {
+    // No reusable checked state. Accept only the one authenticated read for
+    // this preparation. The independent post-review session probe stays last.
+    requireThat(strictReview && !intent && /^[a-f0-9]{32}$/.test(continuity?.nonce) &&
+      /^[a-f0-9]{64}$/.test(continuity?.tag), 'SESSION_CHANGED');
+    let checkedId;
+    intent = await prepareDirect({get: async path => {
+      requireThat(!checkedId && /^\/api\/presale\/delivery\/[a-f0-9]{32}$/.test(path), 'SESSION_CHANGED');
+      const order = await client.get(path+'?directCheck='+continuity.nonce);
+      requireThat(order?.directSessionCheck === continuity.tag && order.network === 'mainnet' &&
+        mainnetKey(order.walletAddress) === wallet && order.checkoutQuoteVersion === 3 &&
+        path === '/api/presale/delivery/'+order.orderId, 'SESSION_CHANGED');
+      checkedId = order.orderId;
+      return order;
+    }});
+    requireThat(checkedId && intent?.action === 'presale' && intent.refId === checkedId &&
+      /^[a-f0-9]{64}$/.test(intent.startProof), 'SIGNING_ORDER_RECHECK_REQUIRED');
+  } else {
+    await client.check(wallet,continuity);
+  }
   assertConnected();
   const tx = intent.transaction;
   const payload = JSON.stringify(intent);

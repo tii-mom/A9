@@ -1,0 +1,103 @@
+// Use from backend/tests. Synthetic auth + local D1 only. Stop at durable review.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {guardedCheckout} from './helpers/direct-checkout.mjs';
+import {privateClient} from '../../packages/pulse/transactions/client.js';
+import {reviewOrder} from '../../packages/pulse/transactions/checkout.js';
+import {loadPublicData} from '../../packages/pulse/js/public-data.js';
+
+async function fixture(t, policy, mini = false, migrated = false) {
+  const api = await guardedCheckout(t, true, !migrated, migrated);
+  const {wallet, DB, env} = api;
+  const enable = value => {
+    env.A9_ORDINARY_ORDER_GUARD = value === 'ordinary' ? '1' : '0';
+    env.A9_DIRECT_V1 = value === 'direct' ? '1' : value === 'recover' ? 'recover' : '0';
+  };
+  enable(policy);
+  if (mini) env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED = '1';
+  const tabs = [];
+  for (const surface of ['web', mini ? 'mini' : 'web']) {
+    const origin = surface === 'web' ? 'https://a9.lat' : 'https://app.a9.lat';
+    const request = api.transport(origin);
+    if (!tabs.length) t.mock.method(globalThis, 'fetch', request);
+    const client = privateClient({surface,origin,request});
+    t.after(() => client.clear());
+    await client.login(api.connect(origin));
+    tabs.push(client);
+  }
+  const {config, skus} = await loadPublicData({expectedNetwork:'mainnet'});
+  const create = (i, key, skuId = 'chest_bronze') => tabs[i].post('/api/presale/intent',
+    {walletAddress:wallet, skuId, openMode:'INSTANT'}, key);
+  const prepare = (i,order) => reviewOrder({
+    order, wallet, client:tabs[i], config, t:(_,en)=>en,
+    sku:skus.find(s=>s.skuId===order.skuId), channel:mini&&i===1?'mini':'web',
+  }).prepare();
+  const review = (i,intent) => tabs[i].post('/api/wallet/signing-review',intent);
+  const counts = async (orders, reviews) => {
+    const row = await DB.prepare(`SELECT
+      (SELECT count(*) FROM presale_orders) orders,
+      (SELECT count(*) FROM presale_order_reservations) reservations,
+      (SELECT count(*) FROM wallet_payment_intents) reviews,
+      (SELECT count(DISTINCT o.order_id) FROM presale_orders o
+        JOIN presale_order_reservations r ON r.order_id=o.order_id
+        JOIN wallet_payment_intents p ON p.intent_id='web17-pay:'||o.order_id
+        WHERE o.status='PENDING_PAYMENT' AND p.action='presale') matched`).first();
+    assert.deepEqual([row.orders,row.reservations,row.reviews,row.matched],
+      [orders,orders,reviews,reviews]);
+  };
+  return {enable,create,prepare,review,counts,DB};
+}
+function winner(results,code) {
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+  assert.equal(results.find(r=>r.status==='rejected').reason.code,code);
+  return results.findIndex(r=>r.status==='fulfilled');
+}
+for (const [policy,mini,migrated] of [
+  ['ordinary',false,false], ['direct',false,true], ['recover',true,true],
+]) test('ordinary '+policy+' two sessions, two keys, only one order and reservation',async t=>{
+  const {create,counts}=await fixture(t,policy,mini,migrated);
+  const keys=['first-buyer-key','second-buyer-key'];
+  const attempts=await Promise.allSettled(keys.map((k,i)=>create(i,k)));
+  const i=winner(attempts,'DIRECT_ORDER_UNRESOLVED');
+  assert.equal((await create(1-i,keys[i])).orderId,attempts[i].value.orderId);
+  await assert.rejects(create(1-i,keys[i],'chest_silver'),{code:'IDEMPOTENCY_CONFLICT'});
+  await counts(1,0);
+});
+test('ordinary same key replays one order, different SKU remains independently payable',async t=>{
+  const {create,prepare,review,counts}=await fixture(t,'ordinary');
+  const [one,replay]=await Promise.all([create(0,'key-retry'),create(1,'key-retry')]);
+  assert.equal(one.orderId,replay.orderId);
+  await counts(1,0);
+  const two=await create(1,'key-silver','chest_silver');
+  assert.notEqual(one.orderId,two.orderId);
+  const intents=await Promise.all([prepare(0,one),prepare(1,two)]);
+  await Promise.all(intents.map((v,i)=>review(i,v)));
+  await counts(2,2);
+});
+test('ordinary pre-existing pair keeps both snapshots, only one durable review across orders',async t=>{
+  const {enable,create,prepare,review,counts,DB}=await fixture(t,'off');
+  const keys=['legacy-0001','legacy-0002'];
+  const old=await Promise.all(keys.map((k,i)=>create(i,k)));
+  assert.notEqual(old[0].orderId,old[1].orderId);
+  const snapshot=async()=>(await DB.prepare('SELECT * FROM presale_orders ORDER BY order_id').all()).results;
+  const before=await snapshot();
+  enable('ordinary');
+  const replay=await Promise.all(keys.map((k,i)=>create(i,k)));
+  assert.deepEqual(replay.map(o=>o.orderId),old.map(o=>o.orderId));
+  const prepared=await Promise.all(replay.map((o,i)=>prepare(i,o)));
+  const result=await Promise.allSettled(prepared.map((body,i)=>review(i,body)));
+  winner(result,'SIGNING_ORDER_RECHECK_REQUIRED');
+  await assert.rejects(create(1,'legacy-0003'),{code:'DIRECT_ORDER_UNRESOLVED'});
+  await counts(2,1);
+  assert.equal(JSON.stringify(await snapshot())===JSON.stringify(before),true);
+});
+test('ordinary prior review still blocks another old order and a new key after activation',async t=>{
+  const {enable,create,prepare,review,counts}=await fixture(t,'off');
+  const one=await create(0,'old-order-1');
+  const two=await create(1,'old-order-2');
+  await review(0,await prepare(0,one));
+  enable('ordinary');
+  await assert.rejects(review(1,await prepare(1,two)),{code:'SIGNING_ORDER_RECHECK_REQUIRED'});
+  await assert.rejects(create(1,'old-order-3'),{code:'DIRECT_ORDER_UNRESOLVED'});
+  await counts(2,1);
+});

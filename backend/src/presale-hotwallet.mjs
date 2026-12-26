@@ -612,7 +612,7 @@ export class PresaleEngine {
     walletAddress,
     tonAmount,
     nowSec = Math.floor(Date.now() / 1000),
-    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false, directSession = null } = {},
+    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false, directSession = null, guardOrdinary = false } = {},
   ) {
     if (!walletAddress) throw new PresaleError('BAD_WALLET', 'walletAddress required');
     if (!this.open) throw new PresaleError('PRESALE_CLOSED', 'presale is closed');
@@ -678,6 +678,8 @@ export class PresaleEngine {
     const promoCardCount = refCardSpecs[0]?.count || 0;
 
     const stableOrderId = await idempotentOrderId(walletKey, idempotencyKey);
+    if (guardOrdinary && typeof this.repo.createOrderAtomic !== 'function')
+      throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Atomic checkout unavailable');
     if (direct && (!stableOrderId || !this.repo.db || !this.repo.createOrderAtomic))
       throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Atomic checkout unavailable');
     const existingOrder = async () => {
@@ -772,6 +774,7 @@ export class PresaleEngine {
     const walletQuota = this._quotaFor(walletKey);
     if (typeof this.repo.createOrderAtomic === 'function') {
       const outcome = await this.repo.createOrderAtomic(order, reservation, {
+        guardOrdinary,
         capA9Raw: this.totalCapA9Raw,
         userQuotaNano: walletQuota,
         nowSec,
@@ -2219,6 +2222,7 @@ export class MemoryPresaleRepo {
     this.orders = new Map();
     this.reservations = new Map();
     this.gramReservations = new Set();
+    this.releasedUnpaid = new Set();
     this.memoIndex = new Map();
     this.inbound = new Map();
     this.payouts = new Map();
@@ -2408,7 +2412,7 @@ export class MemoryPresaleRepo {
     return pending;
   }
 
-  async _createOrderAtomic(order, reservation, { capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, questCardEngine = null, gasOnly = false }) {
+  async _createOrderAtomic(order, reservation, { guardOrdinary = false, capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, questCardEngine = null, gasOnly = false }) {
     if (this.orders.has(order.orderId)) return { ok: false, code: 'ORDER_EXISTS' };
     const { reservedA9Raw, userReservedNano } = this._sumReservedSync(nowSec, order.walletKey);
     if (userQuotaNano !== null && userQuotaNano !== undefined && userReservedNano + BigInt(order.tonNano) > userQuotaNano) {
@@ -2416,6 +2420,14 @@ export class MemoryPresaleRepo {
     }
     if (reservedA9Raw >= capA9Raw) return { ok: false, code: 'SOLD_OUT' };
     if (reservedA9Raw + BigInt(order.a9AmountRaw) > capA9Raw) return { ok: false, code: 'EXCEEDS_POOL' };
+    if (guardOrdinary && [...this.orders.values()].some(other => {
+      if (other.walletKey !== order.walletKey || other.skuId !== order.skuId ||
+          (other.openMode || 'INSTANT') !== (order.openMode || 'INSTANT')) return false;
+      if (['COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE'].includes(other.status))
+        return !other.inboundTxHash || !other.payoutTxHash;
+      return !(['EXPIRED','CANCELLED'].includes(other.status) && this.releasedUnpaid.has(other.orderId)
+        && !other.inboundTxHash && !other.payoutTxHash && !other.lastError);
+    })) return {ok:false, code:'DIRECT_ORDER_UNRESOLVED'};
     const unpaid = [...this.orders.values()].filter((o) => o.walletKey === order.walletKey &&
       ['PENDING_PAYMENT', 'PENDING_TON'].includes(o.status) && (!o.expiresAt || Number(o.expiresAt) >= nowSec)).length;
     if (unpaid >= MAX_UNPAID_ORDERS_PER_WALLET) return { ok: false, code: 'PENDING_ORDER_LIMIT' };
@@ -2547,6 +2559,7 @@ export class MemoryPresaleRepo {
           || [...this.inbound.values()].some(i => i.orderId === id || i.memo === o.memo)
           || [...this.payouts.values()].some(p => p.orderId === id) || this.credits.has(id)) continue;
       this.gramReservations.delete(id);
+      this.releasedUnpaid.add(id);
       if (++count === 50) break;
     }
     return count;

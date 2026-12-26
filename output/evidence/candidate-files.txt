@@ -10,6 +10,7 @@ backend/src/cf-worker.mjs
 backend/src/d1-presale-repo.mjs
 backend/src/direct-runner-statements.mjs
 backend/src/direct-schema.mjs
+backend/src/ordinary-checkout-guard.mjs
 backend/src/payout-daemon.mjs
 backend/src/presale-checkout-quote.mjs
 backend/src/presale-hotwallet.mjs
@@ -36,6 +37,7 @@ backend/tests/helpers/direct-checkout.mjs
 backend/tests/helpers/direct-preflight.mjs
 backend/tests/helpers/test-env.mjs
 backend/tests/helpers/v175-rpc.mjs
+backend/tests/ordinary-checkout-race.test.mjs
 backend/tests/shadow-performance-sample.mjs
 backend/tests/skydive-direct-guard-draft.test.mjs
 docs/direct-wallet-v1-review.md
