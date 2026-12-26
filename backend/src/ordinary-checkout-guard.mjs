@@ -19,12 +19,44 @@ export function conflictingCheckout({walletKey,skuId,openMode,reviewOrderId}) {
         SELECT 1 FROM wallet_payment_intents w WHERE w.intent_id='web17-pay:'||previous.order_id)` : ''}
       AND NOT COALESCE((
         (previous.status IN ('COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE')
-           AND previous.inbound_tx_hash IS NOT NULL AND previous.payout_tx_hash IS NOT NULL
-           AND EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=previous.order_id
-             AND p.status='CONFIRMED' AND p.ambiguous=0
-             AND p.kind=CASE WHEN previous.status='COMPLETED' THEN 'A9' ELSE 'REFUND' END)
-           AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=previous.order_id
-             AND (p.status IS NOT 'CONFIRMED' OR p.ambiguous IS NOT 0)))
+           AND previous.last_error IS NULL AND previous.wallet_address=previous.wallet_key
+           AND length(previous.inbound_tx_hash)=64 AND length(previous.payout_tx_hash)=64
+           AND previous.inbound_tx_hash NOT GLOB '*[^0-9a-fA-F]*'
+           AND previous.payout_tx_hash NOT GLOB '*[^0-9a-fA-F]*'
+           AND previous.inbound_tx_hash<>previous.payout_tx_hash
+           AND json_extract(previous.checkout_quote_json,'$.network')='mainnet'
+           AND json_extract(previous.checkout_quote_json,'$.principalNano')=previous.ton_nano
+           AND json_extract(previous.checkout_quote_json,'$.createdAt')=previous.created_at
+           AND json_extract(previous.checkout_quote_json,'$.expiresAt')>=previous.expires_at
+           AND json_extract(previous.checkout_quote_json,'$.orderId')=previous.order_id
+           AND json_extract(previous.checkout_quote_json,'$.walletKey')=previous.wallet_key
+           AND json_extract(previous.checkout_quote_json,'$.skuId')=previous.sku_id
+           AND json_extract(previous.checkout_quote_json,'$.openMode')=previous.open_mode
+           AND json_extract(previous.checkout_quote_json,'$.memo')=previous.memo
+           AND json_extract(previous.checkout_quote_json,'$.baseA9Raw')=previous.a9_amount_raw
+           AND (SELECT count(*) FROM presale_inbound_txs i
+             WHERE i.order_id=previous.order_id OR i.memo=previous.memo)=1
+           AND (SELECT count(*) FROM presale_payouts p
+             WHERE p.order_id=previous.order_id OR p.inbound_tx_hash=previous.inbound_tx_hash)=1
+           AND EXISTS (SELECT 1 FROM presale_inbound_txs i JOIN presale_payouts p
+             ON p.order_id=i.order_id AND p.inbound_tx_hash=i.tx_hash
+             WHERE i.order_id=previous.order_id AND i.tx_hash=previous.inbound_tx_hash
+             AND i.memo=previous.memo AND i.sender=previous.wallet_key AND i.anomaly_status IS NULL
+             AND i.to_address=json_extract(previous.checkout_quote_json,'$.payTo')
+             AND i.value_nano=json_extract(previous.checkout_quote_json,'$.payTonNano')
+             AND p.status='CONFIRMED' AND p.ambiguous=0 AND p.last_error IS NULL
+             AND p.recipient=previous.wallet_key AND length(p.tx_hash)=64
+             AND p.tx_hash NOT GLOB '*[^0-9a-fA-F]*' AND p.tx_hash<>i.tx_hash
+             AND ((previous.status='COMPLETED' AND i.decision='CONFIRM' AND p.kind='A9'
+               AND p.payout_id='a9:'||previous.order_id AND p.tx_hash<>previous.payout_tx_hash
+               AND (previous.bonus_a9_raw='0' OR (previous.open_mode='BOOST' AND previous.bonus_rolled=1
+                 AND previous.bonus_a9_raw NOT GLOB '*[^0-9]*' AND length(previous.bonus_a9_raw) BETWEEN 1 AND 18))
+               AND p.amount=CAST(previous.a9_amount_raw+previous.bonus_a9_raw AS TEXT))
+             OR (previous.status<>'COMPLETED' AND i.decision='REFUND' AND p.kind='REFUND'
+               AND p.payout_id='refund:'||i.tx_hash AND p.tx_hash=previous.payout_tx_hash
+               AND COALESCE(i.refund_to,i.sender)=p.recipient
+               AND p.amount=previous.refund_ton_nano AND CAST(p.amount AS INTEGER)>0
+               AND p.amount=CAST(i.value_nano-json_extract(previous.checkout_quote_json,'$.refundFeeNano') AS TEXT)))))
         OR (previous.status IN ('CANCELLED','EXPIRED') AND previous.expires_at>0
           AND previous.inbound_tx_hash IS NULL AND previous.payout_tx_hash IS NULL
           AND previous.last_error IS NULL AND previous.memo IS NOT NULL AND previous.memo<>''

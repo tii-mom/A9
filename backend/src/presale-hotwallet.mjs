@@ -2423,8 +2423,29 @@ export class MemoryPresaleRepo {
     if (guardOrdinary && [...this.orders.values()].some(other => {
       if (other.walletKey !== order.walletKey || other.skuId !== order.skuId ||
           (other.openMode || 'INSTANT') !== (order.openMode || 'INSTANT')) return false;
-      if (['COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE'].includes(other.status))
-        return !other.inboundTxHash || !other.payoutTxHash;
+      if (['COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE'].includes(other.status)) {
+        const quote = readCheckoutQuote(other);
+        const intake = [...this.inbound.values()].filter(i => i.orderId === other.orderId || i.memo === other.memo);
+        const payouts = [...this.payouts.values()].filter(p => p.orderId === other.orderId || p.inboundTxHash === other.inboundTxHash);
+        if (quote?.network !== 'mainnet' || other.lastError || other.walletAddress !== other.walletKey ||
+            intake.length !== 1 || payouts.length !== 1) return true;
+        const [i] = intake, [p] = payouts;
+        if (![i.txHash, p.txHash, other.payoutTxHash].every(v => /^[0-9a-f]{64}$/i.test(v)) ||
+            i.txHash !== other.inboundTxHash || i.orderId !== other.orderId || i.sender !== other.walletKey ||
+            i.memo !== other.memo || i.anomalyStatus || i.toAddress !== quote.payTo || String(i.valueNano) !== quote.payTonNano ||
+            p.inboundTxHash !== i.txHash || p.orderId !== other.orderId || p.recipient !== other.walletKey ||
+            p.status !== 'CONFIRMED' || p.ambiguous || p.lastError || [other.payoutTxHash,p.txHash].includes(i.txHash)) return true;
+        if (other.status === 'COMPLETED') {
+          const bonus = BigInt(other.bonusA9Raw ?? 0n);
+          return i.decision !== 'CONFIRM' || p.kind !== 'A9' || p.payoutId !== 'a9:'+other.orderId ||
+            p.txHash === other.payoutTxHash || (bonus !== 0n && (other.openMode !== 'BOOST' || !other.bonusRolled)) ||
+            String(p.amount) !== String(BigInt(other.a9AmountRaw)+bonus);
+        }
+        return i.decision !== 'REFUND' || p.kind !== 'REFUND' || p.payoutId !== 'refund:'+i.txHash ||
+          p.txHash !== other.payoutTxHash || (i.refundTo ?? i.sender) !== p.recipient ||
+          String(p.amount) !== String(other.refundTonNano) || BigInt(p.amount) <= 0n ||
+          String(p.amount) !== String(BigInt(i.valueNano)-BigInt(quote.refundFeeNano));
+      }
       return !(['EXPIRED','CANCELLED'].includes(other.status) && this.releasedUnpaid.has(other.orderId)
         && !other.inboundTxHash && !other.payoutTxHash && !other.lastError);
     })) return {ok:false, code:'DIRECT_ORDER_UNRESOLVED'};

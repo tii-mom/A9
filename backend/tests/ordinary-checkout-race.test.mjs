@@ -142,3 +142,49 @@ for(const signed of [false,true]) test('ordinary explicit legacy cancellation re
   const next=await create(1,'reserve-003');
   assert.notEqual(next.orderId,one.orderId);
 });
+
+// A completed status alone cannot clear the fence. Use the real dispatcher,
+// test signer and simulated daemon to generate an internally consistent sale.
+import {isolatedCheckout} from './helpers/checkout-worker.mjs';
+for (const refund of [false,true]) test('ordinary requires matching evidence before repeat, refund='+refund, async t=>{
+  const api=await isolatedCheckout(t);
+  const {DB,wallet,env}=api;
+  env.A9_DIRECT_V1='0';
+  env.A9_ORDINARY_ORDER_GUARD='1';
+  const origin='https://a9.lat';
+  const client=privateClient({surface:'web',origin,request:api.transport(origin)});
+  t.after(()=>client.clear());
+  await client.login(api.connect(origin));
+  const create=k=>client.post('/api/presale/intent',{walletAddress:wallet,skuId:'chest_bronze',openMode:'INSTANT'},k);
+  const original=await create('ordinary-closed');
+  await api.settle(original);
+  const run=sql=>DB.prepare(sql).run();
+  await run("UPDATE runner_heartbeats SET last_seen_at=1 WHERE runner_id<>'isolated'");
+  // Construct the passive refund branch on this disposable ledger only.
+  if(refund){
+    await run("UPDATE presale_inbound_txs SET decision='REFUND'");
+    await run(`UPDATE presale_orders SET status='REFUNDED',refund_ton_nano=
+      json_extract(checkout_quote_json,'$.payTonNano')-json_extract(checkout_quote_json,'$.refundFeeNano')`);
+    await run(`UPDATE presale_payouts SET kind='REFUND',payout_id='refund:'||inbound_tx_hash,
+      amount=(SELECT refund_ton_nano FROM presale_orders),tx_hash=(SELECT payout_tx_hash FROM presale_orders)`);
+  }
+  const {conflictingCheckout}=await import('../src/ordinary-checkout-guard.mjs');
+  const {sql,args}=conflictingCheckout({walletKey:wallet,skuId:original.skuId,openMode:'INSTANT'});
+  const blocked=async()=>Boolean(await DB.prepare(sql).bind(...args).first());
+  assert.equal(await blocked(),false);
+  for(const bad of [
+    'DELETE FROM presale_inbound_txs',"UPDATE presale_inbound_txs SET memo='other'",
+    "UPDATE presale_inbound_txs SET sender='other'","UPDATE presale_inbound_txs SET value_nano='1'",
+    "UPDATE presale_inbound_txs SET to_address='other'","UPDATE presale_inbound_txs SET decision='ANOMALY'",
+    "UPDATE presale_payouts SET amount='1'","UPDATE presale_payouts SET recipient='other'",
+    'UPDATE presale_payouts SET ambiguous=1','UPDATE presale_payouts SET tx_hash=NULL',
+    'UPDATE presale_payouts SET inbound_tx_hash=NULL',"UPDATE presale_orders SET last_error='review'",
+    refund ? "UPDATE presale_payouts SET tx_hash=hex(randomblob(32))"
+           : 'UPDATE presale_payouts SET tx_hash=(SELECT payout_tx_hash FROM presale_orders)',
+  ]){
+    await run('SAVEPOINT damage');
+    try{await run(bad);assert.equal(await blocked(),true,bad);}
+    finally{await run('ROLLBACK TO damage');await run('RELEASE damage');}
+  }
+  assert.notEqual((await create('ordinary-next')).orderId,original.orderId);
+});

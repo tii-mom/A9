@@ -262,10 +262,17 @@ test('cutover stop closes new signing but preserves accepted V3 receipt and one 
 import {isolatedCheckout} from './helpers/checkout-worker.mjs';
 import {buildV15PresaleTx as rollbackTx} from '../src/vendor/v15-tx.js';
 async function ordinaryPair(t,f,dispatch){
-  const a=await isolatedCheckout(t);a.env.DB=f.DB;a.env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED='1';
-  if(f.env.A9_DIRECT_V1==='recover')a.env.A9_DIRECT_V1='recover';
+  const web=await isolatedCheckout(t);
+  const recovering=f.env.A9_DIRECT_V1==='recover';
   const pair=[];
   for(const [surface,origin] of [['web','https://a9.lat'],['mini','https://app.a9.lat']]){
+    // The old writer allowed two simultaneous orders from one buyer. During
+    // recovery use distinct buyers so the takeover still settles all three.
+    const a=recovering && surface==='mini' ? await isolatedCheckout(t) : web;
+    if(a!==web)assert.notEqual(a.wallet,web.wallet);
+    a.env.DB=f.DB;
+    a.env.A9_TELEGRAM_GRAM_CHECKOUT_APPROVED='1';
+    if(recovering)a.env.A9_DIRECT_V1='recover';
     const c=privateClient({surface,origin,request:a.transport(origin,{dispatch})});
     t.after(()=>c.clear());await c.login(a.connect(origin));
     const o=await c.post('/api/presale/intent',{...f.body,walletAddress:a.wallet},'return-'+surface);
