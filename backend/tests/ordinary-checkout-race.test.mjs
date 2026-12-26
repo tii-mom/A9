@@ -6,6 +6,9 @@ import {privateClient} from '../../packages/pulse/transactions/client.js';
 import {reviewOrder} from '../../packages/pulse/transactions/checkout.js';
 import {loadPublicData} from '../../packages/pulse/js/public-data.js';
 
+import {D1PresaleRepo} from '../src/d1-presale-repo.mjs';
+import {LATE_PAYMENT_RESERVE_GRACE_SEC} from '../src/presale-hotwallet.mjs';
+
 async function fixture(t, policy, mini = false, migrated = false) {
   const api = await guardedCheckout(t, true, !migrated, migrated);
   const {wallet, DB, env} = api;
@@ -45,7 +48,7 @@ async function fixture(t, policy, mini = false, migrated = false) {
     assert.deepEqual([row.orders,row.reservations,row.reviews,row.matched],
       [orders,orders,reviews,reviews]);
   };
-  return {enable,create,prepare,review,counts,DB};
+  return {enable,create,prepare,review,counts,DB,wallet,tabs};
 }
 function winner(results,code) {
   assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
@@ -100,4 +103,42 @@ test('ordinary prior review still blocks another old order and a new key after a
   await assert.rejects(review(1,await prepare(1,two)),{code:'SIGNING_ORDER_RECHECK_REQUIRED'});
   await assert.rejects(create(1,'old-order-3'),{code:'DIRECT_ORDER_UNRESOLVED'});
   await counts(2,1);
+});
+
+test('ordinary old single order stays payable after activation, even with a competing new request',async t=>{
+  const {enable,create,prepare,review,counts}=await fixture(t,'off');
+  const first=await create(0,'precut-0001');
+  enable('ordinary');
+  const [prior,other]=await Promise.allSettled([create(1,'precut-0001'),create(0,'precut-0002')]);
+  assert.equal(prior.value?.orderId,first.orderId);
+  assert.equal(other.reason?.code,'DIRECT_ORDER_UNRESOLVED');
+  await review(1,await prepare(1,prior.value));
+  await counts(1,1);
+});
+test('ordinary no-key retry and amount-only request on same wallet+SKU remain guarded',async t=>{
+  const {create,tabs,wallet,counts}=await fixture(t,'ordinary');
+  const one=await create(0,'guarded-one');
+  assert.equal(one.tonNano,'990000000');
+  const attempts=await Promise.allSettled([create(1,undefined),
+    tabs[1].post('/api/presale/intent',{walletAddress:wallet,tonAmount:'0.99',openMode:'INSTANT'},'amount-two')]);
+  assert.deepEqual(attempts.map(r=>r.reason?.code),['DIRECT_ORDER_UNRESOLVED','DIRECT_ORDER_UNRESOLVED']);
+  await counts(1,0);
+});
+for(const signed of [false,true]) test('ordinary explicit legacy cancellation respects GRAM release and strict grace boundary, priorReview='+signed,async t=>{
+  const {create,prepare,review,DB,tabs,wallet}=await fixture(t,'ordinary');
+  const one=await create(0,'reserve-001');
+  if(signed)await review(0,await prepare(0,one));
+  const repo=new D1PresaleRepo({db:DB});
+  const status=async()=>(await DB.prepare('SELECT status FROM presale_gram_reservations WHERE order_id=?').bind(one.orderId).first()).status;
+  assert.equal(await status(),'RESERVED');
+  const cancelled=await tabs[0].post('/api/presale/orders/'+one.orderId+'/cancel',{walletAddress:wallet});
+  assert.equal(cancelled.status,'EXPIRED');
+  const until=cancelled.expiresAt+LATE_PAYMENT_RESERVE_GRACE_SEC;
+  assert.equal(await repo.releaseExpiredGramReservations(until),0);
+  assert.equal(await status(),'RESERVED');
+  await assert.rejects(create(1,'reserve-002'),{code:'DIRECT_ORDER_UNRESOLVED'});
+  assert.equal(await repo.releaseExpiredGramReservations(until+1),1);
+  assert.equal(await status(),'RELEASED');
+  const next=await create(1,'reserve-003');
+  assert.notEqual(next.orderId,one.orderId);
 });

@@ -40,6 +40,7 @@ backend/tests/helpers/v175-rpc.mjs
 backend/tests/ordinary-checkout-race.test.mjs
 backend/tests/shadow-performance-sample.mjs
 backend/tests/skydive-direct-guard-draft.test.mjs
+docs/direct-r4-release.md
 docs/direct-wallet-v1-review.md
 docs/r1-retained-assets.md
 docs/r1-retention.md

@@ -1667,6 +1667,9 @@ function finishDirectAttempt(item,finished,state) {
     if (saved && saved.orderId===item.orderId && saved.skuId===item.skuId &&
         saved.wallet===mainnetKey(item.walletAddress)) {
       updateAttempt(saved,null);
+      // A fast receipt may arrive while the wallet-return toast still covers
+      // the vault action. Leave any unrelated notification intact.
+      if (message.textContent.includes(returnNote())) say();
       // A modal dialog makes the verified receipt behind it inert. Dismiss
       // only the matching purchase sheet, never another dialog or a new buy.
       const progress=document.querySelector('#modal[open] [data-direct-progress]');

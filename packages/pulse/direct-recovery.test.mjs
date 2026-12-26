@@ -781,13 +781,16 @@ for (const at of ['inventory refusal','before review','after review']) {
 test('verified completion reveals the receipt and its vault link without manually dismissing checkout',async t=>{
   let order;
   const f=await fixture(t,{after:(e,route,text)=>{if(e.action==='START') order=JSON.parse(text).data;}});
+  await f.page.setViewportSize({width:390,height:844});
   await f.purchase();
+  assert.match(await f.notice.innerText(),/若未自动返回|切回本页|return|switch/i);
   assert.equal(f.wallet.send,1);
   await f.api.settle(order);
   const receipt=f.page.locator('.instant-panel[data-state=done]');
   await receipt.waitFor({timeout:12000});
   assert.equal(await f.saved(),null);
   assert.equal(await f.page.locator('#modal[open]').count(),0,'a modal above the receipt makes it inert');
+  assert.equal(await f.page.locator('.tx-status').innerText(),'','clear the obsolete wallet tip on a verified receipt');
   await receipt.locator('a[href="#/rewards?view=orders"]').click({trial:true});
   assert.equal(await f.orders(),1);
   assert.equal(f.wallet.send,1);
