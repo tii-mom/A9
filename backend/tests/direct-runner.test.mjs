@@ -167,6 +167,10 @@ import {createPayoutDaemon} from '../src/payout-daemon.mjs';
 test('V3 candidate daemon alone publishes the sale, asset and stock used by Worker',async t=>{
   const {DB,env,wallet,connect,transport}=await guardedCheckout(t,true);
   await DB.prepare("UPDATE runner_heartbeats SET last_seen_at=1 WHERE runner_id='isolated'").run();
+  await DB.prepare("UPDATE runner_leases SET owner_id='', lease_until=0 WHERE lease_key='container:isolated'").run();
+  const leader=leadership(DB,{runnerId:'isolated'});
+  t.after(()=>leader.drain());
+  assert.equal(await leader.acquire(),true);
   const seen=new Set();
   const jettonWallet=await pinnedWalletAddress({owner:env.A9_PRESALE_HOT_WALLET_ADDRESS,jettonMaster:env.A9_JETTON_MASTER_ADDRESS});
   const tc={fetchInboundTransfersSince:async address=>{
@@ -174,9 +178,10 @@ test('V3 candidate daemon alone publishes the sale, asset and stock used by Work
   },fetchAccountBalanceNano:async()=>600000000000n,fetchHotWalletInventoryState:async()=>({
     jettonWallet,walletLt:'100',a9BalanceRaw:'9000000000000000'}),fetchHotWalletPayoutDebitLt:async()=>'99'};
   const deny=async()=>assert.fail('no outbound operations on an empty fixture');
-  const daemon=createPayoutDaemon({db:DB,env:{...env,TONCENTER_API_BASE:'https://offline.invalid',
+  const daemon=createPayoutDaemon({db:DB,checkoutTerm:leader.checkoutTerm,env:{...env,A9_RUNNER_ID:'isolated',TONCENTER_API_BASE:'https://offline.invalid',
     CLOUDFLARE_ACCOUNT_ID:'isolated',CLOUDFLARE_D1_DATABASE_ID:'isolated',CLOUDFLARE_API_TOKEN:'isolated',
     A9_PRESALE_HOT_WALLET_NAME:'isolated',OPS_EXECUTE:'1',OPS_CONFIRM:'YES',OPS_CONFIRM_MAINNET:'YES'},
+    signerCheck:async()=>({signerReady:true,walletMatched:true,actonVersion:'1.1.0'}),
     tonCenter:tc,executeFlag:true,presaleA9Broadcaster:deny,presaleRefundBroadcaster:deny,payoutVerifier:deny});
   const tick=await daemon.runOnce();
   assert.deepEqual(tick.presale.errors,[]);
@@ -329,6 +334,7 @@ test('fallback rollback plan requires compatible service only when V3 exists',as
   for(const ordinary of [false,true]){
     const f=await fixture(t,false,ordinary,true);
     await f.DB.prepare('UPDATE direct_control SET enabled=0,epoch=epoch+1').run();
+    if(ordinary)await f.DB.prepare("UPDATE runner_leases SET owner_id='',lease_until=0 WHERE lease_key='container:isolated'").run();
     assert.equal((await rollbackPlan(f.DB)).mode,ordinary?'LEGACY':'RETAIN_V3');
     await f.DB.prepare("UPDATE runner_heartbeats SET meta_json=json_remove(meta_json,'$.directV3')").run();
     if(!ordinary)assert.equal((await rollbackPlan(f.DB)).mode,'BLOCKED');
@@ -373,9 +379,12 @@ for(const padded of [false,true])test('R1 retained V3 handover fences previous i
   const {DB,env,order,body,c}=f;
   const runnerId='isolated', sale=order.payTo, hot=env.A9_PRESALE_HOT_WALLET_ADDRESS;
   const master=env.A9_JETTON_MASTER_ADDRESS;
+  await DB.prepare("UPDATE runner_leases SET owner_id='',lease_until=0 WHERE lease_key='container:isolated'").run();
   const first=leadership(DB,{runnerId}), next=leadership(DB,{runnerId});
   try {
     assert.equal(await first.acquire(),true);
+    await DB.prepare("UPDATE runner_heartbeats SET meta_json=json_set(meta_json,'$.checkoutLeaseEpoch',CAST(? AS INTEGER)) WHERE runner_id='isolated'")
+      .bind(await first.checkoutTerm(runnerId)).run();
     assert.equal(await next.acquire(),false);
     const repo=new D1PresaleRepo({db:DB});
     const cursor=(n,b)=>({lt:String(n),hash:padded?Buffer.from(b.repeat(32),'hex').toString('base64'):b.repeat(32)});
@@ -421,9 +430,10 @@ for(const padded of [false,true])test('R1 retained V3 handover fences previous i
       fetchAccountBalanceNano:async()=>600000000000n,fetchHotWalletInventoryState:async()=>({
         jettonWallet,walletLt:'100',a9BalanceRaw:'9000000000000000'}),fetchHotWalletPayoutDebitLt:async()=>'99'};
     const deny=async()=>assert.fail('no payment during empty scan');
-    const daemon=createPayoutDaemon({db:DB,env:{...env,A9_RUNNER_ID:runnerId,TONCENTER_API_BASE:'https://offline.invalid',
+    const daemon=createPayoutDaemon({db:DB,checkoutTerm:next.checkoutTerm,env:{...env,A9_RUNNER_ID:runnerId,TONCENTER_API_BASE:'https://offline.invalid',
       CLOUDFLARE_ACCOUNT_ID:'isolated',CLOUDFLARE_D1_DATABASE_ID:'isolated',CLOUDFLARE_API_TOKEN:'isolated',
       A9_PRESALE_HOT_WALLET_NAME:'isolated',OPS_EXECUTE:'1',OPS_CONFIRM:'YES',OPS_CONFIRM_MAINNET:'YES'},
+      signerCheck:async()=>({signerReady:true,walletMatched:true,actonVersion:'1.1.0'}),
       tonCenter:tc,executeFlag:true,presaleA9Broadcaster:deny,presaleRefundBroadcaster:deny,payoutVerifier:deny});
     await new Promise(resolve=>setTimeout(resolve,Math.max(0,(takeover.acquired+1)*1000-Date.now()+25)));
     const tick=await daemon.runOnce();

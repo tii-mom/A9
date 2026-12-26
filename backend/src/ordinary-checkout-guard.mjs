@@ -8,6 +8,29 @@ export function protectOrdinary(env) {
     (env.A9_ORDINARY_ORDER_GUARD === '1' || ['1','recover'].includes(env.A9_DIRECT_V1));
 }
 
+// Also valid before 0006. Do not query V3 schema here: the ordinary pilot is
+// independent of Direct. Repeat this predicate in the same order/review write.
+// The lease epoch is monotonic per runner; never export or log its owner.
+const boundRunner = `SELECT 1 FROM runner_heartbeats h
+ JOIN runner_leases l ON l.lease_key='container:'||h.runner_id
+ AND length(trim(h.runner_id))>0 AND typeof(l.owner_id)='text' AND length(trim(l.owner_id))>0
+ AND typeof(l.lease_until)='integer' AND l.lease_until>unixepoch() AND typeof(l.lease_epoch)='integer'
+ AND l.lease_epoch>0 AND json_type(h.meta_json,'$.checkoutLeaseEpoch')='integer'
+ AND l.lease_epoch=json_extract(h.meta_json,'$.checkoutLeaseEpoch')
+ AND json_extract(h.meta_json,'$.checkoutRunnerVersion')='a9-v175-r4-lease-v1'
+ AND NOT EXISTS (SELECT 1 FROM runner_leases other WHERE other.lease_key GLOB 'container:*'
+   AND other.lease_key<>l.lease_key AND other.lease_until>=unixepoch())
+ WHERE h.network='mainnet' AND h.role='payout_daemon'
+ AND h.last_seen_at BETWEEN unixepoch()-120 AND unixepoch()
+ AND json_extract(h.meta_json,'$.status')='ok' AND json_type(h.meta_json,'$.executeLive')='true'
+ AND json_type(h.meta_json,'$.signerReady')='true'
+ AND json_type(h.meta_json,'$.walletMatched')='true'
+ AND json_type(h.meta_json,'$.broadcastEnabled')='true'`;
+export async function ordinaryRunnerReady(db) {
+  try { return Boolean(await db.prepare(boundRunner).first()); }
+  catch { return false; }
+}
+
 // Only the Worker can normalize TON addresses and 32-byte chain hashes.
 // Bind the exact, DB-serialized tuple back into the INSERT. Identity changes
 // between the two statements therefore invalidate the evidence. All financial
@@ -33,7 +56,8 @@ export async function ordinaryCheckoutConflict(db, order) {
   }
   // One additional bound value for the entire set, never an unbounded list of
   // SQL parameters. A D1 read or binding failure must never bypass the guard.
-  return conflictingCheckout(order, verified);
+  const conflict = conflictingCheckout(order, verified);
+  return {...conflict,sql:conflict.sql+' UNION ALL SELECT 1 WHERE NOT EXISTS ('+boundRunner+')'};
 }
 
 // Part of the INSERT itself, never a read-then-write decision. During review,

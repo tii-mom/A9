@@ -18,10 +18,10 @@ export const RELEASE_HASHES = Object.freeze([
 ]);
 // Candidate only, never append to the Wrangler release list.
 export const DIRECT_MIGRATION='0006_direct_v3.sql';
-export const DIRECT_HASH='7a3f722828cdec96b218ff9de513cc0f3e56329c1079e464083c7b6c6455a527';
+export const DIRECT_HASH='40039bbd548ca4fc3dda00f04a4e5a56f08fe07414f3e9ea956c1dd5e71087d4';
 const directFingerprints=new Map([
-  [4,'d7c333a560cd950572f845c0e17d1d29da35f536c56eb40393a229a8107f16cd'],
-  [5,'440ef84a3b40054dc3a5e117ff4571f2bddaf6a1fec197ed0b6e5433fbf02c07'],
+  [4,'56be04ef0825b3952405394f9da8fa9815229c1a18cdf75c590233011c562f0d'],
+  [5,'358b1cd78cab0a0298fb3c307d576b25a0123a23f95442c97a1372f59b87a7de'],
 ]);
 const names = [...STANDALONE_RELEASE_MIGRATIONS, ORACLE_MIGRATION];
 const fingerprints = new Map([

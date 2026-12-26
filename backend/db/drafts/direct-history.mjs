@@ -211,7 +211,9 @@ export async function normalizeHistory(db,{verifyOnly=false}={}){
   }
   if(verifyOnly){
     await pass('stage');
-    return [guard(),db.prepare(`INSERT INTO direct_history_assert SELECT 0 WHERE
+    return [guard(),db.prepare(`INSERT INTO direct_history_assert SELECT 0
+      WHERE EXISTS (SELECT 1 FROM direct_legacy_window) AND (SELECT count(*) FROM direct_legacy_clear)<>2`),
+      db.prepare(`INSERT INTO direct_history_assert SELECT 0 WHERE
       (SELECT COUNT(*) FROM presale_orders)<>? OR ${invalidLegacy} OR EXISTS(
         SELECT 1 FROM (${snapshot}) x LEFT JOIN direct_history_check c ON c.order_id=x.order_id
         WHERE c.pass_id IS NOT ? OR c.evidence IS NOT x.evidence)`).bind(start.n,passId)];

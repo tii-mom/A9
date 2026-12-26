@@ -7,6 +7,7 @@ import {bridge} from '../d1-bridge.mjs';
 import {checkStandaloneD1} from '../../../backend/src/v175/database.mjs';
 import {reviewedScripts} from '../../../backend/db/init-local.mjs';
 import {upgrade,switchDirect} from '../../../backend/db/drafts/direct-upgrade.mjs';
+import {leadership} from '../runtime.mjs';
 import {createPayoutDaemon} from '../../../backend/src/payout-daemon.mjs';
 import {formatTonAddress,normalizeTonAddress} from '../../../backend/src/ton-address.mjs';
 import {pinnedWalletAddress} from '../../../backend/src/v175/address.mjs';
@@ -49,7 +50,10 @@ async function fixture(t,{migrate=true,alias=false,denied=false}={}) {
   const txs=[], sends=[];
   const jettonWallet=await pinnedWalletAddress({owner:hot,jettonMaster:master});
   const recipientWallet=await pinnedWalletAddress({owner:wallet,jettonMaster:master});
-  const daemon=createPayoutDaemon({db:client,env,executeFlag:true,logger:{error(){}},
+  const leader=leadership(client,{runnerId:env.A9_RUNNER_ID});
+  assert.equal(await leader.acquire(),true);
+  t.after(()=>leader.drain());
+  const daemon=createPayoutDaemon({db:client,env,checkoutTerm:leader.checkoutTerm,executeFlag:true,logger:{error(){}},
     signerCheck:async()=>({signerReady:true,walletMatched:true,actonVersion:'1.1.0'}),
     tonCenter:{
       fetchInboundTransfersSince:async address=>{
@@ -88,6 +92,10 @@ for(const alias of [false,true])test('private bridge processes an in-flight dire
   const {heartbeat,errors}=await f.tick(0);
   assert.deepEqual(errors,[]);
   assert.equal(heartbeat.directV3,true);
+  const row=await f.db.prepare("SELECT owner_id,lease_epoch FROM runner_leases WHERE lease_key LIKE 'container:%'").first();
+  assert.equal(heartbeat.checkoutLeaseEpoch,row.lease_epoch);
+  assert.equal(heartbeat.checkoutRunnerVersion,'a9-v175-r4-lease-v1');
+  assert.equal(JSON.stringify(heartbeat).includes(row.owner_id),false);
   assert.ok(await f.db.prepare('SELECT 1 FROM direct_runner_ready').first());
   const o=await f.engine.createOrderIntent(wallet,null,f.now,{skuId:'chest_silver',openMode:'INSTANT',
     idempotencyKey:'fake-001',direct:true,directSession:session});

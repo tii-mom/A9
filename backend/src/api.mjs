@@ -1,4 +1,5 @@
 import { healthSummary } from './health-summary.mjs';
+import { protectOrdinary, ordinaryRunnerReady } from './ordinary-checkout-guard.mjs';
 import { testnetBotMenu } from './testnet-bot-menu.mjs';
 import { WalletSessions, bearerValue, cookieValue, authCookie, allowedBrowserOrigin, isValidAttemptToken, ATTEMPT_COOKIE, SESSION_COOKIE, REFERRAL_COOKIE, LOGIN_TTL, SESSION_TTL, BEARER_TTL } from './wallet-sessions.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
@@ -678,6 +679,11 @@ export function createApiRouter({
       });
       if (!health.ok) {
         return err(health.code || 'PAYOUT_RUNNER_OFFLINE', inventoryGateMessage(health.code), 503);
+      }
+      if (protectOrdinary(env) && (pathname==='/api/presale/intent' ||
+          (pathname==='/api/wallet/signing-review' && body?.action==='presale' && !body?.startProof)) &&
+          !await ordinaryRunnerReady(dbHandle)) {
+        return err('PAYOUT_RUNNER_OFFLINE',inventoryGateMessage('PAYOUT_RUNNER_OFFLINE'),503);
       }
       if (!health.inventory) return err('INVENTORY_SNAPSHOT_UNAVAILABLE', '库存数据暂不可用，请稍后重试', 503);
       try {

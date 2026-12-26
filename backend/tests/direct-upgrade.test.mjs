@@ -187,6 +187,7 @@ test('shadow checks batch and row ceilings at the boundary on both sides of cuto
 test('only disabled ledgers without active payout or container leases allow legacy turnover',async t=>{
   const {DB}=await setup(t);
   const {shadowRollbackPreflight,rollbackPlan}=await import('../db/drafts/direct-upgrade.mjs');
+  await DB.prepare("UPDATE runner_leases SET owner_id='',lease_until=0 WHERE lease_key='container:isolated'").run();
   await upgrade(DB);
   const check=async mode=>{
     const plan=await shadowRollbackPreflight(DB);
@@ -248,6 +249,7 @@ test('all shadow probes reject write attempts and bound even a stalled database 
 test('Miniflare shadow stays read-only and refuses legacy turnover with an unsettled dispatch or scan gap',async t=>{
   const {guardedCheckout}=await import('./helpers/direct-checkout.mjs');
   const {DB}=await guardedCheckout(t,true,true);
+  await DB.prepare("UPDATE runner_leases SET owner_id='',lease_until=0 WHERE lease_key='container:isolated'").run();
   const {shadowPreflight,shadowFinalAudit}=await import('../db/drafts/direct-upgrade.mjs');
   const reader={prepare(sql){
     assert.match(sql.trim(),/^(SELECT|WITH)\s/i);

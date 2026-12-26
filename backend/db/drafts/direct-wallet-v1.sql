@@ -68,6 +68,46 @@ CREATE TABLE direct_refunds (
  credit TEXT UNIQUE NOT NULL, amount TEXT NOT NULL, recipient TEXT NOT NULL
 );
 -- statement
+-- A single offline-reviewed pre-upgrade pair. No authority to write a scan
+-- edge or a cursor. This table has no write template in the Runner bridge.
+CREATE TABLE direct_legacy_window(
+ id INTEGER PRIMARY KEY CHECK(id=1), first_id TEXT NOT NULL, second_id TEXT NOT NULL,
+ from_sec INTEGER NOT NULL, to_sec INTEGER NOT NULL, anchors TEXT NOT NULL,
+ CHECK(first_id<second_id AND from_sec>0 AND to_sec>from_sec AND json_valid(anchors)
+   AND json_extract(anchors,'$.digest') IS 'c8b801b0b4647fe5790188bb3282949092ad5daf306f585e9b6ebecafbc86fcc'
+   AND from_sec=1797815595 AND to_sec=1798294133
+   AND json_extract(anchors,'$.start.seq') IS 113161117 AND json_extract(anchors,'$.finish.seq') IS 114338856
+   AND json_extract(anchors,'$.start.time') IS from_sec AND json_extract(anchors,'$.finish.time') IS to_sec)
+);
+-- statement
+CREATE TRIGGER direct_window_lock BEFORE UPDATE ON direct_legacy_window
+BEGIN SELECT RAISE(ABORT,'DIRECT_WINDOW_IMMUTABLE'); END;
+-- statement
+CREATE VIEW direct_legacy_clear AS
+SELECT o.order_id FROM presale_orders o JOIN direct_legacy_window x ON o.order_id IN (x.first_id,x.second_id)
+WHERE (o.status='EXPIRED' AND o.direct_entry=0 AND o.last_error IS NULL AND o.direct_proof IS NULL)
+ AND (o.wallet_key=o.wallet_address AND o.wallet_key=json_extract(o.checkout_quote_json,'$.walletKey')
+   AND o.order_id=json_extract(o.checkout_quote_json,'$.orderId') AND o.memo='buy:'||o.order_id)
+ AND (o.created_at=json_extract(o.checkout_quote_json,'$.createdAt') AND o.expires_at=json_extract(o.checkout_quote_json,'$.expiresAt')
+   AND o.created_at>x.from_sec AND o.expires_at+3600<x.to_sec AND x.to_sec<=unixepoch())
+ AND (o.sku_id=json_extract(o.checkout_quote_json,'$.skuId') AND o.ton_nano=json_extract(o.checkout_quote_json,'$.principalNano')
+   AND o.open_mode=json_extract(o.checkout_quote_json,'$.openMode') AND o.a9_amount_raw=json_extract(o.checkout_quote_json,'$.baseA9Raw'))
+ AND (o.inbound_tx_hash IS NULL AND o.payout_tx_hash IS NULL AND o.refund_ton_nano='0'
+   AND o.bonus_a9_raw='0' AND o.direct_session IS NULL AND o.direct_cancelled_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM chain_scan_cursors WHERE wallet_address LIKE 'v2-gap:%')
+ AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)
+ AND NOT EXISTS (SELECT 1 FROM presale_payouts WHERE order_id=o.order_id)
+ AND NOT EXISTS (SELECT 1 FROM direct_authorizations WHERE order_id=o.order_id)
+ AND NOT EXISTS (SELECT 1 FROM wallet_payment_intents WHERE intent_id='web17-pay:'||o.order_id)
+ AND NOT EXISTS (SELECT 1 FROM direct_receipts WHERE order_id=o.order_id)
+ AND NOT EXISTS (SELECT 1 FROM direct_refunds WHERE order_id=o.order_id)
+ AND NOT EXISTS (SELECT 1 FROM presale_order_reservations WHERE order_id=o.order_id AND status<>'RELEASED')
+ AND NOT EXISTS (SELECT 1 FROM presale_gram_reservations WHERE order_id=o.order_id AND status<>'RELEASED')
+ AND NOT EXISTS (SELECT 1 FROM quest_card_supply_reservations WHERE owner_type='CHEST' AND owner_ref=o.order_id AND status<>'RELEASED')
+ AND NOT EXISTS (SELECT 1 FROM quest_card_chest_jobs WHERE order_id=o.order_id)
+ AND NOT EXISTS (SELECT 1 FROM quest_card_chest_drop_plans WHERE order_id=o.order_id)
+ AND NOT EXISTS (SELECT 1 FROM presale_referral_credits WHERE order_id=o.order_id);
+-- statement
 CREATE VIEW direct_closed AS
 SELECT o.order_id FROM presale_orders o JOIN direct_closures x ON x.order_id=o.order_id
 WHERE (x.state=o.status AND x.quote=o.checkout_quote_json AND o.last_error IS NULL
@@ -102,7 +142,9 @@ WHERE (x.state=o.status AND x.quote=o.checkout_quote_json AND o.last_error IS NU
        AND CAST(r.amount AS INTEGER)+CAST(json_extract(x.quote,'$.refundFeeNano') AS INTEGER)=CAST(i.value_nano AS INTEGER)
        AND (p.payout_id='refund:'||r.inbound AND p.kind='REFUND' AND p.status='CONFIRMED')
        AND (p.ambiguous=0 AND p.last_error IS NULL AND p.tx_hash=r.credit AND p.inbound_tx_hash=r.inbound)
-       AND (p.amount=r.amount AND p.recipient=r.recipient))));
+       AND (p.amount=r.amount AND p.recipient=r.recipient))))
+UNION ALL
+SELECT order_id FROM direct_legacy_clear WHERE (SELECT count(*) FROM direct_legacy_clear)=2;
 -- statement
 CREATE TRIGGER direct_wallet_guard BEFORE INSERT ON presale_orders
 WHEN (NEW.direct_entry=1 AND (json_extract(NEW.checkout_quote_json,'$.version') IS NOT 3
@@ -219,12 +261,21 @@ CREATE VIEW direct_dispatch_ready AS
 SELECT h.runner_id AS runner_id,json_extract(h.meta_json,'$.directSale') AS sale,
        json_extract(h.meta_json,'$.directMaster') AS master
  FROM runner_heartbeats h
+ JOIN runner_leases l ON l.lease_key='container:'||h.runner_id
+ AND length(trim(h.runner_id))>0 AND typeof(l.owner_id)='text' AND length(trim(l.owner_id))>0
+ AND typeof(l.lease_until)='integer' AND l.lease_until>unixepoch() AND typeof(l.lease_epoch)='integer'
+ AND l.lease_epoch>0 AND json_type(h.meta_json,'$.checkoutLeaseEpoch')='integer'
+ AND l.lease_epoch=json_extract(h.meta_json,'$.checkoutLeaseEpoch')
+ AND json_extract(h.meta_json,'$.checkoutRunnerVersion')='a9-v175-r4-lease-v1'
+ AND NOT EXISTS (SELECT 1 FROM runner_leases other WHERE other.lease_key GLOB 'container:*'
+   AND other.lease_key<>l.lease_key AND other.lease_until>=unixepoch())
 WHERE h.network='mainnet' AND h.role='payout_daemon'
  AND h.last_seen_at BETWEEN unixepoch()-120 AND unixepoch()
  AND json_extract(h.meta_json,'$.status')='ok' AND json_type(h.meta_json,'$.executeLive')='true'
  AND json_type(h.meta_json,'$.directV3')='true'
- AND coalesce(json_type(h.meta_json,'$.signerReady'),'true')='true'
- AND coalesce(json_type(h.meta_json,'$.broadcastEnabled'),'true')='true'
+ AND json_type(h.meta_json,'$.signerReady')='true'
+ AND json_type(h.meta_json,'$.walletMatched')='true'
+ AND json_type(h.meta_json,'$.broadcastEnabled')='true'
  AND json_extract(h.meta_json,'$.directHot')=json_extract(h.meta_json,'$.inventory.presale.walletAddress')
  AND json_extract(h.meta_json,'$.directHot')<>json_extract(h.meta_json,'$.directSale')
  AND json_extract(h.meta_json,'$.directMaster')=json_extract(h.meta_json,'$.inventory.presale.jettonMaster')
