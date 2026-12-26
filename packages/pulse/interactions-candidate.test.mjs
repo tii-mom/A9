@@ -111,8 +111,9 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
 
   await page.locator('header nav a[href="#/rewards"]').click();
   await page.getByRole('heading',{name:'My vault'}).waitFor();
-  assert.match(await page.locator('.tx-list').innerText(),/Received · Cards issued/);
-  assert.match(await page.locator('.tx-list').innerText(),/1,500 A9/);
+  const issued=page.locator('.tx-vault .tx-item').filter({has:page.locator('.order-status',{hasText:'Received · Cards issued'})});
+  await issued.locator('details.refs > summary').click();
+  assert.match(await issued.locator('details.refs').innerText(),/1,500 A9/);
   await button('I have not paid · Cancel').click();
   await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
 

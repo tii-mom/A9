@@ -1,4 +1,4 @@
-import { protectOrdinary, conflictingCheckout } from './ordinary-checkout-guard.mjs';
+import { protectOrdinary, ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import {formatTonAddress} from './vendor/ton-address.js';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
@@ -113,7 +113,7 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
   const intentId = 'web17-pay:' + ref;
   const hash = await digestInput(input);
   const direct = row.direct_entry === 1;
-  const conflict = !direct && protectOrdinary(env) ? conflictingCheckout({
+  const conflict = !direct && protectOrdinary(env) ? await ordinaryCheckoutConflict(db, {
     walletKey: owner, skuId: row.sku_id, openMode: row.open_mode, reviewOrderId: ref,
   }) : null;
   const statement = db.prepare(`INSERT INTO wallet_payment_intents

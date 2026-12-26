@@ -1,8 +1,8 @@
-import { conflictingCheckout } from './ordinary-checkout-guard.mjs';
+import { ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import { directRunnerStatements } from './direct-runner-statements.mjs';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
-import { PresaleError, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt, DELIVERY_GAS_FEE_NANO, REFUND_GAS_FEE_NANO, JETTON_TRANSFER_GAS_NANO, DEFAULT_REFUND_RESERVE_BUFFER_NANO, DEFAULT_MIN_GRAM_FLOOR_NANO, LATE_PAYMENT_RESERVE_GRACE_SEC } from './presale-hotwallet.mjs';
+import { PresaleError, fullChainHash, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt, DELIVERY_GAS_FEE_NANO, REFUND_GAS_FEE_NANO, JETTON_TRANSFER_GAS_NANO, DEFAULT_REFUND_RESERVE_BUFFER_NANO, DEFAULT_MIN_GRAM_FLOOR_NANO, LATE_PAYMENT_RESERVE_GRACE_SEC } from './presale-hotwallet.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
 import { readCheckoutQuote, chestRewardVersion } from './presale-checkout-quote.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
@@ -23,6 +23,14 @@ function unpaidGramSql(hasReservations) {
     AND (o.expires_at = 0 OR o.expires_at + CAST(? AS INTEGER) >= ? OR o.inbound_tx_hash IS NOT NULL
       ${hasReservations ? `OR EXISTS (SELECT 1 FROM presale_gram_reservations g
         WHERE g.order_id=o.order_id AND g.status='RESERVED')` : ''}))`;
+}
+
+// Derive only canonical mainnet forms of the observed account. A test-only
+// tag, arbitrary caller spelling or differently cased Base64 is never included.
+function paymentAddresses(raw) {
+  if (typeof raw !== 'string' || !/^0:[0-9a-f]{64}$/.test(raw)) return [];
+  const friendly = addressAliases(raw).slice(1,3);
+  return [raw, ...new Set(friendly.flatMap(s => [s,s.replace(/-/g,'+').replace(/_/g,'/')]))];
 }
 
 // Use the primary key for Base64 and narrow the mixed-case legacy hex
@@ -654,6 +662,14 @@ export class D1PresaleRepo {
   async commitInbound({ inbound, orderUpdate, payout }) {
     const stmts = [];
     const [col,val]=await this._readerColumns();
+    // The V3 receipt/closure views compare basechain addresses byte-for-byte.
+    // Normalize only exact raw addresses from verified order transfers. Never
+    // rewrite existing rows, case-fold Base64 or change the observed hash/ID.
+    if (col && orderUpdate && (inbound.decision === 'CONFIRM' || inbound.decision === 'REFUND')) {
+      const raw = value => typeof value === 'string' && /^0:[0-9A-Fa-f]{64}$/.test(value) ? value.toLowerCase() : value;
+      inbound = { ...inbound, sender: raw(inbound.sender), toAddress: raw(inbound.toAddress) };
+      if (payout?.kind === 'REFUND') payout = { ...payout, recipient: raw(payout.recipient) };
+    }
     // If a concurrent scan claimed any spelling after planning, deliberately hit
     // the existing primary key so D1 rolls back the order update and payout too.
     const { sql, keys } = inboundMatch(inbound.txHash);
@@ -674,6 +690,22 @@ export class D1PresaleRepo {
           )
           .bind(...set.vals, orderUpdate.orderId, ...orderUpdate.from, ...expArgs, inbound.txHash),
       );
+      // Existing guard and refund views compare the stored destination to
+      // the immutable quote byte-for-byte. For newly applied ordinary V2
+      // payments only, carry the quote spelling of this exact raw payee.
+      // Re-read under the order claim in the same transaction. A losing
+      // claim, anomaly, V3 or unrelated destination keeps the observed value.
+      const aliases = col && inbound.orderId === orderUpdate.orderId &&
+        (inbound.decision === 'CONFIRM' || inbound.decision === 'REFUND')
+        ? paymentAddresses(inbound.toAddress) : [];
+      const receiver = aliases.length ? `COALESCE((SELECT json_extract(checkout_quote_json,'$.payTo')
+          FROM presale_orders WHERE order_id=? AND inbound_tx_hash=? AND direct_entry=0
+            AND wallet_key=? AND memo=?
+            AND json_extract(checkout_quote_json,'$.version')=2
+            AND json_extract(checkout_quote_json,'$.network')='mainnet'
+            AND json_extract(checkout_quote_json,'$.payTo') IN (SELECT value FROM json_each(?))), ?)` : '?';
+      const receiverArgs = aliases.length
+        ? [inbound.orderId,inbound.txHash,inbound.sender,inbound.memo,JSON.stringify(aliases)] : [];
       const plannedAnomalyStatus = inbound.anomaly ? inbound.anomaly.status : null;
       const plannedRefundTo = inbound.anomaly ? inbound.anomaly.refundTo : null;
       const raceRefundTo = inbound.sender || null;
@@ -683,7 +715,7 @@ export class D1PresaleRepo {
             `INSERT INTO presale_inbound_txs
                (tx_hash, order_id, sender, to_address, value_nano, memo, decision, reason, anomaly_status, refund_to, created_at${col})
              SELECT
-               ${claim}, ?, ?, ?, ?, ?,
+               ${claim}, ?, ?, ${receiver}, ?, ?,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'ANOMALY' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'order_state_race' END,
                CASE WHEN EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?) THEN ? ELSE 'OPEN' END,
@@ -691,7 +723,7 @@ export class D1PresaleRepo {
                ?${val}`,
           )
           .bind(
-            ...keys, inbound.txHash, inbound.orderId, inbound.sender, inbound.toAddress || null, inbound.valueNano, inbound.memo,
+            ...keys, inbound.txHash, inbound.orderId, inbound.sender, ...receiverArgs, inbound.toAddress || null, inbound.valueNano, inbound.memo,
             orderUpdate.orderId, inbound.txHash, inbound.decision,
             orderUpdate.orderId, inbound.txHash, inbound.reason,
             orderUpdate.orderId, inbound.txHash, plannedAnomalyStatus,
@@ -1596,7 +1628,7 @@ export class D1PresaleRepo {
         WHERE (wallet_key = ? OR (wallet_key IS NULL AND wallet_address IN (${pendingPlaceholders})))
           AND status IN ('PENDING_PAYMENT', 'PENDING_TON') AND (expires_at = 0 OR expires_at >= ?)) < ?`;
       tailArgs.push(o.walletKey, ...pendingAliases, nowSec, MAX_UNPAID_ORDERS_PER_WALLET);
-      const conflict = guardOrdinary ? conflictingCheckout(o) : null;
+      const conflict = guardOrdinary ? await ordinaryCheckoutConflict(this.db, o) : null;
       if (conflict) {
         whereClause += ` AND NOT EXISTS (${conflict.sql})`;
         tailArgs.push(...conflict.args);
@@ -2016,21 +2048,27 @@ export class D1PresaleRepo {
     if (!targets || !accounts.includes(addressKey(targets.sale)) || !accounts.includes(addressKey(targets.hot))
         || addressKey(targets.hot)===addressKey(targets.sale) || new Set(accounts).size!==2 || !accounts.every(k=>/^0:[0-9a-f]{64}$/.test(k))
         || !await this._hasTable('direct_scan_proofs')) return;
+    // The indexer persists padded Base64. Keep every SQL cursor and edge byte-exact.
+    // Compare the decoded identities before accepting either witness for a pair.
+    const scanHash = h => typeof h==='string' && /^(?:[a-f0-9]{64}|[A-Za-z0-9+/]{43}=)$/.test(h) ? fullChainHash(h) : null;
+    const ends=scans.map(s=>scanHash((s.nextCursor||s.anchor)?.hash));
+    if (!ends.every(Boolean) || ends[0]===ends[1]) return;
     const witnesses = [];
     for (const s of scans) {
       const {anchor,nextCursor:next} = s;
       const address = addressKey(s.address);
       if (!s.ok || !s.anchored || !Number.isSafeInteger(anchor?.updatedAt) || anchor.updatedAt<=0
-          || !/^[a-f0-9]{64}$/.test(anchor.hash) || !/^[1-9]\d*$/.test(anchor.lt)) return;
+          || !scanHash(anchor.hash) || !/^[1-9]\d*$/.test(anchor.lt)) return;
       const end = next || anchor;
-      if (!/^[a-f0-9]{64}$/.test(end.hash) || !/^[1-9]\d*$/.test(end.lt)) return;
+      if (!scanHash(end.hash) || !/^[1-9]\d*$/.test(end.lt)) return;
       const prior=await this.db.prepare(directRunnerStatements.previous).bind(address,String(anchor.lt),anchor.hash).first();
       if (end.hash===anchor.hash && String(end.lt)===String(anchor.lt)) {
         if (prior && !s.txs.length) witnesses.push({address,lt:String(end.lt),hash:end.hash,time:prior.through_sec,since:prior.since_sec});
         continue;
       }
       const tx = s.txs.find(t => t.txHash === end.hash && String(t.lt) === String(end.lt));
-      if (!tx || BigInt(end.lt)<=BigInt(anchor.lt) || !Number.isSafeInteger(s.verifiedHead)
+      if (!tx || tx.emulated || tx.trace_incomplete || scanHash(end.hash)===scanHash(anchor.hash)
+          || BigInt(end.lt)<=BigInt(anchor.lt) || !Number.isSafeInteger(s.verifiedHead)
           || addressKey(tx.to)!==address || tx.finality!=='finalized'
           || !Number.isSafeInteger(tx.mcBlockSeqno) || tx.mcBlockSeqno<=0 || tx.mcBlockSeqno>s.verifiedHead
           || !Number.isSafeInteger(tx.utime) || tx.utime>now || tx.utime<=0
@@ -2049,11 +2087,18 @@ export class D1PresaleRepo {
     }
     if (witnesses.length!==2) return;
     const [a,b] = witnesses;
-    if (a.hash===b.hash) return;
+    if (scanHash(a.hash)===scanHash(b.hash)) return;
     const through = Math.min(a.time,b.time);
-    await this.db.prepare(directRunnerStatements.close)
-      .bind(through,JSON.stringify(witnesses),through-LATE_PAYMENT_RESERVE_GRACE_SEC,Math.max(a.since,b.since),
-        a.address,b.address,a.address,a.lt,a.hash,b.address,b.lt,b.hash).run();
+    // Keep both committed cursor comparisons and witnesses raw. Only the
+    // quote spellings vary; all are generated from these same two accounts.
+    const left = paymentAddresses(a.address), right = paymentAddresses(b.address);
+    const close = [];
+    for (let i=0; i<Math.max(left.length,right.length); i++) {
+      close.push(this.db.prepare(directRunnerStatements.close)
+        .bind(through,JSON.stringify(witnesses),through-LATE_PAYMENT_RESERVE_GRACE_SEC,Math.max(a.since,b.since),
+          left[i] ?? a.address,right[i] ?? b.address,a.address,a.lt,a.hash,b.address,b.lt,b.hash));
+    }
+    await this.db.batch(close);
   }
 
   async releaseExpiredGramReservations(scanThroughSec) {
