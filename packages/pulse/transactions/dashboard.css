@@ -542,3 +542,108 @@ button.btn.disconnect{color:#ff8383}
  .guide-actions .btn{font-size:13px;padding-inline:6px}
  .start-guide li{gap:9px}
 }
+
+/* Quest. Leave the shell, prices and actions still while the cards unfold. */
+.tx-quest .quest-stage .halo{
+ background:
+   radial-gradient(ellipse 41% 11% at 50% 81%,var(--glow-line),transparent),
+   radial-gradient(ellipse 51% 43% at 50% 57%,var(--glow),transparent)
+}
+.tx-quest .quest-stage .halo::after{
+ border-bottom-color:var(--accent);
+ box-shadow:0 2px 8px var(--glow-line),inset 0 -2px 6px var(--glow)
+}
+/* Fine, concentric traces echo the engraving on the card faces. */
+.tx-quest:not([data-pending]) .quest-stage::before{
+ content:"";position:absolute;inset:0;pointer-events:none;
+ background:repeating-radial-gradient(ellipse 48% 31% at 50% 65%,transparent 0 9%,var(--glow) 9.5%,transparent 10%);
+ mask-image:radial-gradient(ellipse 50% 44% at 50% 59%,#000 34%,transparent 100%)
+}
+[data-theme=light] .tx-quest .quest-stage .fan .pass{
+ box-shadow:-5px 4px 12px #0002,0 12px 20px #0002,inset 0 1px 1px #fffa,inset 0 0 0 1px #0001
+}
+.tx-quest .quest-status button{min-height:40px;flex:none}
+.tx-quest .quest-status strong{line-height:1.3}
+.tx-quest .quest-status i{flex:none}
+.tx-quest .quest-status #timer{letter-spacing:0;white-space:nowrap}
+.tx-quest .quest-tools>*{flex:1;border-radius:14px;min-height:44px}
+.tx-quest .quest-caution button{min-height:34px;line-height:1.4}
+.tx-quest .quest-caution svg:first-child,.start-guide .guide-risk svg{color:var(--risk)}
+.tx-quest .quest-caution:lang(zh) button{font-size:clamp(12px,3.3vw,14px)}
+.quest-scale .target-scale,#modal .sheet .target-scale{
+ background:radial-gradient(ellipse 65% 100% at 100% 0,var(--glow-soft),transparent),var(--panel);
+ box-shadow:var(--panel-rim),0 4px 16px #00000008
+}
+#modal .sheet .target-scale{background-color:var(--bg);height:auto;min-height:156px}
+#modal .target-scale+.public-chart{margin-top:12px}
+.target-scale .scale-caption:first-child{white-space:nowrap}
+.target-scale .scale-caption:first-child>span{font-weight:500;color:var(--ink)}
+.target-scale .scale-caption em{padding:3px 7px;border-radius:8px;background:var(--limebg);letter-spacing:0}
+.target-scale .scale-values{--fit:calc(75cqw / var(--digits));gap:6px}
+.target-scale .scale-values :is(strong,b){
+ font-size:clamp(13px,min(8.9cqw,var(--fit)),38px);overflow-wrap:anywhere
+}
+.target-scale .scale-values b{text-align:right}
+.target-scale .scale-values i{min-width:12px}
+.target-scale .hour-track i{border-radius:4px}
+.target-scale .scale-caption:last-child{line-height:1.3;font-size:clamp(11px,3.6cqw,13px)}
+.target-scale .scale-caption:last-child b{color:var(--ink);letter-spacing:0}
+@media(max-width:365px),(max-width:760px) and (max-height:680px){
+ .tx-quest .quest-tools>*{min-height:39px}
+ .tx-quest .quest-caution button{min-height:30px}
+}
+@media(min-width:761px){
+ .tx-quest .quest-status strong{font-size:20px}
+ .tx-quest .quest-status:has(#timer) strong{font-size:clamp(14px,1.6vw,18px)}
+ .tx-quest .quest-tools>*{font-size:15px}
+}
+@media(hover:hover){
+ .tx-quest .quest-tools>:hover,.tx-quest .quest-status button:hover{background:var(--limebg);color:var(--accent)}
+ .tx-quest .quest-tools>:hover svg{color:inherit}
+ .tx-quest .quest-caution button:hover{color:var(--ink)}
+}
+@media(prefers-reduced-motion:no-preference){
+ .tx-quest .quest-stage[data-deal] .fan .pass{animation:deal-cards .55s cubic-bezier(.18,.82,.22,1.08) backwards}
+ .tx-quest .quest-stage[data-deal] .fan .pass:last-child{animation-duration:.43s}
+ .tx-quest .quest-stage[data-deal] .fan .pass::before{animation:polish .58s .18s ease backwards}
+ .tx-quest .quest-stage[data-deal] .fan .pass:nth-child(2)::before{animation-delay:.4s}
+ .tx-quest .quest-stage[data-deal] .fan .pass:last-child::before{animation-delay:.29s}
+ .tx-quest .quest-stage[data-deal] .halo::after{animation:deal-orbit .7s .05s ease-out backwards}
+ .tx-quest .quest-stage[data-deal]::after{
+   content:"";position:absolute;inset:0;pointer-events:none;opacity:0;z-index:2;
+   --spark:var(--accent) 1px,transparent 2px;
+   background:radial-gradient(circle at 14% 40%,var(--spark)),radial-gradient(circle at 9% 51%,var(--spark)),
+    radial-gradient(circle at 26% 18%,var(--spark)),radial-gradient(circle at 69% 12%,var(--spark)),
+    radial-gradient(circle at 78% 20%,var(--spark)),radial-gradient(circle at 92% 54%,var(--spark)),
+    radial-gradient(circle at 83% 75%,var(--spark)),radial-gradient(circle at 15% 77%,var(--spark));
+   animation:deal-dust .81s .1s ease-out
+ }
+ .tx-quest:has(.quest-entry .primary:focus-visible) .fan .pass:last-child{transform:translateY(-5%) rotate(0)}
+ .tx-quest:has(.quest-entry .primary:active) .fan .pass{
+   transform:translateY(9%) rotate(-4deg) scale(.94);transition-duration:95ms
+ }
+ .target-scale .scale-values i::before,.target-scale .hour-track i:nth-child(8)::before{
+   animation-duration:1.55s;animation-iteration-count:1;animation-fill-mode:both
+ }
+ .quest-stage:not([data-deal])+.quest-scale :is(.scale-values,.hour-track) i::before{content:none}
+ .start-guide article:not([hidden]) li>span{animation:quest-step-in .28s cubic-bezier(.23,.72,.25,1.2) backwards}
+ .start-guide li:nth-child(2)>span{animation-delay:45ms}
+ .start-guide li:nth-child(3)>span{animation-delay:90ms}
+}
+@media(prefers-reduced-motion:no-preference) and (hover:hover){
+ .tx-quest:has(:is(.quest-stage,.quest-entry .primary:not(:active)):hover) .fan .pass:first-child{transform:translate(-49%,8%) rotate(-25deg)}
+ .tx-quest:has(:is(.quest-stage,.quest-entry .primary:not(:active)):hover) .fan .pass:nth-child(2){transform:translate(49%,8%) rotate(25deg)}
+ .tx-quest:has(:is(.quest-stage,.quest-entry .primary:not(:active)):hover) .fan .pass:last-child{transform:translateY(-5%) rotate(0)}
+ .quest-status button:hover svg{animation:quest-step-in .32s var(--ease)}
+}
+@keyframes deal-cards{from{transform:translateY(9%) rotate(-4deg) scale(.91)}}
+@keyframes deal-orbit{from{opacity:.1;transform:scale(.55)}60%{opacity:1;transform:scale(1.07)}}
+@keyframes deal-dust{from{opacity:0;transform:translateY(8%) scale(.64)}38%{opacity:.9;transform:translateY(2%) scale(.93)}to{opacity:0;transform:translateY(-3%) scale(1.04)}}
+@keyframes quest-step-in{from{transform:scale(.68) rotate(-15deg)}}
+/* A quote adds a header row above the chart in the transaction sheet. */
+@media(max-width:760px){
+ #modal .target-scale+.public-chart{grid-template-rows:auto auto auto;row-gap:10px}
+ #modal .public-chart:has(.verified-prices) .public-figure{grid-row:3}
+ #modal .public-chart:has(.verified-prices) .public-bars{grid-row:3}
+ #modal .public-chart:has(.public-bars button:nth-child(4),[data-chart=stake][aria-pressed=true]) .public-bars{grid-row:4}
+}

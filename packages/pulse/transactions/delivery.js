@@ -4,7 +4,7 @@ import {mainnetKey, requireThat} from './client.js';
 import {creditSku, shareableSku, stage} from './milestones.js';
 import {reference} from './verification.js';
 import {a9Display} from '../js/money.js';
-import {icon} from '../js/primitives.js';
+import {icon, reduce} from '../js/primitives.js';
 
 const pending = new Set(['checking','paid','sending','credit','review','refund']);
 export function deliveryState(o, purchase) {
@@ -360,6 +360,30 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
   return { arm, restore, wake, pause, close, current: () => business?.p, state };
 }
 
+// Move only the live panel. Avoid snapshots of receipts and never delay
+// status updates or navigation for an animation.
+function setCompact(panel,small) {
+  const motion=panel.animate && !reduce?.matches && !document.hidden;
+  const before=motion && panel.getBoundingClientRect();
+  panel.classList.toggle('compact',small);
+  panel.querySelector('.instant-fold')?.setAttribute('aria-expanded',String(!small));
+  if (!before?.width) return;
+  panel.getAnimations().find(a=>a.id==='a9-receipt')?.cancel();
+  const after=panel.getBoundingClientRect();
+  if (!after.width) return;
+  const x=before.right-after.right, y=before.top-after.top;
+  const crop=Math.max(0,after.height-before.height);
+  panel.animate([
+    {transform:`translate(${x}px,${y}px) scaleX(${before.width/after.width})`,
+     clipPath:`inset(0 0 ${crop}px round 32px)`},
+    {transform:'none',clipPath:'inset(0 round 25px)'}
+  ],{id:'a9-receipt',duration:320,easing:'cubic-bezier(.2,.78,.2,1)'});
+}
+
+export function expandDelivery(panel) {
+  if (panel.classList.contains('compact')) setCompact(panel,false);
+}
+
 export function renderDelivery(panel,p,t,close,animate,offline) {
   const {sku,state,item:o}=p;
   const labels={
@@ -401,6 +425,7 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
   const info=make('div','');
   info.append(make('small','',sku?t(sku.zh,sku.en):t('宝箱订单','Chest order')),title);
   header.append(art,info,dismiss);
+  const focused=panel.contains(document.activeElement) ? document.activeElement : null;
   panel.replaceChildren(header);
   if (animate) panel.append(stage(o.issuedCards.slice(0,3).map(c=>c.tier),sku.tier));
   const assets=make('dl','instant-assets');
@@ -419,14 +444,15 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
   if (credit) panel.insertAdjacentHTML('beforeend',reference(t,t('实收回执','A9 receipt'),'tx',o.payoutTxHash));
   const vault=make('a','btn '+(done?'primary':''),t('查看金库','View Vault'));
   vault.href='#/rewards?view=orders';
-  vault.onclick=()=>{if(done)close();else panel.classList.add('compact');};
   panel.append(vault);
   const fold=make('button','instant-fold',t('收起或展开','Collapse or expand'));
-  fold.onclick=()=>{
-    const small=panel.classList.toggle('compact');
-    fold.setAttribute('aria-expanded',String(!small));
-  };
+  vault.onclick=()=>{if(done)close();else setCompact(panel,true);};
+  fold.onclick=()=>setCompact(panel,!panel.classList.contains('compact'));
   header.append(fold);
   if (done) panel.classList.remove('compact');
   fold.setAttribute('aria-expanded',String(!panel.classList.contains('compact')));
+  // Keep keyboard navigation stable when a delivery poll replaces the controls.
+  if (focused?.matches('.instant-fold')) fold.focus({preventScroll:true});
+  else if (focused?.matches('.moment-close')) dismiss.focus({preventScroll:true});
+  else if (focused?.matches('a.btn')) vault.focus({preventScroll:true});
 }

@@ -16,26 +16,35 @@ body:not(:has(.language[open])) .policy h1 span[lang=en],body:has(.language[open
 .policy-art picture{width:88%;height:88%}
 .policy-layout{display:grid;grid-template-columns:clamp(216px,24%,268px) minmax(0,1fr);gap:clamp(35px,6.6vw,94px)}
 .policy-index{position:sticky;top:calc(var(--head) + 18px + env(safe-area-inset-top));scroll-target-group:auto}
-.policy-index a{display:flex;align-items:center;gap:12px;min-height:56px;color:var(--muted);font-size:15px;font-weight:500;line-height:1.4;border-bottom:1px solid var(--line)}
+.policy-index a{display:flex;align-items:center;gap:12px;min-height:56px;color:var(--muted);font-size:15px;font-weight:500;line-height:1.4;padding-inline:10px;border-radius:12px}
 .policy-index small{font-size:13px;flex:none;font-variant-numeric:tabular-nums}
 .policy-index .full{text-wrap:balance}
 .policy-index svg{margin-left:auto;width:16px}
 .brief{display:none}
-.policy-index a:target-current{color:var(--accent);font-weight:550}
+.policy-index a:target-current{color:var(--accent);background:var(--tint);font-weight:550}
+/* Two short final sections can share the same scroll destination. Respect an explicit jump. */
+@supports (scroll-target-group:auto){
+ :root{container-type:scroll-state}
+ @container not scroll-state(scrollable:bottom){
+  .policy:has(.policy-section:nth-last-child(2)>h2:focus) .policy-index a:last-child:not(:hover){color:var(--muted);background:transparent;font-weight:500}
+  .policy:has(.policy-section:nth-last-child(2)>h2:focus) .policy-index a:nth-last-child(2){color:var(--accent);background:var(--tint);font-weight:550}
+ }
+}
 @supports not (scroll-target-group:auto){
- .policy:not(:has(article :target)) .policy-index a:first-child,.policy:has(#section-1:target) [href="#section-1"],.policy:has(#section-2:target) [href="#section-2"],.policy:has(#section-3:target) [href="#section-3"],.policy:has(#section-4:target) [href="#section-4"]{color:var(--accent)}
+ .policy:not(:has(article :target)) .policy-index a:first-child,.policy:has(#section-1:target) [href="#section-1"],.policy:has(#section-2:target) [href="#section-2"],.policy:has(#section-3:target) [href="#section-3"],.policy:has(#section-4:target) [href="#section-4"]{color:var(--accent);background:var(--tint)}
 }
 .policy-section{padding:6px 0 34px;margin-bottom:28px;border-bottom:1px solid var(--line)}
 .policy h2,.summary-box h3{display:flex;gap:15px;align-items:center}
 .policy h2{font-size:clamp(25px,2.45vw,32px);margin-bottom:22px;letter-spacing:-.03em}
-.policy h2 small{font-size:16px;flex:none;padding:10px 12px;color:var(--accent);background:var(--tint);border-radius:13px;font-weight:550;letter-spacing:0}
+.policy h2 small{font-size:16px;flex:none;padding:10px 12px;color:var(--accent);background:var(--tint);border-radius:13px;font-weight:550;letter-spacing:0;font-variant-numeric:tabular-nums}
+.policy h2:target small{background:var(--accent);color:var(--bg)}
 .policy h2:focus-visible{outline:0}
 .policy h2:focus-visible small{outline:2px solid var(--accent);outline-offset:2px}
 .unit{white-space:nowrap}
 .clause p{color:var(--muted);line-height:1.9;text-wrap:pretty}
 .clause h3,.summary-box h3{font-size:18px;letter-spacing:-.015em;font-weight:550}
 .clause h3{margin-bottom:6px;display:flex;align-items:center;gap:10px}
-.clause h3:before{content:"";width:7px;height:7px;border-radius:3px;background:var(--accent)}
+.clause h3:before{content:"";width:7px;height:7px;flex:none;border-radius:3px;background:var(--accent)}
 .clause+.clause{margin-top:22px}
 .summary-box{--detail:var(--accent);border-radius:22px;padding:22px 26px 6px;background:linear-gradient(120deg,color-mix(in srgb,var(--detail) 5%,var(--panel)),var(--panel));box-shadow:inset 0 0 0 1px var(--line);margin:24px 0 0}
 .terms .summary-box{--detail:var(--risk);margin:0 0 24px}
@@ -48,8 +57,13 @@ body:not(:has(.language[open])) .policy h1 span[lang=en],body:has(.language[open
 .example-note{display:flex;align-items:center;gap:7px;border-top:1px solid var(--line);font-size:14px;color:var(--muted);line-height:1.4;padding:5px 0}
 .example-note a{display:flex;align-items:center;gap:6px;min-height:44px;margin-left:auto;font-weight:500;color:var(--accent);white-space:nowrap}
 .example-note .i-forward{width:16px;color:var(--accent)}
-@media(hover:hover){.policy-index a:hover{color:var(--accent)}}
-@media(prefers-reduced-motion:no-preference){
+@media(hover:hover){
+ .policy-index a:hover{color:var(--accent);background:var(--tint)}
+ .example-note a:hover{text-decoration:underline;text-underline-offset:4px}
+}
+@media screen and (prefers-reduced-motion:no-preference){
+ .policy-index svg,.example-note a svg{transition:transform .24s ease}
+ @media(hover:hover){:is(.policy-index,.example-note) a:hover svg{transform:translateX(3px)}}
  .policy-art :is(svg,picture){animation:stamp .6s cubic-bezier(.18,.78,.22,1) backwards}
  @keyframes stamp{from{transform:translateY(9px) rotate(-6deg) scale(.96)}}
 }
@@ -58,8 +72,7 @@ body:not(:has(.language[open])) .policy h1 span[lang=en],body:has(.language[open
  .policy-hero{margin:17px 0 13px;border-radius:24px;min-height:210px}
  .policy-layout{display:block}
  .policy-index{position:static;display:flex;gap:4px;margin:0 0 18px}
- .policy-index a{flex:1;flex-direction:column;justify-content:center;gap:5px;min-height:60px;text-align:center;border:0;border-radius:14px;font-size:14px}
- .policy-index a:target-current{background:var(--tint)}
+ .policy-index a{flex:1;flex-direction:column;justify-content:center;gap:5px;min-height:60px;text-align:center;border:0;border-radius:14px;font-size:14px;padding-inline:0}
  .policy-index small{font-size:12px}
  .brief{display:block}
  .policy-index :is(svg,.full){display:none}

@@ -41,8 +41,22 @@ const notFound = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>A9 · 404</title>
 ${iconLinks}
-<style>body{background:#0a0e11;color:#f4f7f5;font:18px system-ui;text-align:center;padding:15vh 1rem}a{color:#78ee82}</style>
-</head><body><h1>404</h1><p>页面不存在 · Page not found</p><a href="/">A9 首页 · Home</a></body></html>\n`;
+<style>
+body{margin:0;display:grid;min-height:100svh;place-items:center;background:#03090c;color:#fbfbfc;font:16px/1.5 system-ui;text-align:center}
+main{padding:32px 16px}
+h1{font-size:clamp(76px,20vw,116px);line-height:1;margin:0;letter-spacing:-.045em}
+h1 span{color:#31f92e}
+img{width:52px;height:52px;margin-bottom:16px;box-shadow:0 0 46px #31f92e24;border-radius:12px}
+p{color:#afb7bd;margin:18px 0 28px;text-wrap:balance}
+a{display:inline-block;background:#31f92e;color:#04090c;padding:13px 25px;border-radius:28px;text-decoration:none;font-weight:650}
+a:focus-visible{outline:2px solid currentColor;outline-offset:-5px}
+@media(prefers-reduced-motion:no-preference){
+ img{animation:arrive .48s cubic-bezier(.22,.86,.28,1.28)}
+ @keyframes arrive{from{transform:scale(.68) rotate(-18deg)}}
+ a{transition:transform .22s ease-out}a:active{transform:scale(.97)}
+}
+</style></head><body><main><img src="/mark.svg" alt="A9"><h1>4<span>0</span>4</h1>
+<p>页面不存在 · <span lang="en">Page not found</span></p><a href="/">A9 首页 · <span lang="en">Home</span></a></main></body></html>\n`;
 const early = readFileSync(new URL('./js/early-read.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
 if (/<\/script/i.test(early)) throw Error('Review public read script');
 const hash = createHash('sha256').update(early).digest('base64');
@@ -70,6 +84,12 @@ async function addMainnetMetadata(files) {
       iconHash !== '88e69848d0fd001bfd0575b127ce8a16f833de5c6e246ad262ab66b66e6f0eb4') {
     throw Error('Review mainnet token metadata, icon and wallet manifest');
   }
+}
+
+// Ship one versioned stylesheet on every surface. No runtime CSS imports.
+export async function shellStyles(base) {
+  const layers = ['pwa.css','motion.css','quest-motion.css','cards-motion.css'];
+  return Buffer.concat([base,...await Promise.all(layers.map(source))]);
 }
 
 export async function compactStyle(css) {
@@ -423,7 +443,7 @@ export async function collectAssets({out, network, surface}) {
   }
   const files = new Map();
   for (const file of resources) files.set(file, await source(file));
-  files.set('style.css', Buffer.concat([files.get('style.css'),await source('pwa.css')]));
+  files.set('style.css', await shellStyles(files.get('style.css')));
   files.set('account.css', await source('js/account.css'));
   for (const [name,content] of files) {
     if(name.endsWith('.css'))files.set(name,await compactStyle(content));

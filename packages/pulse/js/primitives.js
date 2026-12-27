@@ -84,14 +84,31 @@ export function captureNavigation() {
       mark.style.left = (x - nav.getBoundingClientRect().left)+'px';
       mark.style.setProperty('--tab-width',box.width+'px');
       nav.append(mark);
+      // Stretch along the path, then gather under the new label. The marker
+      // alone travels. Hit targets, text and keyboard focus stay in place.
+      const pill=selector==='.m-tabs';
       const move = mark.animate([
         {transform:`translateX(${dx}px)`},
-        {transform:`translateX(${dx*.42}px) scaleX(${selector==='.m-tabs'?1.06:1.45})`,offset:.34},
+        {transform:`translateX(${dx*.48}px) scale(${pill?'1.14,.93':'1.85,.78'})`,offset:.32},
+        {transform:`translateX(${Math.sign(dx)*-2}px) scale(.95,1.08)`,offset:.76},
         {transform:'none'}
-      ],{duration:240,easing:'cubic-bezier(.25,.72,.22,1)'});
+      ],{duration:310,easing:'cubic-bezier(.24,.61,.29,1)'});
       move.onfinish = move.oncancel = () => mark.remove();
     }
   };
+}
+
+// Animate only the arriving content. No captured screen, stale amount or
+// outgoing wallet address survives a render. Keep fixed layers outside it.
+export function enterView(app) {
+  if (reduce?.matches || document.hidden || !app.animate) return;
+  const sections=app.querySelectorAll(':scope > :is(.page-head,.tx-list,.m-page,.dashboard,.panel,.empty)');
+  for (const [i,node] of Array.from(sections).slice(0,3).entries()) {
+    node.animate([
+      {opacity:.68, transform:'perspective(960px) translateY(8px) rotateX(-2.5deg) scale(.989)'},
+      {opacity:1, transform:'none'}
+    ],{id:'a9-enter',duration:230,delay:i*28,fill:'backwards',easing:'cubic-bezier(.19,.78,.24,1)'});
+  }
 }
 
 // Only the handle drags. Keep scrolling available over the sheet's contents.
@@ -139,7 +156,8 @@ export function bindSheet(modal,dismissSheet) {
       slide.onfinish=dismissSheet;
       return;
     }
-    if(dy && !reduce.matches) modal.animate([{transform:'translateY('+dy+'px)'},{transform:'translateY(0)'}],{duration:210,easing:'cubic-bezier(.18,.78,.18,1)'});
+    if(dy && !reduce.matches) modal.animate([{transform:'translateY('+dy+'px)'},{transform:'translateY(0)'}],
+      {duration:270,easing:'cubic-bezier(.18,.86,.24,1.16)'});
   }
   for(const key of ['pointerup','pointercancel','lostpointercapture'])modal.addEventListener(key,settle);
   return reset;

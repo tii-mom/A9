@@ -1,4 +1,5 @@
 import { a9Line } from '../js/money.js';
+import { cardFace } from '../js/primitives.js';
 import { reference } from './verification.js';
 import { failureNotice } from './notices.js';
 import { V175_CODE } from '../../../backend/src/v175/constants.mjs';
@@ -255,6 +256,8 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       'One entry per round. Use up to three cards, including one free starter. You supply the A9 from your wallet.')));
     const slots = [];
     const total = line(t('锁仓合计','Total stake'),'');
+    total.setAttribute('aria-live','polite');
+    total.setAttribute('aria-atomic','true');
     const info = note('');
     info.classList.add('stake-gap');
     const submit = button(t('核对锁仓','Review stake'), () => reviewStake(selected(),portfolio), true);
@@ -282,9 +285,12 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       submit.disabled = !chosen.length || short > 0n || !windowOpen(current);
     };
     for (let index = 1; index <= 3; index++) {
-      const label = element('label','bill-row');
+      const label = element('label','bill-row stake-slot');
+      const caption = element('span','slot-label',t('卡槽 ','Slot ') + index);
+      const preview = element('span','slot-face');
+      preview.setAttribute('aria-hidden','true');
+      caption.prepend(preview);
       const select = element('select','btn');
-      select.style.maxWidth = '75%';
       select.append(new Option(t('未插入','Empty'),''));
       for (const c of owned) {
         const source = c.sourceKind === 'NEWBIE_FREE' ? t('新人 ','Free ') : '';
@@ -293,9 +299,15 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
         option.title=exact;
         select.append(option);
       }
-      select.addEventListener('change',update);
+      select.addEventListener('change',()=>{
+        update();
+        // Mirror the native selection only. The select remains the source of truth.
+        const card=owned.find(c=>c.cardId===select.value);
+        preview.classList.toggle('released',!card && preview.hasChildNodes());
+        preview.innerHTML=card ? cardFace(card.tier,card.faceValueRaw) : '';
+      });
       slots.push(select);
-      label.append(element('span','',t('卡槽 ','Slot ') + index),select);
+      label.append(caption,select);
       block.append(label);
     }
     block.append(total,line(attached,'0.30 GRAM'),info,submit);

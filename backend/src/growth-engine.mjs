@@ -1012,13 +1012,28 @@ export function renderOgLandingHtml({ type, id, title, description, imageUrl, tg
   <meta name="twitter:description" content="${safeDesc}" />
   <meta name="twitter:image" content="${safeImg}" />
   <meta http-equiv="refresh" content="1;url=${safeLink}" />
+  <style>
+    body{margin:0;display:grid;min-height:100svh;place-items:center;background:#03090c;color:#fbfbfc;font:16px/1.55 system-ui,sans-serif}
+    main{width:min(90%,440px);box-sizing:border-box;padding:clamp(20px,6vw,32px);border-radius:26px;border:1px solid #2a3036;
+      background:radial-gradient(ellipse at 100% 0,#31f92e17,transparent 65%),#111417;overflow-wrap:anywhere}
+    h1{margin:0;font-size:clamp(24px,6vw,32px);line-height:1.25;letter-spacing:-.035em;text-wrap:balance}
+    p{margin:12px 0 24px;color:#afb7bd;text-wrap:pretty}
+    a{display:flex;align-items:center;justify-content:center;gap:12px;border-radius:28px;padding:13px 16px;background:#31f92e;
+      color:#04090c;text-decoration:none;font-weight:650}
+    a:after{content:"";width:8px;height:8px;transform:rotate(45deg);border:solid;border-width:2px 2px 0 0}
+    a:focus-visible{outline:2px solid white;outline-offset:4px}
+    @media(prefers-reduced-motion:no-preference){
+      main{animation:arrive .24s ease-out}a{transition:transform .18s}
+      @keyframes arrive{from{opacity:.72;transform:translateY(6px)}}a:active{transform:scale(.98)}
+    }
+  </style>
 </head>
-<body style="background:#F4F5F8;color:#141720;font-family:sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;">
-  <div style="text-align:center;margin:20px;padding:28px;background:#FFFFFF;border:2px solid #141720;border-bottom:6px solid #141720;border-radius:24px;max-width:520px;">
-    <h2>${safeTitle}</h2>
-    <p style="color:#485468;">${safeDesc}</p>
-    <a href="${safeLink}" style="display:inline-block;margin-top:16px;padding:12px 24px;border-radius:14px;background:#E60012;border-bottom:4px solid #99000B;color:#fff;text-decoration:none;font-weight:700;">Open A9 Web</a>
-  </div>
+<body>
+  <main>
+    <h1>${safeTitle}</h1>
+    <p>${safeDesc}</p>
+    <a href="${safeLink}">Open A9 Web</a>
+  </main>
 </body>
 </html>`;
 }

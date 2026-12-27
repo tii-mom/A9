@@ -1,0 +1,22 @@
+/* Chart interactions. Keep a datum at its actual position while changing views. */
+.public-chart .public-bars button{border-radius:10px;outline-offset:-1px}
+.public-chart .public-bars button:focus-visible,.quest-grid .history-item:focus-visible{background:var(--quiet)}
+.quest-grid .history-item:focus-visible{outline-offset:-2px}
+.public-ticket .price-pair span:last-child b{color:var(--accent)}
+.quest-grid .chart .bounds button[aria-current=true]{color:var(--accent)}
+@media(hover:hover){
+ .public-chart .public-bars button:hover{background:var(--quiet)}
+ .public-chart .public-bars button:hover i:not(.unknown){box-shadow:0 0 0 1px var(--accent)}
+ .public-ticket .price-pair:hover,.public-ticket .round-summary:hover{background:var(--quiet)}
+}
+@media(prefers-reduced-motion:no-preference){
+ .plot:not(.show) .trace.replot{animation:quote-in .24s ease-out}
+ .plot.show .cross::before{animation:cursor-in .22s var(--ease)}
+ .plot.show output{animation:quote-in .15s ease-out}
+ .public-chart .public-bars button i{transition:opacity .2s ease-out}
+ .quest-grid .chart .quest-target:is(:active,:focus-visible) svg{animation:cursor-in .3s var(--ease)}
+ .public-ticket:has(.price-pair:is(:active,:focus-visible)) .fan .pass::before,
+ .quest-grid:has(.quest-target:is(:focus-visible,:active)) .fan .pass::before{animation:polish .6s ease}
+}
+@keyframes quote-in{from{opacity:.4}}
+@keyframes cursor-in{from{scale:.6}66%{scale:1.14}}

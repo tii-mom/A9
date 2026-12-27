@@ -3,7 +3,7 @@ import './route-metadata.js';
 import {installGuide} from './install.js';
 import {loadPublicData} from './public-data.js';
 import {a9Line, a9Markup, scale, usd} from './money.js';
-import {bindSheet, captureNavigation, cardFace, icon, paperLink, paperPath, policyLinks, questHeading, ticketArt} from './primitives.js';
+import {bindSheet, captureNavigation, enterView, cardFace, icon, paperLink, paperPath, policyLinks, questHeading, ticketArt} from './primitives.js';
 import {roundGuide} from './round-guide.js';
 import {market, chestDetail} from './live-market.js';
 
@@ -599,6 +599,7 @@ header.addEventListener('mousedown',event=>{
 window.addEventListener('hashchange',()=>{
   if (paintedHash === location.hash) return;
   const glide = captureNavigation();
+  const withinMarket = route().route.tab === 'market' && app.querySelector('.m-live');
   modal.close();
   const wasTeam = onTeam;
   onTeam = staticTeam();
@@ -620,6 +621,7 @@ window.addEventListener('hashchange',()=>{
   }
   render();
   glide?.();
+  if (!withinMarket) enterView(app);
   window.scrollTo(0,0);
 });
 document.addEventListener('visibilitychange',()=>document.hidden ? stop() : refresh(true));

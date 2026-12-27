@@ -323,7 +323,12 @@ async function review(options){
       await close();
       await click('.tier-filter button:nth-child(3)');
       await loc('.buy-controls select').selectOption({index:1});
+      // Tier changes fetch a fresh page. Check the resulting listings, not
+      // the transient empty grid while the intercepted request is in flight.
+      await wait('.offer-grid .listing');
       assert.equal(await p.locator('.listing').count(),2);
+      for (const label of await p.locator('.listing .between>b').allTextContents())
+        assert.match(label,/^T2 ·/);
       await shot('filter');
       await loc('.buy-controls select').selectOption({index:2});
       await assertPage('latest');

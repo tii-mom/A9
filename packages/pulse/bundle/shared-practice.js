@@ -1,4 +1,4 @@
-import{L as e,P as l,f as d,ga as s,la as p,oa as u,z as n}from"./shared-chunk.js";var h=`.practice{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+import{M as e,Q as l,f as d,ha as s,ma as p,pa as u,z as n}from"./shared-chunk.js";var h=`.practice{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .practice .practice-board{
   padding:var(--inset);border-radius:21px;box-shadow:inset 0 0 0 1px var(--rim);
   background:radial-gradient(ellipse 72% 105% at 100% 0,color-mix(in srgb,var(--accent) 20%,transparent),transparent),var(--well)

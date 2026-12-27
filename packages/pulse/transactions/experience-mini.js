@@ -1,4 +1,4 @@
-import {deliveryObserver,renderDelivery} from './delivery.js';
+import {deliveryObserver,expandDelivery,renderDelivery} from './delivery.js';
 import {workbench} from './workbench.js';
 import {panel,newbieReceipt,chestReceipt,showNewbie,showFreeChest,showFusion,showReceipt,nextFusion,shareableSku} from './milestones.js';
 import {buySummary} from '../js/live-market.js';
@@ -12,7 +12,8 @@ import {failureNotice} from './notices.js';
 import {manualSafariReturn} from './return-policy.js';
 import {readTelegramInitData, readLaunchReferral, buildInviteLinks, readChestLaunch, chestLink} from './launch.js';
 import {raw,fullAmount,a9Display,a9Line,overview} from '../js/money.js';
-import {icon} from '../js/primitives.js';
+import {bindSheet,icon} from '../js/primitives.js';
+import {walletButton, connectionFeedback, showAmount} from './controls.js';
 import {dashboard, priceStatus, guide, pricePanel, questFrame, resources} from './dashboard.js';
 import {about, reference} from './verification.js';
 import {privateView, marketTools, decodeChests, mountCatalog, catalogSummary, walletArt, inventoryTiles, rewardDial, rewardProgress, face, newbieOffer, referralDrops} from './panels.js';
@@ -538,8 +539,13 @@ async function signIn(skuId) {
   resumeVersion++;
   checkingSession = false;
   client.clear();
-  try { return await login(skuId); }
-  finally { signingIn = false; }
+  try {
+    connectionFeedback(t,true);
+    return await login(skuId);
+  } finally {
+    signingIn = false;
+    connectionFeedback(t,false);
+  }
 }
 async function login(skuId) {
   const here = visit;
@@ -573,6 +579,7 @@ async function login(skuId) {
   me = user;
   if (skuId && here===visit && Date.now()<until) returnSku={id:skuId,until};
   render();
+  document.querySelector('#header [data-linked]')?.classList.add('wallet-arrived');
   // Referral attribution never delays or blocks sign-in: submit once in the
   // background and repaint when the status is known.
   if (pendingReferral) void attributePendingReferral().then(()=>{
@@ -611,7 +618,7 @@ function walletMenu() {
   close.setAttribute('aria-label',t('关闭','Close'));
   close.innerHTML = icon('x',20);
   close.onclick = ()=>menu.close();
-  const head = el('div','between');
+  const head = el('div','between sheet-head');
   head.append(el('h2','',title),close);
   const copy = el('button','wallet-copy');
   copy.dataset.copyRef = full;
@@ -637,8 +644,8 @@ function walletMenu() {
   const exit = btn(t('断开连接','Disconnect'),logout,'wide disconnect');
   sheet.append(change,exit);
   menu.append(sheet);
-  menu.onclose = ()=>menu.remove();
-  menu.onclick = event=>{ if (event.target === menu) menu.close(); };
+  const resetSheet=bindSheet(menu,()=>menu.close());
+  menu.onclose = ()=>{resetSheet();menu.remove();};
   document.body.append(menu);
   menu.showModal();
   close.focus({preventScroll:true});
@@ -976,7 +983,7 @@ function orderActions(host,o,wallet) {
         const sku=settings?.chestMall?.skus?.find(s=>s.skuId===o.skuId);
         if (!sku) return failure();
         if (delivery.current()?.order?.orderId===o.orderId) {
-          deliveryPanel.classList.remove('compact');
+          expandDelivery(deliveryPanel);
           void delivery.wake();
         } else delivery.arm({wallet,sku,order:o,config:settings,live:false})();
       }));
@@ -1187,9 +1194,11 @@ function personal(host,wallet,query,team,config) {
   refresh.setAttribute('aria-label',refresh.title);
   refresh.innerHTML=icon('refresh',17);
   balance.querySelector('h2').append(eye,sync,refresh);
-  const amount=el('strong','v-placeholder loading-sheen');
+  const amount=el('button','v-placeholder loading-sheen');
+  amount.disabled=true;
   const address=el('div','wallet-line');
-  const gram=el('strong','gram');
+  const gram=el('button','gram');
+  gram.disabled=true;
   address.append(gram);
   for(const [label,value,name] of [[t('地址','Address'),friendlyWallet(wallet),'address'],
       [t('邀请码','Invite'),me.referralCode,'invite-code']]){
@@ -1239,7 +1248,11 @@ function personal(host,wallet,query,team,config) {
   for(const [key,label] of [['orders',t('订单','Orders')],['benefits',t('福利与助力','Gifts & assists')],['settings',t('设置与通知','Settings')]]){
     const tab=el('button','',label);
     tab.dataset.view=key;
-    tab.onclick=()=>select(key);
+    tab.onclick=()=>{
+      if (saved.tab===key) return;
+      select(key);
+      views[key].classList.add('tab-arrived');
+    };
     tabs.append(tab);
   }
   select(Object.hasOwn(views,query.view)?query.view:pendingChest?'benefits':saved.tab||'orders');
@@ -1249,28 +1262,24 @@ function personal(host,wallet,query,team,config) {
   const chain=el('div','free-chain');
   free.append(chain);
   form(free,t('帮好友助力','Assist a friend'),[['id',t('助力码','Assist ID'),'']],({id})=>assist(wallet,id.trim()));
-  function showValue(node,value,exact) {
-    node.textContent=value;
-    for(const attr of ['title','tabindex','aria-label']) node.removeAttribute(attr);
-    if (!exact) { node.onclick=null; return; }
-    node.title=exact;
-    node.setAttribute('aria-label',exact);
-    node.tabIndex=0;
-    node.onclick=()=>workbench(host,t,t('完整数值','Full amount')).append(el('strong','',exact));
-  }
   function display() {
     const u=saved.user;
     const hidden=masked;
     eye.setAttribute('aria-label',hidden?t('显示余额','Show balance'):t('隐藏余额','Hide balance'));
     eye.innerHTML=icon(hidden?'concealed':'eye',18);
-    eye.onclick=()=>{masked=!masked;display();};
+    eye.setAttribute('aria-pressed',String(hidden));
+    eye.onclick=()=>{
+      masked=!masked;
+      display();
+      eye.querySelector('svg').classList.add('blink');
+    };
     if (u!==undefined) {
       const {text,exact}=hidden?{text:'••••••'}:a9Display(u?.balanceAvailable===true?u.a9BalanceRaw:null);
       amount.className='member-amount'+(text.length>10?' long':'');
-      showValue(amount,text,exact);
+      showAmount(host,t,amount,text,exact);
       amount.append(el('small','',' A9'));
       const nano=u?.gramBalanceAvailable===true && typeof u.gramNano==='string' && /^(0|[1-9]\d*)$/.test(u.gramNano)?u.gramNano:null;
-      showValue(gram,hidden?'•••• GRAM':nano===null?t('GRAM 待核验','GRAM pending'):overview(nano).text+' GRAM',
+      showAmount(host,t,gram,hidden?'•••• GRAM':nano===null?t('GRAM 待核验','GRAM pending'):overview(nano).text+' GRAM',
         hidden||nano===null?'':fullAmount(nano)+' GRAM');
       gram.insertAdjacentHTML('afterbegin','<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h16L10 18Z M10 4v14"/></svg>');
     }
@@ -1507,6 +1516,7 @@ function mount({app,match,data,render:paint,restore,openChest}) {
   resumeVault = null;
   if (data?.config) settings = data.config;
   for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
+  if (signingIn && !me) connectionFeedback(t,true);
   const wallet = suspended || document.hidden ? null : me?.walletKey;
   if (wallet) {
     delivery.restore(settings);
@@ -1605,7 +1615,7 @@ function chest({sku,modal,data,render}) {
     }
     verifySession(wallet);
     if (delivery.current() && !delivery.current().finished) {
-      deliveryPanel.classList.remove('compact');
+      expandDelivery(deliveryPanel);
       return paymentNote();
     }
     delivery.close();
@@ -1632,8 +1642,7 @@ export const experience = {
   // Keep Telegram's original launch fragment in memory for wallet login.
   launchHash: target?.skuId ? '#/market' : mini && target?.chestId ? '#/rewards' : null,
   teamRewards,supplyPanel,guide,
-  account:()=>'<button data-wallet class="account" aria-haspopup="dialog">'+(me && !leaving ? shortWallet(me.walletKey) : t('连接钱包','Connect wallet'))+
-    '<span class="account-icon">'+icon('wallet',18)+'</span></button>',
+  account:()=>walletButton(t,me && !leaving && shortWallet(me.walletKey),signingIn),
   vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest,
   dashboard:(options,details)=>dashboard(options,!!me,details),pricePanel,questFrame,marketTools,catalogSummary,priceStatus,about,
 };

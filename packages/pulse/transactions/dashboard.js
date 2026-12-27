@@ -21,13 +21,16 @@ export function pricePanel(t, r) {
   const base=r.roundId ? r.roundBasePriceUsdE8 : preset ? c.p0UsdE8 : null;
   const target=r.roundId ? r.targetPriceUsdE8 : preset ? c.estimatedTargetPriceUsdE8 : null;
   const quote=value=>usd(value).replace(/0+$/,'').replace(/\.$/,'');
+  const start=quote(base),goal=quote(target);
+  // Keep both prices exact. The display size adapts even at eight decimals.
+  const digits=Math.max(start.length,goal.length);
   const text=r.roundId ? t('开轮基准 · 非实时成交价','Opening reference · No live quote')
     : preset ? t('首轮参考基准 · 待建池后接入实时价','Round 1 reference · Live prices after pool launch')
     : t('首轮参考基准待核验','Round 1 reference pending');
   return `<section class="target-scale${r.roundId?'':' price-wait'}">
     <div class="scale-caption"><b>A9 <span>/ USD</span></b><span>${t('目标价','Target')}${preset?' <em>+50%</em>':''}</span></div>
-    <div class="scale-values"><strong title="${usd(base)}">${quote(base)}</strong><i></i>
-      <b title="${usd(target)}">${quote(target)}</b></div>
+    <div class="scale-values" style="--digits:${digits}"><strong title="${usd(base)}">${start}</strong><i${base==null || target==null?' hidden':''}></i>
+      <b title="${usd(target)}">${goal}</b></div>
     <div class="hour-track" aria-hidden="true">${'<i></i>'.repeat(12)}</div>
     <div class="scale-caption"><span>${text}</span><b>${t('通关线','Goal')} 8/12</b></div>
   </section>`;
@@ -44,9 +47,12 @@ function entry(t,r,signedIn) {
 }
 
 export function questFrame(t,content) {
+  // The old view is still mounted during a refresh. Deal only on entry or
+  // when replacing the initial skeleton, never on a poll or locale repaint.
+  const deal=content && !globalThis.document?.querySelector('#app > .tx-quest:not([data-pending])');
   return `<div class="tx-quest"${content?'':' data-pending role="status" aria-label="'+t('加载冲关','Loading quest')+'"'}>
     <div class="quest-status">${content?.status||''}</div>
-    <div class="quest-stage" aria-hidden="true"><div class="halo"></div>${content?.art||''}</div>
+    <div class="quest-stage" aria-hidden="true"${deal?' data-deal':''}><div class="halo"></div>${content?.art||''}</div>
     <div class="quest-scale">${content?.prices||''}</div>
     <div class="quest-entry">${content?.cta||''}</div>
     <div class="quest-tools">${content?.tools||''}</div>
@@ -60,12 +66,12 @@ export function dashboard({t,data:r,fan,roundName,label,clock,historyRows},signe
   const more=r.roundId?`data-round="${r.roundId}"`:'data-action="rules"';
   if(!details) return questFrame(t,{
     status:`<strong><i></i>${name}${r.roundId?' · '+label(r.state):''}${active?` <b id="timer">${clock(r)}</b>`:''}</strong>
-      <button data-action="expand-price">${icon('chart',16)}${t('行情','Prices')}</button>`,
+      <button data-action="expand-price" aria-haspopup="dialog">${icon('chart',16)}${t('行情','Prices')}</button>`,
     art:fan(),prices:pricePanel(t,r),cta:entry(t,r,signedIn),
-    tools:`<button data-action="guide">${icon('help',17)}${t('玩法指南','Guide')}</button>
-      <button data-action="round-info">${icon('trophy',17)}${t('本轮详情','Details')}</button>
+    tools:`<button data-action="guide" aria-haspopup="dialog">${icon('help',17)}${t('玩法指南','Guide')}</button>
+      <button data-action="round-info" aria-haspopup="dialog">${icon('trophy',17)}${t('本轮详情','Details')}</button>
       <a href="#/team">${icon('team',17)}${t('战队','Squad')}</a>`,
-    risk:`<button data-action="rules">${icon('shieldAlert',14)}${t('未通关损失本金 5% / 10% · 提前解押损失 15%','Stake loss · Failure 5% / 10% · Early exit 15%')}${icon('chevronRight',13)}</button>`
+    risk:`<button data-action="rules" aria-haspopup="dialog">${icon('shieldAlert',14)}${t('未通关损失本金 5% / 10% · 提前解押损失 15%','Stake loss · Failure 5% / 10% · Early exit 15%')}${icon('chevronRight',13)}</button>`
   });
   const tile = (key,title,value) => `<button class="tile" ${more} aria-haspopup="dialog">
     <i class="instrument ${key}" aria-hidden="true"></i>
