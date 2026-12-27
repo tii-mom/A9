@@ -3,6 +3,7 @@
 // and promo_budget_ledger buckets (stake_referral: 200,000,000 A9, round_airdrop: 50,000,000 A9).
 import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
 import { BudgetError } from './promo-budget.mjs';
+import { rankedPage } from './ranked-page.mjs';
 import {
   computeStakeReferralCards,
   STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND,
@@ -50,15 +51,20 @@ export function computeStakeReferralCommissionRaw(refereeRewardRaw) {
   return (reward * STAKE_REFERRAL_BPS) / BPS_DENOMINATOR;
 }
 
+function checkedRoundId(roundId) {
+  const rId = Number(roundId);
+  if (!Number.isInteger(rId) || rId < 1) {
+    throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
+  }
+  return rId;
+}
+
 /**
  * Deterministic equal-probability winner selection using SHA-256(seedHash + ":" + roundId).
  * Deduplicates participants by canonical addressKey and sorts lexicographically for full auditability.
  */
 export async function pickDeterministicAirdropWinner(roundId, participants, seedHash) {
-  const rId = Number(roundId);
-  if (!Number.isInteger(rId) || rId < 1) {
-    throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
-  }
+  const rId = checkedRoundId(roundId);
   const cleanSeed = String(seedHash || '').trim();
   if (!cleanSeed) {
     throw new V17RewardError('BAD_SEED_HASH', 'seedHash is required');
@@ -175,7 +181,99 @@ async function resolveBucketRemaining(budgetLedger, bucketKey) {
   return { bucketCapRaw: null, bucketRemainingRaw: null, bucketStatus: 'UNKNOWN' };
 }
 
+// The only two legacy monetary reward types. SQL identifiers never come from requests.
+const referralCredit = {
+  table: 'stake_referral_credits', idCol: 'credit_id', bucketKey: 'stake_referral',
+  recipient: 'referrerWallet', format: row => formatCreditRow(row, { maskReferee: false }),
+};
+const airdropPrize = {
+  table: 'round_jackpot_draws', idCol: 'round_id', bucketKey: 'round_airdrop',
+  recipient: 'winnerWallet', format: row => formatDrawRow(row, { maskWinner: false }),
+};
+
+function paymentResult(kind, row, duplicate = false, budgetExhausted = false) {
+  return { ...kind.format(row), duplicate, budgetExhausted };
+}
+
+async function creditInMemory(kind, row, amount, promoEngine, budgetLedger, nowSec) {
+  let reserved = false;
+  if (typeof budgetLedger?.reserve === 'function') {
+    try {
+      const result = await budgetLedger.reserve(kind.bucketKey, amount.toString(), nowSec);
+      reserved = !result?.legacySkipped;
+    } catch (e) {
+      if (e instanceof BudgetError && e.code === 'PROMO_BUDGET_EXHAUSTED') {
+        return paymentResult(kind, row, false, true);
+      }
+      throw e;
+    }
+  }
+
+  // An overlapping request may have completed while reserve() was pending.
+  const release = () => budgetLedger.release(kind.bucketKey, amount.toString(), nowSec);
+  if (row.status !== 'PENDING') {
+    if (reserved && typeof budgetLedger.release === 'function') await release();
+    return paymentResult(kind, row, true);
+  }
+  row.status = 'CREDITED';
+  try {
+    if (typeof promoEngine?.creditReward === 'function') {
+      await promoEngine.creditReward(row[kind.recipient], amount, nowSec);
+    }
+  } catch (e) {
+    row.status = 'PENDING';
+    if (reserved && typeof budgetLedger.release === 'function') await release();
+    throw e;
+  }
+  return paymentResult(kind, row);
+}
+
+function referralSummary(walletAddress, rows, limit, inMemory = false) {
+  let credited = 0n;
+  let pending = 0n;
+  let count = 0;
+  let page;
+  if (inMemory) {
+    const target = addressKey(walletAddress);
+    const matches = row => addressKey(row.referrerWallet) === target;
+    const compare = (a, b) => (b.createdAt - a.createdAt) || (b.roundId - a.roundId);
+    let malformed = false;
+    // rankedPage checks eligibility before its cutoff, so totals include the entire history.
+    page = rankedPage(rows.values(), limit, compare, row => {
+      if (!matches(row)) return false;
+      count++;
+      const amount = BigInt(row.commissionRaw || '0');
+      if (row.status === 'CREDITED') credited += amount;
+      else pending += amount;
+      if (!Number.isFinite(row.createdAt) || !Number.isFinite(row.roundId)) malformed = true;
+      return true;
+    });
+    // A missing timestamp makes the original comparator non-transitive.
+    if (malformed) page = [...rows.values()].filter(matches).sort(compare).slice(0, limit);
+  } else {
+    // D1 already returned rows in descending order.
+    count = rows.length;
+    page = rows.slice(0, limit);
+    for (const row of rows) {
+      if (row.reward_cards_json != null) continue;
+      const amount = BigInt(String(row.commission_raw || '0'));
+      if (String(row.status) === 'CREDITED') credited += amount;
+      else pending += amount;
+    }
+  }
+  return {
+    walletAddress: walletAddress || null,
+    totalCommissionRaw: (credited + pending).toString(),
+    creditedRaw: credited.toString(),
+    pendingRaw: pending.toString(),
+    count,
+    items: page.map(row => formatCreditRow(row)),
+  };
+}
+
 export class V17RewardEngine {
+  #pendingDraws = new Map();
+
   constructor() {
     this.stakeReferralCredits = new Map(); // creditId -> row
     this.airdropDraws = new Map();         // roundId -> row
@@ -187,10 +285,7 @@ export class V17RewardEngine {
     { roundId, referrerWallet, refereeWallet, refereeRewardRaw = null, stakeRaw = null, refereeStakeRaw = null, promoEngine = null, budgetLedger = null, questCardEngine = null, recipientUserId = null, identityStore = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
-    const rId = Number(roundId);
-    if (!Number.isInteger(rId) || rId < 1) {
-      throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
-    }
+    const rId = checkedRoundId(roundId);
     const pair = validateWalletPair(referrerWallet, refereeWallet);
     if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
       const effectiveStake = stakeRaw ?? refereeStakeRaw ?? refereeRewardRaw;
@@ -266,7 +361,7 @@ export class V17RewardEngine {
 
     let rec = this.stakeReferralCredits.get(creditId);
     if (rec && rec.status === 'CREDITED') {
-      return { ...formatCreditRow(rec, { maskReferee: false }), duplicate: true, budgetExhausted: false };
+      return paymentResult(referralCredit, rec, true);
     }
     if (!rec) {
       rec = {
@@ -284,91 +379,24 @@ export class V17RewardEngine {
 
     const effectiveCommission = BigInt(rec.commissionRaw);
     if (effectiveCommission <= 0n) {
-      return { ...formatCreditRow(rec, { maskReferee: false }), duplicate: false, budgetExhausted: false };
+      return paymentResult(referralCredit, rec);
     }
 
-    let reserved = false;
-    if (budgetLedger && typeof budgetLedger.reserve === 'function') {
-      try {
-        const rsv = await budgetLedger.reserve('stake_referral', effectiveCommission.toString(), nowSec);
-        reserved = !rsv?.legacySkipped;
-      } catch (e) {
-        if (e instanceof BudgetError && e.code === 'PROMO_BUDGET_EXHAUSTED') {
-          return { ...formatCreditRow(rec, { maskReferee: false }), duplicate: false, budgetExhausted: true };
-        }
-        throw e;
-      }
-    }
-
-    if (rec.status !== 'PENDING') {
-      if (reserved && budgetLedger && typeof budgetLedger.release === 'function') {
-        await budgetLedger.release('stake_referral', effectiveCommission.toString(), nowSec);
-      }
-      return { ...formatCreditRow(rec, { maskReferee: false }), duplicate: true, budgetExhausted: false };
-    }
-
-    rec.status = 'CREDITED';
-    try {
-      if (promoEngine && typeof promoEngine.creditReward === 'function') {
-        await promoEngine.creditReward(rec.referrerWallet, effectiveCommission, nowSec);
-      }
-    } catch (e) {
-      rec.status = 'PENDING';
-      if (reserved && budgetLedger && typeof budgetLedger.release === 'function') {
-        await budgetLedger.release('stake_referral', effectiveCommission.toString(), nowSec);
-      }
-      throw e;
-    }
-
-    return { ...formatCreditRow(rec, { maskReferee: false }), duplicate: false, budgetExhausted: false };
+    return creditInMemory(referralCredit, rec, effectiveCommission, promoEngine, budgetLedger, nowSec);
   }
 
   async getUserStakeReferrals(walletAddress, { limit = 50 } = {}) {
     const cleanWallet = String(walletAddress || '').trim();
-    if (!cleanWallet) {
-      return {
-        walletAddress: null,
-        totalCommissionRaw: '0',
-        creditedRaw: '0',
-        pendingRaw: '0',
-        count: 0,
-        items: [],
-      };
-    }
-    const targetKey = addressKey(cleanWallet);
+    if (!cleanWallet) return referralSummary(null, [], 0);
     const lim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
-    const matched = Array.from(this.stakeReferralCredits.values())
-      .filter((r) => addressKey(r.referrerWallet) === targetKey)
-      .sort((a, b) => (b.createdAt - a.createdAt) || (b.roundId - a.roundId));
-
-    let totalCommission = 0n;
-    let credited = 0n;
-    let pending = 0n;
-    for (const r of matched) {
-      const c = BigInt(r.commissionRaw || '0');
-      totalCommission += c;
-      if (r.status === 'CREDITED') credited += c;
-      else pending += c;
-    }
-
-    return {
-      walletAddress: cleanWallet,
-      totalCommissionRaw: totalCommission.toString(),
-      creditedRaw: credited.toString(),
-      pendingRaw: pending.toString(),
-      count: matched.length,
-      items: matched.slice(0, lim).map((r) => formatCreditRow(r, { maskReferee: true })),
-    };
+    return referralSummary(cleanWallet, this.stakeReferralCredits, lim, true);
   }
 
   async drawRoundAirdrop(
     { roundId, participants, seedHash, prizeRaw = DEFAULT_AIRDROP_PRIZE_RAW, promoEngine = null, budgetLedger = null, questCardEngine = null, isJackpot = false, airdropTier = 'normal', recipientUserId = null, identityStore = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
-    const rId = Number(roundId);
-    if (!Number.isInteger(rId) || rId < 1) {
-      throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
-    }
+    const rId = checkedRoundId(roundId);
     if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
       const existing = this.airdropDraws.get(rId);
       if (existing && existing.status === 'CREDITED') {
@@ -416,9 +444,25 @@ export class V17RewardEngine {
       throw new V17RewardError('PROMO_ENGINE_REQUIRED', 'promoEngine is required for round airdrop draw');
     }
 
+    // Serialize only monetary draws for this round. Winner selection, budget
+    // reservation and payment can all yield before the final amount is known.
+    const prior = this.#pendingDraws.get(rId);
+    let release;
+    const current = new Promise(resolve => { release = resolve; });
+    this.#pendingDraws.set(rId, current);
+    try {
+      if (prior) await prior;
+      return await this.#drawPrize(rId, participants, seedHash, prizeBig, promoEngine, budgetLedger, nowSec);
+    } finally {
+      if (this.#pendingDraws.get(rId) === current) this.#pendingDraws.delete(rId);
+      release();
+    }
+  }
+
+  async #drawPrize(rId, participants, seedHash, prizeBig, promoEngine, budgetLedger, nowSec) {
     let rec = this.airdropDraws.get(rId);
     if (rec && rec.status === 'CREDITED') {
-      return { ...formatDrawRow(rec, { maskWinner: false }), duplicate: true, budgetExhausted: false };
+      return paymentResult(airdropPrize, rec, true);
     }
     if (!rec) {
       const picked = await pickDeterministicAirdropWinner(rId, participants, seedHash);
@@ -435,54 +479,18 @@ export class V17RewardEngine {
       rec.prizeRaw = prizeBig.toString();
     }
 
-    const effectivePrize = BigInt(rec.prizeRaw);
-    let reserved = false;
-    if (budgetLedger && typeof budgetLedger.reserve === 'function') {
-      try {
-        const rsv = await budgetLedger.reserve('round_airdrop', effectivePrize.toString(), nowSec);
-        reserved = !rsv?.legacySkipped;
-      } catch (e) {
-        if (e instanceof BudgetError && e.code === 'PROMO_BUDGET_EXHAUSTED') {
-          return { ...formatDrawRow(rec, { maskWinner: false }), duplicate: false, budgetExhausted: true };
-        }
-        throw e;
-      }
-    }
-
-    if (rec.status !== 'PENDING') {
-      if (reserved && budgetLedger && typeof budgetLedger.release === 'function') {
-        await budgetLedger.release('round_airdrop', effectivePrize.toString(), nowSec);
-      }
-      return { ...formatDrawRow(rec, { maskWinner: false }), duplicate: true, budgetExhausted: false };
-    }
-
-    rec.status = 'CREDITED';
-    try {
-      if (promoEngine && typeof promoEngine.creditReward === 'function') {
-        await promoEngine.creditReward(rec.winnerWallet, effectivePrize, nowSec);
-      }
-    } catch (e) {
-      rec.status = 'PENDING';
-      if (reserved && budgetLedger && typeof budgetLedger.release === 'function') {
-        await budgetLedger.release('round_airdrop', effectivePrize.toString(), nowSec);
-      }
-      throw e;
-    }
-
-    return { ...formatDrawRow(rec, { maskWinner: false }), duplicate: false, budgetExhausted: false };
+    return creditInMemory(airdropPrize, rec, BigInt(rec.prizeRaw), promoEngine, budgetLedger, nowSec);
   }
 
   async listAirdropDraws({ roundId = null, limit = 20, budgetLedger = null } = {}) {
     const lim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 20)));
-    let rows = Array.from(this.airdropDraws.values());
-    if (roundId !== null && roundId !== undefined && String(roundId).trim() !== '') {
-      const rId = Number(roundId);
-      rows = rows.filter((r) => r.roundId === rId);
-    }
-    rows.sort((a, b) => b.roundId - a.roundId);
+    const filtered = roundId !== null && roundId !== undefined && String(roundId).trim() !== '';
+    const rId = filtered ? Number(roundId) : null;
+    const rows = rankedPage(this.airdropDraws.values(), lim, (a, b) => b.roundId - a.roundId,
+      r => !filtered || r.roundId === rId);
     const bucket = await resolveBucketRemaining(budgetLedger, 'round_airdrop');
     return {
-      items: rows.slice(0, lim).map((r) => formatDrawRow(r, { maskWinner: true })),
+      items: rows.map(row => formatDrawRow(row)),
       ...bucket,
     };
   }
@@ -606,6 +614,8 @@ export class D1V17RewardEngine {
     table,
     idCol,
     idVal,
+    amountCol,
+    expectedRaw,
     bucketKey,
     targetWallet,
     amountBig,
@@ -657,12 +667,12 @@ export class D1V17RewardEngine {
           .prepare(
             `UPDATE ${table}
              SET status = CASE
-               WHEN status = 'PENDING'${guardSql} THEN 'CREDITED'
+               WHEN status = 'PENDING' AND ${amountCol} = ?${guardSql} THEN 'CREDITED'
                ELSE NULL
              END
              WHERE ${idCol} = ?`,
           )
-          .bind(...guardArgs, idVal),
+          .bind(expectedRaw, ...guardArgs, idVal),
       );
 
       // 2) 预算扣减（仅当主记录已转为 CREDITED 时执行）
@@ -710,26 +720,78 @@ export class D1V17RewardEngine {
         if (!/NOT NULL|UNIQUE|constraint/i.test(String(e?.message || e))) throw e;
         // 并发冲突：先检查目标行是否已被并发请求成功置为 CREDITED
         const cur = await this.db
-          .prepare(`SELECT status FROM ${table} WHERE ${idCol} = ? LIMIT 1`)
+          .prepare(`SELECT status, ${amountCol} FROM ${table} WHERE ${idCol} = ? LIMIT 1`)
           .bind(idVal)
           .first();
         if (cur && String(cur.status) === 'CREDITED') {
           return { credited: false, duplicate: true };
         }
+        if (cur?.[amountCol] !== expectedRaw) break;
         continue;
       }
     }
     throw new V17RewardError('CONFLICT', 'reward settlement CAS conflict, please retry');
   }
 
+  async #creditStoredReward(kind, row, idVal, targetWallet, amountBig, promoEngine, budgetLedger, nowSec) {
+    const { table, idCol, bucketKey } = kind;
+    // An operator can change a pending prize while reservation is in flight.
+    // Both settlement paths must credit exactly the amount read for this attempt.
+    const amountCol = kind === airdropPrize ? 'prize_raw' : 'commission_raw';
+    const expectedRaw = row[amountCol];
+    const read = () => this.db.prepare(`SELECT * FROM ${table} WHERE ${idCol} = ? LIMIT 1`).bind(idVal).first();
+
+    // Same D1 binding: reserve, transition and balance credit stay in one atomic batch.
+    let reserved = false;
+    try {
+      if (promoEngine.db === this.db) {
+        const out = await this._atomicBatchCredit({
+          table, idCol, idVal, amountCol, expectedRaw, bucketKey, targetWallet, amountBig, budgetLedger, nowSec,
+        });
+        const latest = await read();
+        return paymentResult(kind, latest || { ...row, status: 'CREDITED' }, out.duplicate);
+      }
+      if (typeof budgetLedger?.reserve === 'function') {
+        const result = await budgetLedger.reserve(bucketKey, amountBig.toString(), nowSec);
+        reserved = !result?.legacySkipped;
+      }
+    } catch (e) {
+      if (e instanceof BudgetError && e.code === 'PROMO_BUDGET_EXHAUSTED') {
+        return paymentResult(kind, row, false, true);
+      }
+      throw e;
+    }
+
+    // External promo engines require a conditional transition and explicit compensation.
+    const release = () => budgetLedger.release(bucketKey, amountBig.toString(), nowSec);
+    const cas = await this.db
+      .prepare(`UPDATE ${table} SET status = 'CREDITED' WHERE ${idCol} = ? AND status = 'PENDING' AND ${amountCol} = ?`)
+      .bind(idVal, expectedRaw)
+      .run();
+    if (changes(cas) !== 1) {
+      if (reserved && typeof budgetLedger.release === 'function') await release();
+      const latest = await read();
+      if (latest?.status !== 'CREDITED') throw new V17RewardError('CONFLICT', 'reward settlement CAS conflict, please retry');
+      return paymentResult(kind, latest, true);
+    }
+    try {
+      await promoEngine.creditReward(targetWallet, amountBig, nowSec);
+    } catch (e) {
+      await this.db
+        .prepare(`UPDATE ${table} SET status = 'PENDING' WHERE ${idCol} = ? AND status = 'CREDITED'`)
+        .bind(idVal)
+        .run();
+      if (reserved && typeof budgetLedger.release === 'function') await release();
+      throw e;
+    }
+    return paymentResult(kind, { ...row, status: 'CREDITED' });
+  }
+
   async settleStakeReferral(
     { roundId, referrerWallet, refereeWallet, refereeRewardRaw = null, stakeRaw = null, refereeStakeRaw = null, promoEngine = null, budgetLedger = null, questCardEngine = null, recipientUserId = null, identityStore = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
-    const rId = Number(roundId);
-    if (!Number.isInteger(rId) || rId < 1) {
-      throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
-    }
+    const rId = checkedRoundId(roundId);
     const pair = validateWalletPair(referrerWallet, refereeWallet);
     if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
       const creditId = buildStakeReferralCreditId(rId, pair.refereeWallet);
@@ -993,97 +1055,22 @@ export class D1V17RewardEngine {
       throw new V17RewardError('STORAGE_ERROR', 'failed to persist stake_referral_credits row');
     }
     if (String(row.status) === 'CREDITED') {
-      return { ...formatCreditRow(row, { maskReferee: false }), duplicate: true, budgetExhausted: false };
+      return paymentResult(referralCredit, row, true);
     }
 
     const effectiveCommission = BigInt(String(row.commission_raw || '0'));
     if (effectiveCommission <= 0n) {
-      return { ...formatCreditRow(row, { maskReferee: false }), duplicate: false, budgetExhausted: false };
+      return paymentResult(referralCredit, row);
     }
 
-    // 同库 D1PromoStore 走单事务 db.batch()（零窗口防双发/吞奖/泄漏）
-    if (promoEngine.db === this.db) {
-      try {
-        const out = await this._atomicBatchCredit({
-          table: 'stake_referral_credits',
-          idCol: 'credit_id',
-          idVal: creditId,
-          bucketKey: 'stake_referral',
-          targetWallet: String(row.referrer_wallet),
-          amountBig: effectiveCommission,
-          budgetLedger,
-          nowSec,
-        });
-        const latest = await this.db
-          .prepare('SELECT * FROM stake_referral_credits WHERE credit_id = ? LIMIT 1')
-          .bind(creditId)
-          .first();
-        return { ...formatCreditRow(latest || { ...row, status: 'CREDITED' }, { maskReferee: false }), duplicate: out.duplicate, budgetExhausted: false };
-      } catch (e) {
-        if (e instanceof BudgetError && e.code === 'PROMO_BUDGET_EXHAUSTED') {
-          return { ...formatCreditRow(row, { maskReferee: false }), duplicate: false, budgetExhausted: true };
-        }
-        throw e;
-      }
-    }
-
-    // 外部/测试自定义 promoEngine 降级路径：严格 CAS + 失败原子补偿释放
-    let reserved = false;
-    if (budgetLedger && typeof budgetLedger.reserve === 'function') {
-      try {
-        const rsv = await budgetLedger.reserve('stake_referral', effectiveCommission.toString(), nowSec);
-        reserved = !rsv?.legacySkipped;
-      } catch (e) {
-        if (e instanceof BudgetError && e.code === 'PROMO_BUDGET_EXHAUSTED') {
-          return { ...formatCreditRow(row, { maskReferee: false }), duplicate: false, budgetExhausted: true };
-        }
-        throw e;
-      }
-    }
-
-    const casRes = await this.db
-      .prepare("UPDATE stake_referral_credits SET status = 'CREDITED' WHERE credit_id = ? AND status = 'PENDING'")
-      .bind(creditId)
-      .run();
-    if (changes(casRes) !== 1) {
-      if (reserved && budgetLedger && typeof budgetLedger.release === 'function') {
-        await budgetLedger.release('stake_referral', effectiveCommission.toString(), nowSec);
-      }
-      const latest = await this.db
-        .prepare('SELECT * FROM stake_referral_credits WHERE credit_id = ? LIMIT 1')
-        .bind(creditId)
-        .first();
-      return { ...formatCreditRow(latest || row, { maskReferee: false }), duplicate: true, budgetExhausted: false };
-    }
-
-    try {
-      await promoEngine.creditReward(String(row.referrer_wallet), effectiveCommission, nowSec);
-    } catch (e) {
-      await this.db
-        .prepare("UPDATE stake_referral_credits SET status = 'PENDING' WHERE credit_id = ? AND status = 'CREDITED'")
-        .bind(creditId)
-        .run();
-      if (reserved && budgetLedger && typeof budgetLedger.release === 'function') {
-        await budgetLedger.release('stake_referral', effectiveCommission.toString(), nowSec);
-      }
-      throw e;
-    }
-
-    return { ...formatCreditRow({ ...row, status: 'CREDITED' }, { maskReferee: false }), duplicate: false, budgetExhausted: false };
+    return this.#creditStoredReward(
+      referralCredit, row, creditId, String(row.referrer_wallet), effectiveCommission, promoEngine, budgetLedger, nowSec,
+    );
   }
 
   async getUserStakeReferrals(walletAddress, { limit = 50 } = {}) {
     const cleanWallet = String(walletAddress || '').trim();
-    if (!cleanWallet) {
-      return {
-        walletAddress: null,
-        totalCommissionRaw: '0',
-        creditedRaw: '0',
-        pendingRaw: '0',
-        count: 0,
-        items: [],
-      };
-    }
+    if (!cleanWallet) return referralSummary(null, [], 0);
     const lim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
     const aliases = Array.from(new Set([cleanWallet, ...addressAliases(cleanWallet), addressKey(cleanWallet)].filter(Boolean)));
     const placeholders = aliases.map(() => '?').join(', ');
@@ -1102,36 +1089,14 @@ export class D1V17RewardEngine {
       return read(false);
     });
 
-    const rows = res?.results || [];
-    let totalCommission = 0n;
-    let credited = 0n;
-    let pending = 0n;
-    for (const r of rows) {
-      if (r.reward_cards_json != null) continue;
-      const c = BigInt(String(r.commission_raw || '0'));
-      totalCommission += c;
-      if (String(r.status) === 'CREDITED') credited += c;
-      else pending += c;
-    }
-
-    return {
-      walletAddress: cleanWallet,
-      totalCommissionRaw: totalCommission.toString(),
-      creditedRaw: credited.toString(),
-      pendingRaw: pending.toString(),
-      count: rows.length,
-      items: rows.slice(0, lim).map((r) => formatCreditRow(r, { maskReferee: true })),
-    };
+    return referralSummary(cleanWallet, res?.results || [], lim);
   }
 
   async drawRoundAirdrop(
     { roundId, participants, seedHash, prizeRaw = DEFAULT_AIRDROP_PRIZE_RAW, promoEngine = null, budgetLedger = null, questCardEngine = null, isJackpot = false, airdropTier = 'normal', recipientUserId = null, identityStore = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
-    const rId = Number(roundId);
-    if (!Number.isInteger(rId) || rId < 1) {
-      throw new V17RewardError('BAD_ROUND_ID', 'roundId must be a positive integer');
-    }
+    const rId = checkedRoundId(roundId);
     if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
       const readDraw = () => this.db.prepare(
         `SELECT d.*, ${rewardReceiptFields}
@@ -1243,7 +1208,7 @@ export class D1V17RewardEngine {
       .first();
 
     if (row && String(row.status) === 'CREDITED') {
-      return { ...formatDrawRow(row, { maskWinner: false }), duplicate: true, budgetExhausted: false };
+      return paymentResult(airdropPrize, row, true);
     }
 
     if (!row) {
@@ -1264,7 +1229,7 @@ export class D1V17RewardEngine {
         throw new V17RewardError('STORAGE_ERROR', 'failed to persist round_jackpot_draws row');
       }
       if (String(row.status) === 'CREDITED') {
-        return { ...formatDrawRow(row, { maskWinner: false }), duplicate: true, budgetExhausted: false };
+        return paymentResult(airdropPrize, row, true);
       }
     } else if (String(row.status) === 'PENDING' && String(row.prize_raw) !== prizeBig.toString()) {
       // 允许管理员在 PENDING（如预算不足后）调低奖金重跑
@@ -1276,74 +1241,9 @@ export class D1V17RewardEngine {
     }
 
     const effectivePrize = BigInt(String(row.prize_raw || '0'));
-
-    if (promoEngine.db === this.db) {
-      try {
-        const out = await this._atomicBatchCredit({
-          table: 'round_jackpot_draws',
-          idCol: 'round_id',
-          idVal: rId,
-          bucketKey: 'round_airdrop',
-          targetWallet: String(row.winner_wallet),
-          amountBig: effectivePrize,
-          budgetLedger,
-          nowSec,
-        });
-        const latest = await this.db
-          .prepare('SELECT * FROM round_jackpot_draws WHERE round_id = ? LIMIT 1')
-          .bind(rId)
-          .first();
-        return { ...formatDrawRow(latest || { ...row, status: 'CREDITED' }, { maskWinner: false }), duplicate: out.duplicate, budgetExhausted: false };
-      } catch (e) {
-        if (e instanceof BudgetError && e.code === 'PROMO_BUDGET_EXHAUSTED') {
-          return { ...formatDrawRow(row, { maskWinner: false }), duplicate: false, budgetExhausted: true };
-        }
-        throw e;
-      }
-    }
-
-    let reserved = false;
-    if (budgetLedger && typeof budgetLedger.reserve === 'function') {
-      try {
-        const rsv = await budgetLedger.reserve('round_airdrop', effectivePrize.toString(), nowSec);
-        reserved = !rsv?.legacySkipped;
-      } catch (e) {
-        if (e instanceof BudgetError && e.code === 'PROMO_BUDGET_EXHAUSTED') {
-          return { ...formatDrawRow(row, { maskWinner: false }), duplicate: false, budgetExhausted: true };
-        }
-        throw e;
-      }
-    }
-
-    const casRes = await this.db
-      .prepare("UPDATE round_jackpot_draws SET status = 'CREDITED' WHERE round_id = ? AND status = 'PENDING'")
-      .bind(rId)
-      .run();
-    if (changes(casRes) !== 1) {
-      if (reserved && budgetLedger && typeof budgetLedger.release === 'function') {
-        await budgetLedger.release('round_airdrop', effectivePrize.toString(), nowSec);
-      }
-      const latest = await this.db
-        .prepare('SELECT * FROM round_jackpot_draws WHERE round_id = ? LIMIT 1')
-        .bind(rId)
-        .first();
-      return { ...formatDrawRow(latest || row, { maskWinner: false }), duplicate: true, budgetExhausted: false };
-    }
-
-    try {
-      await promoEngine.creditReward(String(row.winner_wallet), effectivePrize, nowSec);
-    } catch (e) {
-      await this.db
-        .prepare("UPDATE round_jackpot_draws SET status = 'PENDING' WHERE round_id = ? AND status = 'CREDITED'")
-        .bind(rId)
-        .run();
-      if (reserved && budgetLedger && typeof budgetLedger.release === 'function') {
-        await budgetLedger.release('round_airdrop', effectivePrize.toString(), nowSec);
-      }
-      throw e;
-    }
-
-    return { ...formatDrawRow({ ...row, status: 'CREDITED' }, { maskWinner: false }), duplicate: false, budgetExhausted: false };
+    return this.#creditStoredReward(
+      airdropPrize, row, rId, String(row.winner_wallet), effectivePrize, promoEngine, budgetLedger, nowSec,
+    );
   }
 
   async listAirdropDraws({ roundId = null, limit = 20, budgetLedger = null } = {}) {

@@ -7,7 +7,7 @@
 // - 真实安装（--install --confirm）默认写到 $HOME/Library/LaunchAgents；测试必须用 --root <tmp>。
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync,
-  renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, appendFileSync,
+  renameSync, statSync, symlinkSync, unlinkSync, writeFileSync, appendFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';

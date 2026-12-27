@@ -291,3 +291,134 @@ test('reconcile, monitor and operator-overview surface open card A9 liabilities 
   assert.match(text, /\[卡类 A9 责任\]/);
   assert.match(text, /纳入统一 GRAM 准备金=否/);
 });
+
+test('history projection preserves tie order, orphan order, deduplication and the paid-review ID fallback', t => {
+  const db = emptyDb(t);
+  listing(db,{listingId:'l',cardId:'c',status:'OPEN',paymentSubmitted:0});
+  paidIntent(db,'pi',{expires:NOW+100});
+  for (let i=0;i<256;i++) event(db,'noise'+i,'c','STAKE_EVIDENCE',{intentId:'pi'});
+  // An escaped key can establish the first position of an orphan.
+  db.prepare('INSERT INTO quest_card_events(event_id,event_type,detail_json,created_at) VALUES(?,?,?,?)')
+    .run('00','OTHER',String.raw`{"list\u0069ngId":"second"}`,NOW-100);
+  event(db,'01',null,'REFUND_QUEUE',{listingId:'first'});
+  event(db,'02',null,'MARKET_REFUND_PREPARED',{listingId:'second'});
+  event(db,'paid-review:pi',null,'LEGACY',{});
+  for (const [id,raw] of [['b','9007199254740993'],['a','1']]) {
+    event(db,id,'c','REFUND_QUEUE',{txHash:'same',sellerPaidA9Raw:raw,teamFeePaidA9Raw:'0'});
+  }
+  const queries=[];
+  const report=readCardLiability({prepare(sql){
+    const stmt=db.prepare(sql);
+    if (!sql.includes('FROM quest_card_events')) return stmt;
+    return {all(){const rows=stmt.all(); queries.push(rows.length);return rows;}};
+  }},{nowSec:NOW});
+  assert.deepEqual(queries,[6]);
+  assert.deepEqual(report.anomalies.map(a=>a.key),['second','first']);
+  assert.equal(report.items[0].exposureA9Raw,'9007199254740993');
+  assert.equal(report.items[1].reviewEventId,'paid-review:pi');
+  assert.equal(report.status,'ACTION_REQUIRED');
+});
+
+test('orphaned payments never pass as CLEAR and remain visible alongside a known liability', t => {
+  const db = emptyDb(t);
+  const paid = {sellerPaidA9Raw:'99',teamFeePaidA9Raw:'1',txHash:'hash'};
+  event(db, 'orphan', null, 'REFUND_QUEUE', {...paid,listingId:'missing'});
+  const audit = () => reconcile(db,{nowMs:NOW*1000});
+  assert.equal(readCardLiability(db).status,'UNKNOWN');
+  assert.equal(audit().ok,false);
+  listing(db,{listingId:'known',cardId:'c',status:'OPEN',paymentSubmitted:0});
+  event(db, 'known', 'c', 'REFUND_QUEUE', {...paid,intentId:{toString:null}});
+  const {summary,anomalies}=audit();
+  assert.equal(summary.cardLiability.status,'ACTION_REQUIRED');
+  assert.equal(summary.cardLiability.a9AtRiskRaw,'100');
+  assert.ok(anomalies.some(a => a.code==='CARD_MARKET_ORPHAN_EVENT' && a.key==='missing'));
+});
+
+test('a release covers earlier payments and their replays, not a later distinct payment', t => {
+  const db = emptyDb(t);
+  listing(db,{listingId:'known',cardId:'c',status:'OPEN',paymentSubmitted:0});
+  db.exec('UPDATE quest_card_listings SET created_at=0');
+  const paid = {sellerPaidA9Raw:'99',teamFeePaidA9Raw:'1',txHash:'first'};
+  event(db,'before','c','REFUND_QUEUE',paid);
+  event(db,'release','c','MARKET_REFUND_RELEASED',{});
+  db.exec("UPDATE quest_card_events SET created_at=1 WHERE event_id='before'");
+  db.exec("UPDATE quest_card_events SET created_at=2 WHERE event_id='release'");
+  event(db,'replay','c','REFUND_QUEUE',paid);
+  assert.equal(readCardLiability(db).status,'CLEAR');
+  event(db,'new','c','REFUND_QUEUE',{...paid,txHash:'second',sellerPaidA9Raw:'20'});
+  assert.equal(readCardLiability(db).a9AtRiskRaw,'21');
+  db.exec("UPDATE quest_card_events SET created_at=2 WHERE event_id='new'");
+  assert.equal(readCardLiability(db).status,'UNKNOWN');
+});
+
+test('invalid event timestamps cannot disappear behind a projection', t => {
+  const db = emptyDb(t);
+  event(db, 'unknown', null, 'STAKE', {});
+  db.exec("UPDATE quest_card_events SET created_at='!'");
+  assert.equal(readCardLiability(db).status,'UNKNOWN');
+  db.exec('UPDATE quest_card_events SET created_at=9007199254740993');
+  assert.equal(reconcile(db,{nowMs:NOW*1000}).ok,false);
+});
+
+test('out of range auxiliary listing fields still fail closed in the SQLite audit', t => {
+  const db = emptyDb(t);
+  listing(db,{listingId:'known',cardId:'c',status:'OPEN',paymentSubmitted:0});
+  db.exec('UPDATE quest_card_listings SET fee_bps=9007199254740993');
+  const audit = reconcile(db,{nowMs:NOW*1000});
+  assert.equal(audit.summary.cardLiability.status,'UNKNOWN');
+  assert.equal(audit.ok,false);
+});
+
+test('old card-only releases and plans cannot resolve or reprice a later listing', t => {
+  const db = emptyDb(t);
+  // The active order is inserted last. The old logic chose it by insertion order.
+  listing(db,{listingId:'old',cardId:'card',status:'CANCELLED'});
+  listing(db,{listingId:'new',cardId:'card',sellerNet:'99',teamFee:'1'});
+  db.exec("UPDATE quest_card_listings SET created_at=1,updated_at=10 WHERE listing_id='old'");
+  db.exec("UPDATE quest_card_listings SET created_at=20,updated_at=30 WHERE listing_id='new'");
+  event(db,'release','card','MARKET_REFUND_RELEASED',{});
+  event(db,'plan','card','MARKET_REFUND_PREPARED',{plan:[{amountRaw:'5'}]});
+  db.exec("UPDATE quest_card_events SET created_at=CASE WHEN event_id='release' THEN 10 ELSE 8 END");
+  assert.equal(readCardLiability(db).a9AtRiskRaw,'100');
+  event(db,'proof','card','PARTIAL_PAYMENT_RECONCILE',{listingId:'new',matchedTransfers:[{amountRaw:'90'}]});
+  db.exec("UPDATE quest_card_listings SET reconcile_status='PARTIAL_PAYMENT' WHERE listing_id='new'");
+  const report=readCardLiability(db);
+  assert.equal(report.status,'ACTION_REQUIRED');
+  assert.equal(report.items[0].amountBasis,'partial_payment_evidence');
+  assert.equal(report.a9AtRiskRaw,'90');
+  db.exec("UPDATE quest_card_listings SET created_at=10 WHERE listing_id='new'");
+  assert.equal(readCardLiability(db).status,'UNKNOWN');
+  assert.equal(reconcile(db,{nowMs:NOW*1000}).ok,false);
+});
+
+test('SQLite streams evidence and intent rows without materializing full histories', t => {
+  const db = emptyDb(t);
+  listing(db,{listingId:'l',cardId:'c',status:'OPEN',paymentSubmitted:0});
+  paidIntent(db,'p',{expires:NOW+1});
+  event(db,'review',null,'PAID_CARD_REVIEW',{intentId:'p'});
+  event(db,'queue','c','REFUND_QUEUE',{sellerPaidA9Raw:'9007199254740993',teamFeePaidA9Raw:'1'});
+  const expected=readCardLiability(db,{nowSec:NOW});
+  const streamed=[];
+  const actual=readCardLiability({prepare(sql){
+    const stmt=db.prepare(sql);
+    if (!/FROM quest_card_(events|paid_intents|stake_intents)\b/.test(sql)) return stmt;
+    return {iterate(){streamed.push(sql);return stmt.iterate();},all(){assert.fail('unexpected full scan buffer');}};
+  }},{nowSec:NOW});
+  assert.equal(streamed.length,3);
+  assert.deepEqual(actual,expected);
+  assert.equal(actual.items[0].exposureA9Raw,'9007199254740994');
+  assert.equal(actual.items[1].reviewEventId,'review');
+});
+
+test('mixed timestamp types preserve Worker diagnostics even when the audit is unknown', t => {
+  const db = emptyDb(t);
+  paidIntent(db, 'p');
+  event(db, 'first', 'c', 'PAID_CARD_REVIEW', { intentId:'p' });
+  event(db, 'malformed', 'c', 'PAID_CARD_REVIEW', { intentId:'p' });
+  for (const stamp of [' ', '0x3']) {
+    db.prepare("UPDATE quest_card_events SET created_at=? WHERE event_id='malformed'").run(stamp);
+    const report = readCardLiability(db, { nowSec:NOW });
+    assert.equal(report.status, 'UNKNOWN');
+    assert.equal(report.items.find(i => i.intentId === 'p')?.reviewEventId, 'malformed');
+  }
+});

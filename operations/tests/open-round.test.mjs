@@ -26,7 +26,7 @@ import {
 } from '../lib/market-oracle.mjs';
 import {
   makeExampleFixture, EXAMPLE_ADDRESSES, EXAMPLE_POLICY, EXAMPLE_AS_OF_SEC,
-  EXAMPLE_WINDOW_END_SEC, EXAMPLE_TIMING,
+  EXAMPLE_FIXTURES, EXAMPLE_KINDS,
 } from '../lib/open-round-example.mjs';
 import { cellFromBits, serializeBoc } from '../../backend/src/ton-cell.mjs';
 import { encodeAddressBits } from '../../backend/src/v175/codec.mjs';
@@ -92,43 +92,18 @@ async function makeAfterOpenFixture(proposal, { stakeOpenAt: openOverride = null
   const chain = fx.chain;
   chain.block = { seqno: 1000002 };
   chain.observedAtSec = EXAMPLE_AS_OF_SEC + 20;
-  chain.protocolState = {
-    ...chain.protocolState,
-    currentRoundId: 1,
-    successCount: 0,
-    poolRemainingRaw: (BigInt(chain.protocolState.poolRemainingRaw) - base1).toString(),
-    carryRaw: '0',
-    teamPoolRemainingRaw: chain.protocolState.teamPoolRemainingRaw,
-    teamCarryRaw: '0',
-    lastSuccessAt: 0,
-    endAt: 0,
-  };
-  chain.poolSchedule = { scheduledRounds: 2435, scheduledSettled: 0, remainingSlots: 2435, roundActive: true, carryOnly: false };
-  chain.rewardPoolBudget = {
-    rewardFundedRaw: chain.rewardPoolBudget.rewardFundedRaw,
-    teamFundedRaw: chain.rewardPoolBudget.teamFundedRaw,
-    baseRaw: base1.toString(),
-    carryRaw: '0',
-  };
-  chain.currentRound = {
+  // Start from the unopened fixture and change only fields set by the synthetic opening.
+  chain.protocolState.currentRoundId = 1;
+  chain.protocolState.poolRemainingRaw = (BigInt(chain.protocolState.poolRemainingRaw) - base1).toString();
+  chain.poolSchedule.roundActive = true;
+  Object.assign(chain.currentRound, {
     status: 1,
     targetPriceUsdE8: '174000',
     twap24hUsdE8: '116000',
     stakeOpenAt,
     stakeCloseAt,
-    settledAt: 0,
-    totalStakeRaw: '0',
-    earlyStakeRaw: '0',
     rewardBudgetRaw: base1.toString(),
-    qualifiedCandles: 0,
-    candleHash: '0x' + '00'.repeat(32),
-    immediateBps: 0,
-    vestingSeconds: EXAMPLE_TIMING.vestingSeconds,
-    earlyWindowSeconds: EXAMPLE_TIMING.earlyWindowSeconds,
-    lockedTotalRaw: '0',
-    stakeCount: 0,
-    pendingDeposits: 0,
-  };
+  });
   const eventCell = cellFromBits(evRoundOpenedBits({
     roundId: 1, twap: 116000, target: 174000, budget: base1, stakeOpenAt, stakeCloseAt,
   }));
@@ -154,6 +129,44 @@ async function makeAfterOpenFixture(proposal, { stakeOpenAt: openOverride = null
   fx.receipt = { txHash, transaction, note: 'SYNTHETIC FIXTURE RECEIPT — not a real chain transaction' };
   return fx;
 }
+
+test('example snapshots keep distinct offline scenarios and own their mutable data', () => {
+  const expected = {
+    first: { status: 0, reserve: '580000000000', lastPrice: '116000' },
+    second: { status: 2, reserve: '870005000000', lastPrice: '174001' },
+    active: { status: 1, reserve: '870005000000', lastPrice: '174001' },
+    'no-pool': { status: 0, reserve: undefined, lastPrice: '116000' },
+  };
+  assert.deepEqual(EXAMPLE_KINDS, Object.keys(expected));
+  assert.throws(() => makeExampleFixture('constructor'), /unknown example/);
+  const originals = clone(EXAMPLE_FIXTURES);
+  for (const [kind, { status, reserve, lastPrice }] of Object.entries(expected)) {
+    const fx = makeExampleFixture(kind);
+    assert.deepEqual(fx, originals[kind]);
+    assert.equal(fx.exampleOnly, true);
+    assert.equal(fx.config.exampleOnly, true);
+    assert.equal(fx.config.network, 'testnet');
+    assert.equal(fx.chain.currentRound.status, status);
+    assert.equal(fx.chain.poolSchedule.roundActive, status === 1);
+    assert.equal(fx.chain.protocolState.successCount, status === 2 ? 1 : 0);
+    assert.equal(fx.pool.configured, kind !== 'no-pool');
+    assert.equal(fx.pool.reserveGramNano, reserve);
+    assert.equal(fx.market.sources.length, 2);
+    for (const source of fx.market.sources) {
+      assert.equal(source.provider, 'fixture');
+      assert.match(source.origin, /^fixture:\/\/isolated\//);
+      assert.equal(source.hours.length, 24);
+    }
+    assert.equal(fx.market.sources[0].hours.at(-1)[1], lastPrice);
+
+    fx.config.policy.timing.candleCount = -1;
+    fx.chain.currentRound.status = -1;
+    fx.market.sources[0].hours[0][1] = '0';
+    fx.pool.address = 'mutated';
+    assert.deepEqual(makeExampleFixture(kind), originals[kind]);
+  }
+  assert.deepEqual(EXAMPLE_FIXTURES, originals);
+});
 
 test('CLI preview --example: first/second allowed, active blocked with settlement precheck; JSON output and exit codes', (t) => {
   const dir = tempDir(t);
@@ -228,8 +241,7 @@ test('CLI preview --example: first/second allowed, active blocked with settlemen
   assert.equal(runCli(['--help']).status, 0);
 });
 
-test('CLI fixture preview makes ZERO network calls (preload fetch spy records nothing)', (t) => {
-  const dir = tempDir(t);
+function blockFetch(dir) {
   const spyLog = join(dir, 'fetch-spy.log');
   const preload = join(dir, 'fetch-spy.mjs');
   writeFileSync(preload, [
@@ -239,9 +251,14 @@ test('CLI fixture preview makes ZERO network calls (preload fetch spy records no
     "  throw new Error('network forbidden in this test');",
     '};',
   ].join('\n'));
-  const res = runCli(['preview', '--example', 'first'], {
-    env: { A9_FETCH_SPY_LOG: spyLog, NODE_OPTIONS: `--import=file://${preload}` },
-  });
+  const env = { A9_FETCH_SPY_LOG: spyLog, NODE_OPTIONS: `--import=file://${preload}` };
+  return { spyLog, env };
+}
+
+test('CLI fixture preview makes ZERO network calls (preload fetch spy records nothing)', (t) => {
+  const dir = tempDir(t);
+  const { spyLog, env } = blockFetch(dir);
+  const res = runCli(['preview', '--example', 'first'], { env });
   assert.equal(res.status, 0, res.stderr + res.stdout);
   assert.equal(existsSync(spyLog), false, 'fixture preview must not call global fetch');
   assert.equal(res.json.transport.externalNetworkCalls, 0);
@@ -251,9 +268,7 @@ test('CLI fixture preview makes ZERO network calls (preload fetch spy records no
   const cfgPath = join(dir, 'example-config-live-attempt.json');
   const exampleConfig = { ...clone(makeExampleFixture('first').config), rpc: { apiBase: 'https://toncenter.example.invalid/api/v2' } };
   writeFileSync(cfgPath, JSON.stringify(exampleConfig));
-  const blocked = runCli(['preview', '--config', cfgPath], {
-    env: { A9_FETCH_SPY_LOG: spyLog, NODE_OPTIONS: `--import=file://${preload}` },
-  });
+  const blocked = runCli(['preview', '--config', cfgPath], { env });
   assert.equal(blocked.status, 2);
   assert.equal(blocked.json.error.code, 'EXAMPLE_CONFIG_REQUIRES_FIXTURE_MODE');
   assert.equal(existsSync(spyLog), false);
@@ -550,7 +565,7 @@ test('CLI receipt-check: verifies OpenRound tx body + EvRoundOpened + get_round 
 // Live-mode (local fake TonCenter + market server) read-only audit
 // ---------------------------------------------------------------------------
 
-async function startLocalFakeServer() {
+async function startLocalFakeServer(t, dir) {
   const log = [];
   const state = { opened: false, roundStack: null, tx: null };
   const num = (n) => ['num', '0x' + BigInt(n).toString(16)];
@@ -621,19 +636,14 @@ async function startLocalFakeServer() {
     }
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
   const port = server.address().port;
   state.makeOpenedRoundStack = ({ target, twap, stakeOpenAt, stakeCloseAt, rewardBudgetRaw, totalStakeRaw }) => [
     num(1), num(target), num(twap), num(stakeOpenAt), num(stakeCloseAt), num(0),
     num(totalStakeRaw), num(0), num(rewardBudgetRaw), num(0), num(0), num(0),
     num(1209600), num(21600), num(0), num(0), num(0),
   ];
-  return { server, port, log, state };
-}
 
-test('CLI live read-only preview/verify against local fake servers: market GET only, no write/broadcast requests', async (t) => {
-  const dir = tempDir(t);
-  const { server, port, log } = await startLocalFakeServer();
-  t.after(() => new Promise((resolve) => server.close(resolve)));
   const config = {
     schema: 'a9-open-round-config/1',
     exampleOnly: false,
@@ -655,6 +665,12 @@ test('CLI live read-only preview/verify against local fake servers: market GET o
   };
   const configPath = join(dir, 'live-config.json');
   writeFileSync(configPath, JSON.stringify(config));
+  return { configPath, log, state };
+}
+
+test('CLI live read-only preview/verify against local fake servers: market GET only, no write/broadcast requests', async (t) => {
+  const dir = tempDir(t);
+  const { configPath, log } = await startLocalFakeServer(t, dir);
   const previewPath = join(dir, 'live-preview.json');
   const previewRun = await runCliAsync(['preview', '--config', configPath, '--out', previewPath]);
   assert.equal(previewRun.status, 0, previewRun.stderr + previewRun.stdout);
@@ -719,31 +735,9 @@ test('CLI live read-only preview/verify against local fake servers: market GET o
 
 test('CLI live receipt-check via fake TonCenter get_round + v3 transactions: read-only, no write requests', async (t) => {
   const dir = tempDir(t);
-  const { server, port, log, state } = await startLocalFakeServer();
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  const config = {
-    schema: 'a9-open-round-config/1',
-    exampleOnly: false,
-    network: 'testnet',
-    contracts: {
-      roundController: EXAMPLE_ADDRESSES.roundController,
-      jettonMaster: EXAMPLE_ADDRESSES.jettonMaster,
-      poolAddress: EXAMPLE_ADDRESSES.pool,
-      teamWallet: EXAMPLE_ADDRESSES.teamWallet,
-    },
-    expected: { roundOpener: EXAMPLE_ADDRESSES.roundOpener, keeper: EXAMPLE_ADDRESSES.keeper },
-    rpc: { apiBase: `http://127.0.0.1:${port}/api/v2`, minIntervalMs: 0, maxRetries: 0, timeoutMs: 5000 },
-    pool: { getter: { method: 'get_reserves', a9Slot: 0, gramSlot: 1 } },
-    policy: clone(EXAMPLE_POLICY),
-    sources: [
-      { id: 'local-primary', provider: 'generic', url: `http://127.0.0.1:${port}/market/a9?windowStart={windowStartSec}&windowEnd={windowEndSec}`, data: 'both', timeoutMs: 3000, retries: 0 },
-      { id: 'local-secondary', provider: 'generic', url: `http://127.0.0.1:${port}/market/b9?windowStart={windowStartSec}&windowEnd={windowEndSec}`, data: 'both', timeoutMs: 3000, retries: 0 },
-    ],
-  };
-  const configPath = join(dir, 'live-config.json');
+  const { configPath, log, state } = await startLocalFakeServer(t, dir);
   const previewPath = join(dir, 'live-preview.json');
   const proposalPath = join(dir, 'live-proposal.json');
-  writeFileSync(configPath, JSON.stringify(config));
   const previewRun = await runCliAsync(['preview', '--config', configPath, '--out', previewPath]);
   assert.equal(previewRun.status, 0, previewRun.stderr + previewRun.stdout);
   const reviewRun = runCli(['review', '--preview', previewPath, '--approver', 'owner-live', '--out', proposalPath]);
@@ -1000,16 +994,7 @@ test('CLI report --proposal shows unsigned multisig fields; tampered preview/pro
 
 test('CLI report and thresholds-example make ZERO network calls (fetch spy)', (t) => {
   const dir = tempDir(t);
-  const spyLog = join(dir, 'fetch-spy.log');
-  const preload = join(dir, 'fetch-spy.mjs');
-  writeFileSync(preload, [
-    "import { appendFileSync } from 'node:fs';",
-    'globalThis.fetch = async (...args) => {',
-    "  appendFileSync(process.env.A9_FETCH_SPY_LOG, 'FETCH ' + String(args[0]) + '\\n');",
-    "  throw new Error('network forbidden in this test');",
-    '};',
-  ].join('\n'));
-  const env = { A9_FETCH_SPY_LOG: spyLog, NODE_OPTIONS: `--import=file://${preload}` };
+  const { spyLog, env } = blockFetch(dir);
 
   const outDir = join(dir, 'review');
   const report = runCli(['report', '--example', 'first', '--out', outDir], { env });

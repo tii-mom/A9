@@ -13,8 +13,6 @@ import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { loadConfig } from './lib/config.mjs';
 import {
-  V175_MAINNET_EXECUTION,
-  V175_TESTNET_EXECUTION_EVIDENCE,
   V175_OTHER_BUDGET,
   computeExecutionBudget,
   groupRolesByAddress,

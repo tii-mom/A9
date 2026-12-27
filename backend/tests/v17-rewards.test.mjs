@@ -334,3 +334,80 @@ test('Mainnet / production admin reward writes remain fail-closed until chain se
   }
   assert.equal(writes,0);
 });
+
+for (const kind of ['memory', 'd1']) {
+  test(`[${kind}] promo fee preview has no expiry, balance or payout side effects`, async () => {
+    const {promoEngine: engine, db} = buildBackend(kind);
+    await engine.creditReward(WALLET_OTHER, 123n, 1000);
+    const claim = await engine.createClaimIntent(WALLET_OTHER, 1001);
+    const tx = {txHash: 'fee', finality: 'finalized', to: HOT_WALLET, from: WALLET_OTHER,
+      memo: claim.memo, valueNano: claim.feeRequiredNano, utime: claim.expiresAt};
+    const before = db?.dump();
+    await assert.rejects(async () => engine.planInboundFeeTx({...tx, utime: tx.utime + 1}, 3000), {code: 'CLAIM_EXPIRED'});
+    const plan = await engine.planInboundFeeTx(tx, 3000);
+    assert.equal(plan.claim.status, 'PENDING_FEE');
+    assert.equal((await engine.getBalance(WALLET_OTHER)).claimableRaw, '123');
+    assert.equal(db?.dump(), before);
+    const paid = await engine.verifyInboundFeeTx(tx, 3000);
+    assert.equal(paid.claim.status, 'FEE_CONFIRMED');
+    assert.deepEqual(paid.payoutInstruction, plan.payoutInstruction);
+    await assert.rejects(async () => engine.verifyInboundFeeTx(tx, 3001), {code: 'REPLAY_TX'});
+    assert.equal((await engine.getBalance(WALLET_OTHER)).totalClaimedRaw, '123');
+  });
+
+  test(`[${kind}] referral totals include records outside the newest-first masked page`, async () => {
+    const {promoEngine, v17RewardEngine: engine} = buildBackend(kind);
+    for (let i = 1; i <= 7; i++) {
+      await engine.settleStakeReferral({roundId: i, referrerWallet: WALLET_REFERRER, refereeWallet: WALLET_REFEREE_B,
+        refereeRewardRaw: '1000000000000000000000', promoEngine}, 3000);
+    }
+    const summary = await engine.getUserStakeReferrals(WALLET_REFERRER, {limit: 2});
+    assert.equal(summary.count, 7);
+    assert.deepEqual(summary.items.map(r => r.roundId), [7, 6]);
+    assert.equal(summary.creditedRaw, '560000000000000000000');
+    assert.equal(summary.creditedRaw, summary.totalCommissionRaw);
+    assert.ok(summary.items.every(r => r.refereeWallet !== WALLET_REFEREE_B));
+  });
+}
+
+test('Concurrent memory draws use the first credited amount and winner, even when retries disagree', async () => {
+  const {v17RewardEngine: engine} = buildBackend('memory');
+  const credits = [];
+  const promoEngine = {creditReward: (wallet, amount) => credits.push([wallet, amount])};
+  const draw = (prizeRaw, recipient) => engine.drawRoundAirdrop({
+    roundId: 9, seedHash: 'race', prizeRaw, participants: [recipient], promoEngine,
+  }, 1000);
+  const results = await Promise.all([draw('10', WALLET_OTHER), draw('7', WALLET_REFEREE_B), draw('2', WALLET_REFEREE_B)]);
+  assert.deepEqual(credits, [[WALLET_OTHER, 10n]]);
+  assert.deepEqual(results.map(r => r.duplicate), [false, true, true]);
+  assert.ok(results.every(r => r.prizeRaw === '10' && r.winnerWallet === WALLET_OTHER));
+});
+
+test('A failed memory draw releases the reservation and a queued retry can reduce the pending award', async () => {
+  const {v17RewardEngine: engine, budgetLedger} = buildBackend('memory');
+  const credits = [];
+  const draw = (prizeRaw, creditReward) => engine.drawRoundAirdrop({
+    roundId: 10, seedHash: 'retry', prizeRaw, participants: [WALLET_OTHER], promoEngine: {creditReward}, budgetLedger,
+  }, 2000);
+  const failed = draw('47', () => {throw Error('simulated failure');});
+  const retry = draw('29', (_, amount) => credits.push(amount));
+  await assert.rejects(failed, /simulated failure/);
+  assert.equal((await retry).prizeRaw, '29');
+  assert.deepEqual(credits, [29n]);
+  assert.equal((await budgetLedger.getBucket('round_airdrop')).spentRaw, '29');
+});
+
+test('Legacy memory credits with missing dates keep the original full-sort order', async () => {
+  const engine = new V17RewardEngine();
+  const rows = Array.from({length: 501}, (_, i) => ({
+    creditId: 'c' + i, roundId: i + 1, referrerWallet: i % 7 === 2 ? WALLET_OTHER : WALLET_REFERRER,
+    refereeWallet: WALLET_REFEREE_A, status: 'CREDITED', commissionRaw: '400',
+    createdAt: i % 9 === 4 ? undefined : (i * 39) % 1068,
+  }));
+  for (const row of rows) engine.stakeReferralCredits.set(row.creditId, row);
+  const expected = rows.filter(r => r.referrerWallet === WALLET_REFERRER)
+    .sort((a, b) => (b.createdAt - a.createdAt) || (b.roundId - a.roundId));
+  const actual = await engine.getUserStakeReferrals(WALLET_REFERRER, {limit: 10});
+  assert.deepEqual(actual.items.map(r => r.creditId), expected.slice(0, 10).map(r => r.creditId));
+  assert.equal(actual.totalCommissionRaw, String(expected.length * 400));
+});

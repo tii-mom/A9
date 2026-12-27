@@ -13,9 +13,9 @@ const out=resolve('output/flagship-v5');
 const base=process.argv.includes('--before');
 const shots=join(out,base?'original':'v51');
 await mkdir(shots,{recursive:true});
-const build=base?join(out,'base'):await mkdtemp(join(out,'local-'));
+const build=base?join(out,'base'):join(await mkdtemp(join(out,'local-')),'clients');
 const surfaces=['web','mini'];
-for(const surface of surfaces)if(!base)await transactions({surface,out:join(build,surface)});
+if(!base)await transactions({surface:'both',out:build});
 const screens=[[390,844],[375,812],[320,568],[430,932],[1280,900],[390,664]];
 const matrix=[];
 for(const [width,height] of screens)for(const surface of surfaces)

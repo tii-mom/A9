@@ -213,25 +213,24 @@ export async function handleChestPresaleRoutes(ctx) {
   if (method === 'GET' && pathname === '/api/chests/me') {
     if (!chestEngine) return err('CHEST_DISABLED', 'chest engine not configured', 503);
     const id = await auth.wallet();
-    const binding = id;
-    // 幂等补建该用户已确认（COMPLETED）但因瞬态故障尚未生成的商城膨胀箱
-    if (env.A9_PUBLIC_READ_ONLY !== '1' && presaleEngine && typeof presaleEngine.ensureShopBoostChests === 'function' && binding?.walletAddress) {
-      try {
-        await presaleEngine.ensureShopBoostChests(binding.walletAddress, nowSec);
-      } catch (_) {
-        // 补建失败不阻断列表读取，下次查询继续幂等重试
+    const { walletAddress } = id;
+    let completedShopOrders, lists;
+    if (walletAddress && env.A9_PUBLIC_READ_ONLY !== '1' && typeof presaleEngine?.ensureShopBoostChests === 'function') {
+      const snapshot = await chestEngine.readChestSnapshot?.(id.accountId, walletAddress, presaleEngine, { groupInstant: true });
+      if (snapshot) ({ completedShopOrders, lists } = snapshot);
+      else completedShopOrders = await presaleEngine.listChestOrdersWithoutRecovery?.(walletAddress);
+      if (!completedShopOrders) {
+        try { await presaleEngine.ensureShopBoostChests(walletAddress, nowSec); }
+        catch { /* Retry idempotent recovery on the next request. */ }
       }
     }
-    const lists = await chestEngine.listUserChests(id.accountId);
-    // 合并已成交商城订单（含 INSTANT 直接开箱与 BOOST 膨胀箱，按 orderId 去重），确保 5 种宝箱持有统计口径一致
-    let completedShopOrders = [];
-    if (presaleEngine && binding?.walletAddress && typeof presaleEngine.listOrders === 'function') {
+    lists ??= await chestEngine.listUserChests(id.accountId);
+    if (!completedShopOrders && walletAddress && typeof presaleEngine?.listOrders === 'function') {
       try {
-        const orders = await presaleEngine.listOrders(binding.walletAddress);
-        completedShopOrders = (Array.isArray(orders) ? orders : []).filter((o) => o?.status === 'COMPLETED');
-      } catch (_) {
-        completedShopOrders = [];
-      }
+        completedShopOrders = typeof presaleEngine.listChestHoldingOrders === 'function'
+          ? await presaleEngine.listChestHoldingOrders(walletAddress)
+          : await presaleEngine.listOrders(walletAddress);
+      } catch { /* Keep available chests if order history is unreadable. */ }
     }
     const chestHoldings = summarizeUserChestHoldings({
       freeChests: lists.freeChests,

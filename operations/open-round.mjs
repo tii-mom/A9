@@ -35,8 +35,6 @@ import {
   normalizeHexHash,
   previewFromFixture,
   previewLive,
-  previewDigest,
-  evidenceDigest,
   createProposal,
   verifyProposal,
   verifyReceipt,
@@ -48,7 +46,7 @@ import {
   reportSummary,
   buildThresholdRecommendations,
 } from './lib/market-oracle.mjs';
-import { EXAMPLE_FIXTURES, makeExampleFixture, EXAMPLE_KINDS } from './lib/open-round-example.mjs';
+import { EXAMPLE_FIXTURES, EXAMPLE_KINDS } from './lib/open-round-example.mjs';
 
 class CliError extends Error {
   constructor(code, message, exitCode = 2) {

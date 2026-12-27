@@ -1,7 +1,7 @@
 import { a9Line, raw, scale } from '../js/money.js';
-import {workbench} from './workbench.js';
+import {workbench,element,billRow} from './workbench.js';
 import { cardFace, icon } from '../js/primitives.js';
-import { reference } from './verification.js';
+import { reference, foldedReference, bindReferenceIcons } from './verification.js';
 import { failureNotice } from './notices.js';
 import {
   V15_GAS, buildA9FusionFeeTx, buildDualA9MarketTransferTx, canonicalTonAddress, parseTonAddress,
@@ -93,31 +93,20 @@ export function lockedPlan(original, response, wallet, settings) {
   return { seller, team, memo, deadline, lockUntil };
 }
 
-function node(tag, className, label) {
-  const el = document.createElement(tag);
-  if (className) el.className = className;
-  if (label != null) el.textContent = label;
-  return el;
-}
+const node = (tag, css, text) => element(tag, css || null, text);
 const note = label => node('p', 'muted', label);
-function row(label, value, exact) {
-  const el = node('div', 'bill-row');
-  el.append(node('span', '', label), node('strong', '', value));
-  if (exact) el.lastElementChild.title=exact;
-  return el;
-}
-function panel(title, spec) {
-  const el = node('section', 'panel tx-block');
-  const head = node('div', 'between');
-  head.append(node('h3', '', title));
+const row = (label, value, exact) => billRow(label, value, exact, null);
+function panel(title, spec, badge) {
+  const el = node('section', badge ? 'panel tx-block trade-order' : 'panel tx-block');
+  const head = badge ? el : node('div', 'between');
+  const heading = node('h3', '', title);
+  if (badge) heading.append(' ',badge);
+  head.append(heading);
   if (tiers.includes(spec?.tier) && amount(spec.faceValueRaw)) {
-    const art = node('div');
-    art.style.width = '58px';
     // cardFace uses a fixed tier list and converts the amount through BigInt.
-    art.innerHTML = cardFace(spec.tier, spec.faceValueRaw);
-    head.append(art);
+    head.insertAdjacentHTML('beforeend',cardFace(spec.tier, spec.faceValueRaw));
   }
-  el.append(head);
+  if (!badge) el.append(head);
   return el;
 }
 
@@ -159,16 +148,16 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   function button(label, action, primary = false) {
     const el = node('button', 'btn' + (primary ? ' primary wide' : ''), label);
     el.type = 'button';
-    const status = note('');
-    status.setAttribute('role','status');
+    let status;
     el.addEventListener('click', async () => {
       if (!active() || el.disabled || !root.contains(el)) return;
       el.disabled = true;
-      status.remove();
+      status?.remove();
       try {
         await action(el);
       } catch (error) {
-        status.textContent = failure(error);
+        status = note(failure(error));
+        status.setAttribute('role','status');
         el.after(status);
       } finally { el.disabled = false; }
     });
@@ -274,10 +263,10 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     });
   }
 
-  function details(block,label,kind,value) {
+  function details(block,label,kind,value,render=reference) {
     const refs=node('details','refs');
     refs.append(node('summary','',label));
-    refs.insertAdjacentHTML('beforeend',reference(t,label,kind,value));
+    refs.insertAdjacentHTML('beforeend',render(t,kind==='order'?t('订单号','Order ID'):label,kind,value));
     block.append(refs);
     return refs;
   }
@@ -289,6 +278,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       const diff=Math.max(0,end-now());
       remaining.textContent=diff?t('剩余 ','Time left ')+Math.floor(diff/60)+':'+String(diff%60).padStart(2,'0'):
         t('已到期 · 核验原单','Expired · Verify original order');
+      if (!diff) remaining.classList.add('expired');
       if(diff>0) setTimeout(()=>{if(active() && block.isConnected)tick();},1000);
     };
     tick();
@@ -327,11 +317,13 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     block.append(controls);
   }
 
+  const position=(item,i)=>item.tier+' · '+t('序 ','No. ')+(i+1);
+
   function purchase(item,index,changed) {
     const card=node('article','listing panel');
     const head=node('div','between');
     const serial=Number.isSafeInteger(item.serialNo) && item.serialNo>0;
-    const number=node('b','',item.tier+' · '+(serial?'#'+item.serialNo:t('序 ','No. ')+(index+1)));
+    const number=node('b','',serial?item.tier+' · #'+item.serialNo:position(item,index));
     const id=button('',()=>{
       const sheet=workbench(root,t,tierName(item));
       sheet.append(art(item),row(t('卡面额度','Face value'),...a9(item.faceValueRaw)),row(t('标价','Price'),...a9(item.askA9Raw)));
@@ -364,7 +356,9 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       let key;
       card.append(button(t('购买','Buy'),buy=>{
         const sheet=workbench(root,t,t('确认购买','Confirm purchase'));
-        sheet.append(art(item),row(item.tier,...a9(item.faceValueRaw)),row(t('标价','Price'),...a9(item.askA9Raw)),note(allowance));
+        const summary=node('div','purchase-summary');
+        summary.append(art(item),row(item.tier+t(' 卡面额度',' face value'),...a9(item.faceValueRaw)),row(t('标价','Price'),...a9(item.askA9Raw)));
+        sheet.append(summary,note(allowance));
         details(sheet,t('卡号明细','Card ID'),'id',item.cardId);
         sheet.append(button(t('锁定并核对','Reserve and review'),async el=>{
         allowed('marketEnabled');
@@ -376,9 +370,13 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         const { to:teamWallet, a9AmountRaw:teamFeeA9Raw } = team;
         connected();
         item.status='LOCKED';
-        buy.replaceWith(note(t('已锁单，可在订单中查看。','Reserved. Check Orders for updates.')));
+        const reserved=note(t('已锁单，可在订单中查看。','Reserved. Check Orders for updates.'));
+        buy.replaceWith(reserved);
         if(!el.isConnected || !sheet.closest('dialog')?.open) return;
         sheet.closest('dialog').close();
+        // The original Buy button is gone. Give the review a safe return target.
+        reserved.tabIndex=-1;
+        reserved.focus({preventScroll:true});
         return review({
           title:t('核对两笔转账','Review both transfers'), total:item.askA9Raw, gate:'marketEnabled',
           rows:[
@@ -406,7 +404,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         },true));
       },true));
     } else card.append(note(t('仅查看','View only')));
-    return card;
+    return {card,number:serial?null:number,price:item.askA9Raw,index};
   }
 
   function official(parent,tier) {
@@ -497,34 +495,42 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const state = {
       OPEN:t('在售','Listed'), LOCKED:t('已锁单','Reserved'), FILLED:t('已成交','Filled'), CANCELLED:t('已撤单','Cancelled'),
     }[item.status] || t('待核对','Under review');
-    const block = panel((seller ? t('卖出','Sell') : t('买入','Buy')) + ' · ' + item.tier + ' · ' + state,item);
+    const title=(seller ? t('卖出','Sell') : t('买入','Buy')) + ' · ' + item.tier;
+    const positive=item.status==='FILLED' || item.status==='OPEN';
+    const badge=item.status==='LOCKED' ? null : node('span',positive?'trade-state positive':'trade-state',state);
+    const block=panel(badge ? title : title+' · '+state,item,badge);
     block.append(row(t('标价','Price'),...a9(item.askA9Raw)));
-    const refs=details(block,t('订单明细','Order details'),'order',id);
+    const refs=details(block,t('订单明细','Order details'),'order',id,foldedReference);
     if (!listingId.test(id)) return block;
     if (item.status === 'FILLED') {
-      for(const hash of [item.buyTxHash,item.feeTxHash]) if(hash)
-        refs.insertAdjacentHTML('beforeend',reference(t,t('收款回执','Receipt'),'tx',hash));
+      if (item.buyTxHash) refs.insertAdjacentHTML('beforeend',foldedReference(t,t('交易回执','Trade receipt'),'tx',item.buyTxHash));
+      if (item.feeTxHash) refs.insertAdjacentHTML('beforeend',foldedReference(t,t('手续费回执','Fee receipt'),'tx',item.feeTxHash));
     } else if (item.status==='OPEN' && seller && item.sellerWalletKey===wallet) {
       manage(block,item,()=>block.replaceWith(order(item)));
     } else if (item.status === 'LOCKED') {
-      countdown(block,item.lockUntil);
+      block.classList.add('reservation');
+      countdown(block.firstElementChild,item.lockUntil);
       if (item.lockUntil) block.append(row(t('锁单截止','Lock expires'),time(item.lockUntil,t)));
-      if (item.reconcileStatus === 'PARTIAL_PAYMENT') block.append(note(failure({code:'PARTIAL_PAYMENT_DETECTED'})));
-      else if (item.reconcileStatus === 'REFUND_REVIEW') block.append(note(t('退款审核中，请勿重复付款。','Refund under review. Do not pay again.')));
+      if (item.reconcileStatus === 'PARTIAL_PAYMENT') block.append(node('p','payment-warning',failure({code:'PARTIAL_PAYMENT_DETECTED'})));
+      else if (item.reconcileStatus === 'REFUND_REVIEW') block.append(node('p','payment-warning',t('退款审核中，请勿重复付款。','Refund under review. Do not pay again.')));
       else if (!seller) block.append(note(retry));
       if (item.role === 'buyer' && item.buyerWalletKey === wallet && validMemo(id,item.orderMemo)) {
         block.append(button(t('核验原单','Check original order'),async el=>{
           el.replaceWith(note(await confirmMarket(id,item.orderMemo,false)));
         }));
       }
+      block.append(refs);
     }
+    if (Number.isSafeInteger(item.updatedAt) && item.updatedAt>0)
+      refs.setAttribute('data-updated',item.updatedAt);
     return block;
   }
 
   function pending(item) {
     const {kind,tier,intentId:id} = item;
     const block = panel((kind === 'FUSE' ? t('合成','Fusion') : t('官方购卡','Official card')) + ' · ' + tier);
-    details(block,t('付款单','Payment order'),'intent',id);
+    block.classList.add('payment-order');
+    details(block,t('付款单','Payment order'),'intent',id,foldedReference);
     countdown(block,item.expiresAt);
     block.append(row(t('金额','Amount'),...a9(item.amountRaw)));
     if (item.status === 'REVIEW') block.append(note(t('等待人工审核。','Awaiting manual review.')));
@@ -538,7 +544,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   }
 
   // Preserve cursors, sorting and the selected filter when appending another page.
-  async function collection(parent,paths,draw) {
+  async function collection(parent,paths,draw,append) {
     const lists=paths.map(()=>[]);
     const content=node('div','collection');
     parent.append(content);
@@ -552,7 +558,8 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         if(!current())return;
         check(Array.isArray(result?.items));
         initialError?.remove();
-        lists[i].push(...result.items);
+        if(append)append(lists[i],result.items);
+        else lists[i].push(...result.items);
         if(result.nextCursor && result.nextCursor!==cursor){
           cursor=result.nextCursor;
           parent.append(more);
@@ -635,20 +642,38 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
           preview.classList.toggle('incomplete',count!==requiredCount);
           summary.textContent = t('选择卡片','Select cards') + ' · ' + count + ' / ' + requiredCount;
           submit.disabled = count !== requiredCount;
-          for (const box of boxes) box.disabled = !box.checked && count === requiredCount;
+          for (const box of boxes) {
+            const disabled = !box.checked && count === requiredCount;
+            if (box.disabled !== disabled) box.disabled = disabled;
+          }
         }
-        details.append(summary);
-        for (const card of group) {
-          const label = node('label','bill-row', card.cardId);
+        // Keep every card ID searchable inside the native disclosure. Only
+        // the default selection needs live controls until it is expanded.
+        function choice(label,checked) {
           const box = node('input');
           box.type = 'checkbox';
-          box.value = card.cardId;
-          box.addEventListener('change',update);
+          box.value = group[boxes.length].cardId;
+          box.checked = checked;
+          box.disabled = !checked;
           label.append(box);
-          details.append(label);
           boxes.push(box);
         }
-        boxes.forEach((box,i)=>{box.checked=i<requiredCount;});
+        details.append(summary);
+        const remaining = [];
+        for (const card of group) {
+          const label = node('label','bill-row', card.cardId);
+          if (boxes.length < requiredCount) choice(label,true);
+          else remaining.push(label);
+          details.append(label);
+        }
+        function expand() {
+          for (const label of remaining) choice(label,false);
+          remaining.length = 0;
+        }
+        // Populate before native activation, or on a find-in-page reveal.
+        summary.addEventListener('click',expand,{once:true});
+        details.addEventListener('toggle',expand,{once:true});
+        details.addEventListener('change',update);
         sheet.append(details,submit);
         update();
         },true));
@@ -660,7 +685,18 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   if(tab==='fusion') root.append(node('p','fusion-hint',t('每轮最多带 3 张卡 · 合成后单卡额度翻 10 倍','Up to 3 cards per round · Fuse for 10× the limit per card')));
   if(!signedIn){root.append(note(login));return;}
   if(tab==='trade' && view==='orders'){
-    let mode=0;
+    bindReferenceIcons(root,refs=>{
+      if (refs.dataset.updated) {
+        refs.append(row(t('更新时间','Updated'),time(Number(refs.dataset.updated),t)));
+        delete refs.dataset.updated;
+      }
+      refs.scrollIntoView({block:'nearest'});
+    });
+    // Both feeds append independently. A late page must not replace a
+    // receipt someone is reading or recreate its action buttons and timers.
+    let mode=0, salesShown=0, paidShown=0;
+    const empty=note(t('读取中…','Loading…'));
+    empty.setAttribute('role','status');
     const tabs=node('nav','segments');
     tabs.setAttribute('aria-label',t('订单筛选','Filter orders'));
     root.append(tabs);
@@ -668,14 +704,30 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       // Keep the focused button in place while orders and cursors update.
       if (!tabs.childElementCount) [t('进行中','Active'),t('我的挂单','My listings'),t('历史成交','History')].forEach((label,i)=>{
         const tab=node('button','',label);
-        tab.onclick=()=>{if(mode!==i){mode=i;paint();}};
+        tab.onclick=()=>{
+          if(mode===i)return;
+          mode=i;
+          salesShown=paidShown=0;
+          content.replaceChildren();
+          paint();
+        };
         tabs.append(tab);
       });
       [...tabs.children].forEach((tab,i)=>tab.setAttribute('aria-pressed',String(i===mode)));
-      const rows=mode===0 ? [...sales.filter(o=>o.status==='LOCKED').map(order),...paid.map(pending)]:
-        sales.filter(o=>mode===1 ? o.status==='OPEN':!['OPEN','LOCKED'].includes(o.status)).map(order);
-      content.replaceChildren(...(rows.length?rows:[note(t('暂无订单','No orders yet'))]));
+      const rows=sales.slice(salesShown).filter(o=>mode===0 ? o.status==='LOCKED' :
+        mode===1 ? o.status==='OPEN' : !['OPEN','LOCKED'].includes(o.status)).map(order);
+      if (rows.length) {
+        const firstPayment=content.querySelector('.payment-order');
+        if (firstPayment) firstPayment.before(...rows);
+        else content.append(...rows);
+      }
+      if (mode===0) content.append(...paid.slice(paidShown).map(pending));
+      salesShown=sales.length;
+      paidShown=paid.length;
+      if (empty.nextSibling) empty.remove();
+      if (!content.firstChild) content.append(empty);
     });
+    empty.textContent=t('已加载的记录中没有此类订单','No matching orders in the loaded records');
     return;
   }
   if(tab==='trade' && view==='buy'){
@@ -712,7 +764,10 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       loading.setAttribute('role','status');
       page.append(loading);
       results.replaceChildren(page);
-      const path=market+(tier?'?tier='+encodeURIComponent(tier):'');
+      const path=market+'?view=page'+(tier?'&tier='+encodeURIComponent(tier):'');
+      // Reuse controls only for this response object in this tier. Never
+      // move a pending action or its retry key to a new listing snapshot.
+      let visible=new Map();
       await collection(page,[path],(content,[items],paint)=>{
         loading.remove();
         repaint=paint;
@@ -725,8 +780,28 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
           return delta<0n?-1:delta>0n?1:0;
         });
         const grid=node('div','offer-grid');
-        grid.append(...matching.map((item,i)=>purchase(item,i,paint)));
+        const previous=visible;
+        visible=new Map();
+        for(const [i,item] of matching.entries()){
+          let tile=previous.get(item);
+          if(!tile || tile.price!==item.askA9Raw) tile=purchase(item,i,paint);
+          else if(tile.number && tile.index!==i){
+            tile.number.textContent=position(item,i);
+            tile.index=i;
+          }
+          visible.set(item,tile);
+          grid.append(tile.card);
+        }
         content.replaceChildren(matching.length?grid:note(t('暂无挂单。','No listings.')));
+      },(items,batch)=>{
+        // A repriced listing can move past the cursor between reads. Keep the
+        // first snapshot and its retry key until the user refreshes this tier.
+        const seen=new Set(items.map(item=>item.listingId));
+        for(const item of batch){
+          if(!item || seen.has(item.listingId))continue;
+          seen.add(item.listingId);
+          items.push(item);
+        }
       });
       loading.remove();
     }
@@ -741,7 +816,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   if(tab!=='fusion' && (tab!=='trade' || view!=='sell'))return;
   if(!enabled(tab==='fusion'?'fuseEnabled':'marketEnabled')) root.append(note(readOnly));
   await load(root,async()=>{
-    const [res,offers]=await Promise.all([client.get('/api/cards/mine'),tab==='fusion'?null:client.get(market).catch(()=>null)]);
+    const [res,offers]=await Promise.all([client.get('/api/cards/mine'),tab==='fusion'?null:client.get(market+'?view=floors').catch(()=>null)]);
     const cards=res.cards.filter(c=>c.status==='OWNED' && tiers.includes(c.tier) && cardId.test(c.cardId) &&
       (!c.ownerWalletKey || c.ownerWalletKey===wallet));
     if(tab==='fusion')return fusion(cards);

@@ -1,3 +1,4 @@
+import { freshSchema } from '../../backend/db/build-fresh.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -21,13 +22,12 @@ import { computeBudget, LAUNCH_SEQUENCE } from '../launch-budget.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const EXAMPLE = join(REPO, 'operations/config/mainnet.example.json');
-const SCHEMA = join(REPO, 'backend/schema.sql');
 
 async function tempDir(prefix = 'a9-ops-') { return mkdtemp(join(tmpdir(), prefix)); }
 
 async function openSchemaDb(path) {
   const db = new DatabaseSync(path);
-  const sql = await readFile(SCHEMA, 'utf8');
+  const sql = freshSchema();
   db.exec(sql);
   return db;
 }
@@ -263,6 +263,8 @@ test('emergency runbooks are plans only and cover key incidents', () => {
     assert.ok(pauseNewText.includes(key), `pause-new-orders missing ${key}`);
   }
   assert.match(pauseNewText, /POST \/api\/presale\/intent/);
+  assert.ok(pauseNewText.includes('POST /api/presale/direct-intent'));
+  assert.match(pauseNewText, /已鉴权.*原幂等键.*recoverOnly === true.*不得转为新单/);
   assert.match(pauseNewText, /LAUNCH_STAGE_GATES_INCOMPLETE/);
   assert.match(pauseNewText, /保留生产 Container Runner/);
 

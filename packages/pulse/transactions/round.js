@@ -1,5 +1,6 @@
 import { a9Line } from '../js/money.js';
 import { cardFace } from '../js/primitives.js';
+import { element, billRow as line } from './workbench.js';
 import { reference } from './verification.js';
 import { failureNotice } from './notices.js';
 import { V175_CODE } from '../../../backend/src/v175/constants.mjs';
@@ -24,19 +25,7 @@ function requireState(ok, code = 'SIGNING_STATE_UNAVAILABLE') {
   if (!ok) throw Object.assign(new Error(code), { code });
 }
 
-function element(tag, css, label) {
-  const node = document.createElement(tag);
-  node.className = css;
-  if (label != null) node.textContent = label;
-  return node;
-}
 const note = text => element('p', 'muted', text);
-function line(label, value, exact) {
-  const row = element('div', 'bill-row');
-  row.append(element('span','',label), element('strong','',value));
-  if (exact) row.lastElementChild.title=exact;
-  return row;
-}
 
 function windowOpen(round) {
   return round?.state === 'STAKING_OPEN' && Number.isSafeInteger(round.stakeOpenAt) &&
@@ -261,15 +250,31 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const info = note('');
     info.classList.add('stake-gap');
     const submit = button(t('核对锁仓','Review stake'), () => reviewStake(selected(),portfolio), true);
-    const selected = () => slots.map(s => owned.find(c => c.cardId === s.value)).filter(Boolean);
+    const selected = () => slots.map(({value}) => value && owned.find(c => c.cardId === value)).filter(Boolean);
+    // Read the native selections once. Looking up option.index or select.value
+    // for each card can walk the whole list for every option.
+    let restricted = new Set();
     const update = () => {
       const chosen = selected();
       const hasStarter = chosen.some(c => c.sourceKind === 'NEWBIE_FREE');
-      for (const slot of slots) for (const option of slot.options) {
-        const c = owned[option.index - 1];
-        option.disabled = Boolean(c && slot.value !== c.cardId &&
-          (chosen.some(item => item.cardId === c.cardId) || (hasStarter && c.sourceKind === 'NEWBIE_FREE')));
+      const ids = new Set(chosen.map(c => c.cardId));
+      const next = new Set();
+      for (let i = 0; i < owned.length; i++) {
+        const c = owned[i];
+        if (ids.has(c.cardId) || (hasStarter && c.sourceKind === 'NEWBIE_FREE')) next.add(i);
       }
+      // Index zero is the empty choice. Revisit previously restricted cards
+      // as well, so removing a starter releases all the other starters.
+      for (const i of next) restricted.add(i);
+      for (const slot of slots) {
+        const value = slot.value;
+        for (const i of restricted) {
+          const option = slot.options[i+1];
+          const disabled = next.has(i) && value !== owned[i].cardId;
+          if (option.disabled !== disabled) option.disabled = disabled;
+        }
+      }
+      restricted = next;
       const value = chosen.reduce((sum,c) => sum + BigInt(c.faceValueRaw),0n);
       [total.lastElementChild.textContent,total.lastElementChild.title]=a9Line(value);
       const short = value - BigInt(portfolio.a9BalanceRaw);
@@ -284,6 +289,15 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       }
       submit.disabled = !chosen.length || short > 0n || !windowOpen(current);
     };
+    const options = document.createDocumentFragment();
+    options.append(new Option(t('未插入','Empty'),''));
+    for (const c of owned) {
+      const source = c.sourceKind === 'NEWBIE_FREE' ? t('新人 ','Free ') : '';
+      const [text,exact]=amount(c.faceValueRaw);
+      const option=new Option(source+c.tier+' · '+text+' · '+c.cardId.slice(-6),c.cardId);
+      option.title=exact;
+      options.append(option);
+    }
     for (let index = 1; index <= 3; index++) {
       const label = element('label','bill-row stake-slot');
       const caption = element('span','slot-label',t('卡槽 ','Slot ') + index);
@@ -291,18 +305,12 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       preview.setAttribute('aria-hidden','true');
       caption.prepend(preview);
       const select = element('select','btn');
-      select.append(new Option(t('未插入','Empty'),''));
-      for (const c of owned) {
-        const source = c.sourceKind === 'NEWBIE_FREE' ? t('新人 ','Free ') : '';
-        const [text,exact]=amount(c.faceValueRaw);
-        const option=new Option(source+c.tier+' · '+text+' · '+c.cardId.slice(-6),c.cardId);
-        option.title=exact;
-        select.append(option);
-      }
+      select.append(index === 3 ? options : options.cloneNode(true));
       select.addEventListener('change',()=>{
         update();
         // Mirror the native selection only. The select remains the source of truth.
-        const card=owned.find(c=>c.cardId===select.value);
+        const value=select.value;
+        const card=owned.find(c=>c.cardId===value);
         preview.classList.toggle('released',!card && preview.hasChildNodes());
         preview.innerHTML=card ? cardFace(card.tier,card.faceValueRaw) : '';
       });

@@ -5,6 +5,7 @@
 //      including 1200x630 landscape PNG (X/TG OG) & 1080x1920 9:16 portrait PNG (TG Story)
 
 import { parseOptionalBigInt } from './runtime-utils.mjs';
+import { rankedPage } from './ranked-page.mjs';
 
 export class GrowthError extends Error {
   constructor(code, message) {
@@ -39,6 +40,69 @@ export function computeNextPendingState(curPendingRaw, curExpiresAt, deltaRaw, n
 }
 
 import { PREDICTION_CARD_REWARDS } from './quest-card-engine.mjs';
+
+export function predictionRoundStats(rId, passCount, burnCount, winningSide) {
+  const total = passCount + burnCount;
+  return {
+    roundId: rId,
+    passCount,
+    burnCount,
+    total,
+    passPct: total > 0 ? Math.round((passCount / total) * 100) : 50,
+    burnPct: total > 0 ? Math.round((burnCount / total) * 100) : 50,
+    settled: winningSide !== null,
+    winningSide,
+  };
+}
+
+export function predictionUserSummary(uid, st, currentBet, inviteBoostCount) {
+  const winRate = st.totalSettled > 0 ? Math.round((st.totalWon / st.totalSettled) * 100) : null;
+  return {
+    userId: uid,
+    pendingActivationRaw: st.pendingActivationRaw.toString(),
+    activatedRaw: st.activatedRaw.toString(),
+    currentBet,
+    streak: st.streak,
+    winRate,
+    inviteBoostCount,
+    pendingExpiresAt: st.pendingExpiresAt,
+  };
+}
+
+// Keep idempotency keys and first-loss rules identical across both stores.
+// Each caller persists its own status after card issuance succeeds.
+export function predictionCardRound(engine, roundId, winSide, nowSec) {
+  const summary = {
+    roundId,
+    winSide,
+    winnersCount: 0,
+    effectivePoolRaw: '0',
+    distributedRaw: '0',
+    firstLossBonusCount: 0,
+    firstLossBonusDistributedRaw: '0',
+    mintedCardsCount: 0,
+    rewardMode: 'QUEST_CARDS',
+  };
+  async function issue(userId, won) {
+    const sourceRef = won ? `win:${roundId}:${userId}` : `first_loss:${userId}`;
+    if (!won && typeof engine.getPromoJob === 'function') {
+      const prior = await engine.getPromoJob('PREDICTION', sourceRef);
+      if (prior?.status === 'COMPLETED') return 'LOST';
+    }
+    const result = await engine.issuePromoCards({
+      channel: 'PREDICTION',
+      sourceRef,
+      recipientUserId: userId,
+      cards: won ? PREDICTION_CARD_REWARDS.win : PREDICTION_CARD_REWARDS.firstLoss,
+      roundId,
+    }, nowSec);
+    if (result?.minted) summary.mintedCardsCount += (result.cards || []).length;
+    if (won) summary.winnersCount++;
+    else summary.firstLossBonusCount++;
+    return won ? 'WON_CARD_ISSUED' : 'LOST_FIRST_BONUS';
+  }
+  return { summary, issue };
+}
 
 export class PredictionEngine {
   constructor({
@@ -177,18 +241,8 @@ export class PredictionEngine {
       if (b.side === 'PASS') passCount += 1;
       else burnCount += 1;
     }
-    const total = passCount + burnCount;
     const winningSide = this.settledRounds.get(rId) || null;
-    return {
-      roundId: rId,
-      passCount,
-      burnCount,
-      total,
-      passPct: total > 0 ? Math.round((passCount / total) * 100) : 50,
-      burnPct: total > 0 ? Math.round((burnCount / total) * 100) : 50,
-      settled: winningSide !== null,
-      winningSide,
-    };
+    return predictionRoundStats(rId, passCount, burnCount, winningSide);
   }
 
   /**
@@ -212,70 +266,23 @@ export class PredictionEngine {
     }
 
     if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
-      let winnersCount = 0;
-      let firstLossBonusCount = 0;
-      let mintedCardsCount = 0;
+      const { issue, summary } = predictionCardRound(questCardEngine, rId, winSide, nowSec);
       for (const b of roundBets) {
         if (b.status !== 'OPEN') continue;
         const st = this._getOrCreateStats(b.userId);
-        if (b.side === winSide) {
-          const res = await questCardEngine.issuePromoCards(
-            {
-              channel: 'PREDICTION',
-              sourceRef: `win:${rId}:${b.userId}`,
-              recipientUserId: b.userId,
-              cards: PREDICTION_CARD_REWARDS.win,
-              roundId: rId,
-            },
-            nowSec,
-          );
-          if (res?.minted) mintedCardsCount += (res.cards || []).length;
-          st.totalSettled += 1;
+        const won = b.side === winSide;
+        b.status = await issue(b.userId, won);
+        b.rewardRaw = '0';
+        st.totalSettled += 1;
+        if (won) {
           st.totalWon += 1;
           st.streak += 1;
-          b.status = 'WON_CARD_ISSUED';
-          b.rewardRaw = '0';
-          winnersCount += 1;
         } else {
-          const flRef = `first_loss:${b.userId}`;
-          const prevFl = typeof questCardEngine.getPromoJob === 'function'
-            ? await questCardEngine.getPromoJob('PREDICTION', flRef)
-            : null;
-          if (!prevFl || prevFl.status !== 'COMPLETED') {
-            const res = await questCardEngine.issuePromoCards(
-              {
-                channel: 'PREDICTION',
-                sourceRef: flRef,
-                recipientUserId: b.userId,
-                cards: PREDICTION_CARD_REWARDS.firstLoss,
-                roundId: rId,
-              },
-              nowSec,
-            );
-            if (res?.minted) mintedCardsCount += (res.cards || []).length;
-            b.status = 'LOST_FIRST_BONUS';
-            b.rewardRaw = '0';
-            firstLossBonusCount += 1;
-          } else {
-            b.status = 'LOST';
-            b.rewardRaw = '0';
-          }
-          st.totalSettled += 1;
           st.streak = 0;
         }
       }
       this.settledRounds.set(rId, winSide);
-      return {
-        roundId: rId,
-        winSide,
-        winnersCount,
-        effectivePoolRaw: '0',
-        distributedRaw: '0',
-        firstLossBonusCount,
-        firstLossBonusDistributedRaw: '0',
-        mintedCardsCount,
-        rewardMode: 'QUEST_CARDS',
-      };
+      return summary;
     }
 
     const dynamicCap = this.poolPerBetRaw > 0n ? BigInt(roundBets.length) * this.poolPerBetRaw : rawPool;
@@ -337,23 +344,12 @@ export class PredictionEngine {
         st.pendingExpiresAt = next.nextExpiresAt;
         bet.status = 'LOST_FIRST_BONUS';
         bet.rewardRaw = bonusRaw.toString();
-        const vId = `pred_fl:${rId}:${bet.userId}`;
-        if (!this.vouchers.has(vId)) {
-          this.vouchers.set(vId, {
-            voucherId: vId,
-            userId: bet.userId,
-            sourceBucket: 'prediction',
-            sourceKind: 'PREDICTION_FIRST_LOSS',
-            sourceRef: `round:${rId}`,
-            amountRaw: bonusRaw.toString(),
-            expiresAtMs: next.nextExpiresAt,
-            status: 'PENDING',
-            activationId: null,
-            resolvedAt: null,
-            createdAt: nowSec,
-            updatedAt: nowSec,
-          });
-        }
+        this.#recordVoucher(bet.userId, bonusRaw, next.nextExpiresAt, nowSec, {
+          voucherId: `pred_fl:${rId}:${bet.userId}`,
+          sourceBucket: 'prediction',
+          sourceKind: 'PREDICTION_FIRST_LOSS',
+          sourceRef: `round:${rId}`,
+        });
       } else {
         bet.status = 'LOST';
         bet.rewardRaw = '0';
@@ -372,23 +368,12 @@ export class PredictionEngine {
       bet.status = 'WON_PENDING_ACTIVATION';
       bet.rewardRaw = amt.toString();
       if (amt > 0n) {
-        const vId = `pred_win:${rId}:${bet.userId}`;
-        if (!this.vouchers.has(vId)) {
-          this.vouchers.set(vId, {
-            voucherId: vId,
-            userId: bet.userId,
-            sourceBucket: 'prediction',
-            sourceKind: 'PREDICTION_WIN',
-            sourceRef: `round:${rId}`,
-            amountRaw: amt.toString(),
-            expiresAtMs: next.nextExpiresAt,
-            status: 'PENDING',
-            activationId: null,
-            resolvedAt: null,
-            createdAt: nowSec,
-            updatedAt: nowSec,
-          });
-        }
+        this.#recordVoucher(bet.userId, amt, next.nextExpiresAt, nowSec, {
+          voucherId: `pred_win:${rId}:${bet.userId}`,
+          sourceBucket: 'prediction',
+          sourceKind: 'PREDICTION_WIN',
+          sourceRef: `round:${rId}`,
+        });
       }
     }
 
@@ -426,24 +411,27 @@ export class PredictionEngine {
     if (sourceBucket) {
       const nowSec = Math.floor(nowMs / 1000);
       const vId = voucherId ? String(voucherId) : `v_${sourceKind || 'BONUS'}_${uid}_${nowMs}_${this.vouchers.size}`;
-      if (!this.vouchers.has(vId)) {
-        this.vouchers.set(vId, {
-          voucherId: vId,
-          userId: uid,
-          sourceBucket: String(sourceBucket),
-          sourceKind: String(sourceKind || 'PENDING_BONUS'),
-          sourceRef: String(sourceRef || vId),
-          amountRaw: amt.toString(),
-          expiresAtMs: next.nextExpiresAt,
-          status: 'PENDING',
-          activationId: null,
-          resolvedAt: null,
-          createdAt: nowSec,
-          updatedAt: nowSec,
-        });
-      }
+      this.#recordVoucher(uid, amt, next.nextExpiresAt, nowSec, { voucherId: vId, sourceBucket, sourceKind, sourceRef });
     }
     return { userId: uid, pendingActivationRaw: st.pendingActivationRaw.toString(), pendingExpiresAt: st.pendingExpiresAt };
+  }
+
+  #recordVoucher(userId, amount, expiresAtMs, nowSec, { voucherId, sourceBucket, sourceKind, sourceRef }) {
+    if (this.vouchers.has(voucherId)) return;
+    this.vouchers.set(voucherId, {
+      voucherId,
+      userId,
+      sourceBucket: String(sourceBucket),
+      sourceKind: String(sourceKind || 'PENDING_BONUS'),
+      sourceRef: String(sourceRef || voucherId),
+      amountRaw: amount.toString(),
+      expiresAtMs,
+      status: 'PENDING',
+      activationId: null,
+      resolvedAt: null,
+      createdAt: nowSec,
+      updatedAt: nowSec,
+    });
   }
 
   /**
@@ -556,36 +544,21 @@ export class PredictionEngine {
     };
     const currentBet = roundId ? (this.bets.get(`${Number(roundId)}:${uid}`) || null) : null;
     const inviteBoostCount = roundId ? this.getInviteBoostCount(roundId, uid) : 0;
-    const winRate = st.totalSettled > 0 ? Math.round((st.totalWon / st.totalSettled) * 100) : null;
-    return {
-      userId: uid,
-      pendingActivationRaw: st.pendingActivationRaw.toString(),
-      activatedRaw: st.activatedRaw.toString(),
-      currentBet,
-      streak: st.streak,
-      winRate,
-      inviteBoostCount,
-      pendingExpiresAt: st.pendingExpiresAt,
-    };
+    return predictionUserSummary(uid, st, currentBet, inviteBoostCount);
   }
 
   listExpiringPendingVaults({ nowMs = Date.now(), windowMs = 6 * 3600 * 1000, limit = 50 } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
     const deadlineMs = Number(nowMs) + Number(windowMs);
-    const matches = [];
-    for (const [uid, st] of this.userStats.entries()) {
-      if (st.pendingActivationRaw <= 0n || st.pendingExpiresAt === null) continue;
-      const exp = Number(st.pendingExpiresAt);
-      if (exp > nowMs && exp <= deadlineMs) {
-        matches.push({
-          userId: uid,
-          pendingActivationRaw: st.pendingActivationRaw.toString(),
-          pendingExpiresAt: exp,
-        });
-      }
-    }
-    matches.sort((a, b) => a.pendingExpiresAt - b.pendingExpiresAt);
-    return matches.slice(0, safeLimit);
+    const expiring = rankedPage(this.userStats.entries(), safeLimit,
+      ([, a], [, b]) => Number(a.pendingExpiresAt) - Number(b.pendingExpiresAt),
+      ([, st]) => st.pendingActivationRaw > 0n && st.pendingExpiresAt !== null
+        && Number(st.pendingExpiresAt) > nowMs && Number(st.pendingExpiresAt) <= deadlineMs);
+    return expiring.map(([userId, st]) => ({
+      userId,
+      pendingActivationRaw: st.pendingActivationRaw.toString(),
+      pendingExpiresAt: Number(st.pendingExpiresAt),
+    }));
   }
 }
 
@@ -1121,24 +1094,9 @@ function pngChunk(type, data) {
 async function zlibCompress(raw) {
   const cs = new CompressionStream('deflate');
   const writer = cs.writable.getWriter();
-  writer.write(raw);
-  writer.close();
-  const chunks = [];
-  const reader = cs.readable.getReader();
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    total += value.length;
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const ch of chunks) {
-    merged.set(ch, offset);
-    offset += ch.length;
-  }
-  return merged;
+  const output = new Response(cs.readable).arrayBuffer();
+  const [bytes] = await Promise.all([output, writer.write(raw), writer.close()]);
+  return new Uint8Array(bytes);
 }
 
 /**
@@ -1156,14 +1114,16 @@ export async function renderOgCardPng(options) {
     const yStart = Math.round(y0);
     const xEnd = Math.min(width, Math.round(x0 + w));
     const yEnd = Math.min(height, Math.round(y0 + h));
-    for (let y = yStart; y < yEnd; y += 1) {
-      let p = y * stride + 1 + xStart * 3;
-      for (let x = xStart; x < xEnd; x += 1) {
-        raw[p++] = color[0];
-        raw[p++] = color[1];
-        raw[p++] = color[2];
-      }
+    if (xEnd <= xStart || yEnd <= yStart) return;
+    // Copy only the painted span. Preserve the PNG filter byte at each row start.
+    const start = yStart * stride + 1 + xStart * 3;
+    const end = start + (xEnd - xStart) * 3;
+    for (let p = start; p < end; p += 3) {
+      raw[p] = color[0];
+      raw[p + 1] = color[1];
+      raw[p + 2] = color[2];
     }
+    for (let y = 1; y < yEnd - yStart; y += 1) raw.copyWithin(start + y * stride, start, end);
   };
 
   const fillRoundedRect = ({ x, y, w, h, radius }, color) => {
@@ -1196,7 +1156,7 @@ export async function renderOgCardPng(options) {
     }
   }
 
-  // 3. Encode PNG
+  // Encode PNG
   const sig = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const ihdrData = new Uint8Array(13);
   const ihdrView = new DataView(ihdrData.buffer);
@@ -1204,9 +1164,6 @@ export async function renderOgCardPng(options) {
   ihdrView.setUint32(4, height);
   ihdrData[8] = 8; // bit depth
   ihdrData[9] = 2; // RGB
-  ihdrData[10] = 0;
-  ihdrData[11] = 0;
-  ihdrData[12] = 0;
 
   const compressed = await zlibCompress(raw);
   const ihdr = pngChunk('IHDR', ihdrData);

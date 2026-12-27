@@ -1,3 +1,4 @@
+import { freshSchema } from '../../../backend/db/build-fresh.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRunnerD1Client, createSqliteFileD1 } from '../../../backend/src/d1-http-client.mjs';
@@ -13,7 +14,7 @@ const query = 'SELECT COUNT(*) AS n FROM runner_heartbeats WHERE network = ?';
 const insert = "INSERT INTO runner_heartbeats (runner_id,role,network,last_seen_at,meta_json) VALUES (?,'payout_daemon','testnet',1,'{}')";
 function local(t) {
   const db = createSqliteFileD1(':memory:');
-  db.exec(readFileSync(new URL('../../../backend/schema.sql',import.meta.url),'utf8'));
+  db.exec(freshSchema());
   t.after(()=>db.close());
   return db;
 }

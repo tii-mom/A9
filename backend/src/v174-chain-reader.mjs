@@ -644,6 +644,14 @@ async function decodeControllerStorage(dataBoc, { expectedMaster = null, expecte
     timing,
     walletCodeCell: codesCell.refs[0],
     ticketCodeCell: codesCell.refs[1],
+    ...publicPoolViews(pool),
+    getRound: decodeRoundEntry,
+  };
+}
+
+// The storage and getter readers validate separately and expose the same wire format.
+function publicPoolViews(pool) {
+  return {
     protocolState: {
       currentRoundId: pool.currentRoundId,
       successCount: pool.successCount,
@@ -672,7 +680,6 @@ async function decodeControllerStorage(dataBoc, { expectedMaster = null, expecte
       budgetCarryRaw: pool.budgetCarryRaw.toString(),
       teamBaseRaw: pool.teamBaseRaw.toString(),
     },
-    getRound: decodeRoundEntry,
   };
 }
 
@@ -1249,34 +1256,7 @@ export function createV174ChainReader({
       block: ctrl.block,
       rawBlockId: ctrl.rawBlockId,
       timing: ctrl.controllerStorage?.timing || expectedTiming || null,
-      protocolState: {
-        currentRoundId: pool.currentRoundId,
-        successCount: pool.successCount,
-        poolRemainingRaw: pool.poolRemainingRaw.toString(),
-        carryRaw: pool.carryRaw.toString(),
-        teamPoolRemainingRaw: pool.teamPoolRemainingRaw.toString(),
-        teamCarryRaw: pool.teamCarryRaw.toString(),
-        lastSuccessAt: Number(pool.lastSuccessAt),
-        endAt: Number(pool.endAt),
-        pendingTeamReleaseRaw: pool.pendingTeamReleaseRaw.toString(),
-        pendingBurnRaw: pool.pendingBurnRaw.toString(),
-        activeLockedRounds: 0,
-        activeLockedRoundsRaw: '0',
-      },
-      poolSchedule: {
-        scheduledRounds: pool.scheduledRounds,
-        scheduledSettled: pool.scheduledSettled,
-        remainingSlots: pool.remainingSlots,
-        roundActive: pool.roundActive,
-        carryOnly: pool.carryOnly,
-      },
-      rewardPoolBudget: {
-        rewardFundedRaw: pool.rewardFundedRaw.toString(),
-        teamFundedRaw: pool.teamFundedRaw.toString(),
-        baseRaw: pool.baseRaw.toString(),
-        budgetCarryRaw: pool.budgetCarryRaw.toString(),
-        teamBaseRaw: pool.teamBaseRaw.toString(),
-      },
+      ...publicPoolViews(pool),
       controllerStorage: ctrl.controllerStorage,
     };
   }

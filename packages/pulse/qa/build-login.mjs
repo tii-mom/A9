@@ -14,12 +14,9 @@ function swap(source,from,to,count=1) {
   return source.replaceAll(from,to);
 }
 function privateAuth(source,site){
-  // Discard payment review. Bind all private fetches, including future ones, to an
-  // exact method/path allowlist, independently of the mock transport.
-  const cut='export async function reviewAndSend(';
-  if(source.split(cut).length!==2) throw Error('Review client boundary');
-  let auth=source.split(cut)[0]+'export function reviewAndSend(){ throw Error("QA_LOGIN_ONLY"); }';
-  auth=swap(auth,"'https://api.a9.lat'",JSON.stringify(site));
+  // The QA graph stubs signing in the entry point. Restrict the shared
+  // session transport to authentication only, even with a different mock.
+  let auth=swap(source,"'https://api.a9.lat'",JSON.stringify(site));
   auth=swap(auth,'const headers = {accept:',[
     'const allowed=["POST /api/auth/ton-proof/payload","POST /api/auth/ton-proof/verify",',
     '"GET /api/auth/session","GET /api/me","POST /api/auth/logout"];',
@@ -35,21 +32,28 @@ async function compile(surface,entry) {
   const bundle=await build({
     absWorkingDir:root,entryPoints:[entry],bundle:true,format:'esm',minify:true,write:false,
     target:'es2022',charset:'utf8',metafile:true,
-    define:{__A9_NETWORK__:'"testnet"',__A9_SURFACE__:JSON.stringify(surface),__A9_DIRECT_CHECKOUT_V1__:'false'},
+    define:{__A9_TRANSACTION_UI__:'true',
+      __A9_NETWORK__:'"testnet"',__A9_SURFACE__:JSON.stringify(surface),__A9_DIRECT_CHECKOUT_V1__:'false'},
     plugins:[{name:'qa-login-only',setup(b){
-      b.onResolve({filter:/^\.\/(client|experience|notices)\.js$/},({path})=>({
+      b.onResolve({filter:/^\.\/experience\.js$/},()=>({path:resolve(root,'transactions/experience.js')}));
+      b.onResolve({filter:/^\.\/(client|notices)\.js$/},({path})=>({
         path:resolve(root,'transactions',path.slice(2).replace('.js','-mini.js'))
       }));
       b.onResolve({filter:/^\.\/wallet\.js$/},()=>({path:'./wallet.js',external:true}));
       b.onResolve({filter:/^\.\/supply\.js$/},()=>({path:"supply",namespace:"qa-disabled"}));
       b.onLoad({filter:/.*/,namespace:"qa-disabled"},()=>({contents:"export function supplyPanel(){}"}));
       b.onResolve({filter:/^@tonconnect\/ui$/},()=>({path:resolve(root,'qa/offline-wallet.js')}));
-      b.onLoad({filter:/\/transactions\/(client-mini|experience-mini|return-policy|notices-mini|wallet)\.js$/},async ({path})=>{
+      b.onLoad({filter:/\/transactions\/(client-mini|session|experience|return-policy|notices-mini|wallet)\.js$/},async ({path})=>{
         let contents=await readFile(path,'utf8');
-        if(path.endsWith('/client-mini.js')) contents=privateAuth(contents,site);
+        if(path.endsWith('/client-mini.js')){
+          const cut='export async function reviewAndSend(';
+          if(contents.split(cut).length!==2) throw Error('Review client boundary');
+          return {contents:contents.split(cut)[0]+'export function reviewAndSend(){ throw Error("QA_LOGIN_ONLY"); }',loader:'js'};
+        }
+        if(path.endsWith('/session.js')) contents=privateAuth(contents,site);
         if(path.endsWith('/wallet.js')) contents=swap(contents,'send:transaction=>ui.sendTransaction(transaction,actions()),','');
-        if(path.endsWith('/experience-mini.js')) {
-          contents=swap(contents,"'-239'","'-3'",4);
+        if(path.endsWith('/experience.js')) {
+          contents=swap(contents,"'-239'","'-3'",6);
           contents=swap(contents,'const canPay = config => (mini || window.top === window) && checkoutAvailable(config, channel);','const canPay = () => false;');
         }
         if(path.endsWith('/notices-mini.js')) contents=contents.replaceAll('TON 主网','TON 测试网').replaceAll('TON mainnet','TON testnet');
@@ -63,9 +67,9 @@ async function compile(surface,entry) {
   });
   const code=bundle.outputFiles[0].text;
   const graph=Object.keys(bundle.metafile.inputs);
-  const required=entry==='js/live.js'?['transactions/experience-mini.js','transactions/client-mini.js']:['qa/offline-wallet.js'];
+  const required=entry==='js/live.js'?['transactions/experience.js','transactions/client-mini.js','transactions/session.js']:['qa/offline-wallet.js'];
   if(bundle.warnings.length || bundle.outputFiles.length!==1 || graph.some(name=>name.includes('node_modules/')) ||
-     required.some(name=>!graph.includes(name)) || /api\.a9\.lat|sendTransaction|signing-review|direct-intent/.test(code))
+     required.some(name=>!graph.includes(name)) || /api\.a9\.lat|sendTransaction|signing-review|direct-intent|__A9_TRANSACTION_UI__/.test(code))
     throw Error('Review QA login graph');
   return code;
 }
@@ -73,15 +77,13 @@ async function compile(surface,entry) {
 export async function buildLogin(surface,out){
   if(!Object.hasOwn(hosts,surface)) throw Error('Expected web or mini');
   const site=hosts[surface], network='testnet';
-  const files=await collectAssets({network,surface,out});
-  files.delete('_worker.js'); // no proxy to any real network
-  files.set('live.js',await compile(surface,'js/live.js'));
+  const files=await collectAssets({network,surface,out},()=>compile(surface,'js/live.js'));
   files.set('wallet.js',await compile(surface,'transactions/wallet.js'));
   files.set('index.html',files.get('index.html').replace('<body>','<body><strong class="qa-only">A9 · TESTNET · 仅模拟登录 · 资金关闭</strong>'));
   files.set('live.css',files.get('live.css')+await compactStyle(
     await readFile(resolve(root,'transactions/style.css'),'utf8')+
     '.qa-only{position:fixed;bottom:0;left:0;background:#613700;color:white;z-index:999;pointer-events:none;font:12px sans-serif;padding:4px}'));
-  files.set('icon.png',await readFile(resolve(root,'icon.png')));
+  files.set('icon.png',await readFile(resolve(root,'pwa/512.png')));
   files.set('tonconnect-manifest.json',JSON.stringify({name:'A9 QA '+surface,url:site,iconUrl:site+'/icon.png'}));
   return writeTree(files,out,network,surface);
 }

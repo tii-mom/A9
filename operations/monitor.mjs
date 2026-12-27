@@ -8,7 +8,7 @@ import { parseDecimalUnits } from '../backend/src/money.mjs';
 import { loadConfig } from './lib/config.mjs';
 import { openReadOnly } from './lib/db.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from '../backend/src/readiness.mjs';
-import { assessInventory, refundCoverage } from '../backend/src/operator-overview.mjs';
+import { assessInventory } from '../backend/src/operator-overview.mjs';
 import { computeRefundReserve, formatGramNano } from '../backend/src/refund-reserve.mjs';
 import { reconcile } from './reconcile.mjs';
 

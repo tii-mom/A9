@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { reviewedBaseline } from '../db/build-baseline.mjs';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { QuestCardEngine, GENESIS_BATCH_1_CAPS, supplyPoolKey } from '../src/quest-card-engine.mjs';
@@ -514,7 +515,8 @@ test('P1-4: registerAnchor enforces live ledger consistency, on-chain multisig t
 });
 
 test('concurrent genesis registration commits exactly one row and one successful audit on the production baseline', async () => {
-  const db = createSqliteD1(['../../db/baseline.sql']);
+  const db = createSqliteD1();
+  db.exec(reviewedBaseline());
   const engine = new D1QuestCardEngine({ db });
   const g = await exportAnchor('genesis-commitment');
   const body = { ...JSON.parse(g.payloadJson), payloadJson:g.payloadJson, payloadSha256:g.payloadSha256,

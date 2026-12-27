@@ -1,7 +1,7 @@
+import { freshSchema } from '../db/build-fresh.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
 import worker, {
   checkEdgeRateLimit,
   resetEdgeRateLimitBuckets,
@@ -40,7 +40,7 @@ test('Phase2-1: 8,000 synthetic IPs across routes never starve new legitimate cl
 
 test('Phase2-2: 0034 cleanup indexes eliminate full table scans across all 6 scheduled batched deletes', () => {
   const db = new DatabaseSync(':memory:');
-  db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+  db.exec(freshSchema());
   const queries = [
     ['wallet_proof', 'DELETE FROM auth_wallet_proof_payloads WHERE rowid IN (SELECT rowid FROM auth_wallet_proof_payloads WHERE expires_at <= ? LIMIT ?)', [1800000000, 500]],
     ['wallet_session_expired', 'DELETE FROM auth_wallet_sessions WHERE rowid IN (SELECT rowid FROM auth_wallet_sessions WHERE expires_at <= ? LIMIT ?)', [1800000000, 500]],

@@ -21,7 +21,7 @@ import {
   buildReadiness, buildOperationsReadiness, evaluateRefundReserveState, evaluateRunnerHeartbeat,
   resolveRunnerHeartbeatMaxAgeSec, summarizeAdminAlertState,
 } from './readiness.mjs';
-import { createApiRouter } from './api.mjs';
+import { createApiRouter, parseApiQuery } from './api.mjs';
 import { TonCenterClient } from './toncenter.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';
 import { PresaleHotWalletEngine, retryPaidChestCardJobs, retryPromoCardJobs } from './presale-hotwallet.mjs';
@@ -779,6 +779,27 @@ const RATE_LIMIT_RULES = Object.freeze([
   { method: 'GET', prefix: '/c/img/', limit: 60, windowSec: 60 },
 ]);
 
+// Compile the fixed table once. An earlier prefix wins over later entries,
+// including exact paths. Never retain request paths or client IDs in this index.
+const rulesByMethod = new Map();
+for (const rule of RATE_LIMIT_RULES) {
+  const {method, prefix} = rule;
+  if (!rulesByMethod.has(method)) rulesByMethod.set(method, {exact:new Map(), prefixes:[]});
+  const {exact, prefixes} = rulesByMethod.get(method);
+  if (exact.has(prefix) || prefixes.some(r => prefix.startsWith(r.prefix))) continue;
+  const indexed = {...rule, key:method + ':' + prefix};
+  if (prefix.endsWith('/')) prefixes.push(indexed);
+  else exact.set(prefix, indexed);
+}
+
+function localRule(method, path) {
+  const table = rulesByMethod.get(method);
+  if (!table) return;
+  const rule = table.exact.get(path);
+  if (rule) return rule;
+  for (const r of table.prefixes) if (path.startsWith(r.prefix)) return r;
+}
+
 function extractClientIp(request, env = {}) {
   return resolveClientIp(request?.headers, env);
 }
@@ -808,18 +829,15 @@ export async function checkEdgeRateLimitAsync(method, pathname, clientIp, nowSec
   if (adapter && typeof adapter.check === 'function') {
     try {
       const shared = await adapter.check(args);
-      if (shared) return shared;
-    } catch (e) {
-      // 共享后端不可用：关键入口 fail-closed，绝不静默退回单实例内存桶（否则多实例额度翻倍）。
-      if (required && critical) {
-        return { allowed: false, retryAfter: 30, reason: 'RATE_LIMIT_BACKEND_UNAVAILABLE', shared: false };
-      }
-      // 本地/测试环境或非关键组允许退回内存桶。
-      return checkEdgeRateLimit(method, pathname, clientIp, nowSec, env);
+      // Only an explicit boolean is a decision. A missing/malformed reply
+      // must follow the same fallback policy as an unavailable adapter.
+      if (typeof shared?.allowed === 'boolean') return shared;
+    } catch {
+      // Optional read traffic can still use the local budget.
     }
-  }
-  // 强制要求共享限流但无可用适配器：关键入口 fail-closed，general 组保持可访问避免整站不可用。
-  if (required && critical && !adapter) {
+    if (required && critical)
+      return { allowed: false, retryAfter: 30, reason: 'RATE_LIMIT_BACKEND_UNAVAILABLE', shared: false };
+  } else if (required && critical) {
     return { allowed: false, retryAfter: 30, reason: 'SHARED_RATE_LIMIT_REQUIRED', shared: false };
   }
   return checkEdgeRateLimit(method, pathname, clientIp, nowSec, env);
@@ -837,13 +855,23 @@ function fnv1aShard(input, shards) {
 
 function deleteExactBucket(key, routeKey) {
   if (!RATE_LIMIT_BUCKETS.delete(key)) return false;
+  saturatedAt = null;
   const prev = RATE_LIMIT_ROUTE_COUNTS.get(routeKey) || 0;
   if (prev <= 1) RATE_LIMIT_ROUTE_COUNTS.delete(routeKey);
   else RATE_LIMIT_ROUTE_COUNTS.set(routeKey, prev - 1);
   return true;
 }
 
+// At a fixed second, a failed sweep stays valid until a bucket is inserted
+// or reset. Hits only increase counts, so they cannot make a bucket evictable.
+// Cache only full routes, never a decision about a client. At most four
+// routes can be full at once (8,000 exact buckets / 2,000 per route).
+const saturatedRoutes = new Set();
+let saturatedAt = null;
 function pruneExactBuckets(nowSec, targetRouteKey) {
+  if (saturatedAt !== null && saturatedAt === nowSec &&
+      (saturatedRoutes.has(null) || saturatedRoutes.has(targetRouteKey))) return;
+  if (saturatedAt !== nowSec) saturatedRoutes.clear();
   // 1) 先清理全部已过期精确桶与过期分片桶
   for (const [k, rec] of RATE_LIMIT_BUCKETS) {
     if (rec.resetAt <= nowSec) deleteExactBucket(k, rec.routeKey);
@@ -864,13 +892,20 @@ function pruneExactBuckets(nowSec, targetRouteKey) {
     evicted += 1;
     if (!routeFull() && !globalFull() && evicted >= 64) break;
   }
+  if (routeFull() || globalFull()) {
+    // If global capacity survived the whole sweep, no route has an
+    // evictable entry. Otherwise remember just this one full route.
+    if (saturatedAt !== nowSec) saturatedRoutes.clear();
+    saturatedRoutes.add(globalFull() ? null : targetRouteKey);
+    saturatedAt = nowSec;
+  }
 }
 
 export function checkEdgeRateLimit(method, pathname, clientIp, nowSec, env = {}, ruleOverride = null) {
   if (env.A9_RATE_LIMIT_DISABLED === '1') return { allowed: true };
-  const rule = ruleOverride || RATE_LIMIT_RULES.find((r) => r.method === method && (r.prefix.endsWith('/') ? pathname.startsWith(r.prefix) : pathname === r.prefix));
+  const rule = ruleOverride || localRule(method, pathname);
   if (!rule) return { allowed: true };
-  const routeKey = `${rule.method}:${rule.prefix}`;
+  const routeKey = ruleOverride ? rule.method + ':' + rule.prefix : rule.key;
   const key = `${routeKey}:${clientIp}`;
   const known = RATE_LIMIT_BUCKETS.get(key);
 
@@ -896,12 +931,14 @@ export function checkEdgeRateLimit(method, pathname, clientIp, nowSec, env = {},
       curShard.count += 1;
       return { allowed: true, overflowShard: true };
     }
+    saturatedAt = null;
     RATE_LIMIT_BUCKETS.set(key, { count: 1, resetAt: nowSec + rule.windowSec, routeKey });
     RATE_LIMIT_ROUTE_COUNTS.set(routeKey, (RATE_LIMIT_ROUTE_COUNTS.get(routeKey) || 0) + 1);
     return { allowed: true };
   }
 
   if (known.resetAt <= nowSec) {
+    saturatedAt = null;
     known.count = 1;
     known.resetAt = nowSec + rule.windowSec;
     return { allowed: true };
@@ -915,6 +952,7 @@ export function checkEdgeRateLimit(method, pathname, clientIp, nowSec, env = {},
 
 /** 测试与运维自检用：清空进程内限流桶（isolate 局部状态）。 */
 export function resetEdgeRateLimitBuckets() {
+  saturatedAt = null;
   RATE_LIMIT_BUCKETS.clear();
   RATE_LIMIT_ROUTE_COUNTS.clear();
   RATE_LIMIT_OVERFLOW_BUCKETS.clear();
@@ -1021,7 +1059,7 @@ export default {
       return new Response(JSON.stringify({ok:false,error:{code:'INVALID_QUERY',message:'Duplicate review selector'}}),
         {status:400,headers:corsHeaders(undefined,{'cache-control':'no-store'},corsOrigin)});
     }
-    const query = Object.fromEntries(url.searchParams.entries());
+    const query = parseApiQuery(url);
     const headers = Object.fromEntries(request.headers.entries());
     let body = null;
     if (['POST', 'PATCH', 'DELETE'].includes(request.method)) {

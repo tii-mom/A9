@@ -263,3 +263,48 @@ test('monitor must see the ledger and every linked chain signal before resolving
   await writeFile(chainStatePath, JSON.stringify(clean));
   assert.deepEqual((await runMonitor({ ...input, dbPath })).resolved, active);
 });
+
+test('terminal orders retain counts, job bindings, invalid amounts and late receipt holds', t => {
+  const db = ledger(t);
+  db.exec(`INSERT INTO presale_orders(order_id,wallet_address,ton_nano,a9_amount_raw,memo,status,created_at,updated_at)
+    VALUES('old','buyer','1','2','old','EXPIRED',1,1),('bad','buyer','1','oops','bad','CANCELLED',1,1);
+    INSERT INTO quest_card_chest_jobs(order_id,completed_at,next_attempt_at,status) VALUES('old',1,1,'DONE');
+    INSERT INTO presale_inbound_txs(tx_hash,order_id,sender,value_nano,decision,created_at)
+    VALUES('late','old','buyer','11','CONFIRM',1)`);
+  const { summary, anomalies } = report(db);
+  assert.equal(summary.orders, 2);
+  assert.deepEqual(summary.ordersByStatus, { EXPIRED: 1, CANCELLED: 1 });
+  assert.equal(summary.obligations.pendingRefundNano, '11');
+  assert.deepEqual(anomalies.map(a => [a.code, a.key]), [
+    ['INBOUND_ORDER_MISMATCH', 'late'], ['ORDER_BAD_AMOUNT', 'bad'],
+  ]);
+});
+
+test('terminal scan preserves malformed amounts, range failures and an outer transaction', t => {
+  const db = ledger(t);
+  const add = db.prepare(`INSERT INTO presale_orders
+    (order_id,wallet_address,ton_nano,a9_amount_raw,memo,status,created_at,updated_at)
+    VALUES(?,'buyer','1',?,?,'EXPIRED',1,1)`);
+  db.exec('BEGIN');
+  for (const [id, value] of [['empty',''], ['negative','-1'], ['suffix','1x'], ['huge','9'.repeat(50)]]) {
+    add.run(id, value, id);
+  }
+  const result = report(db);
+  assert.equal(result.summary.ordersByStatus.EXPIRED, 4);
+  assert.deepEqual(result.anomalies.map(a => a.key), ['empty','negative','suffix']);
+  db.exec("UPDATE presale_orders SET expires_at=9007199254740993 WHERE order_id='huge'");
+  assert.throws(() => report(db), { code:'ERR_OUT_OF_RANGE' });
+  db.exec('ROLLBACK');
+  assert.equal(report(db).summary.orders, 0);
+});
+
+test('an orphan job and a job on a clean cancelled order remain distinct', t => {
+  const db = ledger(t);
+  // Reproduce a damaged historical import only in this in-memory fixture.
+  db.exec('PRAGMA foreign_keys=OFF');
+  db.exec(`INSERT INTO presale_orders(order_id,wallet_address,ton_nano,a9_amount_raw,memo,status,created_at,updated_at)
+    VALUES ('old','buyer','1','2','m','CANCELLED',1,1);
+    INSERT INTO quest_card_chest_jobs(order_id,completed_at,next_attempt_at,status)
+    VALUES ('old',1,1,'DONE'),('lost',1,1,'DONE'); PRAGMA foreign_keys=ON`);
+  assert.deepEqual(report(db).anomalies.map(a => [a.code,a.key]), [['CHEST_JOB_ORPHAN','lost']]);
+});

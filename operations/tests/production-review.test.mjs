@@ -1,3 +1,4 @@
+import { freshSchema } from '../../backend/db/build-fresh.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -18,7 +19,6 @@ import { LEGACY_CONTRACT_ADDRESSES, buildProductionDraft } from '../lib/producti
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const EXAMPLE = join(REPO, 'operations/config/mainnet.example.json');
-const SCHEMA = join(REPO, 'backend/schema.sql');
 const TEMPLATE_WRANGLER = join(REPO, 'backend/wrangler.toml');
 
 const tempDir = (prefix = 'a9-review-') => mkdtemp(join(tmpdir(), prefix));
@@ -158,7 +158,7 @@ test('init-local creates a new SQLite baseline once and --prepare writes baselin
   await mkdir(join(copyRoot, 'backend/db'), { recursive: true });
   await mkdir(join(copyRoot, 'backend/src/v175'), { recursive: true });
   await mkdir(join(copyRoot, 'backend/migrations'), { recursive: true });
-  for (const name of ['init-local.mjs', 'baseline.sql', 'seed.sql']) {
+  for (const name of ['init-local.mjs', 'build-baseline.mjs', 'seed.sql']) {
     await cp(join(REPO, 'backend/db', name), join(copyRoot, 'backend/db', name));
   }
   const incrementalSources = [
@@ -189,7 +189,7 @@ test('init-local creates a new SQLite baseline once and --prepare writes baselin
   // No wrangler/local config/remote release artifacts are created by --prepare.
   const backendEntries = await readdir(join(copyRoot, 'backend'));
   assert.deepEqual(backendEntries.sort(), ['db', 'migrations', 'src']);
-  assert.deepEqual((await readdir(join(copyRoot, 'backend/db'))).sort(), ['baseline.sql', 'init-local.mjs', 'release', 'seed.sql']);
+  assert.deepEqual((await readdir(join(copyRoot, 'backend/db'))).sort(), ['build-baseline.mjs', 'init-local.mjs', 'release', 'seed.sql']);
   const extra = join(copyRoot,'backend/db/release/0006_unreviewed.sql');
   await writeFile(extra,'SELECT 1');
   assert.notEqual(run([join(copyRoot,'backend/db/init-local.mjs'),'--prepare']).status,0);
@@ -202,7 +202,7 @@ test('init-local creates a new SQLite baseline once and --prepare writes baselin
 
 async function openSchemaDb() {
   const db = new DatabaseSync(':memory:');
-  db.exec(await readFile(SCHEMA, 'utf8'));
+  db.exec(freshSchema());
   return db;
 }
 

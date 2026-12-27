@@ -8,14 +8,14 @@ import { readCheckoutQuote } from './presale-checkout-quote.mjs';
 import {
   computeRefundReserve,
 } from './refund-reserve.mjs';
-import { summarizeCardLiability } from './card-liability.mjs';
+import { CARD_COLUMNS, CARD_QUERIES, summarizeCardLiability } from './card-liability.mjs';
 
 const big = value => {
   if (typeof value !== 'string' && typeof value !== 'bigint' && !Number.isSafeInteger(value)) return null;
   return /^\d+$/.test(String(value)) ? BigInt(value) : null;
 };
-const sum = values => values.reduce((total, value) => {
-  const amount = big(value);
+const sum = (values, pick = value => value) => values.reduce((total, value) => {
+  const amount = big(pick(value));
   return total === null || amount === null ? null : total + amount;
 }, 0n);
 
@@ -52,7 +52,7 @@ export function quotedRefundDue(o, i, network) {
 export function ledgerObligations(orders, inbound, payouts, add, network = 'mainnet') {
   const balances = { pendingOrderA9Raw: 0n, inFlightOrderA9Raw: 0n, pendingRefundNano: 0n, inFlightRefundNano: 0n };
   const byOrder = new Map(orders.map(o => [o.order_id, o]));
-  const byHash = new Map(Array.from(inbound, i => [i.tx_hash, i]));
+  const byHash = inbound instanceof Map ? inbound : new Map(Array.from(inbound, i => [i.tx_hash, i]));
   const claims = new Map();
   const key = (kind, id) => kind + ':' + id;
   // A payout that may already have reached the chain is in flight, even when
@@ -312,54 +312,78 @@ export async function buildOperatorOverview({
   const alertsCfg = { ...defaultOperatorSettings().alerts, ...(settings.alerts || {}) };
   const inventoryCfg = { ...defaultOperatorSettings().inventory, ...(settings.inventory || {}) };
 
+  const query = async (sql, ...params) => {
+    const stmt = db.prepare(sql);
+    const res = await (typeof stmt.bind === 'function'
+      ? (params.length ? stmt.bind(...params) : stmt).all()
+      : stmt.all(...params));
+    const values = Array.isArray(res) ? res : res?.results;
+    if (res?.success === false || !Array.isArray(values)) throw new Error('no result');
+    return values;
+  };
   const rows = async (sql, ...params) => {
-    try {
-      const stmt = db.prepare(sql);
-      const res = typeof stmt.bind === 'function'
-        ? await (params.length ? stmt.bind(...params) : stmt).all()
-        : stmt.all(...params);
-      const values = Array.isArray(res) ? res : res?.results;
-      if (res?.success === false || !Array.isArray(values)) throw new Error('no result');
-      return values;
-    } catch {
+    try { return await query(sql, ...params); }
+    catch {
       errors.push('QUERY_FAILED: ' + sql.match(/FROM\s+(\w+)/i)?.[1]);
       return [];
     }
   };
-  const softRows = async (sql) => {
-    try {
-      const stmt = db.prepare(sql);
-      const res = await stmt.all();
-      const values = Array.isArray(res) ? res : res?.results;
-      if (res?.success === false || !Array.isArray(values)) return null;
-      return values;
-    } catch { return null; }
-  };
 
+  // Use one SQLite snapshot for both sets of counts and the original
+  // completed quotes. The two date cutoffs apply to different events.
+  const orderSql = legacy => `WITH totals AS (
+      SELECT status AS state, COUNT(*) AS n, COUNT(CASE WHEN created_at >= ? THEN 1 END) AS recent,
+        MAX(CASE WHEN created_at >= ? OR updated_at >= ? THEN
+          typeof(created_at) != 'integer' OR typeof(updated_at) != 'integer'
+          OR created_at NOT BETWEEN -9007199254740991 AND 9007199254740991
+          OR updated_at NOT BETWEEN -9007199254740991 AND 9007199254740991
+          ${legacy ? '' : `OR expires_at NOT BETWEEN -9007199254740991 AND 9007199254740991
+          OR bonus_rolled NOT BETWEEN -9007199254740991 AND 9007199254740991`} END) AS invalid
+      FROM presale_orders GROUP BY status
+    )
+    SELECT totals.*, ${legacy ? 'o.*' : `o.status, o.order_id, o.wallet_key, o.sku_id, o.open_mode, o.a9_amount_raw,
+      o.memo, o.created_at, o.expires_at, o.ton_nano, o.checkout_quote_json`}
+    FROM totals LEFT JOIN presale_orders o
+      ON o.status = CASE WHEN totals.state = 'COMPLETED' THEN totals.state END AND o.updated_at >= ?`;
+  const cutoffs = [since, since, since, since];
+  const orders = await query(orderSql(false), ...cutoffs).catch(error => {
+    // Older ledgers lack some quote columns. Other errors must remain unknown.
+    if (/no such column:\s*(?:o\.)?(wallet_key|sku_id|open_mode|expires_at|checkout_quote_json|bonus_rolled)\b/i.test(error?.message || ''))
+      return rows(orderSql(true), ...cutoffs);
+    errors.push('QUERY_FAILED: presale_orders');
+    return [];
+  });
+  const invalidOrders = orders.some(o => o.invalid);
+  if (invalidOrders) errors.push('INVALID_ORDER_FIELDS');
+  const ordersKnown = !errors.length;
+  const byStatus = new Map(), recent = new Map(), completedToday = [];
+  for (const o of orders) {
+    byStatus.set(o.state, o.n);
+    if (o.recent) recent.set(o.state, o.recent);
+    if (o.status === 'COMPLETED') completedToday.push(o);
+  }
   // Cash received is a wallet movement. Only CONFIRM is a sales receipt.
-  const todayOrders = await rows('SELECT * FROM presale_orders WHERE created_at >= ? OR updated_at >= ?', since, since);
-  const createdToday = todayOrders.filter(o => o.created_at >= since);
-  const completedToday = todayOrders.filter(o => o.status === 'COMPLETED' && o.updated_at >= since);
-  const statusCounts = {};
-  for (const o of createdToday) statusCounts[o.status] = (statusCounts[o.status] || 0) + 1;
   const inboundToday = await rows('SELECT decision, value_nano FROM presale_inbound_txs WHERE created_at >= ?', since);
-  const confirmedInbound = inboundToday.filter(r => r.decision === 'CONFIRM');
-  const grossReceivedNano = sum(inboundToday.map(r => r.value_nano));
-  const salesReceivedNano = sum(confirmedInbound.map(r => r.value_nano));
+  const grossReceivedNano = sum(inboundToday, r => r.value_nano);
+  let confirmedInboundCount = 0;
+  const salesReceivedNano = sum(inboundToday, r => {
+    if (r.decision !== 'CONFIRM') return 0n;
+    confirmedInboundCount++;
+    return r.value_nano;
+  });
   const refunds = await rows("SELECT amount FROM presale_payouts WHERE kind='REFUND' AND status='CONFIRMED' AND updated_at >= ?", since);
-  const refundsTodayNano = sum(refunds.map(r => r.amount));
+  const refundsTodayNano = sum(refunds, r => r.amount);
   const netReceivedNano = grossReceivedNano !== null && refundsTodayNano !== null ? grossReceivedNano - refundsTodayNano : null;
   let unquotedCompleted = 0;
-  const completedRevenueNano = sum(completedToday.map(o => {
+  const completedRevenueNano = sum(completedToday, o => {
     const quote = orderQuote(o);
     if (!quote) unquotedCompleted++;
     return quote?.payTonNano ?? o.ton_nano;
-  }));
+  });
   if ([grossReceivedNano, salesReceivedNano, refundsTodayNano, completedRevenueNano].includes(null)) errors.push('INVALID_AMOUNT');
   const todayKnown = !errors.length;
 
   // Never SUM raw amounts in SQLite. A single day's total can exceed 2^53.
-  const orderStatusRows = await rows('SELECT status, COUNT(*) AS n FROM presale_orders GROUP BY status');
   const payoutsByStatusRows = await rows('SELECT kind, status, COUNT(*) AS n FROM presale_payouts GROUP BY kind, status');
   const chestJobsRows = await rows('SELECT status, COUNT(*) AS n FROM quest_card_chest_jobs GROUP BY status');
   const exceptionRows = await rows("SELECT order_id, status, last_error, completed_at FROM quest_card_chest_jobs WHERE status IN ('NEEDS_REVIEW','DEAD_LETTER') ORDER BY completed_at DESC LIMIT 20");
@@ -480,22 +504,10 @@ export async function buildOperatorOverview({
   // D-10: card A9 liability accounting (read-only). Card tables are optional in
   // legacy/minimal ledgers: missing tables are shown as UNKNOWN + warning,
   // never as a healthy zero, and never silently folded into the GRAM reserve.
-  const [clListings, clPaidIntents, clEvents, clStakeIntents] = await Promise.all([
-    softRows('SELECT * FROM quest_card_listings'),
-    softRows('SELECT * FROM quest_card_paid_intents'),
-    softRows('SELECT * FROM quest_card_events ORDER BY created_at, event_id'),
-    softRows('SELECT * FROM quest_card_stake_intents'),
-  ]);
-  const clMissing = [];
-  if (clListings === null) clMissing.push('quest_card_listings');
-  if (clPaidIntents === null) clMissing.push('quest_card_paid_intents');
-  if (clEvents === null) clMissing.push('quest_card_events');
-  if (clStakeIntents === null) clMissing.push('quest_card_stake_intents');
-  const cardLiability = clMissing.length
-    ? summarizeCardLiability({ tablesMissing: clMissing, tablesAvailable: false, nowSec })
-    : summarizeCardLiability({
-      listings: clListings, paidIntents: clPaidIntents, events: clEvents, stakeIntents: clStakeIntents, nowSec,
-    });
+  const clRows = await Promise.all(CARD_QUERIES.map(sql => query(sql).catch(() => null)));
+  const clMissing = Object.keys(CARD_COLUMNS).filter((_, i) => clRows[i] === null);
+  const [listings, paidIntents, events, stakeIntents] = clRows;
+  const cardLiability = summarizeCardLiability({ listings, paidIntents, events, stakeIntents, tablesMissing: clMissing, nowSec });
 
   const exceptions = [
     ...anomalies.map(a => ({ source: 'reconcile', code: a.code, key: a.key || null, detail: a.detail || null })),
@@ -545,16 +557,16 @@ export async function buildOperatorOverview({
     network,
     today: {
       since,
-      ordersCreated: todayKnown ? createdToday.length : null,
-      ordersByStatus: statusCounts,
+      ordersCreated: todayKnown ? [...recent.values()].reduce((total, n) => total + n, 0) : null,
+      ordersByStatus: invalidOrders ? {} : Object.fromEntries(recent),
       completedOrders: todayKnown ? completedToday.length : null,
-      confirmedInboundCount: todayKnown ? confirmedInbound.length : null,
+      confirmedInboundCount: todayKnown ? confirmedInboundCount : null,
       grossReceivedNano: todayAmount(grossReceivedNano),
       salesReceivedNano: todayAmount(salesReceivedNano),
       refundsPaidNano: todayAmount(refundsTodayNano),
       netReceivedNano: todayAmount(netReceivedNano),
       completedRevenueNano: todayAmount(completedRevenueNano),
-      unquotedCompletedOrders: unquotedCompleted,
+      unquotedCompletedOrders: ordersKnown ? unquotedCompleted : null,
     },
     inventory: {
       ...inventory,
@@ -570,7 +582,7 @@ export async function buildOperatorOverview({
       inFlightRefundCount: inFlightRefundCount ?? null,
       pendingOrderCount: pendingOrderCount ?? null,
       inFlightOrderCount: inFlightOrderCount ?? null,
-      ordersByStatus: Object.fromEntries(orderStatusRows.map(r => [r.status, Number(r.n)])),
+      ordersByStatus: Object.fromEntries(byStatus),
       payoutsByStatus: payoutsByStatusRows.map(r => ({ kind: r.kind, status: r.status, count: Number(r.n) })),
       pendingStakeIntents: pendingStakeRows[0]?.n ?? null,
       pendingPaidCardIntents: pendingPaidIntentsRows[0]?.n ?? null,

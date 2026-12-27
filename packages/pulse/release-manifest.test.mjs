@@ -27,7 +27,7 @@ test('release manifest is deterministic and verifies synthetic transaction packa
     'index.html': '<!doctype html>',
     'live.js': 'export const x=1;fetch("/api/wallet/signing-review");fetch("/api/auth/ton-proof/verify")',
     'wallet.js': 'sendTransaction',
-    '_worker.js': 'const PUBLIC = new Set(["/wallet.js"]);frame-ancestors \'none\'',
+    '_worker.js': `const PUBLIC = new Set(["/wallet.js"]);\nconst CSP = "frame-ancestors 'none'";`,
     'tonconnect-manifest.json': JSON.stringify({ url: 'https://a9.lat' }),
   });
   const { manifest, manifestPath } = await writeReleaseManifest({ dir: tree, kind: 'transactions-web', network: 'mainnet', surface: 'web' });
@@ -120,5 +120,36 @@ test('real builders produce verified, deterministic packages for read-only web a
     const manifest2 = JSON.parse(await readFile(manifestPathFor(out2), 'utf8'));
     assert.equal(manifest2.treeSha256, manifest.treeSha256, `${surface} build must be reproducible`);
     assert.equal(manifest2.version, manifest.version);
+  }
+});
+
+test('worker declarations must serve the SDK and enforce the matching surface, regardless of comments', async t=>{
+  const dir = await mkdtemp(join(tmpdir(), 'a9-worker-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  for (const surface of ['web','mini']) {
+    const kind = 'transactions-'+surface;
+    const host = surface==='mini' ? 'https://app.a9.lat' : 'https://a9.lat';
+    const web = "frame-ancestors 'none'", mini = 'frame-ancestors https://web.telegram.org https://*.telegram.org';
+    const frames = surface==='mini' ? mini : web;
+    await makeTree(dir, {
+      'index.html':'<html>', 'wallet.js':'sendTransaction',
+      'live.js':'fetch("/api/wallet/signing-review");fetch("/api/auth/ton-proof/verify")',
+      'tonconnect-manifest.json':JSON.stringify({url:host}),
+    });
+    const inspect = async (policy, routes=['/wallet.js'])=>{
+      const worker = [
+        'const PUBLIC = new Set('+JSON.stringify(routes)+');',
+        'const CSP = '+JSON.stringify("object-src 'none'; "+policy)+';',
+        '// "/wallet.js" frame-ancestors',
+      ].join('\n');
+      await writeFile(join(dir,'_worker.js'),worker);
+      const manifest = await buildReleaseManifest({dir,kind,surface,network:'mainnet'});
+      return (await verifyReleaseTree({dir,manifest})).ok;
+    };
+    assert.ok(await inspect(frames));
+    assert.equal(await inspect(frames,[]),false);
+    assert.equal(await inspect(surface==='mini'?web:mini),false);
+    assert.equal(await inspect('frame-ancestors *'),false);
+    assert.equal(await inspect(frames+'; frame-ancestors *'),false);
   }
 });

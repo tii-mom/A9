@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // A9 Protocol v15 — Worker & Promo Hot-Wallet Engine Unit Tests (zero external deps).
+import { freshSchema } from '../db/build-fresh.mjs';
 import { confirmedA9Fixture } from './helpers/a9-receipt.mjs';
 import assert from 'node:assert/strict';
 import { deriveRoundStage, mapV15RoundDetail } from '../src/v15-indexer.mjs';
@@ -637,6 +638,18 @@ await test('GET /c/img/burn/2.png returns valid PNG (1200x630 & 9x16 1080x1920) 
   const dv2 = new DataView(png9x16.rawBody.buffer, png9x16.rawBody.byteOffset, png9x16.rawBody.byteLength);
   assert.equal(dv2.getUint32(16), 1080);
   assert.equal(dv2.getUint32(20), 1920);
+  const { inflateSync } = await import('node:zlib');
+  for (const { rawBody } of [png16x9, png9x16]) {
+    const png = Buffer.from(rawBody);
+    const stride = 1 + 3 * png.readUInt32BE(16);
+    const data = png.indexOf('IDAT');
+    const pixels = inflateSync(png.subarray(data + 4, data + 4 + png.readUInt32BE(data - 4)));
+    assert.equal(pixels.length, stride * png.readUInt32BE(20));
+    for (let i = 0; i < pixels.length; i += stride) {
+      assert.equal(pixels[i], 0, 'PNG filter byte must be untouched');
+      assert.equal(pixels.readUIntBE(i + 1, 3), 0xf4f5f8, 'left margin spans each scanline');
+    }
+  }
 });
 
 // Minimal zero-dependency Mock Cloudflare D1 for unit-testing D1PromoStore & D1GrowthStore
@@ -1390,12 +1403,12 @@ await test('W2-1: createSqliteFileD1 persists across reconnect and createD1HttpC
   const { createSqliteFileD1, createD1HttpClient } = await import('../src/d1-http-client.mjs');
   const { join } = await import('node:path');
   const { tmpdir } = await import('node:os');
-  const { unlinkSync, readFileSync } = await import('node:fs');
+  const { unlinkSync } = await import('node:fs');
   const dbPath = join(tmpdir(), `a9-w2-sqlite-${process.pid}-${Date.now()}.sqlite`);
 
   try {
     const db1 = createSqliteFileD1(dbPath);
-    db1.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'));
+    db1.exec(freshSchema());
     await db1
       .prepare('INSERT INTO chain_scan_cursors (wallet_address, last_lt, last_hash, updated_at) VALUES (?, ?, ?, ?)')
       .bind('0:' + 'aa'.repeat(32), '9001', scanHash(9001), 1700000000)

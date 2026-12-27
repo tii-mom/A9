@@ -47,6 +47,7 @@ async function scenario(browser,out,surface,width,lang,theme,old){
   page.on('console',e=>{if(e.type()==='error')errors.push('console');});
   await page.addInitScript(()=>{
     window.violations=0;
+    window.requestIdleCallback = fn=>setTimeout(fn,0);
     addEventListener('securitypolicyviolation',()=>window.violations++);
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.copied=text;}}});
   });
@@ -146,13 +147,14 @@ async function scenario(browser,out,surface,width,lang,theme,old){
     const guide=loc(old?'main .verify-project':'.start-guide');
     await guide.waitFor();
     if(!old) {
-      await page.waitForFunction(()=>performance.getEntriesByType('resource').some(r=>r.name.includes('/wallet.js')));
-      assert.equal(imports,1);
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      assert.equal(imports,0,'guide readers do not need a wallet SDK');
       assert.equal(await page.evaluate(()=>!!window.created),false);
       assert.ok(requests.every(([m])=>m==='GET'));
       assert.equal(requests.filter(([,p])=>p==='/api/auth/session').length,mini?0:1);
       assert.equal(await loc('main .verify-project').count(),0);
-      assert.equal(await guide.locator('li').count(),6);
+      assert.equal(await guide.locator('li').count(),3);
+      assert.equal(await guide.locator('article[aria-labelledby="guide-cards"] li:visible').count(),3);
     }
     if (old && ledger) {
       await guide.scrollIntoViewIfNeeded();
@@ -160,6 +162,14 @@ async function scenario(browser,out,surface,width,lang,theme,old){
       await page.evaluate(()=>window.scrollTo(0,0));
     }
     await shot('guide',guide);
+    if(!old) {
+      await guide.locator('[data-guide="1"]').click();
+      assert.equal(await guide.locator('li').count(),6);
+      assert.equal(await guide.locator('article[aria-labelledby="guide-pool"] li:visible').count(),3);
+      await guide.locator('[data-guide="0"]').click();
+      assert.equal(await guide.locator('article[aria-labelledby="guide-cards"] li:visible').count(),3);
+      assert.equal(imports,0,'both guide tabs are available without loading the wallet SDK');
+    }
     await loc('[data-action=about]').first().click();
     const proof=loc('#modal .genesis');
     if(!old || ledger) {
@@ -176,6 +186,13 @@ async function scenario(browser,out,surface,width,lang,theme,old){
     await page.evaluate(()=>location.hash='/rewards');
     await loc('.tx-private [data-connect]').waitFor();
     const capsule=loc('[data-wallet]');
+    if(!old){
+      assert.equal(imports,0,'reading public information does not prefetch the wallet');
+      await capsule.focus();
+      await page.waitForFunction(()=>performance.getEntriesByType('resource').some(r=>r.name.includes('/wallet.js')));
+      assert.equal(imports,1);
+      assert.equal(await page.evaluate(()=>!!window.created),false);
+    }
     await capsule.click();
     if(!old) await loc('[data-view=benefits]').click();
     const starter=loc('.gift-banner.starter button');
@@ -224,7 +241,7 @@ async function scenario(browser,out,surface,width,lang,theme,old){
   } finally { await page.close(); }
 }
 
-for(const surface of ['web','mini']) test(surface+' · idle preload, guide, verification, private wallet menu and mobile layout',async t=>{
+for(const surface of ['web','mini']) test(surface+' · wallet-intent preload, guide, verification, private wallet menu and mobile layout',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'a9-mobile-'));
   const out=join(dir,surface);
   t.after(()=>rm(dir,{recursive:true,force:true}));

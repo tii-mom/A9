@@ -21,30 +21,25 @@ function browserEnv() {
   } catch { return {hash: '', search: '', webApp: null}; }
 }
 
-function addParams(views, raw) {
-  let value = text(raw).replace(/^#/, '');
-  if (!value) return;
-  try { views.push(new URLSearchParams(value)); } catch {}
-  const q = value.indexOf('?');
-  if (q >= 0) {
-    try { views.push(new URLSearchParams(value.slice(q + 1))); } catch {}
+// Read each view once, in precedence order. The fragment can contain both
+// Telegram launch parameters and an app route query. Never cache credentials.
+function launchViews(source) {
+  const views = [];
+  function add(value) {
+    if (!value) return null;
+    const params = new URLSearchParams(value);
+    views.push(params);
+    return params;
   }
-}
-
-// Hash may be a plain Telegram launch fragment (`#tgWebAppData=...&...`) or an
-// app route with a query (`#/team?ref=CODE`). Both shapes are inspected.
-function hashViews(hash) {
-  const views = [];
-  addParams(views, hash);
-  return views;
-}
-
-function searchViews(search) {
-  const views = [];
-  const value = text(search).replace(/^\?/, '');
-  if (!value) return views;
-  try { views.push(new URLSearchParams(value)); } catch {}
-  return views;
+  const hash = text(source.hash), search = text(source.search);
+  const fragment = hash.replace(/^#/, '');
+  if (fragment.includes('=')) add(fragment);
+  const q = fragment.indexOf('?');
+  const route = q < 0 ? null : add(fragment.slice(q + 1));
+  // Keep the raw query for SKU selection. Telegram also accepts a second '?'.
+  const query = search ? new URLSearchParams(search) : null;
+  if (query) views.push(search.startsWith('??') ? new URLSearchParams(search.slice(1)) : query);
+  return {views, hash, route, query};
 }
 
 function hasInitDataShape(value) {
@@ -77,11 +72,11 @@ export function normalizeTelegramInitData(raw) {
 // then the Telegram client-injected WebApp.initData. Empty when unavailable.
 export function readTelegramInitData(env) {
   const source = env || browserEnv();
-  for (const params of hashViews(source.hash)) {
-    const value = normalizeTelegramInitData(params.get('tgWebAppData'));
-    if (value) return value;
-  }
-  for (const params of searchViews(source.search)) {
+  return initFromViews(source, launchViews(source).views);
+}
+
+function initFromViews(source, views) {
+  for (const params of views) {
     const value = normalizeTelegramInitData(params.get('tgWebAppData'));
     if (value) return value;
   }
@@ -92,25 +87,16 @@ export function readTelegramInitData(env) {
   return '';
 }
 
-function initDataParam(initData, key) {
-  const value = text(initData);
-  if (!value) return '';
-  try {
-    const params = new URLSearchParams(value);
-    return text(params.get(key)).trim();
-  } catch { return ''; }
-}
-
 // D-14: launch start parameter used for invite attribution. Only explicit
 // start-parameter slots are read here (not arbitrary query keys).
 export function readTelegramStartParam(env, initDataOverride) {
   const source = env || browserEnv();
+  return startParam(source, launchViews(source).views, initDataOverride);
+}
+
+function startParam(source, views, initDataOverride) {
   for (const key of ['tgWebAppStartParam', 'startapp', 'start']) {
-    for (const params of hashViews(source.hash)) {
-      const value = text(params.get(key)).trim();
-      if (value) return value;
-    }
-    for (const params of searchViews(source.search)) {
+    for (const params of views) {
       const value = text(params.get(key)).trim();
       if (value) return value;
     }
@@ -119,8 +105,10 @@ export function readTelegramStartParam(env, initDataOverride) {
     const unsafe = text(source.webApp?.initDataUnsafe?.start_param).trim();
     if (unsafe) return unsafe;
   } catch {}
-  const initData = initDataOverride === undefined ? readTelegramInitData(source) : initDataOverride;
-  return initDataParam(initData, 'start_param');
+  const initData = initDataOverride === undefined ? initFromViews(source, views) : text(initDataOverride);
+  if (!initData) return '';
+  try { return text(new URLSearchParams(initData).get('start_param')).trim(); }
+  catch { return ''; }
 }
 
 // Parse one invite-shaped value accepted by the existing backend attribution
@@ -130,24 +118,15 @@ export function readTelegramStartParam(env, initDataOverride) {
 export function parseInviteParam(raw) {
   const value = text(raw).trim();
   if (!value || !/^[A-Za-z0-9_-]{1,64}$/.test(value)) return null;
-  if (/^[A-Z0-9]{6}$/i.test(value)) {
-    const code = value.toUpperCase();
+  const plain = /^(?:ref_)?([A-Z0-9]{6})$/i.exec(value);
+  if (plain) {
+    const code = plain[1].toUpperCase();
     return {code, startapp: null, ref: code};
   }
-  const invite = value.match(/^(?:invite|i)_(.+)$/i);
-  if (invite) {
-    const rest = invite[1];
-    const team = rest.match(/^((?:G|T|TM|TEAM)-[A-Za-z0-9-]+)_([A-Z0-9]{6})$/i);
-    const code = team ? team[2].toUpperCase() : (/^[A-Z0-9]{6}$/i.test(rest) ? rest.toUpperCase() : null);
-    if (!code) return null;
-    return {code, startapp: value.replace(/^i_/i, 'invite_'), ref: code};
-  }
-  const prefixed = value.match(/^ref_([A-Z0-9]{6})$/i);
-  if (prefixed) {
-    const code = prefixed[1].toUpperCase();
-    return {code, startapp: null, ref: code};
-  }
-  return null;
+  const invite = /^(?:invite|i)_(?:(?:G|T|TM|TEAM)-[A-Z0-9-]+_)?([A-Z0-9]{6})$/i.exec(value);
+  if (!invite) return null;
+  const code = invite[1].toUpperCase();
+  return {code, startapp: value.replace(/^i_/i, 'invite_'), ref: code};
 }
 
 // Returns the pending referral captured from the launch URL:
@@ -155,32 +134,22 @@ export function parseInviteParam(raw) {
 // startapp (when non-null) is the exact value to POST to the existing
 // `/api/referral/attribution`; otherwise `ref`/`code` is used. `code` is also
 // the `referrerId` value accepted by `/api/presale/intent`.
-export function readLaunchReferral(env, initDataOverride) {
-  const source = env || browserEnv();
-  const start = readTelegramStartParam(source, initDataOverride);
-  const target = chestTarget(start);
-  if (target) return {code:target.ref,ref:target.ref,startapp:null,raw:start,source:'startparam'};
+function referral(start, target, {hash, route, views}) {
+  if (start && target) return {code:target.ref,ref:target.ref,startapp:null,raw:start,source:'startparam'};
   // A malformed or ambiguous chest link must not bind an unrelated first inviter.
   if (/^(assist|shop)_/.test(start)) return null;
-  if (!start && /^#\/(rewards|market)\?/.test(text(source.hash))) {
-    const query = new URLSearchParams(source.hash.slice(source.hash.indexOf('?')+1));
-    if (query.has('chestId') || query.has('sku')) {
-      const ref = readChestLaunch(source,initDataOverride)?.ref;
+  if (!start && /^#\/(rewards|market)\?/.test(hash)) {
+    if (route?.has('chestId') || route?.has('sku')) {
+      const ref = target?.ref;
       return ref ? {code:ref,ref,startapp:null,raw:ref,source:'ref'} : null;
     }
   }
   const parsedStart = parseInviteParam(start);
   if (parsedStart) return {...parsedStart, raw: start, source: 'startparam'};
   for (const key of ['ref', 'referrerId']) {
-    for (const params of hashViews(source.hash)) {
+    for (const params of views) {
       const value = text(params.get(key)).trim();
-      const parsed = parseInviteParam(value);
-      if (parsed && /^[A-Z0-9]{6}$/i.test(value)) return {...parsed, raw: value, source: 'ref'};
-    }
-    for (const params of searchViews(source.search)) {
-      const value = text(params.get(key)).trim();
-      const parsed = parseInviteParam(value);
-      if (parsed && /^[A-Z0-9]{6}$/i.test(value)) return {...parsed, raw: value, source: 'ref'};
+      if (codePattern.test(value)) return {...parseInviteParam(value), raw: value, source: 'ref'};
     }
   }
   return null;
@@ -227,20 +196,26 @@ function chestTarget(start) {
   return null;
 }
 
-export function readChestLaunch(env, initDataOverride) {
+export function readLaunch(env, initDataOverride) {
   const source = env || browserEnv();
-  const start = readTelegramStartParam(source,initDataOverride);
-  if (start) return chestTarget(start);
-  const hash = text(source.hash);
+  const launch = launchViews(source);
+  const start = startParam(source, launch.views, initDataOverride);
+  const target = start ? chestTarget(start) : routeTarget(launch);
+  return {target, pendingReferral:referral(start, target, launch)};
+}
+
+export const readChestLaunch = (env, initDataOverride) => readLaunch(env, initDataOverride).target;
+export const readLaunchReferral = (env, initDataOverride) => readLaunch(env, initDataOverride).pendingReferral;
+
+function routeTarget({hash, route, query}) {
   const match = /^#\/(rewards|market)\?([^#]+)$/.exec(hash);
   if (!match && (!hash.startsWith('#/') || hash==='#/market')) {
-    const ids = new URLSearchParams(text(source.search)).getAll('sku');
+    const ids = query?.getAll('sku') || [];
     if (ids.length===1 && skuPattern.test(ids[0])) return {skuId:ids[0],ref:null};
   }
   if (!match) return null;
-  const params = new URLSearchParams(match[2]);
   const key = match[1] === 'rewards' ? 'chestId' : 'sku';
-  const ids = params.getAll(key), codes = params.getAll('ref');
+  const ids = route.getAll(key), codes = route.getAll('ref');
   if (ids.length !== 1 || codes.length > 1 || (codes.length && !codePattern.test(codes[0]))) return null;
   const ref = codes[0]?.toUpperCase() || null;
   if (key === 'chestId' && chestPattern.test(ids[0])) return {chestId:ids[0],ref};

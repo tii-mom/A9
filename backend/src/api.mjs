@@ -524,6 +524,16 @@ function publicRunnerMeta(meta) {
   return result;
 }
 
+export function parseApiQuery(url) {
+  const query = Object.fromEntries(url.searchParams);
+  // Preserve duplicate market selectors for rejection by the route.
+  if (url.pathname === '/api/market/listings') {
+    const views = url.searchParams.getAll('view');
+    if (views.length > 1) query.view = views;
+  }
+  return query;
+}
+
 export function createApiRouter({
   env = {},
   stateStore,

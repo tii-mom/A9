@@ -1,5 +1,5 @@
 """Local Docker drill. No external network, production data, signed messages or secrets."""
-import json, pathlib, re, secrets, subprocess, time
+import json, pathlib, re, secrets, subprocess, tempfile, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 SRC = ROOT / 'runner/containers'
@@ -41,11 +41,14 @@ def wait(predicate, timeout=28):
 
 COMMON = ['--network',NET,'--platform','linux/amd64','--read-only','--cap-drop=ALL',
     '--security-opt','no-new-privileges','--memory=1g','--cpus=0.25','--tmpfs','/tmp:rw,nosuid,nodev']
+temp = tempfile.TemporaryDirectory(dir=ROOT)
+fixture = pathlib.Path(temp.name) / 'schema.sql'
+subprocess.run(['node', str(ROOT/'backend/db/build-fresh.mjs'), '--out', str(fixture)], check=True, timeout=30)
 docker('network','create','--internal',NET)
 try:
     assert docker('network','inspect','-f','{{.Internal}}',NET)=='true'
     launch(DB,'ledger.mjs','--network-alias','ledger.a9.internal',
-        *mount(ROOT/'backend/schema.sql','/fixtures/schema.sql'),*mount(SRC/'d1-bridge.mjs',APP+'d1-bridge.mjs'))
+        *mount(fixture,'/fixtures/schema.sql'),*mount(SRC/'d1-bridge.mjs',APP+'d1-bridge.mjs'))
     wait(lambda row: row['sends']==0)
     result=docker('run','--rm',*COMMON,'-e','CLOUDFLARE_APPLICATION_ID=local-metadata',IMAGE,'--once')
     assert json.loads(result)['status']=='probe-ok'
@@ -79,3 +82,4 @@ except Exception:
 finally:
     for cid in reversed(created): docker('rm','-f',cid,check=False)
     docker('network','rm',NET,check=False)
+    temp.cleanup()

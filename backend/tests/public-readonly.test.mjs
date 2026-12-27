@@ -74,6 +74,8 @@ test('shadow API serves cold and warm reads without changing any fixture table o
   await expectRead('/api/cards/mine');
   await expectRead('/api/chests/me');
   await expectRead('/api/market/listings', {});
+  await expectRead('/api/market/listings?view=page', {});
+  await expectRead('/api/market/listings?view=floors', {});
   await expectRead('/api/market/orders/mine');
   const transparency = await expectRead('/api/cards/supply-transparency', {});
   assert.ok(transparency.liveSnapshotDigest);

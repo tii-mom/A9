@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadPublicData } from './js/public-data.js';
+import { loadPublicData, samePublicRows } from './js/public-data.js';
 import { buildV15ConfigPayload, mapV15RoundDetail } from '../../backend/src/v15-indexer.mjs';
 import { CHEST_MALL_CATALOG } from '../../backend/src/chest-engine.mjs';
 import { createApiRouter } from '../../backend/src/api.mjs';
@@ -55,6 +55,8 @@ test('mainnet only accepts C config and rounds from the same controller', async 
   config.contractCodeHashes = structuredClone(config.contractCodeHashes);
   const result = await mainnet();
   assert.equal(result.protocolVersion, protocolVersion);
+  assert.deepEqual(result.rounds.map(r=>r.roundId),[1,2]);
+  assert.deepEqual(result.rawRounds,[current]);
   assert.equal(result.poolRemainingRaw, 5103000000000000000n);
   for (const [object, key, bad] of [
     [config, 'serviceVersion', '17.3.0'], [config, 'ticketStorageBits', 952], [config, 'ticketFieldCount', 12],
@@ -271,6 +273,7 @@ test('history cannot replace a missing current round or contribute stale totals'
   assert.equal(empty.totalAcceptedStakeRaw, null);
   assert.equal(empty.targetPriceUsdE8, null);
   assert.deepEqual(empty.rounds, []);
+  assert.deepEqual(empty.rawRounds, []);
 });
 
 test('unavailable prices stay unknown, and zero stake remains a real zero', async t => {
@@ -337,11 +340,15 @@ test('head initiates both reads before application startup and only the first lo
   }
   await new Promise(resolve => setImmediate(resolve));
   Date.now.mock.mockImplementation(() => ms + 500);
-  const result = await loadPublicData();
+  const onPending = t.mock.fn();
+  const result = await loadPublicData({onPending});
+  assert.equal(onPending.mock.callCount(), 0);
   assert.equal(result.roundAgeMs, 500);
   assert.equal(result.roundId, 2);
   assert.equal(calls.length, 2);
-  await loadPublicData();
+  const next = loadPublicData({onPending});
+  assert.equal(onPending.mock.callCount(), 1);
+  await next;
   assert.equal(calls.length, 4);
 });
 
@@ -430,4 +437,24 @@ test('display-only fallback never becomes transaction data, including an empty r
     status:503,headers:{'retry-after':url==='/api/config'?'2':'4'},
   }));
   await assert.rejects(loadPublicData(),{code:'SERVICE_NOT_READY',transient:true,retryAfterMs:4000});
+});
+
+test('normalized view comparison ignores only clock updates and checks all round and SKU fields', async t => {
+  mockPublic(t);
+  const {rounds,skus}=await loadPublicData();
+  for (const rows of [rounds,skus]) {
+    assert.equal(samePublicRows(rows,structuredClone(rows)),true);
+    assert.equal(samePublicRows(rows,rows.slice(1)),false);
+    assert.equal(samePublicRows(rows,rows.toReversed()),false);
+    for (const [key,value] of Object.entries(rows.at(-1))) {
+      const next=structuredClone(rows);
+      next.at(-1)[key] = typeof value === 'bigint' ? value+1n : value === null ? 1 : null;
+      assert.equal(samePublicRows(rows,next),['serverTime','chainReadAt','secondsRemaining'].includes(key),key);
+    }
+  }
+  rounds[0].timing={earlySeconds:60};
+  assert.equal(samePublicRows(rounds,structuredClone(rounds)),true);
+  const next=structuredClone(rounds);
+  next[0].timing.earlySeconds++;
+  assert.equal(samePublicRows(rounds,next),false);
 });

@@ -6,6 +6,7 @@
  *   node ops/scripts/d1-backup-drill.mjs --db path    # 在隔离副本只读检查完整性、迁移记录、结构和核心表计数
  */
 
+import { freshSchema } from '../../../db/build-fresh.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, copyFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -87,7 +88,7 @@ export function verifyDatabase(db, { exact = false } = {}) {
   const audit = inspectSqliteMigrationState(db);
   const fresh = new DatabaseSync(':memory:');
   try {
-    fresh.exec(readFileSync(join(WORKER_DIR, 'schema.sql'), 'utf8'));
+    fresh.exec(freshSchema());
     fresh.exec(readFileSync(join(WORKER_DIR, 'migrations/0050_v175_round_oracle.sql'), 'utf8'));
     const expected = schemaMap(fresh);
     const actual = schemaMap(db);
@@ -178,7 +179,7 @@ export async function runPayoutRestoreDrill() {
   let db;
   try {
     db = createSqliteFileD1(livePath);
-    db.exec(readFileSync(join(WORKER_DIR, 'schema.sql'), 'utf8'));
+    db.exec(freshSchema());
     db.exec(readFileSync(join(WORKER_DIR, 'migrations/0050_v175_round_oracle.sql'), 'utf8'));
     const hotWalletAddress = '0:' + '11'.repeat(32);
     const buyer = '0:' + '22'.repeat(32);

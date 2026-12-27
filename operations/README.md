@@ -10,7 +10,7 @@
 | `daily-report.mjs` | 单人运营日报：当日订单/收入、库存与待履约、钱包与退款准备金、轮次行情、心跳、备份、异常队列与审计；默认只打印，`--send` 才发 Telegram/Webhook | `node operations/daily-report.mjs --config operations/config/mainnet.json --db app.sqlite --chain-state chain.json --last-backup backups/2026-12-18` |
 | `drill-flow.mjs` | 离线全链路演练：空库→模拟下单→付款→发货→发卡→对账→故障恢复→备份还原→日报；不触网/不签名 | `node operations/drill-flow.mjs --json` |
 | `secret-scan.mjs` | 扫描已跟踪文件中的 Bot Token/助记词/私钥模式 | `node operations/secret-scan.mjs --git` |
-| `backup.mjs` | 本地 SQLite 一致性快照（VACUUM INTO）+ 结构 SQL + SHA-256 元数据；`--remote-plan` 只输出 D1 导出命令 | `node operations/backup.mjs --db app.sqlite --out backups/2026-12-18` |
+| `backup.mjs` | 本地 SQLite 一致性快照、结构 SQL 和 SHA-256 元数据，可加 `--gzip`；`--remote-plan` 只输出 D1 导出命令 | `node operations/backup.mjs --db app.sqlite --out backups/2026-12-18` |
 | `restore.mjs` | 校验 SHA-256/结构/行数后还原到全新文件（拒绝覆盖） | `node operations/restore.mjs --backup backups/2026-12-18 --to /tmp/restore.sqlite` |
 | `reconcile.mjs` | 订单状态机、出账记录、钱包借记、退款、发卡任务、滞留/歧义/待复核检查；只读 SQLite，异常退出 1 | `node operations/reconcile.mjs --db app.sqlite --json` |
 | `monitor.mjs` | 心跳/对账/库存/角色 TON/待确认入金/票据确认/失败出账/备份时效告警，告警去重与恢复通知，可选 Webhook | `node operations/monitor.mjs --config operations/config/mainnet.json --db app.sqlite --chain-state chain.json --state output/monitor-state.json --send` |
@@ -45,3 +45,11 @@ node --test --test-concurrency=1 operations/tests/*.test.mjs runner/tests/*.test
 ```
 
 覆盖：预检/配置拒绝错误开关与目标倍数、产物篡改检测、备份还原与拒绝覆盖/哈希不匹配、对账正常与异常、监控告警/去重/恢复/Webhook 失败重试、密钥扫描、应急手册与预算计算、Runner 计划不自动执行。
+
+### 压缩本地备份
+
+`node operations/backup.mjs --db app.sqlite --out backups/new --gzip` 生成第 2 版压缩备份。先写入全新私有目录并完整解压核对，再删除本次生成的未压缩快照。请预留两份文件同时存在的空间。省下的是长期归档空间，备份和还原会多用 CPU。压缩不提供加密或来源认证，请使用可信备份并妥善保护目录。
+
+不带参数 `--gzip` 和原有定时任务继续生成第 1 版。两种格式都用上表的 `restore.mjs` 命令还原到新路径。旧版还原程序不支持第 2 版。压缩版会验证压缩文件和原始快照的摘要以及解压长度，再做 SQLite 完整性、表结构和行数检查。远端 D1 导出流程未改动。
+
+旧版会漏记名称恰好为 `__proto__` 的表。含该表的非标准数据库需使用生成备份时的版本恢复并核对表后重新备份。A9 标准表不受影响。

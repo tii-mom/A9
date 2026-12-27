@@ -13,7 +13,7 @@ const art = {
   chart:'<path d="M3 20h18M5 16v-5m5 5V7m5 9V9m5 7V3"/>',
   target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>'
 };
-export const icon = key=>`<svg aria-hidden="true" class="i-${key}" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${art[key]}</svg>`;
+export const icon = key=>`<svg aria-hidden="true" class="i-${key}" width="20" height="20" viewBox="0 0 24 24">${art[key]}</svg>`;
 
 // Engraved linework under the book. One static path, no frame-by-frame drawing.
 function engraving(){

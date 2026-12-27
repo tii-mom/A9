@@ -23,10 +23,8 @@ export const EXAMPLE_ADDRESSES = Object.freeze({
 
 export const EXAMPLE_AS_OF_SEC = 1797552060; // 2026-12-18T00:01:00Z (fixture clock, not current time)
 export const EXAMPLE_WINDOW_END_SEC = 1797552000; // 2026-12-18T00:00:00Z (hour-aligned end of TWAP window)
-const WINDOW_START_SEC = EXAMPLE_WINDOW_END_SEC - 86400 - 3600; // see buildHourRows below
 const STAKE_CLOSE_SEC = 1797508800; // 12h before observation end (regular profile)
 const STAKE_OPEN_SEC = STAKE_CLOSE_SEC - 86400;
-const OBSERVATION_END_SEC = STAKE_CLOSE_SEC + 43200; // == EXAMPLE_WINDOW_END_SEC
 const SETTLED_AT_SEC = 1797552030;
 
 export const EXAMPLE_TIMING = Object.freeze({
@@ -86,7 +84,6 @@ const REM_A9_POOL_AFTER_R1 = ROUND_REWARD_POOL_RAW - BASE_REWARD_1;
 const BASE_REWARD_2 = REM_A9_POOL_AFTER_R1 / (SCHEDULED_ROUNDS - 1n);
 const TEAM_BASE_REWARD_1 = ROUND_TEAM_POOL_RAW / SCHEDULED_ROUNDS;
 const TEAM_POOL_AFTER_R1 = ROUND_TEAM_POOL_RAW - TEAM_BASE_REWARD_1;
-const TEAM_FUNDED = ROUND_TEAM_POOL_RAW;
 const FIXTURE_ROLE_TIMELOCK = 172800;
 
 function hourRows(prices) {
@@ -95,71 +92,31 @@ function hourRows(prices) {
   return prices.map((price, i) => [end0 + i * 3600, String(price)]);
 }
 
-function seriesFirst() {
-  const primary = hourRows(Array.from({ length: 24 }, () => 116000));
-  const secondary = hourRows(Array.from({ length: 24 }, () => 116001));
-  return { primary, secondary };
-}
+// Each scenario starts before the first round, during it, or after settlement.
+const CURRENT_ROUND_STATUS = { first: 0, second: 2, active: 1, 'no-pool': 0 };
+export const EXAMPLE_KINDS = Object.freeze(Object.keys(CURRENT_ROUND_STATUS));
 
-function seriesSecond() {
-  const primary = hourRows([
-    ...Array.from({ length: 12 }, () => 170001),
-    ...Array.from({ length: 4 }, () => 172001),
-    ...Array.from({ length: 8 }, () => 174001),
-  ]);
-  // Same pass/fail classification as primary (172101 < 174000 <= 174101), within 1% gap.
-  const secondary = hourRows([
-    ...Array.from({ length: 12 }, () => 170101),
-    ...Array.from({ length: 4 }, () => 172101),
-    ...Array.from({ length: 8 }, () => 174101),
-  ]);
-  return { primary, secondary };
-}
-
-function unopenedRound() {
-  return {
-    status: 0,
-    targetPriceUsdE8: '0',
-    twap24hUsdE8: '0',
-    stakeOpenAt: 0,
-    stakeCloseAt: 0,
-    settledAt: 0,
-    totalStakeRaw: '0',
-    earlyStakeRaw: '0',
-    rewardBudgetRaw: '0',
-    qualifiedCandles: 0,
-    candleHash: '0x' + '00'.repeat(32),
-    immediateBps: 0,
-    vestingSeconds: EXAMPLE_TIMING.vestingSeconds,
-    earlyWindowSeconds: EXAMPLE_TIMING.earlyWindowSeconds,
-    lockedTotalRaw: '0',
-    stakeCount: 0,
-    pendingDeposits: 0,
-  };
-}
-
-function openedRoundView(status) {
-  const isActive = status === 1;
-  const totalStake = '1000000000000000'; // 1,000,000 A9 example stake
-  const earlyStake = '200000000000000'; // 200,000 A9 early
-  const rewardBudgetRaw = BASE_REWARD_1.toString(); // full budget reserved/available
+function roundView(status) {
+  const opened = status !== 0;
+  const settled = status === 2;
+  const stake = settled ? '1000000000000000' : '500000000000000';
   return {
     status,
-    targetPriceUsdE8: '174000',
-    twap24hUsdE8: '116000',
-    stakeOpenAt: STAKE_OPEN_SEC,
-    stakeCloseAt: STAKE_CLOSE_SEC,
-    settledAt: isActive ? 0 : SETTLED_AT_SEC,
-    totalStakeRaw: isActive ? '500000000000000' : totalStake,
-    earlyStakeRaw: isActive ? '200000000000000' : earlyStake,
-    rewardBudgetRaw,
-    qualifiedCandles: isActive ? 0 : 8,
-    candleHash: isActive ? '0x' + '00'.repeat(32) : '0x' + 'ab'.repeat(32),
-    immediateBps: isActive ? 0 : 2000,
+    targetPriceUsdE8: opened ? '174000' : '0',
+    twap24hUsdE8: opened ? '116000' : '0',
+    stakeOpenAt: opened ? STAKE_OPEN_SEC : 0,
+    stakeCloseAt: opened ? STAKE_CLOSE_SEC : 0,
+    settledAt: settled ? SETTLED_AT_SEC : 0,
+    totalStakeRaw: opened ? stake : '0',
+    earlyStakeRaw: opened ? '200000000000000' : '0',
+    rewardBudgetRaw: opened ? BASE_REWARD_1.toString() : '0',
+    qualifiedCandles: settled ? 8 : 0,
+    candleHash: '0x' + (settled ? 'ab' : '00').repeat(32),
+    immediateBps: settled ? 2000 : 0,
     vestingSeconds: EXAMPLE_TIMING.vestingSeconds,
     earlyWindowSeconds: EXAMPLE_TIMING.earlyWindowSeconds,
-    lockedTotalRaw: isActive ? '0' : (BASE_REWARD_1 - (BASE_REWARD_1 * 2000n) / 10000n).toString(),
-    stakeCount: isActive ? 25 : 25,
+    lockedTotalRaw: settled ? (BASE_REWARD_1 - (BASE_REWARD_1 * 2000n) / 10000n).toString() : '0',
+    stakeCount: opened ? 25 : 0,
     pendingDeposits: 0,
   };
 }
@@ -199,109 +156,56 @@ function fixtureConfig(kind) {
   };
 }
 
-function chainFirst() {
+function chainSnapshot(status) {
+  const opened = status !== 0;
+  const settled = status === 2;
+  const successCount = settled ? 1 : 0;
+  const scheduledRounds = Number(SCHEDULED_ROUNDS);
   return {
     block: { seqno: 1000001 },
     observedAtSec: EXAMPLE_AS_OF_SEC - 5,
     protocolState: {
-      currentRoundId: 0,
-      successCount: 0,
-      poolRemainingRaw: ROUND_REWARD_POOL_RAW.toString(),
+      currentRoundId: opened ? 1 : 0,
+      successCount,
+      poolRemainingRaw: (opened ? REM_A9_POOL_AFTER_R1 : ROUND_REWARD_POOL_RAW).toString(),
       carryRaw: '0',
-      teamPoolRemainingRaw: ROUND_TEAM_POOL_RAW.toString(),
+      teamPoolRemainingRaw: (settled ? TEAM_POOL_AFTER_R1 : ROUND_TEAM_POOL_RAW).toString(),
       teamCarryRaw: '0',
-      lastSuccessAt: 0,
+      lastSuccessAt: settled ? SETTLED_AT_SEC : 0,
       endAt: 0,
       pendingTeamReleaseRaw: '0',
       pendingBurnRaw: '0',
     },
     poolSchedule: {
-      scheduledRounds: 2435, scheduledSettled: 0, remainingSlots: 2435, roundActive: false, carryOnly: false,
+      scheduledRounds,
+      scheduledSettled: successCount,
+      remainingSlots: scheduledRounds - successCount,
+      roundActive: status === 1,
+      carryOnly: false,
     },
     rewardPoolBudget: {
       rewardFundedRaw: ROUND_REWARD_POOL_RAW.toString(),
-      teamFundedRaw: TEAM_FUNDED.toString(),
-      baseRaw: BASE_REWARD_1.toString(),
+      teamFundedRaw: ROUND_TEAM_POOL_RAW.toString(),
+      baseRaw: (settled ? BASE_REWARD_2 : BASE_REWARD_1).toString(),
       carryRaw: '0',
     },
-    currentRound: unopenedRound(),
+    currentRound: roundView(status),
     governanceConfig: governance(),
   };
 }
 
-function chainSecond() {
-  const chain = chainFirst();
-  chain.observedAtSec = EXAMPLE_AS_OF_SEC - 5;
-  chain.protocolState = {
-    currentRoundId: 1,
-    successCount: 1,
-    poolRemainingRaw: REM_A9_POOL_AFTER_R1.toString(),
-    carryRaw: '0',
-    teamPoolRemainingRaw: TEAM_POOL_AFTER_R1.toString(),
-    teamCarryRaw: '0',
-    lastSuccessAt: SETTLED_AT_SEC,
-    endAt: 0,
-    pendingTeamReleaseRaw: '0',
-    pendingBurnRaw: '0',
-  };
-  chain.poolSchedule = { scheduledRounds: 2435, scheduledSettled: 1, remainingSlots: 2434, roundActive: false, carryOnly: false };
-  chain.rewardPoolBudget = {
-    rewardFundedRaw: ROUND_REWARD_POOL_RAW.toString(),
-    teamFundedRaw: TEAM_FUNDED.toString(),
-    baseRaw: BASE_REWARD_2.toString(),
-    carryRaw: '0',
-  };
-  chain.currentRound = openedRoundView(2);
-  return chain;
-}
-
-function chainActive() {
-  const chain = chainFirst();
-  chain.observedAtSec = EXAMPLE_AS_OF_SEC - 5;
-  chain.protocolState = {
-    currentRoundId: 1,
-    successCount: 0,
-    poolRemainingRaw: REM_A9_POOL_AFTER_R1.toString(),
-    carryRaw: '0',
-    teamPoolRemainingRaw: ROUND_TEAM_POOL_RAW.toString(),
-    teamCarryRaw: '0',
-    lastSuccessAt: 0,
-    endAt: 0,
-    pendingTeamReleaseRaw: '0',
-    pendingBurnRaw: '0',
-  };
-  chain.poolSchedule = { scheduledRounds: 2435, scheduledSettled: 0, remainingSlots: 2435, roundActive: true, carryOnly: false };
-  chain.rewardPoolBudget = {
-    rewardFundedRaw: ROUND_REWARD_POOL_RAW.toString(),
-    teamFundedRaw: TEAM_FUNDED.toString(),
-    baseRaw: BASE_REWARD_1.toString(),
-    carryRaw: '0',
-  };
-  chain.currentRound = openedRoundView(1);
-  return chain;
-}
-
-function poolFirst() {
+function poolSnapshot(kind) {
+  const observedAtSec = EXAMPLE_AS_OF_SEC - 10;
+  if (kind === 'no-pool') {
+    return { configured: false, address: null, deployed: false, observedAtSec, note: 'POOL_NOT_CONFIGURED_EXAMPLE' };
+  }
   return {
     configured: true,
     address: EXAMPLE_ADDRESSES.pool,
     deployed: true,
-    observedAtSec: EXAMPLE_AS_OF_SEC - 10,
+    observedAtSec,
     reserveA9Raw: '1000000000000000',
-    reserveGramNano: '580000000000',
-    method: 'get_reserves',
-    blockSeqno: 1000001,
-  };
-}
-
-function poolSecond() {
-  return {
-    configured: true,
-    address: EXAMPLE_ADDRESSES.pool,
-    deployed: true,
-    observedAtSec: EXAMPLE_AS_OF_SEC - 10,
-    reserveA9Raw: '1000000000000000',
-    reserveGramNano: '870005000000', // implied 174001 E8 with GRAM at 2 USD
+    reserveGramNano: kind === 'first' ? '580000000000' : '870005000000', // later: 174001 E8 at $2/GRAM
     method: 'get_reserves',
     blockSeqno: 1000001,
   };
@@ -319,69 +223,46 @@ function marketSource(id, origin, generatedAtSec, hours, gramUsdE8) {
   };
 }
 
-function marketFirst() {
-  const s = seriesFirst();
+function marketSnapshot(status) {
+  const first = status === 0;
+  const prices = first ? Array(24).fill(116000) : [
+    ...Array(12).fill(170001),
+    ...Array(4).fill(172001),
+    ...Array(8).fill(174001),
+  ];
+  // Both samples classify the same hours as passing (172101 < 174000 <= 174101).
+  const offset = first ? 1 : 100;
+  const primary = hourRows(prices);
+  const secondary = hourRows(prices.map(price => price + offset));
+  const generatedAtSec = EXAMPLE_AS_OF_SEC - 15;
   return {
-    generatedAtSec: EXAMPLE_AS_OF_SEC - 15,
+    generatedAtSec,
     sources: [
-      marketSource('fixture-primary', 'fixture://isolated/primary', EXAMPLE_AS_OF_SEC - 15, s.primary, '200000000'),
-      marketSource('fixture-secondary', 'fixture://isolated/secondary', EXAMPLE_AS_OF_SEC - 14, s.secondary, '200100000'),
+      marketSource('fixture-primary', 'fixture://isolated/primary', generatedAtSec, primary, '200000000'),
+      marketSource('fixture-secondary', 'fixture://isolated/secondary', generatedAtSec + 1, secondary,
+        first ? '200100000' : '200200000'),
     ],
     sourceErrors: [],
   };
 }
 
-function marketSecond() {
-  const s = seriesSecond();
-  const gen = EXAMPLE_AS_OF_SEC - 15;
+/** All nested sample objects are newly constructed. Only the shared policy needs a deep copy. */
+export function makeExampleFixture(kind = 'first') {
+  if (!EXAMPLE_KINDS.includes(kind)) throw new Error(`unknown example fixture kind: ${kind}`);
+  const status = CURRENT_ROUND_STATUS[kind];
   return {
-    generatedAtSec: gen,
-    sources: [
-      marketSource('fixture-primary', 'fixture://isolated/primary', gen, s.primary, '200000000'),
-      marketSource('fixture-secondary', 'fixture://isolated/secondary', gen + 1, s.secondary, '200200000'),
-    ],
-    sourceErrors: [],
-  };
-}
-
-function buildFixture(kind) {
-  const base = {
     schema: 'a9-open-round-fixture/1',
     exampleOnly: true,
     mode: 'fixture-example',
     label: `docs/25 isolated example (${kind})`,
     asOfSec: EXAMPLE_AS_OF_SEC,
-    config: fixtureConfig(kind === 'no-pool' ? 'no-pool' : kind),
+    config: fixtureConfig(kind),
+    chain: chainSnapshot(status),
+    pool: poolSnapshot(kind),
+    market: marketSnapshot(status),
   };
-  if (kind === 'first' || kind === 'no-pool') {
-    return {
-      ...base,
-      chain: chainFirst(),
-      pool: kind === 'no-pool'
-        ? { configured: false, address: null, deployed: false, observedAtSec: EXAMPLE_AS_OF_SEC - 10, note: 'POOL_NOT_CONFIGURED_EXAMPLE' }
-        : poolFirst(),
-      market: marketFirst(),
-    };
-  }
-  if (kind === 'second') {
-    return { ...base, chain: chainSecond(), pool: poolSecond(), market: marketSecond() };
-  }
-  if (kind === 'active') {
-    return { ...base, chain: chainActive(), pool: poolSecond(), market: marketSecond() };
-  }
-  throw new Error(`unknown example fixture kind: ${kind}`);
 }
 
-/** Deep-cloned, isolated example fixture: kind = first | second | active | no-pool. */
-export function makeExampleFixture(kind = 'first') {
-  return structuredClone(buildFixture(kind));
-}
-
-export const EXAMPLE_FIXTURES = Object.freeze({
-  first: buildFixture('first'),
-  second: buildFixture('second'),
-  active: buildFixture('active'),
-  'no-pool': buildFixture('no-pool'),
-});
-
-export const EXAMPLE_KINDS = Object.freeze(['first', 'second', 'active', 'no-pool']);
+export const EXAMPLE_FIXTURES = Object.freeze(Object.fromEntries(
+  EXAMPLE_KINDS.map(kind => [kind, makeExampleFixture(kind)]),
+));

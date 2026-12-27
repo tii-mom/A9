@@ -1,42 +1,84 @@
 #!/usr/bin/env node
-// A9 还原：校验备份元数据与快照哈希后，恢复到全新文件；只读备份，不覆盖既有目标。
-import { copyFile, readFile, writeFile, mkdir } from 'node:fs/promises';
+// A9 还原：仅发布已经通过快照、完整性、结构与行数校验的新文件，不覆盖现有目标。
+import { link, lstat, mkdir, mkdtemp, open, rm } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, openReadOnly } from './lib/db.mjs';
-import { sha256, schemaFingerprint, tableCounts } from './backup.mjs';
+import { openReadOnly } from './lib/db.mjs';
+import { snapshotSha256, schemaFingerprint, tableCounts, verifyGzip, withBackupFile } from './backup.mjs';
+
+function verify(path, target, meta) {
+  const db = openReadOnly(path);
+  try {
+    const integrity = db.prepare('PRAGMA integrity_check').all().map(r => r.integrity_check ?? Object.values(r)[0]);
+    const schemaMatch = schemaFingerprint(db).hash === meta.schemaFingerprint.hash;
+    const counts = tableCounts(db);
+    const countsMatch = JSON.stringify(counts) === JSON.stringify(meta.counts);
+    return {
+      ok: integrity.length === 1 && integrity[0] === 'ok' && schemaMatch && countsMatch,
+      target, integrity, schemaMatch, countsMatch, tables: Object.keys(counts).length,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+async function requireAbsent(path) {
+  try { await lstat(path); }
+  catch (error) {
+    if (error.code === 'ENOENT') return;
+    throw error;
+  }
+  throw new Error('RESTORE_TARGET_EXISTS');
+}
 
 export async function restore({ backupDir, toPath }) {
   const dir = resolve(backupDir);
   const target = resolve(toPath);
-  const meta = JSON.parse(await readFile(resolve(dir, 'metadata.json'), 'utf8'));
-  const snapPath = resolve(dir, meta.snapshot || 'snapshot.sqlite');
-  const bytes = await readFile(snapPath);
-  if (sha256(bytes) !== meta.snapshotSha256) throw new Error('BACKUP_SHA256_MISMATCH');
-  // Copy to a new location (mkdir recursive + COPYFILE_EXCL semantics: refuse existing file).
-  await mkdir(dirname(target), { recursive: true });
-  try { await writeFile(target, bytes, { flag: 'wx' }); } catch (error) {
-    if (error.code === 'EEXIST') throw new Error('RESTORE_TARGET_EXISTS');
-    throw error;
+  // Reject an occupied destination before allocating a second database.
+  // link() below remains the authoritative no-overwrite operation.
+  await requireAbsent(target);
+  const meta = await withBackupFile(resolve(dir, 'metadata.json'), async file => JSON.parse(await file.readFile('utf8')));
+  // Old backups may omit the filename. Never resolve an arbitrary metadata path.
+  const snapshot = 'snapshot.sqlite';
+  const gzip = meta?.schema === 'a9-backup/2';
+  if (typeof meta?.schemaFingerprint?.hash !== 'string' || typeof meta.snapshotSha256 !== 'string' ||
+      !meta.counts || typeof meta.counts !== 'object' || Array.isArray(meta.counts)) {
+    throw new Error('INVALID_BACKUP_METADATA');
   }
-  const check = openDb(target);
-  let integrity;
+  if (gzip ? (typeof meta.gzipSha256 !== 'string' || meta.snapshot !== 'snapshot.sqlite.gz' || !Number.isSafeInteger(meta.snapshotBytes) || meta.snapshotBytes < 0)
+           : (meta?.schema !== 'a9-backup/1' || (meta.snapshot !== undefined && meta.snapshot !== snapshot))) {
+    throw new Error('INVALID_BACKUP_METADATA');
+  }
+  const parent = dirname(target);
+  await mkdir(parent, { recursive: true, mode: 0o700 });
+  const staging = await mkdtemp(resolve(parent, '.a9-restore-'));
   try {
-    integrity = check.prepare('PRAGMA integrity_check').all().map(r => r.integrity_check ?? Object.values(r)[0]);
-    const fp = schemaFingerprint(check);
-    const counts = tableCounts(check);
-    const result = {
-      ok: integrity.length === 1 && integrity[0] === 'ok' && fp.hash === meta.schemaFingerprint.hash &&
-          JSON.stringify(counts) === JSON.stringify(meta.counts),
-      target,
-      integrity,
-      schemaMatch: fp.hash === meta.schemaFingerprint.hash,
-      countsMatch: JSON.stringify(counts) === JSON.stringify(meta.counts),
-      tables: Object.keys(counts).length,
-    };
+    const temp = resolve(staging, snapshot);
+    const file = await open(temp, 'wx', 0o600);
+    try {
+      if (gzip) {
+        await verifyGzip(resolve(dir, meta.snapshot), meta, file);
+      } else if (await snapshotSha256(resolve(dir, snapshot), file) !== meta.snapshotSha256) {
+        throw new Error('BACKUP_SHA256_MISMATCH');
+      }
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    const result = verify(temp, target, meta);
+    if (!result.ok) return result;
+    // Never let a leftover journal or WAL attach to the newly published file.
+    for (const suffix of ['-wal', '-shm', '-journal']) await requireAbsent(target + suffix);
+    // A hard link is atomic and cannot replace a concurrent writer's file.
+    try {
+      await link(temp, target);
+    } catch (error) {
+      if (error.code === 'EEXIST') throw new Error('RESTORE_TARGET_EXISTS');
+      throw error;
+    }
     return result;
   } finally {
-    check.close();
+    await rm(staging, { recursive: true, force: true });
   }
 }
 

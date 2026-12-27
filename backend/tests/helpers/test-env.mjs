@@ -1,3 +1,4 @@
+import { freshSchema } from '../../db/build-fresh.mjs';
 import { confirmedA9Fixture } from './a9-receipt.mjs';
 import assert from 'node:assert/strict';
 // Test helpers: a real-SQLite Cloudflare D1 adapter (node:sqlite) and Telegram auth headers.
@@ -20,7 +21,7 @@ const plain = (row) => (row ? { ...row } : null);
 
 export function createSqliteD1(sqlFiles = []) {
   const db = new DatabaseSync(':memory:');
-  for (const f of sqlFiles) db.exec(readFileSync(new URL(f, import.meta.url), 'utf8'));
+  for (const f of sqlFiles) db.exec(fixtureSql(f));
   const prepare = (sql) => {
     let args = [];
     const stmt = {
@@ -62,7 +63,11 @@ export function createSqliteD1(sqlFiles = []) {
   };
 }
 
-export const FRESH_SCHEMA = ['../../schema.sql','../../migrations/0050_v175_round_oracle.sql'];
+function fixtureSql(file) {
+  return file === freshSchema ? freshSchema() : readFileSync(new URL(file, import.meta.url), 'utf8');
+}
+
+export const FRESH_SCHEMA = [freshSchema,'../../migrations/0050_v175_round_oracle.sql'];
 export const MIGRATIONS = [
   '../../migrations/0001_baseline_v15.sql',
   '../../migrations/0002_p0_identity_presale_state.sql',
@@ -205,7 +210,7 @@ export async function createMiniflareD1(sqlFiles = FRESH_SCHEMA) {
   const mf = new Miniflare(cachedMiniflareConverter ? cachedMiniflareConverter(options) : options);
   const db = await mf.getD1Database('DB');
   for (const f of sqlFiles) {
-    const sql = readFileSync(new URL(f, import.meta.url), 'utf8').replace(/--[^\n]*/g, '');
+    const sql = fixtureSql(f).replace(/--[^\n]*/g, '');
     const stmts = sql.split(/;\s*(?:\n|$)/).map((x) => x.trim()).filter(Boolean);
     await db.batch(stmts.map((x) => db.prepare(x)));
   }

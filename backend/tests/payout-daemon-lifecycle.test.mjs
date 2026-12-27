@@ -203,10 +203,11 @@ test('a skipped presale round leaves the committed tick untouched until a full r
 async function runCliScenario() {
   const { default: assert } = await import('node:assert/strict');
   const { default: http } = await import('node:http');
-  const { readFileSync } = await import('node:fs');
   const { DatabaseSync } = await import('node:sqlite');
   const { fileURLToPath } = await import('node:url');
   const entry = new URL(process.argv[1]);
+  const { freshSchema } = await import(new URL('../db/build-fresh.mjs', entry));
+  const schema = freshSchema();
   process.argv[1] = fileURLToPath(entry);
   let clock = 1700000000000;
   Date.now = () => clock;
@@ -230,7 +231,7 @@ async function runCliScenario() {
   let initialized = false;
   DatabaseSync.prototype.prepare = function (sql) {
     if (!initialized) {
-      this.exec(readFileSync(new URL('../schema.sql', entry), 'utf8'));
+      this.exec(schema);
       initialized = true;
     }
     if (round === 4 && /INSERT INTO runner_heartbeats/i.test(sql)) throw Error('OFFLINE_HEARTBEAT');

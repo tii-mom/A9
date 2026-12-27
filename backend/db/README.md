@@ -19,9 +19,11 @@ node backend/db/init-local.mjs --prepare
 
 生产配置来自 `backend/wrangler.toml` 的私有副本 `backend/wrangler.production.toml`。Worker、D1 名称和 ID、合约与钱包地址都必须按批准值核对。生产 D1 绑定 `DB` 使用 `migrations_dir = "db/release"`。未获得单独批准时，只在本地生成和校验文件。
 
-`backend/migrations/0001..0046` 仅作生成基线和结构对照的历史来源。生产首迁移一经采用，保留其原文和哈希。后续升级先新增独立序号的迁移文件，再同步更新生成器、迁移记录清单、就绪检查、结构对照和升级还原测试。过渡版只允许四份或五份完整序列，遇到任意其他版本会拒绝就绪。
+`backend/migrations/0001..0049` 仅作生成基线和结构对照的历史来源。生产首迁移一经采用，保留其原文和哈希。后续升级先新增独立序号的迁移文件，再同步更新生成器、迁移记录清单、就绪检查、结构对照和升级还原测试。过渡版只允许四份或五份完整序列，遇到任意其他版本会拒绝就绪。
 
 ## 校验生成物
+
+当前结构由 0001 至 0049 生成。为保留已复核的原始字节，导出文件头部的历史注释仍标记 0046，实际范围以生成器的 `FROZEN_THROUGH` 为准。工具和测试在内存中核对冻结摘要。需要单独 SQL 时，运行 `node backend/db/build-baseline.mjs` 导出 `backend/db/baseline.sql`。该文件不再随 Git 分发。`--check` 不写文件，有导出文件时还核对全部字节。发布用的 0001 仍取历史原文，不能用当前导出文件替换。
 
 ```sh
 node backend/db/build-baseline.mjs --check
@@ -30,3 +32,12 @@ node --test backend/tests/baseline-schema.test.mjs backend/tests/seed-schema.tes
 ```
 
 基线使用 `IF NOT EXISTS`，种子使用 `INSERT OR IGNORE`。重复执行这些语句会保留已有数据及调整后的额度，也无法自动修复损坏结构。四类必需配置包括预算桶 6 条、卡池 6 条、推广额度 18 条和透明度批次 1 条。
+
+### 本地空库测试
+
+原先重复维护的 `backend/schema.sql` 现在由 `freshSchema()` 按需合成。
+它组合经过校验的 0001–0049 结构和固定的 `seed.sql`，并校验整份 SQL 的 SHA-256。
+测试需要 0050 时仍单独追加。旧工具如需文件，在仓库根目录执行
+`node backend/db/build-fresh.mjs --out backend/schema.sql`，已有文件不会被覆盖。
+新建空库的结构和初始行与原文件等价。种子采用 INSERT OR IGNORE，不能用于重置已有计数。
+只供本地空库使用。生产初始化、增量升级和还原仍沿用各自的发布与备份流程。

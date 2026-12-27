@@ -1,0 +1,76 @@
+/* Wide mini preview. Give vertical room to amounts first, then grow the art.
+   Extra passes, long order histories and larger type still flow naturally. */
+@media(min-width:761px){
+ main:has(.mini-round,.vault,.m-page){padding-bottom:clamp(10px,10svh - 68px,36px)}
+ main:has(.vault,.m-page){padding-top:clamp(12px,7svh - 38px,28px)}
+ main:has(.vault) .page-head{margin-bottom:clamp(10px,5svh - 25px,22px)}
+ main .vault :is(.funds,.claim){--gutter:clamp(10px,5svh - 25px,26px);--footer:clamp(60px,9svh - 4px,84px)}
+ main .vault~.section-head{margin:clamp(12px,6svh - 31px,32px) 0 clamp(8px,3svh - 13px,18px)}
+ main .vault~.collection .collectible{padding:clamp(10px,4svh - 18px,21px)}
+ main .vault~.collection .preview-card{width:min(83%,clamp(68px,26svh - 113px,150px));margin:2px auto clamp(7px,4svh - 21px,20px)}
+ main .vault~.vault-passes .record{padding-block:clamp(10px,3svh - 11px,18px);min-height:48px}
+ .m-page :is(.m-grid,.m-trades)+.m-note{margin:clamp(10px,5svh - 25px,20px) 0 0}
+ .m-page .m-fusion .m-recipe .m-card{width:clamp(45px,17svh - 70px,80px)}
+ .m-page .m-fusion{gap:clamp(8px,4svh - 20px,16px);padding:clamp(14px,5svh - 22px,24px)}
+}
+@media(min-width:761px) and (max-height:800px){
+ .m-page .m-top{margin-bottom:6px}
+ .m-page .m-caption{margin:6px 0 10px}
+ .m-page:not(.m-compact) .m-sku{--gutter:18px}
+ .m-page:not(.m-compact) .m-plinth{width:min(100%,21svh);justify-self:center}
+ .m-page:not(.m-compact) .m-foot{margin-top:0;padding-block:9px}
+ .m-page .m-trades{gap:12px}
+}
+@media(min-width:761px) and (max-width:1060px){
+ .m-page .m-top{gap:10px}
+ .m-page .m-grid,.m-page.m-compact .m-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+ .m-page:not(.m-compact) .m-sku{
+   --gutter:clamp(12px,2svh,20px);grid-template-columns:minmax(0,1fr) 34%;gap:3px;
+   padding-bottom:var(--gutter);border-radius:20px
+ }
+ .m-page:not(.m-compact) .m-plinth{grid-row:1/4;justify-self:end}
+ .m-page:not(.m-compact) .m-sku-info{gap:3px}
+ .m-page:not(.m-compact) .m-foot{grid-column:1;background:none;border:0;padding:0;margin:3px 0 0}
+ .m-page .m-circle{display:none}
+ .m-page.m-compact .m-sku{grid-template-columns:15% minmax(0,1fr) auto;padding:14px;gap:3px 8px}
+ .m-page.m-compact .m-title,.m-page.m-compact .m-foot b{font-size:15px}
+ .m-page .m-trades{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+ .m-page .m-fusion .m-recipe{gap:12px;padding:0}
+ .m-page .m-fusion .m-recipe .m-card{width:clamp(42px,12svh - 42px,74px)}
+}
+@media(min-width:761px) and (max-width:940px){
+ .m-page .m-shelf,.m-page.m-compact .m-shelf{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+ .m-page .m-trade,.m-page.m-compact .m-trade{
+   display:grid;grid-template-columns:24% minmax(0,1fr);align-items:center;gap:5px 12px;padding:14px
+ }
+ .m-page .m-trade .m-stage{grid-row:1/3;padding:0}
+ .m-page .m-trade .m-card{width:min(90%,10svh)}
+ .m-page .m-trade .m-price{padding-top:6px}
+}
+@media(min-width:761px) and (max-height:740px){
+ main:has(.mini-round){padding-top:8px}
+ .mini-round .quest-heading{margin-bottom:8px}
+ .mini-round .chart .plot{min-height:116px}
+ .mini-round .quest-entry{padding-block:12px;gap:9px}
+ .mini-round .past{margin-top:10px}
+}
+@media(min-width:761px) and (max-height:700px){
+ .top{height:58px}
+ .top nav a[aria-current]:after,.top nav .nav-glide{bottom:-7px}
+ main:has(.vault,.m-page){padding-top:8px}
+ main .vault :is(.funds,.claim){--gutter:8px}
+ main .vault .funds[data-size=base] .inspect-amount{font-size:min(12cqw,46px)}
+ main .vault .dial{width:min(28cqw,102px)}
+ main .vault~.section-head{margin-block:8px 6px}
+ main .vault~.collection .collectible{padding-block:7px}
+ .mini-round .quest-stage{min-height:150px}
+ .mini-round .quest-stage .fan{width:min(43%,23svh)}
+ .mini-round .quest-facts{padding-block:5px}
+ .mini-round .chart .quote{margin-block:4px 7px}
+ .mini-round .chart .plot{min-height:106px}
+ .mini-round .chart .pass-goal{margin-top:5px;padding-top:6px}
+ .m-page .m-top,.m-page .m-caption{margin-block:0 5px}
+ .m-page:not(.m-compact) .m-sku{--gutter:11px}
+ .m-page:not(.m-compact) .m-plinth{max-width:122px}
+ .m-page .m-grid{gap:10px}
+}

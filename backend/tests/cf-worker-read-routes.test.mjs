@@ -186,3 +186,18 @@ test('cf-worker 其余高频公开只读路由在按需构造下保持完整契�
   assert.equal(transparency.status, 200, transparency.raw);
   assert.ok(transparency.body?.ok);
 });
+
+test('public listing views return only requested data and reject ambiguous selectors', async () => {
+  const env = makeEnv(createSqliteD1(FRESH_SCHEMA));
+  const list = query => callWorker(env, 'GET', '/api/market/listings?' + query);
+  const page = await list('view=page');
+  assert.deepEqual(page.body.data, { items:[], limit:50, offset:0, nextOffset:null, nextCursor:null });
+  const prices = await list('view=floors');
+  assert.deepEqual(Object.keys(prices.body.data), ['floorByTier']);
+  assert.deepEqual(prices.body.data.floorByTier.T1, { floorA9Raw:null });
+  for (const query of ['view=other', 'view=', 'view=floors&view=page', 'view=page&view=page']) {
+    const bad = await list(query);
+    assert.equal(bad.status, 400, bad.raw);
+    assert.equal(bad.body.error.code, 'BAD_REQUEST');
+  }
+});

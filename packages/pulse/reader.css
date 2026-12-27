@@ -11,6 +11,7 @@ a,summary{color:inherit;text-decoration:none;cursor:pointer;touch-action:manipul
 main:focus-visible{outline:0}
 main:focus-visible h1{outline:2px solid var(--accent);outline-offset:6px;border-radius:6px}
 svg{flex:none}
+:where(svg[class^=i-]){fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
 summary{list-style:none}
 summary::-webkit-details-marker{display:none}
 body:not(:has(.language[open])) :not(h1)>span[lang=en],body:has(.language[open]) :not(h1)>span[lang=zh-CN],

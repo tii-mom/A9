@@ -1,6 +1,6 @@
+import { freshSchema } from '../db/build-fresh.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {createRunnerD1Client,createSqliteFileD1} from '../src/d1-http-client.mjs';
 import {bridge} from '../../runner/containers/d1-bridge.mjs';
 import {D1PresaleStore} from '../src/d1-growth-store.mjs';
@@ -13,7 +13,7 @@ const now=1800000000, buyer='0:'+'3'.repeat(64);
 function fixture(t) {
   const db=createSqliteFileD1(':memory:');
   t.after(()=>db.close());
-  db.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));
+  db.exec(freshSchema());
   const engine=new D1PresaleStore({db,hotWalletAddress:'0:'+'1'.repeat(64),network:'testnet',open:true});
   const ledger=createRunnerD1Client((url,options)=>bridge(new Request(url,options),db,'live'));
   const quote=()=>engine.createOrderIntent(buyer,null,now,{skuId:'chest_bronze',idempotencyKey:'instant-isolated'});

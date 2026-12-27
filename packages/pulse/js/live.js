@@ -1,11 +1,11 @@
 import {experience} from './experience.js';
 import './route-metadata.js';
 import {installGuide} from './install.js';
-import {loadPublicData} from './public-data.js';
+import {loadPublicData,samePublicRows} from './public-data.js';
 import {a9Line, a9Markup, scale, usd} from './money.js';
 import {bindSheet, captureNavigation, enterView, cardFace, icon, paperLink, paperPath, policyLinks, questHeading, ticketArt} from './primitives.js';
 import {roundGuide} from './round-guide.js';
-import {market, chestDetail} from './live-market.js';
+import {market, chestDetail, updateTrade} from './live-market.js';
 
 const app = document.querySelector('#app');
 const header = document.querySelector('#header');
@@ -13,11 +13,13 @@ const modal = document.querySelector('#modal');
 const root = document.documentElement;
 const network = __A9_NETWORK__;
 root.dataset.surface = __A9_SURFACE__;
-const preferences = new URLSearchParams(location.search);
-if (preferences.get('lang') === 'en') root.lang = 'en';
-if (preferences.get('theme') === 'light') root.dataset.theme = 'light';
-const route = () => globalThis.__A9_ROUTE_METADATA__.matchRouteMeta(
-  !location.hash.startsWith('#/') && experience?.launchHash ? experience.launchHash : location.hash);
+if (location.search) {
+  const preferences = new URLSearchParams(location.search);
+  if (preferences.get('lang') === 'en') root.lang = 'en';
+  if (preferences.get('theme') === 'light') root.dataset.theme = 'light';
+}
+const route = (hash = location.hash) => globalThis.__A9_ROUTE_METADATA__.matchRouteMeta(
+  !hash.startsWith('#/') && experience?.launchHash ? experience.launchHash : hash);
 const t = (zh,en) => root.lang === 'en' ? en : zh;
 const roundName = id => t(`第 ${id} 轮`,`Round ${id}`);
 const label = state => ({
@@ -28,12 +30,12 @@ const label = state => ({
 })[state];
 const date = ms => ms ? new Date(ms + 28800000).toISOString().slice(0,19).replace('T',' ') : '—';
 const row = (name,value) => `<div class="bill-row"><span>${name}</span><strong>${value}</strong></div>`;
-const navItems = () => [
-  ['round','flag',t('冲关','Quest')],['rewards','vault',t('金库','Vault')],['market','bag',t('市场','Market')]
+const navItems = [
+  ['round','flag',()=>t('冲关','Quest')],['rewards','vault',()=>t('金库','Vault')],['market','bag',()=>t('市场','Market')]
 ];
 let data, error, pending, nextRead, refreshAt, expiry, received;
 // Only the read-only Squad is static. The transaction surface needs live referral drops.
-const staticTeam = () => !experience && route().route.tab === 'team';
+const staticTeam = match => !experience && (match || route()).route.tab === 'team';
 let onTeam = staticTeam();
 let chartMode = 'qualified';
 let retries = 0, retryUntil = 0, expiresAt = 0, retrying = false;
@@ -42,32 +44,60 @@ const refundNote = () => t('有效本金可申请全额退回。','You can claim
 const isActive = r => ['STAKING_OPEN','OBSERVING','UNOPENED'].includes(r.state);
 const now = () => data.serverTime + performance.now() - received;
 
+let headerStyle, guestButton;
 function head(tab) {
-  const index = Math.max(0,navItems().findIndex(([id]) => id === tab));
+  const selected = navItems.findIndex(item => item[0] === tab);
+  const name = selected < 0 ? t('战队','Squad') : navItems[selected][2]();
+  const index = Math.max(0,selected);
   const theme = root.dataset.theme === 'dark' ? 'sun' : 'moon';
+  const style = root.lang + '/' + theme;
+  const account = experience?.account(t);
+  // Keep the brand, links and their keyboard focus. A wallet button may have
+  // changed independently during sign-in. Always source it from the current session.
+  if (headerStyle === style) {
+    const nav = header.querySelector('nav');
+    const link = nav.children[index];
+    if (!link.hasAttribute('aria-current')) {
+      nav.querySelector('[aria-current]')?.removeAttribute('aria-current');
+      link.setAttribute('aria-current','page');
+      nav.style.setProperty('--active',index);
+    }
+    if (experience) {
+      const button = header.querySelector('[data-wallet]');
+      if (account !== guestButton || button.matches('[data-linked],[aria-busy]')) button.outerHTML = account;
+    }
+    return name;
+  }
   document.querySelector('meta[name="theme-color"]').content = theme === 'sun' ? '#03090c' : '#f4f7f4';
   const net = network === 'testnet' ? t('测试网','Testnet') : t('主网','Mainnet');
   header.innerHTML = `<div class="top container">
-    <div class="brand-row"><a class="brand" href="#/round" aria-label="A9"><img src="mark.svg" alt="A9" width="44" height="44"></a>${paperLink(t)}</div>
-    <nav style="--active:${index}" aria-label="${t('主导航','Main')}">${navItems().map(([id,key,title],i)=>
-      `<a href="#/${id}" ${index === i ? 'aria-current="page"' : ''}>${icon(key,19)} ${title}</a>`).join('')}</nav>
+    <div class="brand-row"><a class="brand" href="#/round" aria-label="A9"><img crossorigin src="mark.svg" alt="A9" width="44" height="44"></a>${paperLink(t)}</div>
+    <nav style="--active:${index}" aria-label="${t('主导航','Main')}">${navItems.map(([id,key,title],i)=>
+      `<a href="#/${id}" ${index === i ? 'aria-current="page"' : ''}>${icon(key,19)} ${title()}</a>`).join('')}</nav>
     <div class="tools">
       <button data-action="language" class="locale" aria-label="${t('Switch to English','切换中文')} ${t('EN','中')}">${icon('globe',18)}${t('EN','中')}</button>
       <button data-action="theme" class="circle" aria-label="${t('切换主题','Change theme')}">${icon(theme,19)}</button>
-      ${experience ? experience.account(t) : `<button data-action="network" class="account">${net} · ${t('只读','Read only')}</button>`}
+      ${experience ? account : `<button data-action="network" class="account">${net} · ${t('只读','Read only')}</button>`}
     </div></div>`;
+  headerStyle = style;
+  guestButton = header.querySelector('[data-wallet]:not([data-linked],[aria-busy])') ? account : undefined;
+  return name;
 }
 
-function clock(r) {
-  const end = r.state === 'STAKING_OPEN' ? r.stakeCloseAt : r.state === 'OBSERVING' ? r.observationEndAt : null;
+const clockEnd = r => r.state === 'STAKING_OPEN' ? r.stakeCloseAt : r.state === 'OBSERVING' ? r.observationEndAt : null;
+function clock(r,at = now()) {
+  const end = clockEnd(r);
   if (!end) return '—';
-  const secs = Math.max(0,Math.ceil((end - now()) / 1000));
+  const secs = Math.max(0,Math.ceil((end - at) / 1000));
   if (secs === 0) return t('待核验','Pending');
   return [Math.floor(secs / 3600),Math.floor(secs / 60) % 60,secs % 60].map(v=>String(v).padStart(2,'0')).join(':');
 }
 
 function fan() {
-  return `<div class="fan" aria-hidden="true">${[['T1',100n],['T3',10000n],['T2',1000n]].map(([tier,n])=>cardFace(tier,n*scale)).join('')}</div>`;
+  const cards = __A9_TRANSACTION_UI__
+    ? cardFace('T1',null,'back')+cardFace('T3',null,'back')+cardFace('T2',null,'front')
+    : [['T1',100n],['T3',10000n],['T2',1000n]].map(([tier,n])=>cardFace(tier,n*scale)).join('');
+  return `<div class="fan" aria-hidden="true">${cards}</div>`;
 }
 
 function publicTicket(r) {
@@ -97,7 +127,7 @@ function publicTicket(r) {
 
 function publicRules(){
   return `<div class="public-rules">
-    <p>${experience ? t('自备等额 A9，另备 GRAM','Match the stake in A9 and allow GRAM for fees.') : t('暂未开放 · 自备等额 A9，另备 GRAM','Closed · Match the stake in A9 and allow GRAM for fees.')}</p>
+    <p>${__A9_TRANSACTION_UI__ ? t('自备等额 A9，另备 GRAM','Match the stake in A9 and allow GRAM for fees.') : t('暂未开放 · 自备等额 A9，另备 GRAM','Closed · Match the stake in A9 and allow GRAM for fees.')}</p>
     <button class="btn primary" data-action="rules" aria-haspopup="dialog">${t('查看规则与风险','Rules and risks')} ${icon('arrowRight',18)}</button>
     <div class="entry-risk"><small>${t('未通关损失本金 <b>5% 或 10%</b> · 提前解押损失 <b>15%</b>','Principal loss · Failure <b>5% or 10%</b> · Early exit <b>15%</b>')}</small></div>
   </div>`;
@@ -151,21 +181,26 @@ function participation(loading=false) {
 }
 
 function quest(details=false) {
-  const r = data;
-  if (experience) return experience.dashboard({t,data,fan,roundName,label,clock,chart,historyRows},details);
+  // Both transaction clients provide the dashboard on every route, even
+  // before login. Public builds retain the separate read-only views.
+  return __A9_TRANSACTION_UI__
+    ? experience.dashboard({t,data,fan,roundName,label,clock,historyRows},details)
+    : publicQuest(data);
+}
+
+function publicQuest(r) {
   if (!r.roundId) return questNotice(t('等待开轮','Waiting for a round'),
     t('新一轮开放后，这里会显示锁仓信息。','Staking details will appear here.'),true);
-  const previous = r.rounds.slice(0,-1).reverse();
+  const previous = r.rounds.slice(-4,-1).reverse();
   return `${questHeading(t,roundName(r.roundId))}
     <div class="quest-grid public-grid">
     ${publicTicket(r)}${chart(r)}
     <section class="panel past"><div class="between"><h2>${t('往期战报','Past rounds')}</h2>
       <button class="arrow" data-action="history" aria-label="${t('全部往期战报','All past rounds')}">${icon('upRight')}</button></div>
-      ${historyRows(previous.slice(0,3))}</section>
+      ${historyRows(previous)}</section>
     </div>`;
 }
 
-const schedule = () => t('通关结算后，可申请领回全部本金 + 个人奖金的 20%。其余 80% 从结算起分 14 天逐秒解锁。','Once a successful round settles, you can claim your principal and 20% of your reward. The remaining 80% unlocks every second over 14 days.');
 function duration(seconds) {
   if (seconds % 3600 === 0) return seconds/3600 + t(' 小时',' h');
   if (seconds % 60 === 0) return seconds/60 + t(' 分钟',' min');
@@ -179,7 +214,7 @@ function testPeriods() {
     ${t(`锁仓 ${duration(stakeSeconds)}，冲价 ${duration(observationSeconds)}。开轮后不足 ${duration(earlySeconds)} 入账，未通关损失 5%；刚好满 ${duration(earlySeconds)} 起入账，损失 10%。通关后剩余 80% 奖金分 ${duration(vestingSeconds)} 解锁。`,
         `Staking lasts ${duration(stakeSeconds)}, followed by a ${duration(observationSeconds)} challenge. Failure costs 5% if principal is credited less than ${duration(earlySeconds)} after opening, and 10% if credited at ${duration(earlySeconds)} or later. On a pass, the remaining 80% unlocks over ${duration(vestingSeconds)}.`)}`;
 }
-const periods = () => network === 'testnet' ? `<aside class="test-periods">${testPeriods()}</aside>
+const periods = () => __A9_NETWORK__ === 'testnet' ? `<aside class="test-periods">${testPeriods()}</aside>
   <h3 class="standard-label">${t('正式规则','Standard rules')}</h3>` : '';
 
 function rules() {
@@ -268,28 +303,31 @@ function errorView(code) {
     details:t('暂时无法读取最新数据，服务恢复后会自动更新。','The latest data is temporarily unavailable. It will update automatically once the service recovers.')};
 }
 
-function body({route:r,query}) {
-  if (experience && ['/rewards','/profile','/settings','/records'].includes(r.path)) return experience.vault(t);
+const marketQuery = ({route,query}) => route.path === '/market/history' ? {tab:'trade',view:'orders'} : query;
+function body(match) {
+  const {route:r} = match;
+  if (__A9_TRANSACTION_UI__ && ['/rewards','/profile','/settings','/records'].includes(r.path)) return experience.vault(t);
   if (r.path === '/rules') return `<section class="panel public-info"><h1>${t('玩法规则','Rules')}</h1>${rules()}</section>`;
-  if (r.tab === 'team') return experience ? experience.team(t) : squad();
-  if (r.path === '/rewards') return vault();
+  if (r.tab === 'team') return __A9_TRANSACTION_UI__ ? experience.team(t) : squad();
+  if (!__A9_TRANSACTION_UI__ && r.path === '/rewards') return vault();
   if (r.path === '/404') return message(t('找不到页面','Page not found'),t('请从冲关页重新进入。','Open Quest to continue.'));
   if (r.path !== '/round' && r.tab !== 'market') return message(t('仅限查看','Read only'),t('当前未开放钱包登录，不能查看个人记录、提交订单或签名。','Wallet login, personal records, orders and signing are unavailable.'));
   if (error) {
     const view = errorView(error);
     return r.path === '/round' ? questNotice(view.title,view.details,false,view.prep) : message(view.title,view.details,true);
   }
-  if (!data && r.path === '/round') return experience ? experience.questFrame(t) :
+  if (!data && r.path === '/round') return __A9_TRANSACTION_UI__ ? experience.questFrame(t) :
     `${questHeading(t,'')}<div class="quest-grid public-grid" data-pending>${participation(true)}</div>`;
   if (!data) return `<div class="loading" role="status" aria-label="${t('读取中','Loading')}"><i></i><i></i><i></i></div>`;
-  if (r.tab === 'market') return market(data,t,r.path === '/market/history' ? {tab:'trade',view:'orders'} : query, experience);
+  if (r.tab === 'market') return market(data,t,marketQuery(match),experience);
   return quest();
 }
 
 function showReadStatus() {
   app.querySelector('[data-read-retry]')?.remove();
+  if (!retrying || !data) return;
   const r = route().route;
-  if (!retrying || !data || (r.path !== '/round' && r.tab !== 'market')) return;
+  if (r.path !== '/round' && r.tab !== 'market') return;
   const hint = document.createElement('p');
   hint.className = 'live-note';
   hint.dataset.readRetry = '';
@@ -298,27 +336,38 @@ function showReadStatus() {
   app.prepend(hint);
 }
 
-let paintedHash;
-function render(repaint = false) {
-  const match = route();
-  const preserve = repaint === true && paintedHash === location.hash;
+let paintedHash, sheetReturn;
+function render(repaint = false, match = route()) {
+  // The empty Quest skeleton has no draft or focus target. Reading scrollY
+  // here would force a layout of the placeholder just before replacing it.
+  const skeleton = experience && app.firstElementChild?.matches('.tx-quest[data-pending]');
+  const preserve = repaint === true && paintedHash === location.hash && !skeleton;
   const restore = preserve && experience ? experience.captureDraft(app) : undefined;
-  const top = scrollY;
+  const top = preserve && scrollY;
   paintedHash = location.hash;
   const focused = document.activeElement?.closest('nav a');
-  head(match.route.tab);
-  const name = navItems().find(([key])=>key === match.route.tab)?.[2] ?? t('战队','Squad');
+  const name = head(match.route.tab);
   const netSuffix = network === 'testnet' ? t(' · 测试网',' · Testnet') : '';
-  document.title = `A9 · ${name} · ${t('涨价解锁协议','Price-Unlock on TON')}${netSuffix}`;
+  const title = `A9 · ${name} · ${t('涨价解锁协议','Price-Unlock on TON')}${netSuffix}`;
+  if (document.title !== title) document.title = title;
   // Retain the already decoded art and the focused rules button during the first public read.
   const pendingRules = !experience && data?.roundId && app.querySelector('[data-pending] .public-rules');
   const pendingFan = pendingRules && app.querySelector('[data-pending] .fan');
   const restoreFocus = pendingRules && pendingRules.contains(document.activeElement);
-  app.innerHTML = body(match);
-  experience?.mount({app,match,t,data,render,restore,openChest});
+  const reuseTrade = experience && data && !error && match.route.tab === 'market' && updateTrade(app,t,marketQuery(match));
+  // The initial HTML already includes questFrame. Keep its animation and
+  // nodes while the public read is pending, including on a locale change.
+  if (skeleton && !error && !data && match.route.path === '/round') {
+    app.firstElementChild.setAttribute('aria-label',t('加载冲关','Loading quest'));
+  } else if (!reuseTrade) {
+    app.innerHTML = body(match);
+    if (sheetReturn) sheetReturn.replaced = true;
+  }
+  experience?.mount({app,match,t,data,render,restore,openChest,reuseTrade});
+  tickClock();
   if (preserve && document.activeElement === document.body) window.scrollTo(0,top);
   showReadStatus();
-  if (focused) {
+  if (focused && !focused.isConnected) {
     const group = focused.parentElement.className;
     const links = group ? app.querySelectorAll('nav a') : header.querySelectorAll('nav a');
     [...links].find(link=>link.href===focused.href)?.focus({preventScroll:true});
@@ -331,8 +380,28 @@ function render(repaint = false) {
 }
 
 const resetSheet = bindSheet(modal,()=>modal.close());
-modal.addEventListener('close',()=>{if(!modal.open)resetSheet()});
-function show(title,html,back='') {
+modal.addEventListener('close',()=>{
+  // A queued close can arrive after another sheet has opened.
+  if (modal.open) return;
+  const target = sheetReturn;
+  sheetReturn = null;
+  resetSheet();
+  modal.replaceChildren();
+  // Let native focus restoration and any later focus choice win.
+  if (target?.replaced && target.hash === location.hash && !document.hidden &&
+      document.activeElement === document.body && !document.querySelector('dialog[open]')) {
+    app.querySelector(target.selector)?.focus({preventScroll:true});
+  }
+});
+function show(title,html,back='',opener) {
+  if (!modal.open) {
+    // Polls can replace the opener. Retain only its location, including
+    // when the guide opens another page inside this same dialog.
+    const section = opener === document.activeElement && app.contains(opener) &&
+      ['.quest-tools','.quest-caution','.quest-entry','.participate','.quest-heading','.claim-guide','.public-info']
+        .find(selector=>opener.closest(selector));
+    sheetReturn = section && {hash:location.hash, selector:section+' [data-action='+opener.dataset.action+']'};
+  }
   resetSheet();
   modal.innerHTML = `<div class="sheet"><div class="sheet-head">
     ${back ? `<button class="circle return" data-action="history" data-restore="${back}" aria-label="${t('返回往期战报','Back to past rounds')}">${icon('arrowLeft',19)}</button>` : ''}
@@ -340,7 +409,10 @@ function show(title,html,back='') {
     <button class="circle" data-action="close" aria-label="${t('关闭','Close')}">${icon('x')}</button></div>${html}</div>`;
   if (!modal.open) modal.showModal();
   modal.scrollTop = 0;
-  modal.querySelector('button').focus({preventScroll:true});
+  // Native showModal normally focuses the first button already. Keep the
+  // fallback for replacing an open sheet and engines with different focus rules.
+  const first = modal.querySelector('button');
+  if (document.activeElement !== first) first.focus({preventScroll:true});
 }
 
 function score(r) {
@@ -397,11 +469,15 @@ document.addEventListener('click',e=>{
     experience.supplyPanel(modal.querySelector('.verify-project'),t);
     return;
   }
-  if (experience && action === 'guide') return show(t('玩法指南','Guide'),experience.guide(t));
+  if (experience && action === 'guide') return show(t('玩法指南','Guide'),experience.guide(t),'',button);
   if (experience && button.dataset.guide) {
     const guide=button.closest('.start-guide');
+    if (button.getAttribute('aria-pressed') === 'true') return;
+    if (button.dataset.guide === '1' && !guide.querySelector('[aria-labelledby="guide-pool"]')) {
+      guide.querySelector('article').insertAdjacentHTML('afterend', experience.guidePool(t));
+    }
     for (const tab of guide.querySelectorAll('[data-guide]')) tab.setAttribute('aria-pressed',String(tab===button));
-    guide.querySelectorAll('article').forEach((article,i)=>article.hidden=i!==Number(button.dataset.guide));
+    for (const article of guide.querySelectorAll('article')) article.hidden = article.getAttribute('aria-labelledby') !== button.id;
     return;
   }
   if (experience && action === 'expand-price' && data) {
@@ -434,19 +510,7 @@ document.addEventListener('click',e=>{
     url.searchParams.set('theme',root.dataset.theme);
     history.replaceState(history.state,'',url);
   }
-  if (action === 'rules') {
-    const origin = location.hash;
-    const section = button.closest('.participate') ? '.participate' :
-      button.closest('.quest-heading') ? '.quest-heading' : button.closest('.claim-guide') ? '.claim-guide' : '.public-info';
-    show(t('玩法规则','Rules'),rules());
-    // Native dialog focus restoration cannot find a button replaced by a fresh round.
-    modal.addEventListener('close',()=>{
-      const lostFocus = document.activeElement === document.body || modal.contains(document.activeElement);
-      if (!button.isConnected && !modal.open && origin === location.hash && lostFocus) {
-        app.querySelector(section + ' [data-action=rules]')?.focus({preventScroll:true});
-      }
-    },{once:true});
-  }
+  if (action === 'rules') return show(t('玩法规则','Rules'),rules(),'',button);
   if (action === 'network') show(t('数据来源','Data source'),
     (experience?'':policyLinks(t)) + row(t('网络','Network'), 'TON · '+network) + row(t('最近读链','Chain read'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
     `<p class="live-note">${experience ? t('数据来自 A9 服务与链上回执。钱包提交后请查单确认。','Check your order for the final receipt after submission.') : t('本页仅展示已核验的公开数据，不连接钱包或提交交易。','Public data only. Wallet connection and transactions are disabled.')}</p>
@@ -521,16 +585,18 @@ async function refresh(reset = false, manual = false) {
   const current = pending = new AbortController();
   if (reset && (!data || Date.now() >= expiresAt)) clear();
   try {
-    const update = await loadPublicData({expectedNetwork:network,signal:current.signal});
+    const update = await loadPublicData({
+      expectedNetwork:network,signal:current.signal,onPending:paintedHash===undefined ? render : undefined,
+    });
     if (current.signal.aborted) return;
-    const deadline = Math.min(update.syncedAt + 60000,
-      ...update.rounds.map(item=>item.chainReadAt + (isActive(item) ? 15000 : 60000)));
+    let deadline = update.syncedAt + 60000;
+    for (const item of update.rounds) deadline = Math.min(deadline,item.chainReadAt + (isActive(item) ? 15000 : 60000));
     const duration = deadline - Date.now();
     if (duration <= 0) throw Object.assign(new Error('Expired'), {code:'STALE_ROUND'});
     const changed = !data || (experience && transactionView(data) !== transactionView(update)) ||
       data.roundId !== update.roundId || data.state !== update.state ||
       data.poolRemainingRaw !== update.poolRemainingRaw ||
-      JSON.stringify([data.rounds,data.skus],signature) !== JSON.stringify([update.rounds,update.skus],signature);
+      !samePublicRows(data.rounds,update.rounds) || !samePublicRows(data.skus,update.skus);
     retries = 0;
     retryUntil = 0;
     retrying = false;
@@ -539,6 +605,7 @@ async function refresh(reset = false, manual = false) {
     data = update;
     if (changed) experience?.updateOffers(data);
     received = performance.now() - update.roundAgeMs;
+    if (!changed) tickClock();
     error = null;
     if (experience && app.querySelector('.tx-squad')) {
       if (changed) experience.teamRewards(app,data);
@@ -557,8 +624,10 @@ async function refresh(reset = false, manual = false) {
         modal.close();
         modal.replaceChildren();
       }
-      const timing = modal.querySelector('.test-periods');
-      if (timing) timing.innerHTML = testPeriods();
+      if (__A9_NETWORK__ === 'testnet') {
+        const timing = modal.querySelector('.test-periods');
+        if (timing) timing.innerHTML = testPeriods();
+      }
       if (!activeVault()) render(true);
     } else if (modal.open && modal.querySelector('[data-action=refresh]')) {
       modal.querySelector('[data-read]').textContent = date(data.chainReadAt)+' UTC+8';
@@ -587,11 +656,6 @@ async function refresh(reset = false, manual = false) {
     if (pending === current) pending = null;
   }
 }
-function signature(key,value) {
-  if (key === "serverTime" || key === "chainReadAt" || key === 'secondsRemaining') return undefined;
-  return typeof value === 'bigint' ? value.toString() : value;
-}
-
 header.addEventListener('mousedown',event=>{
   if (document.activeElement?.matches('input[data-draft]') &&
       event.target.closest('[data-action=language],[data-action=theme]')) event.preventDefault();
@@ -599,10 +663,11 @@ header.addEventListener('mousedown',event=>{
 window.addEventListener('hashchange',()=>{
   if (paintedHash === location.hash) return;
   const glide = captureNavigation();
-  const withinMarket = route().route.tab === 'market' && app.querySelector('.m-live');
+  const match = route();
+  const withinMarket = match.route.tab === 'market' && app.querySelector('.m-live');
   modal.close();
   const wasTeam = onTeam;
-  onTeam = staticTeam();
+  onTeam = staticTeam(match);
   if (onTeam) {
     clearTimeout(nextRead);
     pending?.abort();
@@ -619,7 +684,7 @@ window.addEventListener('hashchange',()=>{
       else refresh();
     }
   }
-  render();
+  render(false,match);
   glide?.();
   if (!withinMarket) enterView(app);
   window.scrollTo(0,0);
@@ -629,12 +694,21 @@ window.addEventListener('offline',()=>{ stop(); clear('OFFLINE'); });
 window.addEventListener('online',()=>refresh(true));
 window.addEventListener('pagehide',stop);
 window.addEventListener('pageshow',e=>{ if (e.persisted) refresh(true); });
-setInterval(()=>{
+// The display clock is independent of polling and expiry. Re-anchor to every
+// fresh server timestamp, and sleep on pages without a visible countdown.
+let clockTick;
+function tickClock() {
+  clearTimeout(clockTick);
   const timer = document.getElementById('timer');
-  if (timer && data) {
-    const next=clock(data);
-    if(timer.textContent!==next)timer.textContent=next;
-  }
-},500);
-render();
+  if (!timer || !data || document.hidden) return;
+  const at = now();
+  const next = clock(data,at);
+  if (timer.textContent !== next) timer.textContent = next;
+  const left = clockEnd(data) - at;
+  if (left > 0) clockTick = setTimeout(tickClock,Math.ceil(left % 1000 || 1000));
+}
+// The transaction shell is in the HTML. When both early reads have settled,
+// paint the verified Quest (or error) directly. A slow first read still
+// activates navigation and sign-in synchronously through onPending.
+if (!__A9_TRANSACTION_UI__ || document.hidden || route().route.path!=='/round') render();
 refresh();

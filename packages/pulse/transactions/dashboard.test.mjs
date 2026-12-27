@@ -71,6 +71,17 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   assert.ok(await find('.quest-facts [title="1,234,567,890.123456789 A9"]').count());
   await page.keyboard.press('Escape');
   await find('[data-action=guide]').click();
+  assert.equal(await find('.start-guide li').count(),3);
+  assert.equal(await find('.start-guide [aria-labelledby="guide-pool"]').count(),0);
+  await find('[data-guide="1"]').focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await find('[data-guide="1"][aria-pressed=true]:focus').count(),1);
+  assert.equal(await find('.start-guide li').count(),6);
+  const panel = await find('.start-guide [aria-labelledby="guide-pool"]').elementHandle();
+  await find('[data-guide="0"]').click();
+  assert.equal(await find('.start-guide article:visible').getAttribute('aria-labelledby'),'guide-cards');
+  await find('[data-guide="1"]').click();
+  assert.ok(await panel.evaluate(node=>node.isConnected && !node.hidden));
   assert.equal(await find('.start-guide li').count(),6);
   await find('.start-guide [data-action=about]').click();
   assert.equal(await find('dialog .verify-project a[target="_blank"][rel="noopener noreferrer"]').count(),4);
@@ -88,11 +99,17 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
     await fits();
     const bounds = await page.evaluate(()=>{
       const rect = s=>document.querySelector(s).getBoundingClientRect();
-      return {nav:rect('header nav'),entry:rect('.quest-entry'),fan:rect('.quest-stage .fan'),
+      const risk = document.querySelector('.quest-caution button');
+      const box = risk.getBoundingClientRect();
+      return {risk:box,riskVisible:risk.contains(document.elementFromPoint(box.left+box.width/2,box.bottom-2)),
+        nav:rect('header nav'),entry:rect('.quest-entry'),fan:rect('.quest-stage .fan'),
         chart:rect('.price-wait'),links:rect('.quest-tools'),stage:rect('.quest-stage'),
         fixed:getComputedStyle(document.querySelector('header nav')).position};
     });
+    assert.ok(bounds.risk.height>=44 && bounds.riskVisible, surface+' '+width+' risk target');
+    assert.ok(bounds.links.bottom<=bounds.risk.top, surface+' '+width+' separate tap areas');
     if(width<=760) {
+      assert.ok(bounds.risk.bottom<=bounds.nav.top);
       assert.equal(bounds.fixed,'fixed');
       assert.ok(Math.abs(bounds.fan.x+bounds.fan.width/2-width/2)<2);
       assert.ok(bounds.links.bottom<=bounds.nav.top, surface+' '+width+' actions above navigation');
@@ -108,13 +125,22 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   if(!mini) await page.setViewportSize({width:1380,height:900});
   await page.evaluate(()=>document.fonts.ready);
   assert.equal(await find('link[rel=modulepreload]').getAttribute('href'),await find('script[type=module]').getAttribute('src'));
+  const preload=await find('link[rel=preload][as=style]').getAttribute('href');
+  assert.equal(preload,await find('link[rel=stylesheet]').getAttribute('href'));
   assert.equal(await find('link[rel=preload][as=image]').getAttribute('fetchpriority'),'high');
   for (const path of ['/live.js','/live.css','/fonts/rubik-ui.woff2','/foil/round.avif']) {
     assert.equal(requests.filter(p=>p===path).length,1,path);
   }
+  // The decorative fan keeps its front stamp and all three emblems. It
+  // never needs the hidden face-value labels of the read-only ticket.
+  assert.equal(await find('.tx-quest .fan .pass .emblem').count(),3);
+  assert.equal(await find('.tx-quest .fan .pass:last-child .stamp').count(),1);
+  assert.equal(await find('.tx-quest .fan :is(.pass b,.pass:not(:last-child) .stamp)').count(),0);
   const baseline=[...requests];
   await find('[data-action=guide]').click();
+  assert.equal(await find('.start-guide article:visible').getAttribute('aria-labelledby'),'guide-cards');
   await find('[data-guide="1"]').click();
+  assert.equal(await find('.start-guide article:visible').getAttribute('aria-labelledby'),'guide-pool');
   assert.equal(await find('.start-guide article:visible li').count(),3);
   assert.deepEqual(requests,baseline);
   await page.keyboard.press('Escape');
@@ -151,6 +177,9 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   data=snapshot(true,Date.now());
   await page.goto(origin+'/?lang=en#/round');
   await find('.tx-quest #timer').waitFor();
+  assert.equal(await find('.tx-quest [role="timer"]').count(),1);
+  assert.equal(await find('.quest-stage').evaluate(node=>node.getAnimations({subtree:true}).length),0);
+  assert.equal(await find('.quest-caution button').getByText('15%',{exact:true}).count(),1);
   assert.equal(await find('.price-wait,.growth,canvas').count(),0);
   await find('[data-action=expand-price]').click();
   await find('[data-chart=stake]').click();

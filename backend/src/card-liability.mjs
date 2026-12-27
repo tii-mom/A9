@@ -14,6 +14,32 @@
 // default remains: all card market/fuse/official-cap/stake switches stay off.
 import { addressKey } from './ton-address.mjs';
 
+export const CARD_COLUMNS = {
+  quest_card_listings: ['listing_id', 'card_id', 'seller_wallet_address', 'team_fee_wallet_address', 'buyer_wallet_address',
+    'status', 'reconcile_status', 'payment_submitted', 'seller_net_a9_raw', 'team_fee_a9_raw', 'tier'],
+  quest_card_paid_intents: ['intent_id', 'kind', 'tier', 'amount_raw', 'recipient', 'wallet_address',
+    'created_at', 'expires_at', 'cancelled_at', 'output_card_id'],
+  quest_card_events: ['event_id', 'card_id', 'event_type', 'detail_json', 'created_at'],
+  quest_card_stake_intents: ['intent_id', 'status', 'signing_prepared_at', 'round_id', 'wallet_address',
+    'card_count', 'highest_tier', 'total_face_raw', 'stake_tx_hash', 'card_verified'],
+};
+
+// Both readers use the same projection. Keep the full paid-review prefix
+// fallback and even unrelated events that can establish an orphan's position
+// (including JSON keys written with Unicode escapes).
+const marketEvents = new Set([
+  'PARTIAL_PAYMENT_RECONCILE', 'MARKET_REFUND_PREPARED', 'REFUND_QUEUE',
+  'MARKET_PARTIAL_RESOLVED', 'MARKET_REFUND_RELEASED', 'MARKET_ZERO_PAYMENT_RELEASED',
+]);
+const relevantEvents = `WHERE event_type IN ('${[...marketEvents].join("','")}','PAID_CARD_REVIEW')
+  OR event_id GLOB 'paid-review:*' OR instr(detail_json,'listingId') OR instr(detail_json,char(92))
+  OR typeof(created_at) <> 'integer' OR created_at NOT BETWEEN -9007199254740991 AND 9007199254740991
+  ORDER BY created_at, event_id`;
+// Keep SQLite's range checks on the other tables, including auxiliary columns.
+export const CARD_QUERIES = Object.keys(CARD_COLUMNS).map(name => name === 'quest_card_events'
+  ? `SELECT ${CARD_COLUMNS[name].join(', ')} FROM ${name} ${relevantEvents}`
+  : `SELECT * FROM ${name}`);
+
 const big = (value) => {
   if (typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value)) {
     try { return BigInt(value); } catch { return null; }
@@ -39,6 +65,8 @@ const sameAddress = (a, b) => {
 
 function eventTime(e) { return Number(e?.created_at || 0); }
 
+// SQLite supplies its own ordered cursor. Other callers can still pass
+// unordered arrays and get a stable chronological reading without mutation.
 function sortByTime(rows) { return [...rows].sort((a, b) => eventTime(a) - eventTime(b)); }
 
 /**
@@ -49,7 +77,7 @@ function sortByTime(rows) { return [...rows].sort((a, b) => eventTime(a) - event
  * report stays UNKNOWN instead of a healthy zero.
  */
 export function summarizeCardLiability({
-  listings = [], paidIntents = [], events = [], stakeIntents = [],
+  listings = [], paidIntents = [], events = [], orderedEvents, stakeIntents = [],
   nowSec = Math.floor(Date.now() / 1000), tablesMissing = [], tablesAvailable = true,
 } = {}) {
   const anomalies = [];
@@ -76,31 +104,66 @@ export function summarizeCardLiability({
     };
   }
 
-  const listingById = new Map(listings.map(l => [l.listing_id, l]));
-  const listingByCard = new Map(listings.filter(l => l.card_id).map(l => [l.card_id, l]));
-  const eventsByListing = new Map();
-  const eventsByIntent = new Map();
-  for (const e of sortByTime(events)) {
+  const listingById = new Set(), listingsByCard = new Map();
+  for (const row of listings) {
+    listingById.add(row.listing_id);
+    if (!row.card_id) continue;
+    const prior = listingsByCard.get(row.card_id);
+    if (prior) prior.push(row);
+    else listingsByCard.set(row.card_id, [row]);
+  }
+  // Oldest first, stable on ties. Hold only the latest market evidence per
+  // type, the latest queue entry per payment, and the first paid review.
+  const eventsByListing = new Map(), reviews = new Map();
+  for (const e of orderedEvents ?? sortByTime(events)) {
+    if (!Number.isSafeInteger(e.created_at)) {
+      anomalies.push({ code: 'CARD_EVENT_TIME_INVALID', detail: 'event order cannot be verified', key: e.event_id });
+    }
     const detail = parseDetail(e.detail_json);
-    const listingId = detail?.listingId || (e.card_id && listingByCard.get(e.card_id)?.listing_id) || null;
+    let listingId = detail?.listingId;
+    if (!listingId && marketEvents.has(e.event_type)) {
+      // Older releases and refund plans sometimes only identify the card.
+      // Never let a prior order's evidence settle a relisted card by row order.
+      const rows = listingsByCard.get(e.card_id) || [];
+      const possible = rows.filter(row =>
+        (!Number.isSafeInteger(row.created_at) || row.created_at <= e.created_at) &&
+        (!['CANCELLED', 'FILLED', 'EXPIRED'].includes(row.status) ||
+          !Number.isSafeInteger(row.updated_at) || row.updated_at >= e.created_at));
+      if (possible.length !== 1) {
+        anomalies.push({ code: 'CARD_MARKET_LISTING_UNVERIFIED', detail: 'event has no unique listing', key: e.event_id });
+        continue;
+      }
+      listingId = possible[0].listing_id;
+    }
     if (listingId) {
-      const list = eventsByListing.get(listingId) || [];
-      list.push({ ...e, detail });
-      eventsByListing.set(listingId, list);
+      const state = eventsByListing.get(listingId) || {};
+      eventsByListing.set(listingId, state);
+      switch (e.event_type) {
+        case 'PARTIAL_PAYMENT_RECONCILE': state.partialEv = { detail }; break;
+        case 'MARKET_REFUND_PREPARED': state.prepareEv = { detail }; break;
+        case 'MARKET_PARTIAL_RESOLVED':
+        case 'MARKET_REFUND_RELEASED':
+        case 'MARKET_ZERO_PAYMENT_RELEASED': state.resolvedAt = eventTime(e); break;
+        case 'REFUND_QUEUE': {
+          const key = detail?.txHash || e.event_id;
+          const queue = state.queue ??= new Map();
+          // Replaying an old payment must not reopen it after a resolution.
+          queue.set(key, { detail, firstAt: queue.get(key)?.firstAt ?? eventTime(e) });
+          break;
+        }
+      }
     }
     const intentId = detail?.intentId || (typeof e.event_id === 'string' && e.event_id.startsWith('paid-review:')
       ? e.event_id.slice('paid-review:'.length) : null);
-    if (intentId) {
-      const list = eventsByIntent.get(intentId) || [];
-      list.push({ ...e, detail });
-      eventsByIntent.set(intentId, list);
+    if (typeof intentId === 'string' && intentId && !reviews.has(intentId) &&
+        (e.event_type === 'PAID_CARD_REVIEW' || e.event_id === 'paid-review:' + intentId)) {
+      reviews.set(intentId, { event_id: e.event_id });
     }
   }
 
   // ---------- 1) Card market: partial payment / refund review / REFUND_QUEUE
   let marketOpen = 0, marketPartial = 0, marketRefundReview = 0, marketRefundQueue = 0;
   let marketAtRisk = 0n;
-  const seenListings = new Set();
 
   const addMarketItem = (listing, kind, data) => {
     marketOpen += 1;
@@ -120,17 +183,9 @@ export function summarizeCardLiability({
   };
 
   for (const listing of listings) {
-    const evs = eventsByListing.get(listing.listing_id) || [];
-    const partialEv = [...evs].reverse().find(e => e.event_type === 'PARTIAL_PAYMENT_RECONCILE');
-    const prepareEv = [...evs].reverse().find(e => e.event_type === 'MARKET_REFUND_PREPARED');
-    const resolutionEv = [...evs].reverse().find(e => ['MARKET_PARTIAL_RESOLVED', 'MARKET_REFUND_RELEASED', 'MARKET_ZERO_PAYMENT_RELEASED'].includes(e.event_type));
-    // Replayed REFUND_QUEUE events for the same payment tx must not double the
-    // exposure; keep the latest event per txHash (or event_id when no txHash).
-    const queueByKey = new Map();
-    for (const e of evs.filter(e => e.event_type === 'REFUND_QUEUE')) {
-      queueByKey.set(e.detail?.txHash || e.event_id, { ...e });
-    }
-    const refundQueueEvents = [...queueByKey.values()];
+    const { partialEv, prepareEv, resolvedAt, queue } = eventsByListing.get(listing.listing_id) || {};
+    const resolved = resolvedAt !== undefined;
+    const refundQueueEvents = [];
     const inReview = listing.status === 'LOCKED' && ['PARTIAL_PAYMENT', 'REFUND_REVIEW'].includes(listing.reconcile_status);
     const paymentSubmitted = Number(listing.payment_submitted || 0) === 1;
 
@@ -164,15 +219,21 @@ export function summarizeCardLiability({
     }
     let queueTotal = 0n, queueValid = true;
     const queueLegs = [];
-    for (const e of refundQueueEvents) {
+    for (const e of queue?.values() ?? []) {
       const s = big(e.detail?.sellerPaidA9Raw), t = big(e.detail?.teamFeePaidA9Raw);
       if (s === null || t === null) { queueValid = false; continue; }
+      if (resolved && e.firstAt < resolvedAt) continue;
+      if (e.firstAt === resolvedAt) {
+        anomalies.push({ code: 'CARD_EVENT_TIME_AMBIGUOUS', detail: 'payment and resolution share a second', key: listing.listing_id });
+        continue;
+      }
+      refundQueueEvents.push(e);
       queueTotal += s + t;
       if (s > 0n) queueLegs.push({ wallet: listing.seller_wallet_address || null, amountRaw: s.toString(), source: 'seller_net' });
       if (t > 0n) queueLegs.push({ wallet: listing.team_fee_wallet_address || null, amountRaw: t.toString(), source: 'team_fee' });
     }
     if (!queueValid) anomalies.push({ code: 'CARD_REFUND_QUEUE_AMOUNT_INVALID', detail: 'REFUND_QUEUE event has invalid paid amount', key: listing.listing_id });
-    const queueOpen = refundQueueEvents.length > 0 && !resolutionEv && !['FILLED'].includes(listing.status);
+    const queueOpen = refundQueueEvents.length > 0 && listing.status !== 'FILLED';
 
     const sellerNet = big(listing.seller_net_a9_raw);
     const teamFee = big(listing.team_fee_a9_raw);
@@ -180,7 +241,7 @@ export function summarizeCardLiability({
 
     let exposure = 0n;
     let basis = null;
-    if (inReview || (paymentSubmitted && !resolutionEv && listing.status === 'LOCKED')) {
+    if (inReview || (paymentSubmitted && !resolved && listing.status === 'LOCKED')) {
       // Prefer the prepared refund plan (what was actually paid), then partial
       // evidence, then the contracted amount as a conservative ceiling.
       if (refundPlan) { exposure = refundPlan.total; basis = 'refund_plan'; }
@@ -216,7 +277,6 @@ export function summarizeCardLiability({
         agreementRef: prepareEv?.detail?.agreementRef || null,
       });
       marketAtRisk += exposure;
-      seenListings.add(listing.listing_id);
     } else if (queueOpen) {
       exposure = queueTotal;
       basis = 'refund_queue_evidence';
@@ -238,16 +298,12 @@ export function summarizeCardLiability({
         recommendedAction: '人工核对 REFUND_QUEUE 事件对应付款；未结清前不得把该 listing 当作无责；不要自动重发',
       });
       marketAtRisk += exposure;
-      seenListings.add(listing.listing_id);
     }
   }
   // Market events that reference a missing listing row cannot be reconciled.
-  for (const listingId of eventsByListing.keys()) {
-    if (!listingById.has(listingId)) {
-      const evs = eventsByListing.get(listingId) || [];
-      if (evs.some(e => ['PARTIAL_PAYMENT_RECONCILE', 'REFUND_QUEUE', 'MARKET_REFUND_PREPARED'].includes(e.event_type))) {
-        anomalies.push({ code: 'CARD_MARKET_ORPHAN_EVENT', detail: 'market event references missing listing', key: listingId });
-      }
+  for (const [listingId, state] of eventsByListing) {
+    if (!listingById.has(listingId) && (state.partialEv || state.prepareEv || state.queue)) {
+      anomalies.push({ code: 'CARD_MARKET_ORPHAN_EVENT', detail: 'market event references missing listing', key: listingId });
     }
   }
 
@@ -258,8 +314,7 @@ export function summarizeCardLiability({
     if (row.output_card_id || row.cancelled_at != null) continue;
     paidOpen += 1;
     const amt = big(row.amount_raw);
-    const evs = eventsByIntent.get(row.intent_id) || [];
-    const reviewEv = evs.find(e => e.event_type === 'PAID_CARD_REVIEW' || e.event_id === 'paid-review:' + row.intent_id);
+    const reviewEv = reviews.get(row.intent_id);
     const expired = Number(row.expires_at || 0) > 0 && nowSec >= Number(row.expires_at) + 86400;
     const kind = row.kind === 'OFFICIAL_CAP' ? 'OFFICIAL_CAP' : row.kind === 'FUSE' ? 'FUSE' : String(row.kind || 'UNKNOWN');
     if (amt === null) {
@@ -329,7 +384,9 @@ export function summarizeCardLiability({
   }
 
   const hasOpen = marketOpen > 0 || paidReview > 0 || paidOverdue > 0 || stakeReview > 0;
-  const invalid = anomalies.some(a => a.code.endsWith('_AMOUNT_INVALID') || a.code === 'CARD_LIABILITY_SCHEMA_MISSING');
+  // A missing listing cannot be valued. Keep actionable items visible, but
+  // never return a healthy zero when the only evidence is orphaned.
+  const invalid = anomalies.some(a => !hasOpen || a.code !== 'CARD_MARKET_ORPHAN_EVENT');
   const status = invalid ? 'UNKNOWN' : hasOpen ? 'ACTION_REQUIRED' : 'CLEAR';
   const a9AtRiskRaw = marketAtRisk + paidReviewRisk + paidOverdueRisk;
 
