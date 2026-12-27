@@ -215,3 +215,19 @@ test('共享限流：放行次数与入账数严格相等且不超上限', async
     .bind('funds:bucket-x', 960).first();
   assert.equal(Number(row.hit_count), cap, '成功占额数必须等于实际放行数');
 });
+
+test('critical groups require an explicit shared decision even when an adapter returns no result', async () => {
+  const env = {...productionEnv, A9_REQUIRE_SHARED_RATE_LIMIT:'1'};
+  const decide = (adapter, path = '/api/presale/intent') =>
+    checkEdgeRateLimitAsync('POST',path,'192.0.2.44',1000,{...env,A9_RATE_LIMIT_ADAPTER:adapter});
+  assert.equal((await decide({})).reason,'SHARED_RATE_LIMIT_REQUIRED');
+  for (const reply of [undefined, null, {}, {allowed:'false'}, {allowed:1}]) {
+    const adapter = {check:async () => reply};
+    for (const path of ['/api/presale/intent','/api/auth/ton-proof/verify','/api/admin/test','/api/telegram/webhook']) {
+      assert.deepEqual(await decide(adapter,path),
+        {allowed:false,retryAfter:30,reason:'RATE_LIMIT_BACKEND_UNAVAILABLE',shared:false});
+    }
+    assert.equal((await decide(adapter,'/api/config')).allowed,true);
+  }
+  assert.deepEqual(await decide({check:async () => ({allowed:true})}),{allowed:true});
+});

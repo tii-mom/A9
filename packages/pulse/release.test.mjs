@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { release, releaseAssets, releaseWorker } from './release.mjs';
+import { compactStyle, release, releaseAssets, releaseWorker, transactionMarketStyles, transactionShellStyles, writeTree } from './release.mjs';
 
 const cli = fileURLToPath(new URL('release.mjs', import.meta.url));
 const appMetadata = ['a9.json', 'tonconnect-manifest.json', 'assets/token/a9-token-2048.png'];
@@ -38,6 +38,19 @@ test('release CLI checks scope and refuses ambiguous arguments and existing path
   }
   await assert.rejects(release({out:dir, network:'testnet',surface:'mini'}), {code:'EEXIST'});
   assert.deepEqual(await readdir(dir), []);
+});
+
+test('partial output is removed after concurrent writes collide and the path can be reused', async t => {
+  const root = await tmp(t);
+  const out = join(root, 'candidate');
+  const files = new Map(Array.from({length:12}, (_,i) => ['batch/' + i, Buffer.alloc(65536, i)]));
+  // The alias collides in the second batch after the first has succeeded.
+  files.set('batch/./0', 'must never overwrite');
+  await assert.rejects(writeTree(files, out, 'mainnet', 'web'), {code:'EEXIST'});
+  assert.deepEqual(await readdir(root), []);
+  const fresh = new Map([['batch/0',Buffer.from('replacement')]]);
+  await writeTree(fresh, out, 'mainnet', 'web');
+  assert.deepEqual(await snapshot(out), fresh);
 });
 
 test('public Pages trees are deterministic, self-contained and isolated from preview and legacy UI', async t => {
@@ -102,7 +115,11 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
         const asset = icons.find(icon=>path==='/'+icon);
         assert.ok(tree.has(asset ? asset.split('?')[0] : path.replace(/^\.\//,'')),path);
       }
-      assert.deepEqual([...tree.keys()].sort(), [...releaseAssets,...extra,...paperFiles,...siteFiles,'_worker.js'].sort());
+      const cover = 'foil/greenpaper.webp';
+      const expected = releaseAssets.filter(name=>!illustrated || name!==cover);
+      assert.deepEqual([...tree.keys()].sort(), [...expected,...extra,...paperFiles,...siteFiles,'_worker.js'].sort());
+      assert.equal(String(tree.get('greenpaper/index.html')).includes(cover),!illustrated);
+      assert.equal(String(tree.get('_worker.js')).includes(cover),!illustrated);
       assert.equal(String(tree.get('_worker.js')),releaseWorker(network, surface));
       assert.match(String(tree.get('404.html')), /href="\/"/);
       assert.equal(String(tree.get('robots.txt')), official
@@ -110,6 +127,9 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
         : 'User-agent: *\nDisallow: ' + (surface==='web' && network==='mainnet' ? '/api/' : '/') + '\n');
       const live = String(tree.get('live.js'));
       assert.doesNotMatch(live,/__A9_NETWORK__|__A9_SURFACE__|demo-(?:data|history|market)|sendTransaction|\/bundle\//);
+      assert.doesNotMatch(live,/__A9_TRANSACTION_UI__/);
+      for (const view of ['vault-preview','public-squad','public-grid']) assert.ok(live.includes(view),view);
+      assert.equal(live.includes('test-periods'),network === 'testnet');
       assert.match(live,/\/api\/config/);
       assert.match(live,/\/api\/rounds/);
       files.set(network+surface, live);
@@ -381,10 +401,12 @@ test('early public reads match the release CSP policy and stay separate from the
 
 test('transaction assets · exact content hashes only, with lazy wallet and unchanged CSP boundary',async t=>{
   const {transactions}=await import('./transactions.mjs');
+  const qrLicense=(await readFile(new URL('js/vendor/qrcode.mjs',import.meta.url),'utf8')).match(/\/\*![^]*?\*\//)[0];
   const dir=await tmp(t);
-  for(const surface of ['web','mini']){
-    const out=join(dir,surface);
-    await transactions({out,surface});
+  let wallet;
+  for(const [surface,direct] of [['web',true],['web',false],['mini',false]]){
+    const out=join(dir,direct?'direct':surface);
+    await transactions({out,surface,direct});
     const files=await snapshot(out);
     const {default:worker}=await import('data:text/javascript;base64,'+files.get('_worker.js').toString('base64'));
     const html=String(files.get('index.html'));
@@ -396,6 +418,16 @@ test('transaction assets · exact content hashes only, with lazy wallet and unch
         return new Response('local',{status,headers:{'content-type':type}});
       }}});
     };
+    const web=surface==='web';
+    const canonical=await get('https://www.a9.lat/?lang=en','text/html');
+    assert.equal(canonical.headers.get('location'),web?'https://a9.lat/?lang=en':null);
+    const legacy=await get('/vault?theme=light&item=1');
+    assert.equal(legacy.status,web?301:404);
+    assert.equal(legacy.headers.get('location'),web?'/?theme=light#/vault?item=1':null);
+    const token=await get('/a9.json','application/json');
+    assert.equal(token.status,web?404:200);
+    assert.equal(token.headers.get('access-control-allow-origin'),web?null:'*');
+    assert.equal((await get('/a9.json','text/html')).status,web?404:502);
     const home=await get('/','text/html');
     const early=html.match(/<script data-art="[^"]+">([\s\S]+?)<\/script>/)[1];
     const hash=createHash('sha256').update(early).digest('base64');
@@ -403,8 +435,24 @@ test('transaction assets · exact content hashes only, with lazy wallet and unch
     assert.ok(html.includes(script) && home.headers.get('content-security-policy').includes(script));
     assert.doesNotMatch(html,/wallet\.js/);
     assert.ok(String(files.get('live.js')).includes('import("./wallet.js?v='+version('wallet.js')+'")'));
-    const bundle=[html,...['live.js','style.css','market.css','account.css','live.css','live-market.css'].map(p=>String(files.get(p)))].join('\n');
-    for (const path of ['live.js','wallet.js','style.css','market.css','account.css','live.css','live-market.css',
+    const live = String(files.get('live.js'));
+    assert.doesNotMatch(live,/createTableTag|createSvgTag|createDataURL|createImgTag|createASCII|renderTo2dContext/);
+    assert.doesNotMatch(live,/__A9_TRANSACTION_UI__|vault-preview|public-squad|public-grid|test-periods/);
+    // Offline and stale-data notices still share the public rules and retry UI.
+    for (const view of ['quest-notice','public-rules','tx-vault','tx-squad','tx-quest'])
+      assert.ok(live.includes(view),view);
+    assert.ok(live.includes(qrLicense));
+    assert.doesNotMatch(String(files.get('wallet.js')),/createTableTag|createSvgTag|createDataURL|createImgTag|createASCII|renderTo2dContext/);
+    const sdk=String(files.get('wallet.js'));
+    assert.doesNotMatch(sdk,/console\.(?:error|warn|debug|log)\s*\(/);
+    assert.equal(sdk,wallet ??= sdk,'all clients must share the same wallet asset');
+    await checkWalletShaders(sdk);
+    await checkTransactionStyles(files,html,surface,version);
+    const bundle=[html,...['live.js','live.css','greenpaper/index.html','greenpaper/reader.css','terms.html','legal.css'].map(p=>String(files.get(p)))].join('\n');
+    assert.ok(!files.has('foil/greenpaper.webp'));
+    for (const [name,bytes] of files) if (/\.(?:js|html|css)$/.test(name))
+      assert.ok(!String(bytes).includes('foil/greenpaper.webp'),name);
+    for (const path of ['live.js','wallet.js','live.css','greenpaper/reader.css','legal.css',
       'fonts/rubik-ui.woff2',...['foil/round','foil/levels','foil/crest','foil/mint','chests/cases'].flatMap(p=>[p+'.avif',p+'.webp'])]) {
       const query='?v='+version(path);
       assert.ok(bundle.includes(path+query),path);
@@ -418,4 +466,229 @@ test('transaction assets · exact content hashes only, with lazy wallet and unch
     assert.doesNotMatch((await get('live.js'+query,'text/html')).headers.get('cache-control'),/immutable/);
     assert.doesNotMatch((await get('live.js'+query,'text/javascript',503)).headers.get('cache-control'),/immutable/);
   }
+});
+
+test('poster matrix equals the unmodified library on every QR module',async ()=>{
+  const {posterMatrix} = await import('./transactions.mjs');
+  const {default:full} = await import('./js/vendor/qrcode.mjs');
+  const source=await readFile(new URL('js/vendor/qrcode.mjs',import.meta.url),'utf8');
+  assert.throws(()=>posterMatrix(source+' '),/Review poster QR library/);
+  const {default:poster} = await import('data:text/javascript;base64,'+Buffer.from(posterMatrix(source)).toString('base64'));
+  const encode=(qr,link)=>{
+    const matrix=qr(0,'H');
+    matrix.addData(link);
+    matrix.make();
+    const n=matrix.getModuleCount();
+    return Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>matrix.isDark(i,j)));
+  };
+  for(const link of ['https://a9.lat/?invite=test','https://t.me/A9_bot?startapp='+'a'.repeat(64),'x'.repeat(200)])
+    assert.deepEqual(encode(poster,link),encode(full,link));
+});
+
+// Compare each generated line with the locked SDK, preserving its line
+// number and all non-comment content, including preprocessor directives.
+async function checkWalletShaders(wallet) {
+  const sdk = await readFile(new URL('../../.github/ci-tools/node_modules/@tonconnect/ui/lib/index.mjs',import.meta.url),'utf8');
+  const shaders = [...sdk.matchAll(/^const \w+Shader = ("#version.*");$/gm)].map(m=>JSON.parse(m[1]));
+  const encoded = [...wallet.matchAll(/`(#version 300 es\n[^`]+)`/g)].map(m=>m[1]);
+  assert.equal(shaders.length,4);
+  assert.deepEqual(encoded,shaders.map(s=>s.split('\n').map(line=>line.split('//')[0].trim()).join('\n')));
+  assert.ok(shaders.join('').length-encoded.join('').length>10000);
+  assert.match(wallet,/Bundled license information/);
+}
+
+// Rebuild the five old layers independently to catch changes to order, media
+// boundaries, or any omitted style. Check every nested fingerprint, too.
+async function checkTransactionStyles(files, html, surface, version) {
+  const read = name => readFile(new URL(name, import.meta.url), 'utf8');
+  const compact = async names => compactStyle((await Promise.all(names.map(read))).join(''));
+  assert.equal(html.includes('<html data-mini '),surface==='mini');
+  const detail = await read('mini-details.css');
+  const pages = await read('mini-pages.css');
+  const wide = await read('mini-wide.css');
+  const extra = [await read('quest-mini.css'),`@media(max-width:760px){${detail}${pages}}`,
+    `:where([data-mini]){@media not all and (max-width:760px){${detail}}${wide}}`,
+    ...await Promise.all(['transactions/style.css','transactions/dashboard.css',
+      'transactions/flagship.css','transactions/motion.css'].map(read))];
+  const client = [html,files.get('live.js'),files.get('wallet.js')].join('\n');
+  assert.doesNotMatch(client,/<img crossorigin [^>]*src="mark\.svg"/);
+  const source = async names => (await Promise.all(names.map(n=>read('js/'+n+'.js')))).join('\n');
+  const marketDemo = await source(['market','actions','demo-market']);
+  const shellDemo = await source(['account','views','panels','chart','chart-detail','actions','main','ui','identity']);
+  // Independently account for every omitted selector and rebuild the cascade.
+  function audit(css, kept, demo, pattern) {
+    const rebuilt = css.replace(/([^{}]+)\{[^{}]*\}/g, (rule,selectors) => {
+      if (kept.includes(rule)) return rule;
+      const list=selectors.replace(/\([^()]*\)/g, part=>part.replaceAll(',', ' '));
+      for (const selector of list.split(',')) {
+        // Produce independent evidence outside all functional pseudo-classes
+        // and attributes, including negative matches.
+        const plain = selector.replace(/^:where\(\[data-mini\]\) /,'').replace(/:[\w-]+\([^()]*\)|\[[^\]]*\]/g,' ');
+        if (!pattern) assert.doesNotMatch(plain,/[()\[\]\\]/);
+        const required = pattern ? [selector.match(pattern)?.[1]]
+          : [...plain.matchAll(/\.([\w-]+)/g)].map(m=>m[1]);
+        assert.ok(required.some(name => name && demo.includes(name) && !client.includes(name)),selector);
+      }
+      return '';
+    });
+    assert.equal(rebuilt,kept,'only demo-specific rules removed');
+    return kept;
+  }
+  const market = await compact(['market.css']);
+  const retained = audit(market,transactionMarketStyles(market,client),marketDemo,/^\.(m-[\w-]+)/);
+  assert.ok(retained.length < market.length - 10000);
+  const shell = await Promise.all([
+    compact(['style.css','pwa.css','motion.css','quest-motion.css','cards-motion.css']),
+    compact(['js/account.css']),
+  ]);
+  const checked = shell.map(css => audit(css,transactionShellStyles(css,client),shellDemo,/^\.([\w-]+)/));
+  assert.ok(shell.join('').length - checked.join('').length > 9000);
+  const phone = await compactStyle(extra.join('\n'));
+  assert.ok(phone.includes(':where([data-mini]) .mini-info{'));
+  assert.ok(phone.includes(':where([data-mini]) .top{height:58px}'));
+  const demo = shellDemo+'\n'+marketDemo;
+  // The one short-height block in the phone sheet also matched wide Mini.
+  // Recheck that it contains only unused demo selectors before narrowing it.
+  const overrides = audit(phone,transactionShellStyles(phone,client,true),demo);
+  assert.ok(overrides.includes('@media(max-width:379px),(max-height:650px){}'));
+  assert.ok(phone.length - overrides.length > 5000);
+  const layers = (await Promise.all([
+    checked[0],retained,checked[1],compact(['live.css']),phone,compact(['live-market.css']),
+  ])).join('');
+  const previews = ['public-grid','public-squad','vault-preview','unlock-split',
+    'standard-label','test-periods','price-pair','round-summary'];
+  const template = await read('js/live.js');
+  for (const name of previews) {
+    assert.ok(template.includes(name),name);
+    assert.ok(!client.includes(name),name);
+  }
+  const expected = audit(layers,transactionShellStyles(layers,client,true),demo+'\n'+previews.join(' '));
+  assert.ok(layers.length - expected.length > 13000);
+  const sheets = [...files.keys()].filter(name => name.endsWith('.css'));
+  assert.deepEqual(sheets.sort(), ['greenpaper/reader.css','legal.css','live.css']);
+  const links = page => [...page.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(m=>m[1]);
+  assert.deepEqual(links(html), ['./live.css?v='+version('live.css')]);
+  const unstamp = name => String(files.get(name)).replace(/url\(([^)]+)\?v=([a-f0-9]{16})\)/g, (_,path,hash) => {
+    if (name !== 'live.css') assert.ok(path.startsWith('/'),path);
+    assert.equal(hash,version(path.replace(/^\.?\//,'')));
+    return 'url('+path+')';
+  });
+  assert.ok(unstamp('live.css')===await compactStyle(expected), 'entire ordered shell cascade');
+  assert.equal(unstamp('legal.css'),await compact(['reader.css','policy.css']));
+  for (const doc of ['terms.html','privacy.html']) {
+    const page = String(files.get(doc));
+    assert.deepEqual(links(page), ['/legal.css?v='+version('legal.css')]);
+    assert.doesNotMatch(page,/<style\b/i);
+  }
+  assert.ok(unstamp('greenpaper/reader.css')===await compact(['illustrated/style.css']));
+  for (const view of ['','en/','light/','en-light/']) {
+    const page = String(files.get('greenpaper/'+view+'index.html'));
+    assert.deepEqual(links(page), ['/greenpaper/reader.css?v='+version('greenpaper/reader.css')]);
+    assert.ok(page.includes('integrity="sha256-'+createHash('sha256').update(files.get('greenpaper/reader.js')).digest('base64')+'"'));
+  }
+}
+
+test('transaction styles preserve shared, nested, runtime and unknown market selectors', () => {
+  const shared = '.m-price,.m-sku{top:0}.m-page:not(.m-price){top:1px}.m-unreviewed{top:2px}';
+  const demo = '.m-reveal .m-sku,.m-order>div{top:3px}';
+  const css = '@media(hover:hover){'+demo+shared+'}';
+  assert.equal(transactionMarketStyles(css,''),'@media(hover:hover){'+shared+'}');
+  for (const client of ['m-order','m-reveal','m-${state}',"class='m-' + name"])
+    assert.equal(transactionMarketStyles(css,client),css);
+  const longer = '.m-order-group{display:flex}';
+  assert.equal(transactionMarketStyles(longer,'m-order-group'),longer);
+  const quoted = '.m-price:after{content:"{example}"}';
+  assert.equal(transactionMarketStyles(quoted,''),quoted);
+});
+
+test('transaction shell keeps dynamic, mixed and unreviewed selectors', () => {
+  const demo = '.guest-copy b,.chart-toggle:hover{color:red}';
+  const keep = '.guest-copy,.active{color:green}.guest-unknown{display:none}.panel .plot{top:1px}';
+  assert.equal(transactionShellStyles(demo+keep,''),keep);
+  for (const client of ['guest-copy','chart-toggle','guest-${type}',"class='chart-' + key"])
+    assert.equal(transactionShellStyles(demo+keep,client),demo+keep);
+});
+
+test('phone overrides require a positive, unused demo class in every selector', () => {
+  const keep = '.m-page:not(.m-order){color:red}.mini-round[data-mode=".plot"]{display:block}' +
+    '.mini-round .plot,.live{display:grid}.m-page-other .m-trade{display:none}';
+  const demo = '.mini-round .plot,.m-page .m-trade:hover{display:none}';
+  assert.equal(transactionShellStyles(demo+keep,'',true),keep);
+  for (const client of ['plot','m-trade','m-${type}'])
+    assert.equal(transactionShellStyles(demo+keep,client,true),demo+keep);
+});
+
+test('transaction layers only omit rules requiring an unused positive demo class', () => {
+  const keep = '.m-page:not(.m-compact) .m-sku{top:0}.sheet:has(.m-entry) .offer{top:1px}' +
+    '.mini-round:is(.plot,.active){top:2px}.chart:not(:is(.plot,.active)){top:3px}' +
+    '.chart .plot,.chart .active{top:4px}.chart-other .plot{top:5px}';
+  const demo = '.chart:not(.expanded) .plot,.m-pager span,.claim .inspect-amount[data-size=sm]{top:6px}';
+  assert.equal(transactionShellStyles(keep+demo,'',true),keep);
+  for (const client of ['plot','m-pager','inspect-amount','m-${name}',"class='inspect-' + key"])
+    assert.equal(transactionShellStyles(keep+demo,client,true),keep+demo);
+});
+
+test('public ticket and mobile countdown rules require an unused ticket class', () => {
+  const keep='.public-ticket:not(.ticket-info) #timer{opacity:1}.mini-round #timer{color:white}';
+  const demo='.public-ticket .ticket-info:has(#timer) .ticket-phase,.mini-round .ticket-phase #timer{color:red}';
+  assert.equal(transactionShellStyles(keep+demo,'',true),keep);
+  for(const client of ['ticket-info ticket-phase','ticket-${type}'])
+    assert.equal(transactionShellStyles(keep+demo,client,true),keep+demo);
+});
+
+test('demo chart and ticket styles survive mixed selectors and dynamic client prefixes', () => {
+  const shared='.bounds,.chart{color:red}.ticket-info-row{width:100%}';
+  const demo='.bounds button{color:blue}.ticket-info.status{gap:4px}.ticket-phase{margin:0}';
+  assert.equal(transactionShellStyles(demo+shared,''),shared);
+  assert.equal(transactionShellStyles(demo+shared,'bounds ticket-${key}'),demo+shared);
+  const phone='.mini-round .ticket-info strong{display:block}';
+  assert.equal(transactionShellStyles(phone,'',true),'');
+  assert.equal(transactionShellStyles(phone,'ticket-info',true),phone);
+});
+
+test('only required preview classes can exclude transaction styles', () => {
+  const keep = '.public-ticket .public-rules{top:1px}.public-grid,.quest-notice{top:2px}' +
+    '.public-ticket:not(.price-pair){top:3px}.other .public-squad{top:4px}' +
+    '.public-copy[data-kind=".standard-label"]{top:5px}.public-grid-next{top:6px}';
+  const preview = '.public-grid,.public-ticket .price-pair,.claim-guide .standard-label{top:7px}';
+  assert.equal(transactionShellStyles(keep+preview,'',true),keep);
+  for (const client of ['public-grid','standard-label','price-pair','public-${state}',"class='price-' + name"])
+    assert.equal(transactionShellStyles(keep+preview,client,true),keep+preview);
+});
+
+test('wallet draws the same SVG with or without a logo after removing private QR exporters',async()=>{
+  const {walletMatrix}=await import('./transactions.mjs');
+  const source=await readFile(new URL('../../.github/ci-tools/node_modules/@tonconnect/ui/lib/index.mjs',import.meta.url),'utf8');
+  assert.throws(()=>walletMatrix(source+' '),/Review TonConnect UI source/);
+  const adapter=async text=>{
+    const encoder=text.slice(text.indexOf('function getDefaultExportFromCjs('),text.indexOf('function copyToClipboard('));
+    const renderer=text.slice(text.indexOf('const FINDER_SIZE ='),text.indexOf('var _tmpl$$p ='));
+    const code='const __pow=Math.pow;'+encoder+renderer+'export {qrcode,renderSquircleQr};';
+    return import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+  };
+  const full=await adapter(source), trimmed=await adapter(walletMatrix(source));
+  const render=({qrcode,renderSquircleQr},url)=>{
+    const qr=qrcode(0,'L');
+    qr.addData(url);
+    qr.make();
+    const n=qr.getModuleCount();
+    return {n,bits:Array.from({length:n*n},(_,i)=>qr.isDark(Math.floor(i/n),i%n)),
+      plain:renderSquircleQr(qr,4),logo:renderSquircleQr(qr,4,{start:(n-5)/2,size:5})};
+  };
+  for(const url of ['tc://example.invalid','https://example.invalid/?v=2&r='+encodeURIComponent('本地测试'),'x'.repeat(650)]){
+    const baseline=render(full,url);
+    assert.ok(baseline.plain.startsWith('<svg '));
+    assert.notEqual(baseline.plain,baseline.logo);
+    assert.deepEqual(render(trimmed,url),baseline);
+  }
+});
+
+test('an outer demo class is required even with multiple alternatives inside a condition',()=>{
+  const shared='.m-page:has(.m-precise,.m-wide){color:white}.m-trade:is(:hover,:focus),.m-live{color:blue}';
+  const demo='.m-trade:is(:hover,:focus-within) .m-card{color:red}';
+  assert.equal(transactionMarketStyles(shared+demo,''),shared);
+  assert.equal(transactionMarketStyles(shared+demo,'m-trade'),shared+demo);
+  const goal='.pass-goal{color:red}.mini-round .chart:not(.expanded) .pass-goal{color:white}';
+  assert.equal(transactionShellStyles(goal,'',true),'');
+  assert.equal(transactionShellStyles(goal,'pass-${state}',true),goal);
 });

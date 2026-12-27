@@ -56,7 +56,7 @@ python3 -m http.server 4412 --bind 127.0.0.1 --directory output/pulse-demo-web
 |---|---|
 | `apps/`、`packages/pulse/`、`packages/protocol/` | 双端入口、共享 Pulse 应用主体、主网元数据与双语正文 |
 | `contracts/v17.5/` | 最终四合约、91 项测试、ABI、固定产物哈希与 `verify.sh` |
-| `backend/` | Worker、D1 基线 `db/baseline.sql`+`db/seed.sql`、历史迁移、v17.5 适配层 `src/v175/`、约 964 项测试 |
+| `backend/` | Worker、D1 基线生成器 `db/build-baseline.mjs`+`db/seed.sql`、历史迁移、v17.5 适配层 `src/v175/`、约 964 项测试 |
 | `runner/` | Mac 发货/退款守护进程的安装、启停、恢复与隔离演练（默认只打印计划） |
 | `operations/` | 预检、备份/还原、对账、监控告警、应急手册、预算与上线顺序、密钥扫描 |
 | `tests/`、`docs/` | 跨模块一致性验证、架构/上线/值班/安全/验收手册 |

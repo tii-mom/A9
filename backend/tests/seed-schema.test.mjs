@@ -5,11 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { applyMigrations } from '../db/build-baseline.mjs';
+import { applyMigrations, reviewedBaseline } from '../db/build-baseline.mjs';
 import { SEED_TABLES } from '../db/build-seed.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
-const BASELINE = readFileSync(join(ROOT, 'db/baseline.sql'), 'utf8');
+const BASELINE = reviewedBaseline();
 const SEED = readFileSync(join(ROOT, 'db/seed.sql'), 'utf8');
 
 function rows(db, table) {

@@ -42,20 +42,43 @@ export function rewardDial(t, progress) {
     </svg><b>${value}</b><span>${t('奖金解锁','Unlocked')}</span></div>`;
 }
 
-export function inventoryTiles(t, summary) {
+// The Vault keeps a snapshot between refreshes. Keep the server tile counts
+// separate from the strict per-card breakdown used by the detail sheet.
+export function vaultInventory({cards,summaryByTier,newbieClaimed,newbieQuota}) {
+  const breakdown = new Map(faces.map((_,i)=>['T'+(i+1),{tradable:0,bound:0}]));
+  for (const card of cards) {
+    if (card.status !== 'OWNED') continue;
+    const counts = breakdown.get(card.tier);
+    if (!counts) continue;
+    if (card.tradable === true) counts.tradable++;
+    if (card.tradable === false) counts.bound++;
+  }
+  return {summaryByTier,newbieClaimed,newbieQuota,breakdown};
+}
+
+// The five tiers stay in a fixed order. Refresh only the faces whose count
+// changed, keeping the buttons alive for keyboard and dialog focus return.
+export function inventoryTiles(t, summary, buttons) {
   return faces.map((limit,i)=>{
     const tier = 'T'+(i+1);
     const n = summary?.[tier]?.owned;
     const known = Number.isSafeInteger(n) && n>=0;
     const count = !known ? t('待核实','Unknown') : n ? t('持有','Owned')+' × '+n : t('未持有','None');
+    const label=tier+' · '+count;
+    const tile=buttons?.length===faces.length && buttons[i];
+    if (tile && tile.getAttribute('aria-label')===label) return '';
     const layers = known ? Math.min(3, Math.max(0,n-1)) : 0;
-    return `<button type="button" class="member-tier collectible panel" data-tier="${tier}" aria-haspopup="dialog" aria-label="${tier} · ${count}">
-      <span class="preview-card${n && known?'':' dim'}" data-layers="${layers}">
+    const content=`<span class="preview-card${n && known?'':' dim'}" data-layers="${layers}">
         ${'<i aria-hidden="true"></i>'.repeat(layers)}${face(tier)}
       </span>
       <span class="owned-count">${known?'×'+n:'—'}</span>
-      <span class="tier-detail">${t('单卡额度','Per card')} · ${a9Markup(limit*scale)} A9</span>
-    </button>`;
+      <span class="tier-detail">${t('单卡额度','Per card')} · ${a9Markup(limit*scale)} A9</span>`;
+    if (tile) {
+      tile.setAttribute('aria-label',label);
+      tile.innerHTML=content;
+      return '';
+    }
+    return `<button type="button" class="member-tier collectible panel" data-tier="${tier}" aria-haspopup="dialog" aria-label="${label}">${content}</button>`;
   }).join('');
 }
 

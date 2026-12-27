@@ -3,7 +3,7 @@
  * A9 backend — 结构一致性检查与 SQL 备份/还原演练工具（零外部依赖，仅 node:sqlite）。
  *
  * 用法：
- *   node db/check-schema.mjs                        # 校验 db/baseline.sql 与 migrations/0001..N 最终结构一致
+ *   node db/check-schema.mjs                        # 核对冻结摘要和 0001..0049 的结构
  *   node db/check-schema.mjs --db path/to/file.sqlite  # 额外校验某个 SQLite 文件的结构是否等于基线
  *   node db/check-schema.mjs --drill                # 额外执行一次内存库备份→还原演练并打印结果
  *
@@ -16,7 +16,7 @@
  */
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync, existsSync } from 'node:fs';
-import { applyMigrations, FROZEN_THROUGH, migrationFiles } from './build-baseline.mjs';
+import { applyMigrations, FROZEN_THROUGH, migrationFiles, reviewedBaseline } from './build-baseline.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkStandaloneD1, isD1Metadata } from '../src/v175/database.mjs';
@@ -125,16 +125,16 @@ export function migratedReferenceDb(rootDir = ROOT, through = Infinity) {
   return { db, files };
 }
 
-/** 在空库执行 db/baseline.sql；返回 { db, sql }。 */
-export function baselineDb(baselinePath = join(ROOT, 'db', 'baseline.sql')) {
-  const sql = readFileSync(baselinePath, 'utf8');
+/** 在空库执行已核对的基线或明确指定的 SQL 文件；返回 { db, sql }。 */
+export function baselineDb(baselinePath) {
+  const sql = baselinePath === undefined ? reviewedBaseline() : readFileSync(baselinePath, 'utf8');
   const db = restoreSql(sql);
   return { db, sql };
 }
 
 /** 结构一致性主检查：baseline 空库结果 vs migrations 迁移结果；并验证 baseline 重复执行幂等。 */
-export function checkBaseline(rootDir = ROOT, baselinePath = join(rootDir, 'db', 'baseline.sql')) {
-  const baselineSql = readFileSync(baselinePath, 'utf8');
+export function checkBaseline(rootDir = ROOT, baselinePath) {
+  const baselineSql = baselinePath === undefined ? reviewedBaseline(rootDir) : readFileSync(baselinePath, 'utf8');
   const migrated = migratedReferenceDb(rootDir, FROZEN_THROUGH);
   const expected = schemaSnapshot(migrated.db);
   migrated.db.close();
@@ -203,7 +203,7 @@ export function runBackupRestoreDrill(rootDir = ROOT) {
   restored.close();
 
   // 还原路径 B：先用 baseline 建空结构，再只导入数据 SQL。
-  const baselineSql = readFileSync(join(rootDir, 'db', 'baseline.sql'), 'utf8');
+  const baselineSql = reviewedBaseline(rootDir);
   const additions = migrationFiles(rootDir).slice(FROZEN_THROUGH)
     .map(f => readFileSync(join(rootDir,'migrations',f),'utf8')).join('\n');
   const dataOnly = restoreSql(`${baselineSql}\n${additions}\n${exported.dataSql}`);

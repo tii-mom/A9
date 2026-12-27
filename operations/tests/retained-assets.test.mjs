@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sha256Hex } from '../../packages/pulse/release-manifest.mjs';
-import { retainedRouter } from '../lib/retained-assets.mjs';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buildReleaseManifest, sha256Hex } from '../../packages/pulse/release-manifest.mjs';
+import { collectAssets, retainedRouter } from '../lib/retained-assets.mjs';
 
 const origin = 'https://web.example.test';
 const config = {origin, surface:'web', network:'testnet'};
@@ -60,4 +63,48 @@ test('retired HTML is a non-cacheable recovery page with no scripts',async()=>{
   const text = await result.text();
   assert.doesNotMatch(text,/<script|<button/);
   assert.match(text,/核对原订单/);
+});
+
+test('collect only pinned assets from a single approved tree and bind both entry points', async t=>{
+  const dir = await mkdtemp(join(tmpdir(),'a9-retained-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const options = {dir,kind:'transactions-web',surface:'web',network:'testnet'};
+  const pin = async () => (await buildReleaseManifest(options)).treeSha256;
+  const version = text => sha256Hex(text).slice(0,16);
+  const wallet = 'export const ok = true';
+  const live = 'import("./wallet.js?v='+version(wallet)+'")';
+  const html = '<script src="./live.js?v='+version(live)+'"></script>';
+  const versions = {'/live.js':version(live),'/wallet.js':version(wallet)};
+  const worker = () => 'const VERSIONS = '+JSON.stringify(versions)+';\nthrow Error("never execute");';
+  for (const [name,data] of Object.entries({
+    'index.html':html, 'live.js':live, 'wallet.js':wallet, '_worker.js':worker(),
+    'mark.svg':'<svg/>', 'favicon.ico':Buffer.from([0,255,1]),'unlisted.js':'unused', 'file.txt':'ignored'
+  })) await writeFile(join(dir,name),data);
+  const expectedTree = await pin();
+  const collected = await collectAssets({...options,expectedTree});
+  assert.equal(collected.htmlSha,sha256Hex(html));
+  assert.deepEqual(collected.entries.map(x=>x.path),['/live.js','/wallet.js','/mark.svg','/favicon.ico']);
+  for (const entry of collected.entries) assert.equal(sha256Hex(entry.bytes),entry.sha);
+  await writeFile(join(dir,'file.txt'),'altered');
+  await assert.rejects(collectAssets({...options,expectedTree}),/unapproved/);
+  await writeFile(join(dir,'wallet.js'),'altered');
+  assert.equal(collected.entries[1].bytes.toString(),wallet);
+  await assert.rejects(collectAssets({...options,expectedTree:await pin()}),/invalid asset/);
+  versions['/wallet.js'] = version('altered');
+  await writeFile(join(dir,'_worker.js'),worker());
+  await assert.rejects(collectAssets({...options,expectedTree:await pin()}),/unbound entrypoint/);
+});
+
+test('identical bytes may have different URLs, but every release must verify',async()=>{
+  const original = asset('content');
+  const alias = {...asset('content'),path:'/style.css',type:'text/css',version:original.version.slice(0,12)};
+  const router = retainedRouter({...config,releases:[release(original),release(alias)]});
+  original.bytes.fill(0);
+  alias.bytes.fill(0);
+  for (const row of [original,alias]) {
+    const response = router.serve(request(url(row)));
+    assert.equal(response.headers.get('content-type'),row.type);
+    assert.equal(await response.text(),'content');
+  }
+  assert.throws(()=>retainedRouter({...config,releases:[release(asset('content')),release(alias)]}),/integrity/);
 });

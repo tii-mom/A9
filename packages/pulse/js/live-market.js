@@ -49,10 +49,28 @@ function chests(skus, t) {
   <div class="m-grid">${skus.map(sku => chestCard(sku,t)).join('')}</div>`;
 }
 
+const tradeLabel = t => t('交易选项','Trading options');
+const tradeView = view => ['sell','orders'].includes(view) ? view : 'buy';
+
+// Only the transaction build has a static trade shell. Private order lists,
+// forms and actions are invalidated by the session-aware mount step.
+export function updateTrade(app,t,query) {
+  if (query.tab !== 'trade') return false;
+  const nav = app.querySelector(':scope > .m-live > .m-subtabs');
+  if (!nav || nav.getAttribute('aria-label') !== tradeLabel(t)) return false;
+  const active = nav.querySelector('a[href$="view='+tradeView(query.view)+'"]');
+  if (!active) return false;
+  if (!active.hasAttribute('aria-current')) {
+    nav.querySelector('[aria-current]')?.removeAttribute('aria-current');
+    active.setAttribute('aria-current','page');
+  }
+  return true;
+}
+
 function trade(view,t,experience) {
   const tabs = [['buy',t('买卡','Buy')],['sell',t('卖卡','Sell')],['orders',t('订单','Orders')]];
-  const selected = ['sell','orders'].includes(view) ? view : 'buy';
-  const links = choices(tabs, selected, tradeRoute, t('交易选项','Trading options'), 'm-subtabs');
+  const selected = tradeView(view);
+  const links = choices(tabs, selected, tradeRoute, tradeLabel(t), 'm-subtabs');
   const messages = {
     buy: t('暂不能查看在售卡或买卡。','Listings and purchases are unavailable.'),
     sell: t('暂不能查看持卡或寄售。','Your cards and listing tools are unavailable.'),

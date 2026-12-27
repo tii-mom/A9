@@ -27,14 +27,16 @@
 
 ## 构建和回归
 
+演示用的 `bundle/` 由锁定版本的 esbuild 在本地生成，Git 只保存源文件。全新检出后如要直接托管源码目录的 `index.html`，先在仓库根目录运行 `node packages/pulse/build.mjs`。独立导出 `demo.mjs` 和主网交易包均不依赖该目录。已有演示包如果过期或缺文件，`--check` 仍会报错。
+
 ```sh
-node a9-pulse/build.mjs
-node a9-pulse/build.mjs --check
-node --test --test-concurrency=1 a9-pulse/*.test.mjs
+node packages/pulse/build.mjs
+node packages/pulse/build.mjs --check
+node --test --test-concurrency=1 packages/pulse/*.test.mjs
 mkdir -p output
-node a9-pulse/release.mjs --network testnet --surface mini --out output/pulse-mini
-node a9-pulse/release.mjs --network testnet --surface web --out output/pulse-web
-node a9-pulse/serve.mjs --dir output/pulse-web --port 4392
+node packages/pulse/release.mjs --network testnet --surface mini --out output/pulse-mini
+node packages/pulse/release.mjs --network testnet --surface web --out output/pulse-web
+node packages/pulse/serve.mjs --dir output/pulse-web --port 4392
 ```
 
 - `release.mjs` 是双端发布入口。每次使用全新目录。网络和终端在构建时固定。测试网使用独立只读站，主网构建只用于本地离线核对，部署前仍需按[上线手册](../ops/MAINNET_LAUNCH_RUNBOOK.md)分波次验收。只交付对应输出目录，包括 Pages 的 `_worker.js`。禁止把源码目录、根目录、演示包、旧版站点或临时预览域名作为发布物。
@@ -82,3 +84,8 @@ python3 -m http.server 4412 --bind 127.0.0.1 --directory output/pulse-demo-web
 - 缓存：文档与代码 `public, max-age=0, must-revalidate`，字体 1 天，图片 5 分钟，`/api/*` 与错误 `no-store`；补 HSTS 与 `permissions-policy`。
 - 503 归为 `SERVICE_NOT_READY`：主网筹备态显示规则摘要、重试、规则与绿皮书入口，不提示访客检查网络，不显示模拟余额；关闭的服务按 60 秒慢轮询。其他异常仍按过期、错网、超时、服务不可用分列。
 - 本地回归：`ops/web01/` 下的 `browser-check.mjs`（92 例）、`webkit-check.mjs`、`synthetic-readonly.mjs`（合成正常/空轮/过期/错网/503）、`perf.mjs`、`switch-drill.mjs`。证据与哈希见同目录 `report.md`。
+
+### 同时构建两个交易端
+
+在仓库根目录运行 `node packages/pulse/transactions.mjs --surface both --out <新目录>`。
+需要 Web 直购版本时增加 `--direct`。此开关不影响 Mini。输出目录下的 `web/`、`mini/` 各有独立清单，发布时仍按各自渠道核对。构建期间仅共享静态输入和钱包脚本，已有目录不覆盖。支持文件克隆的磁盘可共享相同内容的数据块，修改任一端的文件不会修改另一端。

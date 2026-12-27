@@ -3296,13 +3296,6 @@ function philosophyLabelMismatch(evidence, preview) {
 // Receipt verification (tx body + EvRoundOpened + get_round state); read-only
 // ---------------------------------------------------------------------------
 
-function normalizeUintHex(value, label) {
-  try {
-    const n = normalizeCandleHash(value, label);
-    return n;
-  } catch { fail('TX_INVALID', `${label} is not a uint256`); }
-}
-
 /** Decode EvRoundOpened (0x52540101): roundId u32, twap u128, target u128, rewardBudget u128, stakeOpenAt u64, stakeCloseAt u64. */
 export function decodeEvRoundOpenedCell(cell) {
   const expectedBits = 32 + 32 + 128 * 3 + 64 * 2;

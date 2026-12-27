@@ -3,6 +3,7 @@
 // PK-enforced txHash replay prevention, voucher freeze on lock, payment-submitted protection,
 // persistent chest drop plans, stake intent TTL/cancel, and SQL-indexed market pagination.
 
+import { bindSql } from './d1-statement.mjs';
 import { FIXED_CHEST_VERSION } from './paid-chest-rewards.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
 import { addressAliases, addressKey, normalizeTonAddress } from './ton-address.mjs';
@@ -39,10 +40,12 @@ import {
   buildChestDropPlanSlots,
   chestPlanShapes,
   formatCardRecord,
+  summarizeCardsByTier,
   formatListingRecord,
   requireOnchainTransfers,
   clampPagination,
-  encodeMarketCursor,
+  marketPage,
+  marketFloors,
   decodeMarketCursor,
   marketTradeQuery,
   marketTradePage,
@@ -57,6 +60,52 @@ async function readBatch(db, statements) {
     throw new QuestCardError('CARD_READ_UNAVAILABLE', '冲关卡数据暂不可用', 503);
   }
   return rows;
+}
+
+// Only the exact canonical TEXT amount can be reconstructed from a published tier.
+const CARD_FACE_SQL = TIER_ORDER.map(t => `WHEN '${t}' THEN '${QUEST_CARD_TIERS[t].faceValueRaw}'`).join(' ');
+
+// SQLite INTEGER affinity can still contain a wide integer, REAL, or legacy
+// TEXT. Keep the public JSON value; carry a lossless sort key only when needed.
+// hex(TEXT) compares as UTF-8 bytes (SQLite BINARY), above all numbers.
+const CARD_CREATED_SQL = `CASE WHEN typeof(created_at) = 'integer'
+    AND created_at BETWEEN -9007199254740991 AND 9007199254740991 THEN created_at
+  ELSE json_array(created_at, typeof(created_at), CASE typeof(created_at)
+    WHEN 'integer' THEN CAST(created_at AS TEXT)
+    WHEN 'real' THEN printf('%!.26g',created_at)
+    ELSE hex(created_at) END) END`;
+
+function compareCardTimes(a, b) {
+  const textA = typeof a === 'string', textB = typeof b === 'string';
+  if (textA !== textB) return textA ? -1 : 1;
+  return a > b ? -1 : a < b ? 1 : 0;
+}
+
+// One seek per published tier in the same snapshot. Preserve the exact
+// decimal TEXT ordering of the full market response, including large asks.
+const OPEN_TIER = "FROM quest_card_listings INDEXED BY idx_quest_card_open_tier_exact_price WHERE status = 'OPEN' AND tier =";
+const PRICE_FIELDS = 'ask_a9_raw, created_at, listing_id';
+const PRICE_ORDER = `LENGTH(ask_a9_raw), ${PRICE_FIELDS}`;
+const FLOOR_SQL = 'SELECT ' + TIER_ORDER.map(tier =>
+  `(SELECT ask_a9_raw ${OPEN_TIER} '${tier}' ORDER BY ${PRICE_ORDER} LIMIT 1) AS ${tier}`).join(', ');
+
+const NEWBIE_QUOTA_SQL = `SELECT c.max_supply, c.minted_count, p.cap_count, p.minted_count AS promo_minted,
+    p.reserved_count AS promo_reserved,
+    COALESCE((SELECT SUM(r.reserved_count) FROM quest_card_supply_reservations r
+      WHERE r.batch_id = c.batch_id AND r.pool_key = c.pool_key AND r.status = 'RESERVED'), 0) AS reserved_count
+  FROM quest_card_batch_caps c JOIN quest_card_promo_quotas p ON p.channel = 'NEWBIE_FREE' AND p.tier = 'T1'
+  WHERE c.batch_id = 'batch_1' AND c.pool_key = 'T1_NEWBIE_BOUND'`;
+
+function quotaView(supply) {
+  if (supply?.max_supply == null) return null;
+  return buildNewbieQuotaView({
+    promoCap: supply.cap_count,
+    promoMinted: supply.promo_minted,
+    promoReserved: supply.promo_reserved,
+    supplyCap: supply.max_supply,
+    supplyMinted: supply.minted_count,
+    supplyReserved: supply.reserved_count,
+  });
 }
 
 function mapCardRow(r) {
@@ -109,6 +158,31 @@ function mapListingRow(r) {
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   });
+}
+
+function mapPromoJob(row) {
+  if (!row) return null;
+  return {
+    jobId: row.job_id,
+    channel: row.channel,
+    sourceRef: row.source_ref,
+    recipientUserId: row.recipient_user_id,
+    skuId: row.sku_id || null,
+    cardsJson: row.cards_json,
+    status: row.status,
+    errorDetail: row.error_detail || null,
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+function mapTradeRow(row) {
+  return {
+    listingId: row.listing_id,
+    tier: row.tier,
+    askA9Raw: String(row.ask_a9_raw),
+    filledAt: Number(row.updated_at),
+  };
 }
 
 function isUniqueConstraintError(err) {
@@ -190,7 +264,7 @@ export class D1QuestCardEngine {
           }
         }
         if (evidenceId && result?.verified === false && (recorded.size ||
-            await this.db.prepare('SELECT 1 FROM quest_card_events WHERE event_id = ?').bind(evidenceId).first())) {
+            await bindSql(this.db, 'SELECT 1 FROM quest_card_events WHERE event_id = ?', evidenceId).first())) {
           return { ...result, hasPaymentEvidence: true };
         }
         return result;
@@ -235,12 +309,11 @@ export class D1QuestCardEngine {
       .bind(eventId || `qce_${randomHex(6)}`, cardId || null, eventType, actorUserId ? String(actorUserId) : null, JSON.stringify(detail || {}), nowSec);
   }
 
-  async _releaseExpiredLocks(nowSec) {
+  async _releaseExpiredLocks(nowSec, { checkStakes = false } = {}) {
     // 仅释放未提交付款且不处于对账状态的超时锁单，并同步解冻关联的折扣券
-    await this.db.batch([
-      this.db
-        .prepare(
-          `UPDATE quest_card_discount_vouchers
+    const release = [
+      bindSql(this.db,
+        `UPDATE quest_card_discount_vouchers
            SET status = 'AVAILABLE', used_listing_id = NULL, updated_at = ?
            WHERE status = 'LOCKED'
              AND voucher_id IN (
@@ -250,11 +323,9 @@ export class D1QuestCardEngine {
                  AND team_fee_wallet_address IS NOT NULL AND COALESCE(payment_submitted, 0) = 0 AND reconcile_status IS NULL
                  AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = 'market_evidence:' || listing_id || ':' || order_memo)
              )`,
-        )
-        .bind(nowSec, nowSec),
-      this.db
-        .prepare(
-          `UPDATE quest_card_listings
+        nowSec, nowSec),
+      bindSql(this.db,
+        `UPDATE quest_card_listings
            SET status = 'OPEN', buyer_user_id = NULL, buyer_wallet_key = NULL, buyer_wallet_address = NULL,
                order_memo = NULL, lock_until = NULL, applied_voucher_id = NULL, locked_round_id = NULL,
                locked_at = NULL, fee_bps = ?, seller_net_a9_raw = NULL, team_fee_a9_raw = NULL,
@@ -262,36 +333,56 @@ export class D1QuestCardEngine {
            WHERE status = 'LOCKED' AND lock_until IS NOT NULL AND lock_until <= ?
              AND team_fee_wallet_address IS NOT NULL AND COALESCE(payment_submitted, 0) = 0 AND reconcile_status IS NULL
              AND NOT EXISTS(SELECT 1 FROM quest_card_events WHERE event_id = 'market_evidence:' || listing_id || ':' || order_memo)`,
-        )
-        .bind(MARKET_DEFAULT_FEE_BPS, nowSec, nowSec),
-    ]);
+        MARKET_DEFAULT_FEE_BPS, nowSec, nowSec),
+    ];
+    // Inventory needs these candidates immediately after the two market
+    // updates. Keep that order in one D1 call. Market-only reads stop at two.
+    if (checkStakes) release.push(this._expiredStakeQuery(nowSec));
+    const rows = await this.db.batch(release);
+    if (!checkStakes) return;
+    if (!Array.isArray(rows) || rows.length !== 3 || release.some((_, i) =>
+        rows[i]?.success !== true || rows[i].error != null) || !Array.isArray(rows[2].results)) {
+      throw new QuestCardError('CARD_READ_UNAVAILABLE', '冲关卡数据暂不可用', 503);
+    }
+    return rows[2].results;
   }
 
-  async _releaseExpiredStakeIntents(nowSec) {
-    const expRes = await this.db
-      .prepare("SELECT intent_id, card_ids_json FROM quest_card_stake_intents WHERE status = 'PENDING' AND signing_prepared_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?")
-      .bind(nowSec)
-      .all();
-    const expired = expRes?.results || [];
+  _expiredStakeQuery(nowSec) {
+    return bindSql(this.db,
+      "SELECT intent_id, card_ids_json FROM quest_card_stake_intents WHERE status = 'PENDING' AND signing_prepared_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?",
+      nowSec);
+  }
+
+  async _releaseExpiredInventory(nowSec) {
+    const candidates = await this._releaseExpiredLocks(nowSec, { checkStakes: true });
+    await this._releaseExpiredStakeIntents(nowSec, candidates);
+  }
+
+  async _releaseExpiredStakeIntents(nowSec, expired = null) {
+    if (expired === null) {
+      const result = await this._expiredStakeQuery(nowSec).all();
+      if (result?.success === false || !Array.isArray(result?.results)) {
+        throw new QuestCardError('CARD_READ_UNAVAILABLE', '冲关卡数据暂不可用', 503);
+      }
+      expired = result.results;
+    }
     if (!expired.length) return;
     const stmts = [];
     for (const row of expired) {
       stmts.push(
-        this.db
-          .prepare("UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ? WHERE intent_id = ? AND status = 'PENDING' AND signing_prepared_at IS NULL")
-          .bind(nowSec, row.intent_id),
+        bindSql(this.db,
+          "UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ? WHERE intent_id = ? AND status = 'PENDING' AND signing_prepared_at IS NULL",
+          nowSec, row.intent_id),
       );
       let cids = [];
       try { cids = JSON.parse(row.card_ids_json || '[]'); } catch { cids = []; }
       for (const cid of cids) {
         stmts.push(
-          this.db
-            .prepare(
-              `UPDATE quest_cards SET status = 'OWNED', locked_round_id = NULL, updated_at = ?
+          bindSql(this.db,
+            `UPDATE quest_cards SET status = 'OWNED', locked_round_id = NULL, updated_at = ?
                WHERE card_id = ? AND status = 'LOCKED_IN_ROUND'
                  AND EXISTS (SELECT 1 FROM quest_card_stake_intents WHERE intent_id = ? AND status = 'EXPIRED')`,
-            )
-            .bind(nowSec, cid, row.intent_id),
+            nowSec, cid, row.intent_id),
         );
       }
     }
@@ -299,60 +390,48 @@ export class D1QuestCardEngine {
   }
 
   async hasActiveObligations({ userId, walletAddress = null }, nowSec = Math.floor(Date.now() / 1000)) {
-    await this._releaseExpiredLocks(nowSec);
-    await this._releaseExpiredStakeIntents(nowSec);
+    await this._releaseExpiredInventory(nowSec);
     const uid = String(userId || '').trim();
     const wKey = walletAddress ? addressKey(walletAddress) : null;
     const reasons = [];
 
     const lRes = wKey
-      ? await this.db
-          .prepare(
-            `SELECT listing_id, status, reconcile_status FROM quest_card_listings
+      ? await bindSql(this.db,
+        `SELECT listing_id, status, reconcile_status FROM quest_card_listings
              WHERE (seller_user_id = ? OR buyer_user_id = ? OR seller_wallet_key = ? OR buyer_wallet_key = ?)
                AND (status IN ('OPEN', 'LOCKED') OR reconcile_status IS NOT NULL)
              LIMIT 10`,
-          )
-          .bind(uid, uid, wKey, wKey)
-          .all()
-      : await this.db
-          .prepare(
-            `SELECT listing_id, status, reconcile_status FROM quest_card_listings
+        uid, uid, wKey, wKey).all()
+      : await bindSql(this.db,
+        `SELECT listing_id, status, reconcile_status FROM quest_card_listings
              WHERE (seller_user_id = ? OR buyer_user_id = ?)
                AND (status IN ('OPEN', 'LOCKED') OR reconcile_status IS NOT NULL)
              LIMIT 10`,
-          )
-          .bind(uid, uid)
-          .all();
+        uid, uid).all();
     for (const r of (lRes?.results || [])) {
       reasons.push(`listing:${r.listing_id}:${r.reconcile_status || r.status}`);
     }
 
     const sRes = wKey
-      ? await this.db
-          .prepare("SELECT intent_id, status FROM quest_card_stake_intents WHERE status IN ('PENDING','REVIEW') AND (user_id = ? OR wallet_key = ?) LIMIT 10")
-          .bind(uid, wKey)
-          .all()
-      : await this.db
-          .prepare("SELECT intent_id, status FROM quest_card_stake_intents WHERE status IN ('PENDING','REVIEW') AND user_id = ? LIMIT 10")
-          .bind(uid)
-          .all();
+      ? await bindSql(this.db,
+        "SELECT intent_id, status FROM quest_card_stake_intents WHERE status IN ('PENDING','REVIEW') AND (user_id = ? OR wallet_key = ?) LIMIT 10",
+        uid, wKey).all()
+      : await bindSql(this.db,
+        "SELECT intent_id, status FROM quest_card_stake_intents WHERE status IN ('PENDING','REVIEW') AND user_id = ? LIMIT 10",
+        uid).all();
     for (const r of (sRes?.results || [])) {
       reasons.push(`stake_intent:${r.intent_id}:${r.status}`);
     }
-    const paid = await this.db
-      .prepare('SELECT intent_id FROM quest_card_paid_intents WHERE user_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL LIMIT 10')
-      .bind(uid).all();
+    const paid = await bindSql(this.db,
+      'SELECT intent_id FROM quest_card_paid_intents WHERE user_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL LIMIT 10',
+      uid).all();
     for (const row of paid?.results || []) reasons.push(`paid_card:${row.intent_id}:PENDING`);
     return { active: reasons.length > 0, reasons };
   }
 
   async _nextSerial(tier) {
     if (!QUEST_CARD_TIERS[tier]?.serialTracked) return null;
-    const row = await this.db
-      .prepare('SELECT COALESCE(MAX(serial_no), 0) AS max_sn FROM quest_cards WHERE tier = ?')
-      .bind(tier)
-      .first();
+    const row = await bindSql(this.db, 'SELECT COALESCE(MAX(serial_no), 0) AS max_sn FROM quest_cards WHERE tier = ?', tier).first();
     return Number(row?.max_sn || 0) + 1;
   }
 
@@ -382,14 +461,11 @@ export class D1QuestCardEngine {
     if (t !== 'T4' && t !== 'T5') throw new QuestCardError('BAD_REQUEST', 'supply cap only applies to T4/T5', 400);
     const rId = Number(roundId);
     const cap = Math.max(0, Math.floor(Number(maxSupply)));
-    await this.db
-      .prepare(
-        `INSERT INTO round_card_supply_caps (round_id, tier, max_supply, minted_count, updated_at)
+    await bindSql(this.db,
+      `INSERT INTO round_card_supply_caps (round_id, tier, max_supply, minted_count, updated_at)
          VALUES (?, ?, ?, 0, ?)
          ON CONFLICT(round_id, tier) DO UPDATE SET max_supply = excluded.max_supply, updated_at = excluded.updated_at`,
-      )
-      .bind(rId, t, cap, nowSec)
-      .run();
+      rId, t, cap, nowSec).run();
     const status = await this.getRoundSupplyStatus(rId);
     return status[t];
   }
@@ -466,19 +542,15 @@ export class D1QuestCardEngine {
       if (useCap) {
         const defCap = DEFAULT_ROUND_SUPPLY_CAPS[t];
         stmts.push(
-          this.db
-            .prepare(
-              `INSERT OR IGNORE INTO round_card_supply_caps (round_id, tier, max_supply, minted_count, updated_at)
+          bindSql(this.db,
+            `INSERT OR IGNORE INTO round_card_supply_caps (round_id, tier, max_supply, minted_count, updated_at)
                VALUES (?, ?, ?, 0, ?)`,
-            )
-            .bind(rId, t, defCap, nowSec),
-          this.db
-            .prepare(
-              `UPDATE round_card_supply_caps
+            rId, t, defCap, nowSec),
+          bindSql(this.db,
+            `UPDATE round_card_supply_caps
                SET minted_count = minted_count + 1, updated_at = ?
                WHERE round_id = ? AND tier = ? AND minted_count < max_supply`,
-            )
-            .bind(nowSec, rId, t),
+            nowSec, rId, t),
           // 原子守卫：若配额已满（changes() = 0），触发 NOT NULL 回滚整批并返回 null
           this.db
             .prepare(
@@ -491,15 +563,12 @@ export class D1QuestCardEngine {
         stmts.push(this._eventStmt('MINT', cardId, uid, { tier: t, tradable: Boolean(tradable), fusable: canFuse, sourceKind, sourceRef }, nowSec));
       }
       stmts.push(
-        this.db
-          .prepare(
-            `INSERT INTO quest_cards (
+        bindSql(this.db,
+          `INSERT INTO quest_cards (
                card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
                tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OWNED', NULL, ?, ?)`,
-          )
-          .bind(
-            cardId,
+          cardId,
             serialNo,
             uid,
             wKey,
@@ -510,15 +579,14 @@ export class D1QuestCardEngine {
             String(sourceKind || 'EVENT'),
             sourceRef ? String(sourceRef) : null,
             nowSec,
-            nowSec,
-          ),
+            nowSec),
       );
       if (chestSlotIndex !== null) {
         stmts.push(
-          this.db.prepare(
+          bindSql(this.db,
             `UPDATE quest_card_chest_drop_plans SET status = 'MINTED', card_id = ?, updated_at = ?
              WHERE order_id = ? AND slot_index = ? AND status = 'PLANNED'`,
-          ).bind(cardId, nowSec, sourceRef, chestSlotIndex),
+            cardId, nowSec, sourceRef, chestSlotIndex),
           this.db.prepare(
             `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
              VALUES (?, ?, CASE WHEN changes() = 1 THEN 'CHEST_SLOT_MINTED' ELSE NULL END, ?, '{}', ?)`,
@@ -527,14 +595,14 @@ export class D1QuestCardEngine {
       }
       try {
         await this.db.batch(stmts);
-        const row = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(cardId).first();
+        const row = await bindSql(this.db, 'SELECT * FROM quest_cards WHERE card_id = ?', cardId).first();
         return mapCardRow(row);
       } catch (e) {
       this._checkSupplyError(e);
         if (chestSlotIndex !== null && isNotNullAbortError(e)) {
-          const slot = await this.db.prepare(
+          const slot = await bindSql(this.db,
             'SELECT status FROM quest_card_chest_drop_plans WHERE order_id = ? AND slot_index = ?',
-          ).bind(sourceRef, chestSlotIndex).first();
+            sourceRef, chestSlotIndex).first();
           if (slot?.status !== 'PLANNED') return null;
         }
         if (supplyReservation && isNotNullAbortError(e)) {
@@ -556,23 +624,7 @@ export class D1QuestCardEngine {
   // D-12：新人名额只读视图（与 buildNewbieQuotaView 同口径）。缺表时返回 null，不影响发卡主流程。
   async getNewbieQuota() {
     try {
-      const supply = await this.db.prepare(
-        `SELECT c.max_supply, c.minted_count, p.cap_count, p.minted_count AS promo_minted,
-           p.reserved_count AS promo_reserved,
-           COALESCE((SELECT SUM(r.reserved_count) FROM quest_card_supply_reservations r
-             WHERE r.batch_id = c.batch_id AND r.pool_key = c.pool_key AND r.status = 'RESERVED'), 0) AS reserved_count
-         FROM quest_card_batch_caps c JOIN quest_card_promo_quotas p ON p.channel = 'NEWBIE_FREE' AND p.tier = 'T1'
-         WHERE c.batch_id = 'batch_1' AND c.pool_key = 'T1_NEWBIE_BOUND'`,
-      ).first();
-      if (!supply) return null;
-      return buildNewbieQuotaView({
-        promoCap: supply.cap_count,
-        promoMinted: supply.promo_minted,
-        promoReserved: supply.promo_reserved,
-        supplyCap: supply.max_supply,
-        supplyMinted: supply.minted_count,
-        supplyReserved: supply.reserved_count,
-      });
+      return quotaView(await this.db.prepare(NEWBIE_QUOTA_SQL).first());
     } catch (error) {
       if (/no such table/i.test(String(error?.message || error))) return null;
       throw error;
@@ -584,9 +636,9 @@ export class D1QuestCardEngine {
     if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
     const wKey = walletAddress ? addressKey(walletAddress) : null;
     const loadClaimedCards = async () => {
-      const existing = await this.db.prepare(
+      const existing = await bindSql(this.db,
         "SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC",
-      ).bind(uid).all();
+        uid).all();
       return (existing?.results || []).map(mapCardRow);
     };
     const alreadyClaimedResult = async () => {
@@ -594,20 +646,19 @@ export class D1QuestCardEngine {
       return { claimed: false, alreadyClaimed: true, count: cards.length, cards, newbieQuota: await this.getNewbieQuota() };
     };
 
-    const existingClaim = await this.db.prepare(
-      'SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ? OR wallet_key = ? LIMIT 1',
-    ).bind(uid, wKey).first();
+    const existingClaim = await bindSql(this.db,
+      'SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ? OR wallet_key = ? LIMIT 1', uid, wKey).first();
     if (existingClaim) return alreadyClaimedResult();
     const spec = QUEST_CARD_TIERS.T1;
     const stmts = [
       ...this._batchDebit('T1', false, NEWBIE_FREE_CARD_COUNT, nowSec, null, 'NEWBIE_FREE'),
-      this.db
-        .prepare('INSERT INTO quest_card_newbie_claims (user_id, wallet_key, card_count, claimed_at) VALUES (?, ?, ?, ?)')
-        .bind(uid, wKey, NEWBIE_FREE_CARD_COUNT, nowSec),
-      this.db.prepare(
+      bindSql(this.db,
+        'INSERT INTO quest_card_newbie_claims (user_id, wallet_key, card_count, claimed_at) VALUES (?, ?, ?, ?)',
+        uid, wKey, NEWBIE_FREE_CARD_COUNT, nowSec),
+      bindSql(this.db,
         `UPDATE quest_card_promo_quotas SET minted_count = minted_count + ?, updated_at = ?
          WHERE channel = 'NEWBIE_FREE' AND tier = 'T1' AND reserved_count + minted_count + ? <= cap_count`,
-      ).bind(NEWBIE_FREE_CARD_COUNT, nowSec, NEWBIE_FREE_CARD_COUNT),
+        NEWBIE_FREE_CARD_COUNT, nowSec, NEWBIE_FREE_CARD_COUNT),
       this.db.prepare(
         `INSERT INTO quest_card_events(event_id, card_id, event_type, actor_user_id, detail_json, created_at)
          VALUES (?, NULL, CASE WHEN changes() = 1 THEN 'PROMO_QUOTA_DEBIT' END, ?, ?, ?)`,
@@ -616,14 +667,12 @@ export class D1QuestCardEngine {
     for (let i = 0; i < NEWBIE_FREE_CARD_COUNT; i += 1) {
       const cid = `qc_${randomHex(6)}`;
       stmts.push(
-        this.db
-          .prepare(
-            `INSERT INTO quest_cards (
+        bindSql(this.db,
+          `INSERT INTO quest_cards (
                card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
                tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
              ) VALUES (?, NULL, ?, ?, 'T1', ?, 0, 1, 'NEWBIE_FREE', ?, 'OWNED', NULL, ?, ?)`,
-          )
-          .bind(cid, uid, wKey, spec.faceValueRaw, `newbie:${uid}:${i + 1}`, nowSec, nowSec),
+          cid, uid, wKey, spec.faceValueRaw, `newbie:${uid}:${i + 1}`, nowSec, nowSec),
       );
     }
     stmts.push(this._eventStmt('NEWBIE_CLAIM', null, uid, { count: NEWBIE_FREE_CARD_COUNT }, nowSec));
@@ -634,9 +683,9 @@ export class D1QuestCardEngine {
       // 并发下同一用户的两笔领取：赢家已提交后，输家可能先撞配额 CHECK/NOT NULL 守卫。
       // 若领取记录已存在则按幂等返回原卡，不误报“名额耗尽”。（整批已回滚，无任何扣减。）
       if (batchCapReached || isNotNullAbortError(e)) {
-        const racedClaim = await this.db.prepare(
+        const racedClaim = await bindSql(this.db,
           'SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ? OR wallet_key = ? LIMIT 1',
-        ).bind(uid, wKey).first();
+          uid, wKey).first();
         if (racedClaim) return alreadyClaimedResult();
       }
       // D-12：新人池 CAS 未命中（全局 1,000,000 张用尽或池行/预留不足）由命名 CHECK 触发。
@@ -676,20 +725,15 @@ export class D1QuestCardEngine {
         !reservations.some(r => r.pool_key === tier + '_TRADABLE' && r.initial_count === count
           && r.batch_round_id === reservedSupply.batch_round_id))) throw reconcile();
     }
-    let planRes = await this.db
-      .prepare('SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC')
-      .bind(oid)
-      .all();
+    let planRes = await bindSql(this.db,
+      'SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC', oid).all();
     let planRows = planRes?.results || [];
     if (!planRows.length) {
-      const legacyCard = await this.db.prepare(
-        "SELECT card_id FROM quest_cards WHERE source_kind = 'CHEST' AND source_ref = ? LIMIT 1",
-      ).bind(oid).first();
+      const legacyCard = await bindSql(this.db,
+        "SELECT card_id FROM quest_cards WHERE source_kind = 'CHEST' AND source_ref = ? LIMIT 1", oid).first();
       if (legacyCard) {
-        planRes = await this.db
-          .prepare('SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC')
-          .bind(oid)
-          .all();
+        planRes = await bindSql(this.db,
+          'SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC', oid).all();
         planRows = planRes?.results || [];
         if (!planRows.length) {
           throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '历史订单已有发卡记录，请核对原始掉落后补发', 409);
@@ -712,13 +756,11 @@ export class D1QuestCardEngine {
         `).bind(oid, uid, wKey, String(skuId), nowSec, nowSec, JSON.stringify(slots), oid).run();
       } catch (error) {
         if (!isUniqueConstraintError(error)) throw error;
-        const existing = await this.db.prepare('SELECT 1 FROM quest_card_chest_drop_plans WHERE order_id = ? LIMIT 1').bind(oid).first();
+        const existing = await bindSql(this.db, 'SELECT 1 FROM quest_card_chest_drop_plans WHERE order_id = ? LIMIT 1', oid).first();
         if (!existing) throw error;
       }
-      planRes = await this.db
-        .prepare('SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC')
-        .bind(oid)
-        .all();
+      planRes = await bindSql(this.db,
+        'SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC', oid).all();
       planRows = planRes?.results || [];
     }
 
@@ -754,10 +796,9 @@ export class D1QuestCardEngine {
       if (card) {
         newlyMinted += 1;
       } else if (slot.is_bonus && ['T4', 'T5'].includes(slot.tier)) {
-        await this.db
-          .prepare("UPDATE quest_card_chest_drop_plans SET status = 'SKIPPED_CAP', updated_at = ? WHERE order_id = ? AND slot_index = ? AND status = 'PLANNED'")
-          .bind(nowSec, oid, slot.slot_index)
-          .run();
+        await bindSql(this.db,
+          "UPDATE quest_card_chest_drop_plans SET status = 'SKIPPED_CAP', updated_at = ? WHERE order_id = ? AND slot_index = ? AND status = 'PLANNED'",
+          nowSec, oid, slot.slot_index).run();
       }
     }
 
@@ -791,36 +832,97 @@ export class D1QuestCardEngine {
   }
 
   async listUserCards(userId, { status = null, tier = null, reconcileExpired = true } = {}, nowSec = Math.floor(Date.now() / 1000)) {
-    if (reconcileExpired) {
-      await this._releaseExpiredLocks(nowSec);
-      await this._releaseExpiredStakeIntents(nowSec);
-    }
+    if (reconcileExpired) await this._releaseExpiredInventory(nowSec);
     const uid = String(userId || '').trim();
-    // Wait for both cleanup passes before reading the owner's inventory.
-    // Keep the optional quota read separate for older schemas without promo tables.
-    const [[res, claims, vRes, siRes], newbieQuota] = await Promise.all([
-      readBatch(this.db, [
-        this.db.prepare("SELECT * FROM quest_cards WHERE owner_user_id = ? AND status != 'FUSED_BURNED' ORDER BY created_at DESC").bind(uid),
-        this.db.prepare('SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ?').bind(uid),
-        this.db.prepare("SELECT * FROM quest_card_discount_vouchers WHERE user_id = ? AND status = 'AVAILABLE'").bind(uid),
-        this.db.prepare("SELECT * FROM quest_card_stake_intents WHERE user_id = ? AND status IN ('PENDING','REVIEW') ORDER BY created_at DESC").bind(uid),
-      ]),
-      this.getNewbieQuota(),
-    ]);
-    let items = (res?.results || []).map(mapCardRow);
-    if (status) items = items.filter((c) => c.status === status);
-    if (tier) items = items.filter((c) => c.tier === normalizeTier(tier));
-
-    const summaryByTier = {};
-    for (const t of TIER_ORDER) {
-      const owned = items.filter((c) => c.tier === t && c.status === 'OWNED');
-      summaryByTier[t] = {
-        owned: owned.length,
-        tradableOwned: owned.filter((c) => c.tradable).length,
-        fusableOwned: owned.filter((c) => c.fusable).length,
-        listed: items.filter((c) => c.tier === t && c.status === 'LISTED').length,
-      };
+    // Omit only provable defaults from unchanged, wallet-owned cards. Keep one bounded row per card.
+    const args = [uid];
+    const fields = `card_id, serial_no, tier, tradable, fusable, source_kind, source_ref, ${CARD_CREATED_SQL}`;
+    let sql = `SELECT CASE WHEN owner_wallet_key = owner_user_id AND status = 'OWNED'
+        AND locked_round_id IS NULL AND created_at = updated_at
+        AND face_value_raw = CASE tier ${CARD_FACE_SQL} END
+      THEN json_array(${fields}, 0)
+      ELSE json_array(${fields}, face_value_raw, CASE WHEN owner_wallet_key = owner_user_id THEN 1 ELSE owner_wallet_key END,
+        status, locked_round_id, updated_at) END AS card
+      FROM quest_cards WHERE owner_user_id = ? AND status != 'FUSED_BURNED'`;
+    if (status) {
+      sql += ' AND status = ?';
+      args.push(typeof status === 'string' ? status : null);
     }
+    const tierKey = tier && String(tier).trim().toUpperCase();
+    // Previously tier validation ran only if a card survived the status filter.
+    // Preserve that empty-result case without loading an entire inventory.
+    const invalidTier = tier && !TIER_ORDER.includes(tierKey);
+    if (tier && !invalidTier) {
+      sql += ' AND tier = ?';
+      args.push(tierKey);
+    }
+    // Stream in owner-index order. This API returns every matching card,
+    // so a stable JS sort avoids a second D1 read of each row in a temp tree.
+    sql += invalidTier ? ' LIMIT 1' : ' ORDER BY status, tier, rowid';
+    const claim = 'SELECT EXISTS(SELECT 1 FROM quest_card_newbie_claims WHERE user_id = ?) AS claimed';
+    const read = (claimSql) => readBatch(this.db, [
+      this.db.prepare(sql).bind(...args),
+      bindSql(this.db, claimSql, uid),
+      bindSql(this.db, "SELECT * FROM quest_card_discount_vouchers WHERE user_id = ? AND status = 'AVAILABLE'", uid),
+      this.db.prepare("SELECT * FROM quest_card_stake_intents WHERE user_id = ? AND status IN ('PENDING','REVIEW') ORDER BY created_at DESC").bind(uid),
+    ]);
+    // Always return the claim, even without quota rows. Retry this read-only
+    // batch only on older databases missing one of the optional tables.
+    let rows;
+    try {
+      rows = await read(`SELECT c.claimed, q.* FROM (${claim}) c LEFT JOIN (${NEWBIE_QUOTA_SQL}) q ON 1`);
+    } catch (error) {
+      if (!/no such table:\s*(?:main\.)?quest_card_(?:batch_caps|promo_quotas|supply_reservations)\b/i.test(String(error?.message || error))) throw error;
+      rows = await read(claim);
+    }
+    const [res, claims, vRes, siRes] = rows;
+    const newbie = claims.results[0];
+    if (![0, 1].includes(newbie?.claimed)) throw new QuestCardError('CARD_READ_UNAVAILABLE', '冲关卡数据暂不可用', 503);
+    if (invalidTier && res.results.length) normalizeTier(tier);
+    let specialTimes;
+    let ordered = true;
+    // Decode the SQL tuple by index. Reuse one input per request, never D1's
+    // rows. formatCardRecord copies every field into a new public record.
+    const input = { ownerUserId: uid };
+    const items = res.results.map((row, i) => {
+      const data = JSON.parse(row.card);
+      // A short tuple must end in numeric 0. A truncated long tuple has a TEXT amount here.
+      const compact = Array.isArray(data) && data.length === 9 && data[8] === 0 &&
+        typeof data[2] === 'string' && Object.hasOwn(QUEST_CARD_TIERS, data[2]);
+      if (!compact && (!Array.isArray(data) || data.length !== 13 || typeof data[8] !== 'string')) {
+        throw new QuestCardError('CARD_READ_UNAVAILABLE', '冲关卡数据暂不可用', 503);
+      }
+      const stamp = data[7];
+      input.cardId = data[0];
+      input.serialNo = data[1];
+      input.tier = data[2];
+      input.tradable = Number(data[3]) === 1;
+      input.fusable = Number(data[4]) === 1;
+      input.sourceKind = data[5];
+      input.sourceRef = data[6];
+      const createdAt = Array.isArray(stamp) ? stamp[0] : stamp;
+      if (ordered && i > 0 && input.createdAt < createdAt) ordered = false;
+      input.createdAt = createdAt;
+      input.faceValueRaw = compact ? QUEST_CARD_TIERS[input.tier].faceValueRaw : data[8];
+      input.ownerWalletKey = compact || data[9] === 1 ? uid : data[9];
+      input.status = compact ? 'OWNED' : data[10];
+      input.lockedRoundId = compact ? null : data[11];
+      input.updatedAt = compact ? input.createdAt : data[12];
+      const card = formatCardRecord(input);
+      if (Array.isArray(stamp)) {
+        const value = stamp[0], type = stamp[1], key = stamp[2];
+        const time = type === 'integer' ? BigInt(key)
+          : type === 'real' ? (Number.isFinite(value) ? Number(key) : value) : key;
+        (specialTimes ??= new Map()).set(card, time);
+      }
+      return card;
+    });
+    // Skip the sort buffer for already chronological batches, including
+    // same-second grants. Legacy timestamps always use the lossless keys.
+    if (specialTimes) {
+      const time = card => specialTimes.get(card) ?? card.createdAt;
+      items.sort((a, b) => compareCardTimes(time(a), time(b)));
+    } else if (!ordered) items.sort((a, b) => b.createdAt - a.createdAt);
     const discountVouchers = (vRes?.results || []).map((v) => ({
       voucherId: v.voucher_id,
       userId: v.user_id,
@@ -852,9 +954,9 @@ export class D1QuestCardEngine {
     }));
     return {
       cards: items,
-      summaryByTier,
-      newbieClaimed: Boolean(claims.results.length),
-      newbieQuota,
+      summaryByTier: summarizeCardsByTier(items),
+      newbieClaimed: Boolean(newbie.claimed),
+      newbieQuota: quotaView(newbie),
       discountVouchers,
       pendingStakeIntents,
     };
@@ -907,11 +1009,11 @@ export class D1QuestCardEngine {
     const key = randomHex(12);
     const intentId = `qpi_${key}`;
     const memo = `${kind === 'FUSE' ? 'fuse' : 'cap'}:${tier}:${BigInt(`0x${key}`)}`;
-    const statements = [this.db.prepare(
+    const statements = [bindSql(this.db,
       `INSERT INTO quest_card_paid_intents
          (intent_id, user_id, wallet_key, wallet_address, kind, tier, memo, amount_raw, recipient, created_at, expires_at, card_ids_json, required_count, recipe_version)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'v3')`,
-    ).bind(intentId, userId, addressKey(walletAddress), walletAddress, kind, tier, memo, amountRaw, recipient, nowSec, expiresAt, JSON.stringify(ids), requiredCount)];
+      intentId, userId, addressKey(walletAddress), walletAddress, kind, tier, memo, amountRaw, recipient, nowSec, expiresAt, JSON.stringify(ids), requiredCount)];
     if (kind === 'FUSE') {
       const marks = ids.map(() => '?').join(',');
       const extraClause = fuseBoundNewbieOnly ? " AND source_kind = 'NEWBIE_FREE'" : '';
@@ -934,24 +1036,24 @@ export class D1QuestCardEngine {
   }
 
   async listPaidCardIntents(userId) {
-    const { results } = await this.db.prepare(
+    const { results } = await bindSql(this.db,
       `SELECT intent_id AS intentId, kind, tier, amount_raw AS amountRaw, created_at AS createdAt,
               CASE WHEN EXISTS (SELECT 1 FROM quest_card_events WHERE event_id = 'paid-review:' || intent_id)
                    THEN 'REVIEW' ELSE 'PENDING' END AS status
        FROM quest_card_paid_intents WHERE user_id = ? AND output_card_id IS NULL AND cancelled_at IS NULL ORDER BY created_at DESC LIMIT 50`,
-    ).bind(userId).all();
+      userId).all();
     return { items: results || [] };
   }
 
   async confirmPaidCardIntent({ intentId, userId, walletAddress }, nowSec, audit = null) {
-    const row = await this.db.prepare('SELECT * FROM quest_card_paid_intents WHERE intent_id = ? AND user_id = ?')
-      .bind(intentId, userId).first();
+    const row = await bindSql(this.db,
+      'SELECT * FROM quest_card_paid_intents WHERE intent_id = ? AND user_id = ?', intentId, userId).first();
     if (!row || row.wallet_key !== addressKey(walletAddress)) throw new QuestCardError('INTENT_NOT_FOUND', '付款单不存在', 404);
     if (row.cancelled_at !== null) throw new QuestCardError('PAYMENT_EXPIRED', '付款单未支付，已关闭', 409);
     const existing = async () => {
-      const linked = await this.db.prepare('SELECT output_card_id FROM quest_card_paid_intents WHERE intent_id = ?').bind(intentId).first();
+      const linked = await bindSql(this.db, 'SELECT output_card_id FROM quest_card_paid_intents WHERE intent_id = ?', intentId).first();
       if (!linked?.output_card_id) return null;
-      const card = mapCardRow(await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(linked.output_card_id).first());
+      const card = mapCardRow(await bindSql(this.db, 'SELECT * FROM quest_cards WHERE card_id = ?', linked.output_card_id).first());
       return row.kind === 'FUSE' ? { outputCard: card, alreadyCompleted: true } : { card, alreadyCompleted: true };
     };
     const completed = await existing();
@@ -1030,8 +1132,8 @@ export class D1QuestCardEngine {
     try {
       await this.db.batch([...statements, ...this._paidIntentAudit(row, audit, 'FINAL_NO_PAYMENT', nowSec)]);
     } catch (error) {
-      if (isNotNullAbortError(error) && await this.db.prepare('SELECT 1 FROM quest_card_events WHERE event_id = ?')
-        .bind('paid_evidence:' + row.intent_id).first()) {
+      if (isNotNullAbortError(error) && await bindSql(this.db,
+        'SELECT 1 FROM quest_card_events WHERE event_id = ?', 'paid_evidence:' + row.intent_id).first()) {
         throw new QuestCardError('PAID_INTENT_UNRESOLVED', '付款记录已更新，请重新核验原单', 409);
       }
       throw error;
@@ -1041,7 +1143,7 @@ export class D1QuestCardEngine {
 
   async resolvePaidCardIntent({ intentId, audit, nowSec }) {
     if (audit?.scope !== 'admin:write' || !audit.operatorId) throw new QuestCardError('FORBIDDEN', '管理写权限必需', 403);
-    const lookup = () => this.db.prepare('SELECT * FROM quest_card_paid_intents WHERE intent_id = ?').bind(intentId).first();
+    const lookup = () => bindSql(this.db, 'SELECT * FROM quest_card_paid_intents WHERE intent_id = ?', intentId).first();
     const row = await lookup();
     if (!row) throw new QuestCardError('INTENT_NOT_FOUND', '付款单不存在', 404);
     const terminal = (r) => r?.cancelled_at != null ? 'CANCELLED' : r?.output_card_id ? 'FULFILLED' : null;
@@ -1058,11 +1160,11 @@ export class D1QuestCardEngine {
   }
 
   async reconcileExpiredPaidCardIntents(nowSec, verifyNoPayment) {
-    const { results } = await this.db.prepare(
+    const { results } = await bindSql(this.db,
       `SELECT * FROM quest_card_paid_intents
        WHERE output_card_id IS NULL AND cancelled_at IS NULL AND expires_at <= ?
        ORDER BY last_check_at, expires_at, intent_id LIMIT 20`,
-    ).bind(nowSec).all();
+      nowSec).all();
     const failures = [];
     for (const row of results || []) {
       try {
@@ -1077,8 +1179,7 @@ export class D1QuestCardEngine {
           failures.push(error);
         }
       } finally {
-        await this.db.prepare('UPDATE quest_card_paid_intents SET last_check_at = ? WHERE intent_id = ?')
-          .bind(nowSec, row.intent_id).run();
+        await bindSql(this.db, 'UPDATE quest_card_paid_intents SET last_check_at = ? WHERE intent_id = ?', nowSec, row.intent_id).run();
       }
     }
     if (failures.length) throw failures[0];
@@ -1196,20 +1297,18 @@ export class D1QuestCardEngine {
             }),
             nowSec,
           ),
-        this.db
-          .prepare(
-            `INSERT INTO quest_cards (
+        bindSql(this.db,
+          `INSERT INTO quest_cards (
                card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
                tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'FUSION', ?, 'OWNED', NULL, ?, ?)`,
-          )
-          .bind(outId, serialNo, uid, wKey, spec.fusableTo, outSpec.faceValueRaw, outTradable, outFusable, effectiveTxHash || ids[0], nowSec, nowSec),
+          outId, serialNo, uid, wKey, spec.fusableTo, outSpec.faceValueRaw, outTradable, outFusable, effectiveTxHash || ids[0], nowSec, nowSec),
       ];
 
       if (paymentIntent) stmts.push(...this._completePaidCardIntentStmt(paymentIntent, outId, nowSec));
       try {
         await this.db.batch(stmts);
-        const outRow = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(outId).first();
+        const outRow = await bindSql(this.db, 'SELECT * FROM quest_cards WHERE card_id = ?', outId).first();
         return {
           outputCard: mapCardRow(outRow),
           burnedCount: requiredCount,
@@ -1234,10 +1333,9 @@ export class D1QuestCardEngine {
   async getPromoQuota(channel, tier) {
     const ch = String(channel || '').trim().toUpperCase();
     const t = normalizeTier(tier);
-    const row = await this.db
-      .prepare('SELECT channel, tier, cap_count, reserved_count, minted_count, updated_at FROM quest_card_promo_quotas WHERE channel = ? AND tier = ?')
-      .bind(ch, t)
-      .first();
+    const row = await bindSql(this.db,
+      'SELECT channel, tier, cap_count, reserved_count, minted_count, updated_at FROM quest_card_promo_quotas WHERE channel = ? AND tier = ?',
+      ch, t).first();
     if (!row) return null;
     return {
       channel: row.channel,
@@ -1254,14 +1352,11 @@ export class D1QuestCardEngine {
     const ch = String(channel || '').trim().toUpperCase();
     const t = normalizeTier(tier);
     const cap = Math.max(0, Math.floor(Number(capCount)));
-    await this.db
-      .prepare(
-        `INSERT INTO quest_card_promo_quotas (channel, tier, cap_count, reserved_count, minted_count, updated_at)
+    await bindSql(this.db,
+      `INSERT INTO quest_card_promo_quotas (channel, tier, cap_count, reserved_count, minted_count, updated_at)
          VALUES (?, ?, ?, 0, 0, ?)
          ON CONFLICT(channel, tier) DO UPDATE SET cap_count = excluded.cap_count, updated_at = excluded.updated_at`,
-      )
-      .bind(ch, t, cap, nowSec)
-      .run();
+      ch, t, cap, nowSec).run();
     return this.getPromoQuota(ch, t);
   }
 
@@ -1274,13 +1369,11 @@ export class D1QuestCardEngine {
     const stmts = [];
     for (const [tier, cnt] of agg.entries()) {
       stmts.push(
-        this.db
-          .prepare(
-            `UPDATE quest_card_promo_quotas
+        bindSql(this.db,
+          `UPDATE quest_card_promo_quotas
              SET reserved_count = reserved_count + ?, updated_at = ?
              WHERE channel = ? AND tier = ? AND (reserved_count + minted_count + ?) <= cap_count`,
-          )
-          .bind(cnt, nowSec, ch, tier, cnt),
+          cnt, nowSec, ch, tier, cnt),
         this.db
           .prepare(
             `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
@@ -1312,13 +1405,11 @@ export class D1QuestCardEngine {
     const stmts = [];
     for (const [tier, cnt] of agg.entries()) {
       stmts.push(
-        this.db
-          .prepare(
-            `UPDATE quest_card_promo_quotas
+        bindSql(this.db,
+          `UPDATE quest_card_promo_quotas
              SET reserved_count = MAX(0, reserved_count - ?), updated_at = ?
              WHERE channel = ? AND tier = ?`,
-          )
-          .bind(cnt, nowSec, ch, tier),
+          cnt, nowSec, ch, tier),
       );
     }
     try {
@@ -1334,19 +1425,7 @@ export class D1QuestCardEngine {
       .prepare('SELECT * FROM quest_card_promo_jobs WHERE channel = ? AND source_ref = ? LIMIT 1')
       .bind(String(channel || '').trim().toUpperCase(), String(sourceRef || '').trim())
       .first();
-    if (!row) return null;
-    return {
-      jobId: row.job_id,
-      channel: row.channel,
-      sourceRef: row.source_ref,
-      recipientUserId: row.recipient_user_id,
-      skuId: row.sku_id || null,
-      cardsJson: row.cards_json,
-      status: row.status,
-      errorDetail: row.error_detail || null,
-      createdAt: Number(row.created_at || 0),
-      updatedAt: Number(row.updated_at || 0),
-    };
+    return mapPromoJob(row);
   }
 
   async listPromoJobs({ status = null, channel = null, limit = 50 } = {}) {
@@ -1359,18 +1438,7 @@ export class D1QuestCardEngine {
       .prepare(`SELECT * FROM quest_card_promo_jobs ${where} ORDER BY created_at DESC LIMIT ?`)
       .bind(...binds, Math.max(1, Math.min(200, Number(limit) || 50)))
       .all();
-    return (res?.results || []).map((row) => ({
-      jobId: row.job_id,
-      channel: row.channel,
-      sourceRef: row.source_ref,
-      recipientUserId: row.recipient_user_id,
-      skuId: row.sku_id || null,
-      cardsJson: row.cards_json,
-      status: row.status,
-      errorDetail: row.error_detail || null,
-      createdAt: Number(row.created_at || 0),
-      updatedAt: Number(row.updated_at || 0),
-    }));
+    return (res?.results || []).map(mapPromoJob);
   }
 
   async enqueuePromoJob({ channel, sourceRef, recipientUserId, skuId = null, cards = [] }, nowSec = Math.floor(Date.now() / 1000)) {
@@ -1401,24 +1469,24 @@ export class D1QuestCardEngine {
     if (winMatch) return Number(winMatch[1]);
     if (ch === 'STAKE_REFERRAL') {
       try {
-        const row = await this.db.prepare('SELECT round_id FROM stake_referral_credits WHERE credit_id = ? LIMIT 1').bind(ref).first();
+        const row = await bindSql(this.db, 'SELECT round_id FROM stake_referral_credits WHERE credit_id = ? LIMIT 1', ref).first();
         if (row?.round_id != null) return Number(row.round_id);
       } catch {}
     }
     if (ch === 'ROUND_AIRDROP') {
       try {
-        const row = await this.db.prepare('SELECT round_id FROM round_jackpot_draws WHERE round_id = ? LIMIT 1').bind(Number(ref)).first();
+        const row = await bindSql(this.db, 'SELECT round_id FROM round_jackpot_draws WHERE round_id = ? LIMIT 1', Number(ref)).first();
         if (row?.round_id != null) return Number(row.round_id);
       } catch {}
     }
     if (ch === 'CHEST_REFERRAL') {
       let eventSec = 0;
       try {
-        const row = await this.db.prepare(
+        const row = await bindSql(this.db,
           `SELECT COALESCE(j.completed_at, o.updated_at, o.created_at) AS event_at
            FROM presale_orders o LEFT JOIN quest_card_chest_jobs j USING (order_id)
            WHERE o.order_id = ? LIMIT 1`,
-        ).bind(ref).first();
+          ref).first();
         eventSec = Number(row?.event_at || 0);
       } catch {
         try {
@@ -1428,11 +1496,11 @@ export class D1QuestCardEngine {
       }
       if (eventSec > 0) {
         try {
-          const r = await this.db.prepare(
+          const r = await bindSql(this.db,
             `SELECT round_id FROM rounds_cache
              WHERE stake_open_at > 0 AND stake_open_at <= ?
              ORDER BY stake_open_at DESC, round_id DESC LIMIT 1`,
-          ).bind(eventSec).first();
+            eventSec).first();
           return r ? Number(r.round_id) : 0;
         } catch {
           return 0;
@@ -1483,10 +1551,9 @@ export class D1QuestCardEngine {
       throw e;
     }
     if (existingJob?.status === 'COMPLETED') {
-      const res = await this.db
-        .prepare('SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC')
-        .bind(cardSourceKind, ref)
-        .all();
+      const res = await bindSql(this.db,
+        'SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC',
+        cardSourceKind, ref).all();
       return { minted: false, alreadyCompleted: true, job: existingJob, cards: (res?.results || []).map(mapCardRow) };
     }
 
@@ -1507,13 +1574,11 @@ export class D1QuestCardEngine {
       const jobId = existingJob?.jobId || `qcpj_${randomHex(6)}`;
       if (existingJob) {
         stmts.push(
-          this.db
-            .prepare(
-              `UPDATE quest_card_promo_jobs
+          bindSql(this.db,
+            `UPDATE quest_card_promo_jobs
                SET status = 'COMPLETED', recipient_user_id = ?, cards_json = ?, error_detail = NULL, updated_at = ?
                WHERE channel = ? AND source_ref = ? AND status IN ('PENDING', 'EXHAUSTED', 'NEEDS_REVIEW')`,
-            )
-            .bind(uid, cardsJson, nowSec, ch, ref),
+            uid, cardsJson, nowSec, ch, ref),
           this.db
             .prepare(
               `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
@@ -1523,13 +1588,11 @@ export class D1QuestCardEngine {
         );
       } else {
         stmts.push(
-          this.db
-            .prepare(
-              `INSERT INTO quest_card_promo_jobs
+          bindSql(this.db,
+            `INSERT INTO quest_card_promo_jobs
                  (job_id, channel, source_ref, recipient_user_id, sku_id, cards_json, status, error_detail, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETED', NULL, ?, ?)`,
-            )
-            .bind(jobId, ch, ref, uid, skuId ? String(skuId) : null, cardsJson, nowSec, nowSec),
+            jobId, ch, ref, uid, skuId ? String(skuId) : null, cardsJson, nowSec, nowSec),
         );
       }
 
@@ -1538,27 +1601,23 @@ export class D1QuestCardEngine {
       for (const [tier, cnt] of agg.entries()) {
         if (preReserved) {
           stmts.push(
-            this.db
-              .prepare(
-                `UPDATE quest_card_promo_quotas
+            bindSql(this.db,
+              `UPDATE quest_card_promo_quotas
                  SET reserved_count = reserved_count - ?, minted_count = minted_count + ?, updated_at = ?
                  WHERE channel = ? AND tier = ? AND reserved_count >= ?
                    AND EXISTS (
                      SELECT 1 FROM presale_order_reservations
                      WHERE order_id = ? AND promo_card_status = 'RESERVED' AND promo_card_tier = ? AND promo_card_count = ?
                    )`,
-              )
-              .bind(cnt, cnt, nowSec, ch, tier, cnt, markReservationOrderId, tier, cnt),
+              cnt, cnt, nowSec, ch, tier, cnt, markReservationOrderId, tier, cnt),
           );
         } else {
           stmts.push(
-            this.db
-              .prepare(
-                `UPDATE quest_card_promo_quotas
+            bindSql(this.db,
+              `UPDATE quest_card_promo_quotas
                  SET minted_count = minted_count + ?, updated_at = ?
                  WHERE channel = ? AND tier = ? AND (reserved_count + minted_count + ?) <= cap_count`,
-              )
-              .bind(cnt, nowSec, ch, tier, cnt),
+              cnt, nowSec, ch, tier, cnt),
           );
         }
         stmts.push(
@@ -1592,22 +1651,20 @@ export class D1QuestCardEngine {
           const sn = tSpec.serialTracked ? nextSerials[s.tier]++ : null;
           newCardIds.push(cid);
           stmts.push(
-            this.db
-              .prepare(
-                `INSERT INTO quest_cards (
+            bindSql(this.db,
+              `INSERT INTO quest_cards (
                    card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
                    tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OWNED', NULL, ?, ?)`,
-              )
-              .bind(cid, sn, uid, wKey, s.tier, tSpec.faceValueRaw, s.tradable ? 1 : 0, s.fusable ? 1 : 0, cardSourceKind, ref, nowSec, nowSec),
+              cid, sn, uid, wKey, s.tier, tSpec.faceValueRaw, s.tradable ? 1 : 0, s.fusable ? 1 : 0, cardSourceKind, ref, nowSec, nowSec),
           );
         }
       }
       if (markReservationOrderId) {
         stmts.push(
-          this.db
-            .prepare("UPDATE presale_order_reservations SET promo_card_status = 'MINTED', updated_at = ? WHERE order_id = ? AND promo_card_status = 'RESERVED'")
-            .bind(nowSec, markReservationOrderId),
+          bindSql(this.db,
+            "UPDATE presale_order_reservations SET promo_card_status = 'MINTED', updated_at = ? WHERE order_id = ? AND promo_card_status = 'RESERVED'",
+            nowSec, markReservationOrderId),
         );
       }
       if (postStmts.length) stmts.push(...postStmts);
@@ -1615,10 +1672,9 @@ export class D1QuestCardEngine {
 
       try {
         await this.db.batch(stmts);
-        const cardsRes = await this.db
-          .prepare('SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC')
-          .bind(cardSourceKind, ref)
-          .all();
+        const cardsRes = await bindSql(this.db,
+          'SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC',
+          cardSourceKind, ref).all();
         const job = await this.getPromoJob(ch, ref);
         return { minted: true, alreadyCompleted: false, job, cards: (cardsRes?.results || []).map(mapCardRow) };
       } catch (e) {
@@ -1637,10 +1693,9 @@ export class D1QuestCardEngine {
           if (/quest_card_promo_jobs/i.test(msg)) {
             const cur = await this.getPromoJob(ch, ref);
             if (cur?.status === 'COMPLETED') {
-              const res = await this.db
-                .prepare('SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC')
-                .bind(cardSourceKind, ref)
-                .all();
+              const res = await bindSql(this.db,
+                'SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC',
+                cardSourceKind, ref).all();
               return { minted: false, alreadyCompleted: true, job: cur, cards: (res?.results || []).map(mapCardRow) };
             }
           }
@@ -1650,10 +1705,9 @@ export class D1QuestCardEngine {
         if (isNotNullAbortError(e)) {
           const cur = await this.getPromoJob(ch, ref);
           if (cur?.status === 'COMPLETED') {
-            const res = await this.db
-              .prepare('SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC')
-              .bind(cardSourceKind, ref)
-              .all();
+            const res = await bindSql(this.db,
+              'SELECT * FROM quest_cards WHERE source_kind = ? AND source_ref = ? ORDER BY created_at ASC',
+              cardSourceKind, ref).all();
             return { minted: false, alreadyCompleted: true, job: cur, cards: (res?.results || []).map(mapCardRow) };
           }
           if (preStmts.length > 0) {
@@ -1690,17 +1744,15 @@ export class D1QuestCardEngine {
   }
 
   async _chestReferralReservation(orderId, specs) {
-    const legacyCredit = await this.db
-      .prepare("SELECT 1 FROM presale_referral_credits WHERE order_id = ? AND status IN ('CREDITED', 'CREDITING', 'NEEDS_REVIEW')")
-      .bind(orderId)
-      .first();
+    const legacyCredit = await bindSql(this.db,
+      "SELECT 1 FROM presale_referral_credits WHERE order_id = ? AND status IN ('CREDITED', 'CREDITING', 'NEEDS_REVIEW')",
+      orderId).first();
     if (legacyCredit) {
       throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT', '历史返佣需人工核对', 409);
     }
-    const reservation = await this.db
-      .prepare('SELECT promo_card_status, promo_card_tier, promo_card_count FROM presale_order_reservations WHERE order_id = ?')
-      .bind(orderId)
-      .first();
+    const reservation = await bindSql(this.db,
+      'SELECT promo_card_status, promo_card_tier, promo_card_count FROM presale_order_reservations WHERE order_id = ?',
+      orderId).first();
     if (!reservation || reservation.promo_card_status === 'NONE') return {};
     if (reservation.promo_card_status === 'MINTED') {
       // An overlapping worker may have completed the job after this caller selected it.
@@ -1822,9 +1874,9 @@ export class D1QuestCardEngine {
     try {
       const order = typeof orderLookup === 'function'
         ? await orderLookup(row.source_ref)
-        : await this.db.prepare('SELECT order_id AS orderId, sku_id AS skuId, ton_nano AS tonNano FROM presale_orders WHERE order_id = ?')
-            .bind(row.source_ref)
-            .first();
+        : await bindSql(this.db,
+          'SELECT order_id AS orderId, sku_id AS skuId, ton_nano AS tonNano FROM presale_orders WHERE order_id = ?',
+          row.source_ref).first();
       await broadcaster.notifyReferralCardReward({ order, recipientUserId: uid, cards: specs, sourceRef: row.source_ref, nowSec });
     } catch {
       // Notification failures do not change the issuance result.
@@ -1835,10 +1887,9 @@ export class D1QuestCardEngine {
     const summary = { completed: 0, review: 0, exhausted: 0, skipped: 0 };
     let pendingRes;
     try {
-      pendingRes = await this.db
-        .prepare("SELECT * FROM quest_card_promo_jobs WHERE status = 'PENDING' ORDER BY updated_at ASC, job_id ASC LIMIT ?")
-        .bind(Math.max(1, Math.min(100, Number(limit) || 20)))
-        .all();
+      pendingRes = await bindSql(this.db,
+        "SELECT * FROM quest_card_promo_jobs WHERE status = 'PENDING' ORDER BY updated_at ASC, job_id ASC LIMIT ?",
+        Math.max(1, Math.min(100, Number(limit) || 20))).all();
     } catch (e) {
       if (/no such table/i.test(String(e?.message || e))) return summary;
       throw e;
@@ -1870,10 +1921,9 @@ export class D1QuestCardEngine {
         await markReview('UNRESOLVABLE_RECIPIENT');
         continue;
       }
-      const dupCard = await this.db
-        .prepare('SELECT card_id FROM quest_cards WHERE source_kind = ? AND source_ref = ? LIMIT 1')
-        .bind(row.channel, row.source_ref)
-        .first();
+      const dupCard = await bindSql(this.db,
+        'SELECT card_id FROM quest_cards WHERE source_kind = ? AND source_ref = ? LIMIT 1',
+        row.channel, row.source_ref).first();
       if (dupCard) {
         await markReview('HISTORICAL_DUPLICATE_CONFLICT');
         continue;
@@ -1924,14 +1974,11 @@ export class D1QuestCardEngine {
       throw new QuestCardError('SLOT_LIMIT_EXCEEDED', `单轮最多插入 ${MAX_SLOTS_PER_ROUND} 张冲关卡`, 400);
     }
 
-    const usedRow = await this.db
-      .prepare(
-        `SELECT COALESCE(SUM(card_count), 0) AS used_slots, COALESCE(SUM(free_card_count), 0) AS used_free
+    const usedRow = await bindSql(this.db,
+      `SELECT COALESCE(SUM(card_count), 0) AS used_slots, COALESCE(SUM(free_card_count), 0) AS used_free
          FROM quest_card_stake_intents
          WHERE round_id = ? AND status IN ('PENDING', 'REVIEW', 'VERIFIED') AND (user_id = ? OR wallet_key = ?)`,
-      )
-      .bind(rId, uid, wKey)
-      .first();
+      rId, uid, wKey).first();
     const usedSlots = Number(usedRow?.used_slots || 0);
     const usedFreeSlots = Number(usedRow?.used_free || 0);
     if (usedSlots > 0 || (/^\d+$/.test(String(baselineStakeRaw)) && BigInt(baselineStakeRaw) > 0n)) {
@@ -1977,9 +2024,8 @@ export class D1QuestCardEngine {
            WHERE card_id IN (${placeholders}) AND owner_user_id = ? AND status = 'OWNED'`,
         )
         .bind(rId, nowSec, ...ids, uid),
-      this.db
-        .prepare(
-          `INSERT INTO quest_card_stake_intents (
+      bindSql(this.db,
+        `INSERT INTO quest_card_stake_intents (
              intent_id, round_id, user_id, wallet_key, wallet_address, card_ids_json, card_count,
              free_card_count, highest_tier, total_face_raw, baseline_stake_raw, expires_at,
              stake_tx_hash, card_verified, status, created_at, updated_at
@@ -1987,8 +2033,7 @@ export class D1QuestCardEngine {
              ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0,
              CASE WHEN (SELECT changes()) = ? THEN 'PENDING' ELSE NULL END, ?, ?
            )`,
-        )
-        .bind(intentId, rId, uid, wKey, walletAddress, JSON.stringify(ids), ids.length, freeCount, highestTier, totalFace.toString(), safeBaseline, expiresAt, ids.length, nowSec, nowSec),
+        intentId, rId, uid, wKey, walletAddress, JSON.stringify(ids), ids.length, freeCount, highestTier, totalFace.toString(), safeBaseline, expiresAt, ids.length, nowSec, nowSec),
       this.db
         .prepare(
           `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
@@ -2055,9 +2100,9 @@ export class D1QuestCardEngine {
 
     const placeholders = cardIds.map(() => '?').join(',');
     const stmts = [
-      this.db
-        .prepare("UPDATE quest_card_stake_intents SET status = 'CANCELLED', updated_at = ? WHERE intent_id = ? AND status = 'PENDING' AND signing_prepared_at IS NULL")
-        .bind(nowSec, row.intent_id),
+      bindSql(this.db,
+        "UPDATE quest_card_stake_intents SET status = 'CANCELLED', updated_at = ? WHERE intent_id = ? AND status = 'PENDING' AND signing_prepared_at IS NULL",
+        nowSec, row.intent_id),
       this.db
         .prepare(
           `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
@@ -2080,7 +2125,7 @@ export class D1QuestCardEngine {
   }
 
   async prepareStakeSigning({ intentId, userId, walletAddress }, nowSec) {
-    const result = await this.db.prepare(
+    const result = await bindSql(this.db,
       `UPDATE quest_card_stake_intents SET signing_prepared_at = ?, updated_at = ?
        WHERE intent_id = ? AND user_id = ? AND wallet_key = ? AND status = 'PENDING'
          AND signing_prepared_at IS NULL AND expires_at > ?
@@ -2093,7 +2138,7 @@ export class D1QuestCardEngine {
              AND other.intent_id != quest_card_stake_intents.intent_id
              AND (other.status = 'VERIFIED' OR (other.status IN ('PENDING','REVIEW') AND other.signing_prepared_at IS NOT NULL))
          ) RETURNING expires_at`,
-    ).bind(nowSec, nowSec, intentId, userId, addressKey(walletAddress), nowSec + 30).first();
+      nowSec, nowSec, intentId, userId, addressKey(walletAddress), nowSec + 30).first();
     if (!result) {
       throw new QuestCardError('STAKE_NOT_PREPARABLE', '冲关卡锁仓签名已准备或预登记已失效，请查询原单', 409);
     }
@@ -2104,17 +2149,16 @@ export class D1QuestCardEngine {
   // no-payment proof. A later index outage must not erase observed evidence.
   async _emptyStakeScan(intentId, proof) {
     if (proof?.verified !== false || Object.keys(proof).length !== 1) return false;
-    return !await this.db.prepare('SELECT 1 FROM quest_card_events WHERE event_id = ?')
-      .bind(`stake_evidence:${intentId}`).first();
+    return !await bindSql(this.db, 'SELECT 1 FROM quest_card_events WHERE event_id = ?', `stake_evidence:${intentId}`).first();
   }
 
   async reconcilePreparedStakes(nowSec, { verifyNoPayment } = {}) {
     if (!this.requireOnchainVerification || !this.stakeDepositVerifier) return;
-    const fetchDue = (status, delay, limit) => this.db.prepare(
+    const fetchDue = (status, delay, limit) => bindSql(this.db,
       `SELECT intent_id, user_id, wallet_address, round_id, card_ids_json, expires_at, signing_prepared_at, created_at, status
        FROM quest_card_stake_intents WHERE status = ? AND signing_prepared_at IS NOT NULL AND updated_at <= ?
        ORDER BY updated_at, intent_id LIMIT ?`,
-    ).bind(status, nowSec - delay, limit).all();
+      status, nowSec - delay, limit).all();
     const [pending, review] = await Promise.all([fetchDue('PENDING', 30, 10), fetchDue('REVIEW', 600, 2)]);
     for (const intent of [...pending.results, ...review.results]) {
       try {
@@ -2146,9 +2190,9 @@ export class D1QuestCardEngine {
           continue;
         }
 
-        await this.db.prepare(
+        await bindSql(this.db,
           "UPDATE quest_card_stake_intents SET updated_at = ? WHERE intent_id = ? AND status IN ('PENDING','REVIEW')",
-        ).bind(nowSec, intent.intent_id).run();
+          nowSec, intent.intent_id).run();
         // An individual RPC or evidence error must not prevent the remaining
         // intents in this batch from being reconciled.
         if (error?.code !== 'ONCHAIN_TX_PENDING') console.error('[stake-reconcile] intent failed');
@@ -2181,7 +2225,7 @@ export class D1QuestCardEngine {
       throw new QuestCardError('FORBIDDEN', '管理写权限必需', 403);
     }
     if (!this.noPaymentVerifier) throw new QuestCardError('ONCHAIN_VERIFIER_UNAVAILABLE', '链上无付款核验未配置', 503);
-    const row = await this.db.prepare('SELECT * FROM quest_card_stake_intents WHERE intent_id = ?').bind(String(intentId || '')).first();
+    const row = await bindSql(this.db, 'SELECT * FROM quest_card_stake_intents WHERE intent_id = ?', String(intentId || '')).first();
     if (!row || row.signing_prepared_at == null || !['PENDING', 'REVIEW'].includes(row.status)) throw new QuestCardError('STAKE_REVIEW_NOT_FOUND', '未找到可核验的锁仓意图', 404);
     const deadline = Math.max(Number(row.expires_at || 0), Number(row.signing_prepared_at || 0) + 300);
     if (nowSec <= deadline + 86400) throw new QuestCardError('STAKE_REVIEW_TOO_EARLY', '锁仓意图尚未达到人工核验等待期', 409);
@@ -2227,10 +2271,10 @@ export class D1QuestCardEngine {
     const placeholders = ids.map(() => '?').join(',');
     try {
       await this.db.batch([
-        this.db.prepare(
+        bindSql(this.db,
           `UPDATE quest_card_stake_intents SET status = 'EXPIRED', updated_at = ?
            WHERE intent_id = ? AND status IN ('PENDING','REVIEW') AND signing_prepared_at = ? AND expires_at IS ? AND NOT EXISTS (SELECT 1 FROM quest_card_events WHERE event_id = 'stake_evidence:' || quest_card_stake_intents.intent_id)`,
-        ).bind(nowSec, intent.intent_id, intent.signing_prepared_at, intent.expires_at),
+          nowSec, intent.intent_id, intent.signing_prepared_at, intent.expires_at),
         this.db.prepare(
           `UPDATE quest_cards SET status = 'OWNED', locked_round_id = NULL, updated_at = ?
            WHERE changes() = 1 AND card_id IN (${placeholders})
@@ -2319,11 +2363,11 @@ export class D1QuestCardEngine {
     const placeholders = cardIds.map(() => '?').join(',');
     const stmts = [
       ...this._claimTxHashStmts([txHashClean], 'STAKE_VERIFY', row.intent_id, nowSec),
-      this.db
-        .prepare(`UPDATE quest_card_stake_intents SET status = 'VERIFIED', card_verified = 1, stake_tx_hash = ?, updated_at = ?
+      bindSql(this.db,
+        `UPDATE quest_card_stake_intents SET status = 'VERIFIED', card_verified = 1, stake_tx_hash = ?, updated_at = ?
           WHERE intent_id = ? AND status IN ('PENDING','REVIEW') AND NOT EXISTS (
-            SELECT 1 FROM quest_card_events WHERE event_id = ?)`)
-        .bind(txHashClean, nowSec, row.intent_id, `v17_reward_eligibility:${row.round_id}`),
+            SELECT 1 FROM quest_card_events WHERE event_id = ?)`,
+        txHashClean, nowSec, row.intent_id, `v17_reward_eligibility:${row.round_id}`),
       this.db
         .prepare(
           `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
@@ -2339,8 +2383,8 @@ export class D1QuestCardEngine {
       await this.db.batch(stmts);
     } catch (e) {
       if (isUniqueConstraintError(e) || isNotNullAbortError(e) || e?.code === 'TX_HASH_ALREADY_USED') {
-        const current = await this.db.prepare('SELECT status,stake_tx_hash FROM quest_card_stake_intents WHERE intent_id = ?')
-          .bind(row.intent_id).first();
+        const current = await bindSql(this.db,
+          'SELECT status,stake_tx_hash FROM quest_card_stake_intents WHERE intent_id = ?', row.intent_id).first();
         if (current?.status === 'VERIFIED' && normalizeTxHashKey(current.stake_tx_hash) === normalizeTxHashKey(txHashClean)) {
           return verifiedResult(current);
         }
@@ -2350,21 +2394,17 @@ export class D1QuestCardEngine {
       throw e;
     }
 
-    const slotSum = await this.db
-      .prepare("SELECT COALESCE(SUM(card_count), 0) AS total_slots FROM quest_card_stake_intents WHERE round_id = ? AND user_id = ? AND status = 'VERIFIED'")
-      .bind(Number(row.round_id), row.user_id)
-      .first();
+    const slotSum = await bindSql(this.db,
+      "SELECT COALESCE(SUM(card_count), 0) AS total_slots FROM quest_card_stake_intents WHERE round_id = ? AND user_id = ? AND status = 'VERIFIED'",
+      Number(row.round_id), row.user_id).first();
     let grantedDiscountVoucher = null;
     if (Number(slotSum?.total_slots || 0) >= MAX_SLOTS_PER_ROUND) {
       const nextRoundId = Number(row.round_id) + 1;
       const vid = `qdv_${randomHex(6)}`;
-      const ins = await this.db
-        .prepare(
-          `INSERT OR IGNORE INTO quest_card_discount_vouchers (voucher_id, user_id, valid_round_id, fee_bps, status, used_listing_id, created_at, updated_at)
+      const ins = await bindSql(this.db,
+        `INSERT OR IGNORE INTO quest_card_discount_vouchers (voucher_id, user_id, valid_round_id, fee_bps, status, used_listing_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, 'AVAILABLE', NULL, ?, ?)`,
-        )
-        .bind(vid, row.user_id, nextRoundId, MARKET_DISCOUNT_FEE_BPS, nowSec, nowSec)
-        .run();
+        vid, row.user_id, nextRoundId, MARKET_DISCOUNT_FEE_BPS, nowSec, nowSec).run();
       if (ins?.meta?.changes) {
         grantedDiscountVoucher = {
           voucherId: vid,
@@ -2400,10 +2440,9 @@ export class D1QuestCardEngine {
 
   async isWalletCardVerifiedForRound(walletAddress, roundId) {
     const wKey = addressKey(walletAddress);
-    const res = await this.db
-      .prepare('SELECT highest_tier FROM quest_card_stake_intents WHERE wallet_key = ? AND round_id = ? AND card_verified = 1')
-      .bind(wKey, Number(roundId))
-      .all();
+    const res = await bindSql(this.db,
+      'SELECT highest_tier FROM quest_card_stake_intents WHERE wallet_key = ? AND round_id = ? AND card_verified = 1',
+      wKey, Number(roundId)).all();
     const rows = res?.results || [];
     if (!rows.length) return { verified: false, highestTier: null, eligibleForHighTierDrops: false };
     let bestTier = rows[0].highest_tier;
@@ -2433,17 +2472,15 @@ export class D1QuestCardEngine {
     const wKey = addressKey(walletAddress);
     try {
       await this.db.batch([
-        this.db
-          .prepare("UPDATE quest_cards SET status = 'LISTED', updated_at = ? WHERE card_id = ? AND owner_user_id = ? AND status = 'OWNED' AND tradable = 1")
-          .bind(nowSec, card.card_id, uid),
-        this.db
-          .prepare(
-            `INSERT INTO quest_card_listings (
+        bindSql(this.db,
+          "UPDATE quest_cards SET status = 'LISTED', updated_at = ? WHERE card_id = ? AND owner_user_id = ? AND status = 'OWNED' AND tradable = 1",
+          nowSec, card.card_id, uid),
+        bindSql(this.db,
+          `INSERT INTO quest_card_listings (
                listing_id, card_id, seller_user_id, seller_wallet_key, seller_wallet_address,
                tier, face_value_raw, ask_a9_raw, fee_bps, status, created_at, updated_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN (SELECT changes()) = 1 THEN 'OPEN' ELSE NULL END, ?, ?)`,
-          )
-          .bind(listingId, card.card_id, uid, wKey, walletAddress, card.tier, card.face_value_raw, ask.toString(), MARKET_DEFAULT_FEE_BPS, nowSec, nowSec),
+          listingId, card.card_id, uid, wKey, walletAddress, card.tier, card.face_value_raw, ask.toString(), MARKET_DEFAULT_FEE_BPS, nowSec, nowSec),
         this._eventStmt('LIST', card.card_id, uid, { listingId, askA9Raw: ask.toString() }, nowSec, operationId),
       ]);
     } catch (e) {
@@ -2453,7 +2490,7 @@ export class D1QuestCardEngine {
       if (isNotNullAbortError(e)) throw new QuestCardError('CARD_NOT_AVAILABLE', '并发冲突：卡片状态已变更，已完整回滚', 409);
       throw e;
     }
-    const row = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(listingId).first();
+    const row = await bindSql(this.db, 'SELECT * FROM quest_card_listings WHERE listing_id = ?', listingId).first();
     return mapListingRow(row);
   }
 
@@ -2467,9 +2504,9 @@ export class D1QuestCardEngine {
 
     try {
       await this.db.batch([
-        this.db
-          .prepare("UPDATE quest_card_listings SET status = 'CANCELLED', updated_at = ? WHERE listing_id = ? AND status = 'OPEN'")
-          .bind(nowSec, row.listing_id),
+        bindSql(this.db,
+          "UPDATE quest_card_listings SET status = 'CANCELLED', updated_at = ? WHERE listing_id = ? AND status = 'OPEN'",
+          nowSec, row.listing_id),
         this.db
           .prepare(
             `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
@@ -2482,7 +2519,7 @@ export class D1QuestCardEngine {
       if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_LOCKED', '挂单已被锁定或成交，无法撤单', 409);
       throw e;
     }
-    const updated = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
+    const updated = await bindSql(this.db, 'SELECT * FROM quest_card_listings WHERE listing_id = ?', row.listing_id).first();
     return mapListingRow(updated);
   }
 
@@ -2501,13 +2538,11 @@ export class D1QuestCardEngine {
     // 将改价更新与 REPRICE 事件写入放入同一 D1 原子批次，防止并发锁单或事件失败导致价格与流水不一致
     try {
       await this.db.batch([
-        this.db
-          .prepare(
-            `UPDATE quest_card_listings
+        bindSql(this.db,
+          `UPDATE quest_card_listings
              SET ask_a9_raw = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?, updated_at = ?
              WHERE listing_id = ? AND seller_user_id = ? AND status = 'OPEN'`,
-          )
-          .bind(ask.toString(), split.sellerNetA9Raw, split.teamFeeA9Raw, nowSec, row.listing_id, uid),
+          ask.toString(), split.sellerNetA9Raw, split.teamFeeA9Raw, nowSec, row.listing_id, uid),
         this.db
           .prepare(
             `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
@@ -2519,7 +2554,7 @@ export class D1QuestCardEngine {
       if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_LOCKED', '挂单已被锁定或成交，无法改价', 409);
       throw e;
     }
-    const updated = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
+    const updated = await bindSql(this.db, 'SELECT * FROM quest_card_listings WHERE listing_id = ?', row.listing_id).first();
     return mapListingRow(updated);
   }
 
@@ -2528,133 +2563,110 @@ export class D1QuestCardEngine {
     const uid = String(userId || '').trim();
     const { safeLimit, safeOffset } = clampPagination({ limit, offset });
     const cursorObj = decodeMarketCursor(cursor, 'orders');
-    const conds = ['(seller_user_id = ? OR buyer_user_id = ?)'];
-    const binds = [uid, uid];
+    // Merge two ordered index ranges. A row matching both roles appears once,
+    // as seller, just like the original OR predicate. Page the merged result.
+    let filter = '';
+    const args = [];
     if (status) {
-      conds.push('status = ?');
-      binds.push(status);
+      filter += ' AND status = ?';
+      args.push(status);
     }
     if (cursorObj) {
-      conds.push('(created_at < ? OR (created_at = ? AND listing_id < ?))');
-      binds.push(cursorObj.createdAt, cursorObj.createdAt, cursorObj.listingId);
+      filter += ' AND (created_at, listing_id) < (?, ?)';
+      args.push(cursorObj.createdAt, cursorObj.listingId);
     }
-    const sql = cursorObj
-      ? `SELECT * FROM quest_card_listings WHERE ${conds.join(' AND ')} ORDER BY created_at DESC, listing_id DESC LIMIT ?`
-      : `SELECT * FROM quest_card_listings WHERE ${conds.join(' AND ')} ORDER BY created_at DESC, listing_id DESC LIMIT ? OFFSET ?`;
-    if (cursorObj) binds.push(safeLimit + 1);
-    else binds.push(safeLimit + 1, safeOffset);
-
-    const res = await this.db.prepare(sql).bind(...binds).all();
-    const items = (res?.results || []).map((r) => ({
-      ...mapListingRow(r),
-      role: r.seller_user_id === uid ? 'seller' : 'buyer',
-    }));
-    const hasMore = items.length > safeLimit;
-    const pageItems = items.slice(0, safeLimit);
-    const last = pageItems[pageItems.length - 1] || null;
-    return {
-      items: pageItems,
-      limit: safeLimit,
-      offset: cursorObj ? 0 : safeOffset,
-      nextOffset: !cursorObj && hasMore ? safeOffset + safeLimit : null,
-      nextCursor: hasMore && last ? encodeMarketCursor({ createdAt: last.createdAt, listingId: last.listingId }) : null,
-    };
+    const res = await this.db.prepare(`
+      SELECT * FROM quest_card_listings WHERE seller_user_id = ?${filter}
+      UNION ALL
+      SELECT * FROM quest_card_listings WHERE buyer_user_id = ? AND seller_user_id <> ?${filter}
+      ORDER BY created_at DESC, listing_id DESC LIMIT ? OFFSET ?`)
+      .bind(uid, ...args, uid, uid, ...args, safeLimit + 1, cursorObj ? 0 : safeOffset).all();
+    return marketPage(res?.results || [], r => ({
+      ...mapListingRow(r), role: r.seller_user_id === uid ? 'seller' : 'buyer',
+    }), { safeLimit, safeOffset, cursorObj });
   }
 
-  /** Batch 5 优化 + 阶段二 Keyset 游标：使用 SQL 索引分页 + SQL GROUP BY 地板价聚合，支持 cursor 深分页与 offset 夹紧。 */
   async listMarketTradeHistory(options = {}, nowSec = Math.floor(Date.now() / 1000)) {
     const query = marketTradeQuery(options, nowSec);
-    const cursorClause = query.cursor ? 'AND (updated_at < ? OR (updated_at = ? AND listing_id < ?))' : '';
-    const binds = [query.tier, query.rangeStart, query.rangeEnd];
-    if (query.cursor) binds.push(query.cursor.filledAt, query.cursor.filledAt, query.cursor.listingId);
-    binds.push(query.limit + 1);
+    // marketTradeQuery verifies the cursor is within the original time window.
+    // Seek to its exact (time, id) boundary instead of rereading earlier pages.
+    const upper = query.cursor ? '(updated_at, listing_id) < (?, ?)' : 'updated_at <= ?';
+    const end = query.cursor ? [query.cursor.filledAt, query.cursor.listingId] : [query.rangeEnd];
     const result = await this.db.prepare(`SELECT listing_id, tier, ask_a9_raw, updated_at FROM quest_card_listings
-      WHERE status = 'FILLED' AND tier = ? AND updated_at >= ? AND updated_at <= ? ${cursorClause}
-      ORDER BY updated_at DESC, listing_id DESC LIMIT ?`).bind(...binds).all();
-    const items = (result?.results || []).map((row) => ({
-      listingId: row.listing_id, tier: row.tier, askA9Raw: String(row.ask_a9_raw), filledAt: Number(row.updated_at),
-    }));
-    return marketTradePage(query, items);
+      WHERE status = 'FILLED' AND tier = ? AND updated_at >= ? AND ${upper}
+      ORDER BY updated_at DESC, listing_id DESC LIMIT ?`).bind(query.tier, query.rangeStart, ...end, query.limit + 1).all();
+    return marketTradePage(query, (result?.results || []).map(mapTradeRow));
   }
 
-  async listMarketListings({ tier = null, limit = 50, offset = 0, cursor = null, roundId = null, reconcileExpired = true } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  async listMarketListings({ view, tier = null, limit = 50, offset = 0, cursor = null, roundId = null, reconcileExpired = true } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     if (reconcileExpired) await this._releaseExpiredLocks(nowSec);
     const { safeLimit, safeOffset } = clampPagination({ limit, offset });
     const cursorObj = decodeMarketCursor(cursor, 'listings');
     const filterTier = tier ? normalizeTier(tier) : null;
 
-    const conds = ["status = 'OPEN'"];
-    const listBinds = [];
-    if (filterTier) {
-      conds.push('tier = ?');
-      listBinds.push(filterTier);
+    if (view === 'floors') {
+      const [prices] = await readBatch(this.db, [this.db.prepare(FLOOR_SQL)]);
+      const row = prices.results[0];
+      if (prices.results.length !== 1 || TIER_ORDER.some(tier => row?.[tier] === undefined)) {
+        throw new QuestCardError('CARD_READ_UNAVAILABLE', '冲关卡数据暂不可用', 503);
+      }
+      return marketFloors(tier => row[tier]);
     }
+
+    // A sparse tier must seek its own prices even before ANALYZE (migration 0021).
+    const source = filterTier ? `${OPEN_TIER} ?` : "FROM quest_card_listings WHERE status = 'OPEN'";
+    const args = filterTier ? [filterTier] : [];
+    const size = safeLimit + 1;
+    let page;
     if (cursorObj) {
-      conds.push('(LENGTH(ask_a9_raw) > ? OR (LENGTH(ask_a9_raw) = ? AND (ask_a9_raw > ? OR (ask_a9_raw = ? AND (created_at > ? OR (created_at = ? AND listing_id > ?))))))');
-      listBinds.push(cursorObj.len, cursorObj.len, cursorObj.ask, cursorObj.ask, cursorObj.createdAt, cursorObj.createdAt, cursorObj.listingId);
+      const { len, ask, createdAt, listingId } = cursorObj;
+      // Under BINARY collation appending the smallest byte moves just past
+      // the cursor. Seek there without reading the cursor row a second time.
+      // SQLite can merge on equality-bound columns without sorting the
+      // price tie or reading a temporary IN table. Use OPEN then T1..T5 as
+      // range tags only when ordered. Only the longer range varies in length.
+      // Otherwise keep length in the merge order with a singleton IN.
+      const tagged = filterTier && filterTier > 'OPEN';
+      page = this.db.prepare(`SELECT *, ${tagged ? 'status AS part, status' : 'LENGTH(ask_a9_raw)'} AS sort_key ${source}
+        AND LENGTH(ask_a9_raw) ${tagged ? '= ?' : 'IN (SELECT ?)'} AND (${PRICE_FIELDS}) >= (?, ?, ? || char(0))
+        UNION ALL
+        SELECT *, ${tagged ? 'tier, ' : ''}LENGTH(ask_a9_raw) ${source} AND LENGTH(ask_a9_raw) > ?
+        ORDER BY ${tagged ? 'part, ' : ''}sort_key, ${PRICE_FIELDS} LIMIT ?`)
+        .bind(...args, len, ask, createdAt, listingId, ...args, len, size);
+    } else {
+      page = this.db.prepare(`SELECT * ${source} ORDER BY ${PRICE_ORDER} LIMIT ? OFFSET ?`).bind(...args, size, safeOffset);
     }
-    const listSql = cursorObj
-      ? `SELECT * FROM quest_card_listings WHERE ${conds.join(' AND ')} ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT ?`
-      : `SELECT * FROM quest_card_listings WHERE ${conds.join(' AND ')} ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT ? OFFSET ?`;
-    if (cursorObj) listBinds.push(safeLimit + 1);
-    else listBinds.push(safeLimit + 1, safeOffset);
+
+    const paging = { safeLimit, safeOffset, cursorObj };
+    if (view === 'page') {
+      const [result] = await readBatch(this.db, [page]);
+      return marketPage(result.results, mapListingRow, paging, { view });
+    }
 
     // One snapshot after lock reconciliation. Neither the page nor competition
     // state is reused across requests.
     const [pageRes, aggRes, tradesRes, capsRes] = await readBatch(this.db, [
-      this.db.prepare(listSql).bind(...listBinds),
+      page,
       this.db.prepare(`SELECT counts.tier, counts.open_count,
         (SELECT ask_a9_raw FROM quest_card_listings WHERE status = 'OPEN' AND tier = counts.tier
-         ORDER BY LENGTH(ask_a9_raw), ask_a9_raw, created_at, listing_id LIMIT 1) AS floor_raw
+         ORDER BY ${PRICE_ORDER} LIMIT 1) AS floor_raw
         FROM (SELECT tier, COUNT(*) AS open_count FROM quest_card_listings WHERE status = 'OPEN' GROUP BY tier) counts`),
       this.db.prepare("SELECT listing_id, tier, ask_a9_raw, updated_at FROM quest_card_listings WHERE status = 'FILLED' ORDER BY updated_at DESC, listing_id DESC LIMIT 120"),
       ...(roundId ? [this._roundCapsQuery(roundId)] : []),
     ]);
 
-    const mapped = (pageRes?.results || []).map(mapListingRow);
-    const hasMore = mapped.length > safeLimit;
-    const filtered = mapped.slice(0, safeLimit);
-    const last = filtered[filtered.length - 1] || null;
-    const aggMap = new Map();
-    let totalAllOpen = 0;
-    for (const r of (aggRes?.results || [])) {
-      const cnt = Number(r.open_count || 0);
-      totalAllOpen += cnt;
-      aggMap.set(r.tier, { openCount: cnt, floorA9Raw: r.floor_raw ?? null });
+    const stats = new Map();
+    let totalOpen = 0;
+    for (const r of aggRes.results) {
+      const openCount = Number(r.open_count || 0);
+      if (!filterTier || filterTier === r.tier) totalOpen += openCount;
+      stats.set(r.tier, { openCount, floorA9Raw: r.floor_raw ?? null });
     }
-
-    const floorByTier = {};
-    for (const t of TIER_ORDER) {
-      const stat = aggMap.get(t) || { openCount: 0, floorA9Raw: null };
-      floorByTier[t] = {
-        openCount: stat.openCount,
-        floorA9Raw: stat.floorA9Raw,
-        lowStockPulse: (t === 'T4' || t === 'T5') && stat.openCount > 0 && stat.openCount < 5,
-        officialCapPriceRaw: QUEST_CARD_TIERS[t].officialCapPriceRaw,
-      };
-    }
-
-    const totalOpen = filterTier ? (floorByTier[filterTier]?.openCount || 0) : totalAllOpen;
-    const recentTrades = (tradesRes?.results || []).map((t) => ({
-      listingId: t.listing_id,
-      tier: t.tier,
-      askA9Raw: t.ask_a9_raw,
-      filledAt: Number(t.updated_at),
-    }));
+    const recentTrades = tradesRes.results.map(mapTradeRow);
     const supplyCaps = roundId ? this._roundCaps(roundId, capsRes) : null;
-    return {
-      items: filtered,
-      totalOpen,
-      limit: safeLimit,
-      offset: cursorObj ? 0 : safeOffset,
-      nextOffset: !cursorObj && hasMore ? safeOffset + safeLimit : null,
-      nextCursor: hasMore && last ? encodeMarketCursor({ ask: String(last.askA9Raw), createdAt: last.createdAt, listingId: last.listingId }) : null,
-      floorByTier,
-      recentTrades: recentTrades.slice(0, 10),
-      tradeHistory: recentTrades,
-      supplyCaps,
-      teamWalletAddress: this.teamWalletAddress,
-    };
+    return marketPage(pageRes.results, mapListingRow, paging, {
+      totalOpen, stats, recentTrades, supplyCaps, teamWalletAddress: this.teamWalletAddress,
+    });
   }
 
   async lockListingForBuy(
@@ -2678,10 +2690,9 @@ export class D1QuestCardEngine {
     let feeBps = MARKET_DEFAULT_FEE_BPS;
     let appliedVoucherId = null;
     if (currentRoundId) {
-      const vRow = await this.db
-        .prepare("SELECT * FROM quest_card_discount_vouchers WHERE user_id = ? AND valid_round_id = ? AND status = 'AVAILABLE'")
-        .bind(uid, Number(currentRoundId))
-        .first();
+      const vRow = await bindSql(this.db,
+        "SELECT * FROM quest_card_discount_vouchers WHERE user_id = ? AND valid_round_id = ? AND status = 'AVAILABLE'",
+        uid, Number(currentRoundId)).first();
       if (vRow) {
         feeBps = Number(vRow.fee_bps);
         appliedVoucherId = vRow.voucher_id;
@@ -2698,12 +2709,11 @@ export class D1QuestCardEngine {
     const stmts = [];
     if (appliedVoucherId) {
       stmts.push(
-        this.db
-          .prepare("UPDATE quest_card_discount_vouchers SET status = 'LOCKED', used_listing_id = ?, updated_at = ? WHERE voucher_id = ? AND status = 'AVAILABLE'")
-          .bind(row.listing_id, nowSec, appliedVoucherId),
-        this.db
-          .prepare(
-            `UPDATE quest_card_listings
+        bindSql(this.db,
+          "UPDATE quest_card_discount_vouchers SET status = 'LOCKED', used_listing_id = ?, updated_at = ? WHERE voucher_id = ? AND status = 'AVAILABLE'",
+          row.listing_id, nowSec, appliedVoucherId),
+        bindSql(this.db,
+          `UPDATE quest_card_listings
              SET status = CASE WHEN (SELECT changes()) > 0 THEN 'LOCKED' ELSE NULL END,
                  buyer_user_id = ?, buyer_wallet_key = ?, buyer_wallet_address = ?,
                  order_memo = ?, fee_bps = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?, team_fee_wallet_address = ?,
@@ -2712,14 +2722,12 @@ export class D1QuestCardEngine {
              WHERE listing_id = ? AND status = 'OPEN' AND ask_a9_raw = ?
                AND (SELECT COUNT(*) FROM quest_card_listings WHERE status = 'LOCKED'
                     AND (buyer_user_id = ? OR buyer_wallet_key = ?)) < ?`,
-          )
-          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, teamWallet, appliedVoucherId, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw, uid, bKey, MARKET_MAX_BUYER_LOCKS),
+          uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, teamWallet, appliedVoucherId, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw, uid, bKey, MARKET_MAX_BUYER_LOCKS),
       );
     } else {
       stmts.push(
-        this.db
-          .prepare(
-            `UPDATE quest_card_listings
+        bindSql(this.db,
+          `UPDATE quest_card_listings
              SET status = 'LOCKED', buyer_user_id = ?, buyer_wallet_key = ?, buyer_wallet_address = ?,
                  order_memo = ?, fee_bps = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?, team_fee_wallet_address = ?,
                  applied_voucher_id = NULL, locked_round_id = ?, locked_at = ?, payment_submitted = 0, reconcile_status = NULL,
@@ -2727,8 +2735,7 @@ export class D1QuestCardEngine {
              WHERE listing_id = ? AND status = 'OPEN' AND ask_a9_raw = ?
                AND (SELECT COUNT(*) FROM quest_card_listings WHERE status = 'LOCKED'
                     AND (buyer_user_id = ? OR buyer_wallet_key = ?)) < ?`,
-          )
-          .bind(uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, teamWallet, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw, uid, bKey, MARKET_MAX_BUYER_LOCKS),
+          uid, bKey, buyerWalletAddress, memo, split.feeBps, split.sellerNetA9Raw, split.teamFeeA9Raw, teamWallet, currentRoundId ? Number(currentRoundId) : null, nowSec, lockUntil, nowSec, row.listing_id, row.ask_a9_raw, uid, bKey, MARKET_MAX_BUYER_LOCKS),
       );
     }
     stmts.push(
@@ -2763,7 +2770,7 @@ export class D1QuestCardEngine {
       throw e;
     }
 
-    const lockedRow = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
+    const lockedRow = await bindSql(this.db, 'SELECT * FROM quest_card_listings WHERE listing_id = ?', row.listing_id).first();
     return {
       listing: mapListingRow(lockedRow),
       appliedVoucherId,
@@ -2779,14 +2786,14 @@ export class D1QuestCardEngine {
 
   async reconcileExpiredMarketPayments(nowSec, { limit = 10, verifyNoPayment = null } = {}) {
     if (!this.requireOnchainVerification || !this.onchainTransferVerifier) return [];
-    const result = await this.db.prepare(
+    const result = await bindSql(this.db,
       `SELECT listing_id, buyer_user_id, buyer_wallet_address, seller_wallet_address, seller_net_a9_raw, team_fee_a9_raw, team_fee_wallet_address, order_memo, created_at, locked_at, lock_until, reconcile_status FROM quest_card_listings
        WHERE status = 'LOCKED' AND lock_until <= ?
          AND COALESCE(reconcile_status, '') != 'REFUND_REVIEW'
          AND (team_fee_wallet_address IS NULL OR payment_submitted = 1
            OR reconcile_status IN ('PAYMENT_PREPARED', 'PAYMENT_PREPARED_BOUNDED', 'PARTIAL_PAYMENT'))
        ORDER BY updated_at, listing_id LIMIT ?`,
-    ).bind(nowSec, Math.min(50, Math.max(1, Number(limit) || 10))).all();
+      nowSec, Math.min(50, Math.max(1, Number(limit) || 10))).all();
     const outcomes = [];
     for (const order of result?.results || []) {
       let wallets;
@@ -2861,9 +2868,9 @@ export class D1QuestCardEngine {
           }
         }
         // Only authoritative coverage through the payment deadline permits release.
-        await this.db.prepare(
+        await bindSql(this.db,
           "UPDATE quest_card_listings SET updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND order_memo = ?",
-        ).bind(nowSec, order.listing_id, order.order_memo).run();
+          nowSec, order.listing_id, order.order_memo).run();
         outcomes.push({ listingId: order.listing_id, status: error?.code || 'RECONCILIATION_ERROR' });
       }
     }
@@ -2876,14 +2883,14 @@ export class D1QuestCardEngine {
         AND buyer_wallet_key = ? AND order_memo = ?`).bind(listingId, buyerUserId, addressKey(walletAddress), memo).first();
     if (!row) throw new QuestCardError('PAYMENT_NOT_PREPARABLE', '该订单无法发起付款，请查询原单', 409);
     const wallets = requireMarketWalletSnapshot(row, { strict: this.requireOnchainVerification });
-    const result = await this.db.prepare(
+    const result = await bindSql(this.db,
       `UPDATE quest_card_listings
        SET reconcile_status = 'PAYMENT_PREPARED_BOUNDED', updated_at = ?
        WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?
          AND buyer_wallet_key = ? AND order_memo = ? AND lock_until > ?
          AND payment_submitted = 0 AND reconcile_status IS NULL AND team_fee_wallet_address = ?
        RETURNING lock_until`,
-    ).bind(nowSec, listingId, buyerUserId, addressKey(walletAddress), memo, nowSec + 30, wallets.team).first();
+      nowSec, listingId, buyerUserId, addressKey(walletAddress), memo, nowSec + 30, wallets.team).first();
     if (!result) {
       throw new QuestCardError('PAYMENT_NOT_PREPARABLE', '该订单无法发起付款，请查询原单', 409);
     }
@@ -2926,10 +2933,9 @@ export class D1QuestCardEngine {
       if (this.requireOnchainVerification && !paymentPrepared) {
         throw new QuestCardError('PAYMENT_PREPARATION_REQUIRED', '请先发起付款准备后再提交确认', 409);
       }
-      await this.db
-        .prepare("UPDATE quest_card_listings SET payment_submitted = 1, updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?")
-        .bind(nowSec, row.listing_id, uid)
-        .run();
+      await bindSql(this.db,
+        "UPDATE quest_card_listings SET payment_submitted = 1, updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?",
+        nowSec, row.listing_id, uid).run();
     }
 
     let realTxHash = null;
@@ -2951,11 +2957,11 @@ export class D1QuestCardEngine {
       } catch (e) {
         if (e?.code === 'PARTIAL_PAYMENT_DETECTED') {
           await this.db.batch([
-            this.db
-              .prepare(`UPDATE quest_card_listings SET payment_submitted = 1, reconcile_status = 'PARTIAL_PAYMENT', updated_at = ?
+            bindSql(this.db,
+              `UPDATE quest_card_listings SET payment_submitted = 1, reconcile_status = 'PARTIAL_PAYMENT', updated_at = ?
                 WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ? AND order_memo = ?
-                  AND COALESCE(reconcile_status, '') != 'REFUND_REVIEW'`)
-              .bind(nowSec, row.listing_id, uid, row.order_memo),
+                  AND COALESCE(reconcile_status, '') != 'REFUND_REVIEW'`,
+              nowSec, row.listing_id, uid, row.order_memo),
             this._eventStmt('PARTIAL_PAYMENT_RECONCILE', row.card_id, uid, {
               listingId: row.listing_id,
               matchedTransfers: e.matchedTransfers || [],
@@ -3002,8 +3008,8 @@ export class D1QuestCardEngine {
     // 单批真原子事务：占用全部 txHash + 条件更新挂单 FILLED + 校验 changes() > 0（否则整批回滚） + 过户卡片 + 核销绑定折扣券
     const stmts = [
       ...this._claimTxHashStmts(txHashesToClaim, 'MARKET_FILL', row.listing_id, nowSec),
-      this.db
-        .prepare(`UPDATE quest_card_listings SET status = 'FILLED', buy_tx_hash = ?, fee_tx_hash = ?, reconcile_status = NULL, updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?
+      bindSql(this.db,
+        `UPDATE quest_card_listings SET status = 'FILLED', buy_tx_hash = ?, fee_tx_hash = ?, reconcile_status = NULL, updated_at = ? WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?
           AND order_memo = ? AND team_fee_wallet_address = ?
           AND ((? IS NULL AND COALESCE(reconcile_status, '') != 'REFUND_REVIEW')
             OR (? IS NOT NULL AND NOT EXISTS (SELECT 1 FROM quest_card_events WHERE event_id = ?)))
@@ -3011,8 +3017,8 @@ export class D1QuestCardEngine {
           AND (applied_voucher_id IS NULL OR EXISTS (
             SELECT 1 FROM quest_card_discount_vouchers WHERE voucher_id = quest_card_listings.applied_voucher_id
               AND status = 'LOCKED' AND used_listing_id = quest_card_listings.listing_id
-          ))`)
-        .bind(realTxHash, feeTxHash, nowSec, row.listing_id, uid, row.order_memo, row.team_fee_wallet_address,
+          ))`,
+        realTxHash, feeTxHash, nowSec, row.listing_id, uid, row.order_memo, row.team_fee_wallet_address,
           refundPreparationEventId, refundPreparationEventId, refundPreparationEventId),
       this.db
         .prepare(
@@ -3020,15 +3026,15 @@ export class D1QuestCardEngine {
            VALUES (?, ?, CASE WHEN (SELECT changes()) > 0 THEN 'FILL' ELSE NULL END, ?, ?, ?)`,
         )
         .bind(`qce_${randomHex(6)}`, row.card_id, uid, JSON.stringify({ listingId: row.listing_id, txHash: realTxHash, feeTxHash, askA9Raw: row.ask_a9_raw, teamFeeA9Raw: row.team_fee_a9_raw }), nowSec),
-      this.db
-        .prepare("UPDATE quest_cards SET owner_user_id = ?, owner_wallet_key = ?, status = 'OWNED', updated_at = ? WHERE card_id = ? AND status = 'LISTED'")
-        .bind(row.buyer_user_id, row.buyer_wallet_key, nowSec, row.card_id),
+      bindSql(this.db,
+        "UPDATE quest_cards SET owner_user_id = ?, owner_wallet_key = ?, status = 'OWNED', updated_at = ? WHERE card_id = ? AND status = 'LISTED'",
+        row.buyer_user_id, row.buyer_wallet_key, nowSec, row.card_id),
     ];
     if (row.applied_voucher_id) {
       stmts.push(
-        this.db
-          .prepare("UPDATE quest_card_discount_vouchers SET status = 'USED', used_listing_id = ?, updated_at = ? WHERE voucher_id = ? AND status = 'LOCKED' AND used_listing_id = ?")
-          .bind(row.listing_id, nowSec, row.applied_voucher_id, row.listing_id),
+        bindSql(this.db,
+          "UPDATE quest_card_discount_vouchers SET status = 'USED', used_listing_id = ?, updated_at = ? WHERE voucher_id = ? AND status = 'LOCKED' AND used_listing_id = ?",
+          row.listing_id, nowSec, row.applied_voucher_id, row.listing_id),
       );
     }
 
@@ -3040,8 +3046,8 @@ export class D1QuestCardEngine {
       throw e;
     }
 
-    const updatedListing = await this.db.prepare('SELECT * FROM quest_card_listings WHERE listing_id = ?').bind(row.listing_id).first();
-    const updatedCard = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(row.card_id).first();
+    const updatedListing = await bindSql(this.db, 'SELECT * FROM quest_card_listings WHERE listing_id = ?', row.listing_id).first();
+    const updatedCard = await bindSql(this.db, 'SELECT * FROM quest_cards WHERE card_id = ?', row.card_id).first();
     return { listing: mapListingRow(updatedListing), card: mapCardRow(updatedCard), alreadyFilled: false };
   }
 
@@ -3093,20 +3099,18 @@ export class D1QuestCardEngine {
       const stmts = [
         ...this._batchDebit(t, false, 1, nowSec, null, 'OFFICIAL_CAP'),
         ...this._claimTxHashStmts(txHashesToClaim, 'OFFICIAL_CAP', cardId, nowSec),
-        this.db
-          .prepare(
-            `INSERT INTO quest_cards (
+        bindSql(this.db,
+          `INSERT INTO quest_cards (
                card_id, serial_no, owner_user_id, owner_wallet_key, tier, face_value_raw,
                tradable, fusable, source_kind, source_ref, status, locked_round_id, created_at, updated_at
              ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 'OFFICIAL_CAP', ?, 'OWNED', NULL, ?, ?)`,
-          )
-          .bind(cardId, serialNo, uid, wKey, t, spec.faceValueRaw, realTxHash, nowSec, nowSec),
+          cardId, serialNo, uid, wKey, t, spec.faceValueRaw, realTxHash, nowSec, nowSec),
         this._eventStmt('OFFICIAL_CAP', cardId, uid, { tier: t, txHash: realTxHash, paidA9Raw: paidStr, teamWalletAddress: teamWallet }, nowSec),
       ];
       if (paymentIntent) stmts.push(...this._completePaidCardIntentStmt(paymentIntent, cardId, nowSec));
       try {
         await this.db.batch(stmts);
-        const row = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(cardId).first();
+        const row = await bindSql(this.db, 'SELECT * FROM quest_cards WHERE card_id = ?', cardId).first();
         return { card: mapCardRow(row), paidA9Raw: paidStr, teamWalletAddress: teamWallet };
       } catch (e) {
         this._checkSupplyError(e);

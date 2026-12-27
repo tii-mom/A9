@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
-import { createSqliteD1, MIGRATIONS } from './helpers/test-env.mjs';
+import { createSqliteD1, createMiniflareD1, FRESH_SCHEMA, MIGRATIONS } from './helpers/test-env.mjs';
 import { D1QuestCardEngine } from '../src/d1-quest-card-store.mjs';
 import { D1SocialStore } from '../src/d1-growth-store.mjs';
 import { TonCenterClient } from '../src/toncenter.mjs';
@@ -26,6 +26,9 @@ test('inventory waits for rewards and both release passes before independent rea
       phases.push('read');
       assert.equal(stmts.length,4);
       assert.equal(new Set(stmts.map(s=>s._sql)).size,4);
+    }else{
+      assert.deepEqual(stmts.map(s=>s._sql.trim().split(' ')[0]),['UPDATE','UPDATE','SELECT']);
+      assert.match(stmts[2]._sql,/signing_prepared_at IS NULL/);
     }
     return batch(stmts);
   };
@@ -39,6 +42,92 @@ test('inventory waits for rewards and both release passes before independent rea
   }
   const results=await Promise.all([mine(alice),mine(bob)]);
   assert.deepEqual(results.map(r=>r.cards[0].ownerUserId),[alice,bob]);
+});
+
+test('inventory expiry fails closed and rechecks stake preparation after the candidate read',async()=>{
+  const db=createSqliteD1(FRESH_SCHEMA), batch=db.batch;
+  const engine=new D1QuestCardEngine({db});
+  for(const id of ['unsigned','racing','signed']){
+    await db.prepare(`INSERT INTO quest_cards (card_id,owner_user_id,tier,face_value_raw,source_kind,status,locked_round_id,created_at,updated_at)
+      VALUES (?,?,'T1','1','CHEST','LOCKED_IN_ROUND',1,1,1)`).bind(id,alice).run();
+    await db.prepare(`INSERT INTO quest_card_stake_intents (intent_id,round_id,user_id,wallet_key,wallet_address,card_ids_json,
+      card_count,highest_tier,total_face_raw,created_at,updated_at,expires_at,signing_prepared_at)
+      VALUES (?,1,?,?,?,?,1,'T1','1',1,1,10,?)`).bind(id,alice,alice,alice,JSON.stringify([id]),id==='signed'?9:null).run();
+  }
+  const read=()=>engine.listUserCards(alice,{},10);
+  for(const failure of [null,{results:null},{success:false,results:[]}]){
+    db.batch=async stmts=>[...(await batch(stmts)).slice(0,2),failure];
+    await assert.rejects(read(),{code:'CARD_READ_UNAVAILABLE'});
+  }
+  db.batch=async stmts=>{
+    const rows=await batch(stmts);
+    if(stmts.length===3){
+      assert.deepEqual(rows[2].results.map(r=>r.intent_id).sort(),['racing','unsigned']);
+      db.exec("UPDATE quest_card_stake_intents SET signing_prepared_at=10 WHERE intent_id='racing'");
+    }
+    return rows;
+  };
+  assert.deepEqual((await read()).cards.map(c=>[c.cardId,c.status]),[
+    ['racing','LOCKED_IN_ROUND'],['signed','LOCKED_IN_ROUND'],['unsigned','OWNED'],
+  ]);
+});
+
+test('inventory retains SQLite timestamp order including wide integers, REAL, UTF-8 and ties',async()=>{
+  const db=createSqliteD1(FRESH_SCHEMA);
+  const engine=new D1QuestCardEngine({db});
+  const times=['9007199254740992','9007199254740993','-9223372036854775808','\uE000','😀','1.5','1.500000000000001','10','10'];
+  for(const [i,time] of times.entries()){
+    await db.prepare(`INSERT INTO quest_cards (card_id,owner_user_id,tier,face_value_raw,source_kind,created_at,updated_at)
+      VALUES (?,?,'T1','1','CHEST',?,?)`).bind('c'+i,alice,time,time).run();
+  }
+  const expected=await db.prepare('SELECT card_id FROM quest_cards ORDER BY created_at DESC,status,tier,rowid').all();
+  const actual=await engine.listUserCards(alice,{reconcileExpired:false},10);
+  assert.deepEqual(actual.cards.map(c=>c.cardId),expected.results.map(r=>r.card_id));
+});
+
+test('inventory resets expanded fields for compact rows and preserves a frozen D1 response',async()=>{
+  const db=createSqliteD1(FRESH_SCHEMA), batch=db.batch;
+  const engine=new D1QuestCardEngine({db});
+  const read=async()=> (await engine.listUserCards(alice,{reconcileExpired:false},100)).cards;
+  db.batch=async stmts=>{
+    const rows=await batch(stmts);
+    rows[0].results.forEach(Object.freeze);
+    Object.freeze(rows[0].results);
+    return rows;
+  };
+  const add=db.prepare(`INSERT INTO quest_cards
+    (card_id,owner_user_id,owner_wallet_key,tier,face_value_raw,source_kind,source_ref,locked_round_id,created_at,updated_at)
+    VALUES (?,?,?,'T1',?,'CHEST',?,?,?,?)`);
+  await add.bind('a',alice,bob,'77','legacy',3,20,25).run();
+  await add.bind('b',alice,alice,'100000000000',null,null,20,20).run();
+  await add.bind('c',alice,alice,'100000000000',null,null,10,10).run();
+  const cards=await read();
+  assert.deepEqual(cards.map(c=>[c.cardId,c.ownerWalletKey,c.faceValueRaw,c.sourceRef,c.lockedRoundId,c.updatedAt]),[
+    ['a',bob,'77','legacy',3,25],['b',alice,'100000000000',null,null,20],['c',alice,'100000000000',null,null,10],
+  ]);
+  await add.bind('d',alice,alice,'100000000000',null,null,30,30).run();
+  assert.deepEqual((await read()).map(c=>c.cardId),['d','a','b','c']);
+  assert.deepEqual(cards.map(c=>c.cardId),['a','b','c']);
+});
+
+test('native D1 inventory reads 5000 cards once and keeps insertion order at equal seconds',async t=>{
+  const local=await createMiniflareD1();
+  if(!local)return t.skip('Miniflare unavailable');
+  t.after(()=>local.dispose());
+  const {db}=local, reads=[];
+  await db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<5000)
+    INSERT INTO quest_cards(card_id,owner_user_id,owner_wallet_key,tier,face_value_raw,source_kind,created_at,updated_at)
+    SELECT 'o'||i,'u','u','T1','1','CHEST',i/3,i/3 FROM n`).run();
+  const tracked={prepare:sql=>db.prepare(sql),batch:async stmts=>{
+    const rows=await db.batch(stmts);
+    reads.push(rows.map(r=>r.meta.rows_read));
+    return rows;
+  }};
+  const result=await new D1QuestCardEngine({db:tracked}).listUserCards('u',{},10);
+  assert.deepEqual(reads.map(a=>a.length),[3,4]);
+  assert.equal(reads[1][0],5000);
+  assert.equal(result.cards.length,5000);
+  assert.deepEqual(result.cards.slice(0,3).map(c=>c.cardId),['o4998','o4999','o5000']);
 });
 
 test('market waits for release, reads one consistent batch, never serves a previous page on failure',async()=>{

@@ -1,22 +1,26 @@
 // Read-only v17.5 illustrated edition. No demo exporter or runtime data dependencies.
 import {readFileSync} from 'node:fs'
 import {createHash} from 'node:crypto'
-import {cardFace,icon} from '../js/primitives.js'
+import {cardFace,icon as inlineIcon} from '../js/primitives.js'
 import {iconLinks} from '../reader.mjs'
 import {a9Display,a9Markup} from '../js/money.js'
 import {model} from './math.mjs'
 import {illustratedDisclosures} from '../c-docs.mjs'
 
+// The reader sheet supplies the shared stroke. Keep each icon's own weight.
+const icon=(key,size)=>inlineIcon(key,size).replace(' fill="none" stroke="currentColor"','').replace(' stroke-linecap="round" stroke-linejoin="round"','')
 const {passes,path,fmt,unit,budget}=model()
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8').replaceAll('\r\n','\n')
 const variants=['','en','light','en-light']
 const directory=v=>'greenpaper/'+(v?v+'/':'')
 const script='greenpaper/reader.js'
 const csv='greenpaper/steps.csv'
+export const illustratedStyle=read('style.css')
 export const illustratedAssets=Object.freeze([...variants.map(v=>directory(v)+'index.html'),script,csv])
 const usd=p=>'$'+fmt(p,8), ks=[130,150,200]
-export function addIllustratedPaper(files){
- const source="'use strict';\nconst model="+model.toString()+';\n'+a9Display.toString()+'\n'+a9Markup.toString()+'\n'+read('ui.js')
+export async function addIllustratedPaper(files, transform){
+ const reader="'use strict';\nconst model="+model.toString()+';\n'+a9Display.toString()+'\n'+a9Markup.toString()+'\n'+read('ui.js')
+ const {code:source}=await transform(reader,{format:'iife',minify:true,charset:'utf8',target:'es2022'})
  const integrity='sha256-'+createHash('sha256').update(source).digest('base64')
  files.set(script,source)
  files.set(csv,['fixed,factor_pct,step,base_E8,target_E8',...[false,true].flatMap(f=>
@@ -32,7 +36,9 @@ function render(view,integrity){
    return '/'+name+(v?'/'+v+'/':name==='greenpaper'?'/':'.html')
  }
  const home='/?'+(en?'lang=en&amp;':'')+'theme='+(light?'light':'dark')
- const table=(header,rows)=>'<table><thead><tr>'+header.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table>'
+ // Adjacent cells and rows implicitly close their predecessors in HTML.
+ const table=(header,rows)=>'<table><thead><tr>'+header.map(x=>'<th>'+x).join('')+'</thead><tbody>'+
+   rows.map(row=>'<tr>'+row.map(x=>'<td>'+x).join('')).join('')+'</tbody></table>'
  const names=t(['用户冲关奖励','团队池','国库留存'],['Quest rewards','Team pool','Treasury'])
  const colors=['#31F92E','#87bcff','#b5a0ff']
  const contracts=[
@@ -52,7 +58,7 @@ function render(view,integrity){
  const userBase=budget(7000000000n*unit,0,0n), teamBase=budget(1200000000n*unit,0,0n)
  const fields=t(['当轮预算','总锁仓本金','个人本金'],['Bonus budget','Total locked','My part of that total'])
  const description=t('A9 绿皮书（v17.5）：70 亿 A9 冲关奖励的分配、12 小时冲价 12 段至少 8 段达标、目标价与 2,435 轮账本、14 天逐秒解锁及本金损失说明。','A9 illustrated Greenpaper (v17.5): 7 billion A9 quest rewards, at least 8 of 12 hourly intervals at target, the 2,435-round ledger, 14-day vesting and principal-loss disclosures.')
- const html=`<!doctype html><html lang="${t('zh-CN','en')}" class="${light?'light':''}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>A9 · ${t('绿皮书','Greenpaper')} · v17.5</title><meta name="description" content="${description}">${iconLinks}<style>${read('style.css')}</style><noscript><style>.interactive{display:none}</style></noscript></head><body>
+ const html=`<!doctype html><html lang="${t('zh-CN','en')}" class="${light?'light':''}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>A9 · ${t('绿皮书','Greenpaper')} · v17.5</title><meta name="description" content="${description}">${iconLinks}<style>${illustratedStyle}</style><noscript><style>.interactive{display:none}</style></noscript></head><body>
 <header><nav><a href="${home}"><img src="/mark.svg" width="34" height="34" alt="A9">A9</a>
 <span id="chapter" aria-hidden="true"></span><a href="#paper-toc">${t('目录','Index')}</a>
 <a class="switch" href="${link('greenpaper',!en)}">${t('English','中文')}</a>

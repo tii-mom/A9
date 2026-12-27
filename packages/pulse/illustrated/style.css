@@ -1,5 +1,6 @@
 @font-face{font-family:Rubik;font-weight:300 900;font-display:swap;src:url(/fonts/rubik-ui.woff2)}
 *{box-sizing:border-box}
+.a9-icon{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
 html{
  --bg:#04090C;--fg:#f6faf9;--ink:#b2bfbd;--lime:#31F92E;--neon:#31F92E;--line:#232f32;
  --pad:#0d1519;--well:#131f22;--risk:#ffb68a;--sky:#94ccff;--shade:#030708;
@@ -191,11 +192,11 @@ a[download]{padding:12px 0;color:var(--lime);font-weight:550}
  container-type:inline-size;box-shadow:-4px 6px 16px #0003,inset 0 1px 1px #ffffff9c,inset 0 -2px 2px #0004;
  transform-origin:50% 140%;transform:rotate(calc((var(--rank) - 3)*7deg))}
 .pass+.pass{margin-left:-4.5%}
-.pass-1{--paper:linear-gradient(132deg,#bcc4cd,#f9fcff 29%,#a8b2ba 67%,#f4fcff);--print:#141c20}
-.pass-2{--paper:linear-gradient(125deg,#98ff73,#34ef32 32%,#1fd528 68%,#78ff77);--print:#061c0a}
-.pass-3{--paper:linear-gradient(130deg,#292e35,#464c50 23%,#1c2124 46%,#0c0d10 74%,#333a40);--print:#e9f0ee}
-.pass-4{--paper:linear-gradient(125deg,#1b382b,#27895c 22%,#083e34 46%,#0a2620 75%,#247e65);--print:#b7ffda}
-.pass-5{--paper:linear-gradient(130deg,#ae9bf5,#a2e3fc 22%,#b8ffde 42%,#f0cfff 59%,#b2b6ff 83%,#d5fff0);--print:#181933}
+.pass-1{--rank:1;--paper:linear-gradient(132deg,#bcc4cd,#f9fcff 29%,#a8b2ba 67%,#f4fcff);--print:#141c20}
+.pass-2{--rank:2;--paper:linear-gradient(125deg,#98ff73,#34ef32 32%,#1fd528 68%,#78ff77);--print:#061c0a}
+.pass-3{--rank:3;--paper:linear-gradient(130deg,#292e35,#464c50 23%,#1c2124 46%,#0c0d10 74%,#333a40);--print:#e9f0ee}
+.pass-4{--rank:4;--paper:linear-gradient(125deg,#1b382b,#27895c 22%,#083e34 46%,#0a2620 75%,#247e65);--print:#b7ffda}
+.pass-5{--rank:5;--paper:linear-gradient(130deg,#ae9bf5,#a2e3fc 22%,#b8ffde 42%,#f0cfff 59%,#b2b6ff 83%,#d5fff0);--print:#181933}
 .pass i{position:absolute;inset:0;opacity:.17;background:repeating-radial-gradient(ellipse 55% 38% at 85% 52%,transparent 0 2.4cqw,currentColor 2.7cqw 3cqw,transparent 3.2cqw 4.8cqw);transform:rotate(-30deg) scale(1.6)}
 .pass:after{content:"";position:absolute;inset:4% 5%;border:1px solid currentColor;border-radius:7% / 5%;opacity:.23}
 .pass-tier{position:absolute;top:8%;left:11%;font-size:14cqw;line-height:1;font-weight:680;letter-spacing:-.065em;transform:skewX(-10deg)}

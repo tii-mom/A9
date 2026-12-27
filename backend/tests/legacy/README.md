@@ -17,7 +17,16 @@
 | `v174-pool.test.mjs` | `tests/v174-pool.test.mjs` | 旧 v17.4 实验池脚本测试；依赖旧 `ops/v174/pools.mjs`。 |
 | `v174-reader.test.mjs` | `tests/v174-reader.test.mjs` | 旧 v17.4 实验流式读取测试；依赖旧 `ops/v174/samples.mjs`。 |
 
-说明：
+## 青铜实验环境
+
+`bronze-order-gateway.mjs` 和 `bronze-lab-chain.mjs` 仅供 R39 本地模拟器使用。当前 Worker、服务端和默认测试均不调用这两个入口。保留上表中的原测试，正式青铜销售门禁及签名复核不变。需要对照旧版时，在仓库根目录用以下命令把原始文件导出到新目录。运行旧实验仍需上表中的旧项目依赖。
+
+```sh
+out=$(mktemp -d)
+git archive 0729b7ee7c39aeeeba50eece0b197906b99c4559 backend/src/bronze-order-gateway.mjs backend/src/bronze-lab-chain.mjs | tar -xf - -C "$out"
+```
+
+## 其他迁移说明
 - 旧 `ops/` 中仍被默认测试需要的**纯本地 fixture 工具**已复制并改路径到 `tests/helpers/ops/`（external-uptime-check、d1-backup-drill、migration-audit、local-candidate-migrations、card-supply-anchor、setup-tg-bot、v15-core、verify-candidate-config、market-oracle/collector 及其 fixture，以及作为文本 fixture 读取的 local-v17-candidate.mjs），文件头保留原语义，仅将 `worker/` 布局改写为新仓库 `backend/` 布局。
-- 旧 `a9-mini-app/js/v15-tx.js`（含其 `v15-constants.js` 与 `ton-address.js` 依赖）被 `src/` 的签名复核 / 青铜网关 / 实验链模块实际 import，已按原文件名复制到 `src/vendor/` 并改为本地相对导入。
+- 旧 `a9-mini-app/js/v15-tx.js`（含其 `v15-constants.js` 与 `ton-address.js` 依赖）仍被 `src/` 的签名复核模块实际 import，已按原文件名复制到 `src/vendor/` 并改为本地相对导入。
 - 若后续需要恢复某个旧测试，应在新仓库提供对应的 `ops/` / 前端模块后再迁回默认集，不要通过放宽断言让它“变绿”。

@@ -8,6 +8,7 @@
 //   5) Fresh schema.sql vs 0001..0017 upgrade, idempotent legacy order & voucher backfill, fail-closed missing 0017
 //   6) Unified prediction config, admin override cap validation, mainnet 503 guards
 //   7) Signing daemon D1 HTTP adapter (createD1HttpClient) timeout -> re-read -> idempotent retry
+import { freshSchema } from '../db/build-fresh.mjs';
 import { confirmedA9Fixture } from './helpers/a9-receipt.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -426,7 +427,7 @@ await test('Activate vs expire concurrency, new-grant after expiry, batched resu
 // ---------------------------------------------------------------------------
 await test('Fresh schema.sql parity, missing 0017 fail-closed (HTTP 503), and 0001..0016 -> 0017 legacy order & voucher backfill idempotency', async () => {
   // 5a) Fresh schema.sql boots cleanly and supports new tables
-  const schemaSql = fs.readFileSync(path.join(WORKER_DIR, 'schema.sql'), 'utf8');
+  const schemaSql = freshSchema();
   const freshDb = createSqliteD1([]);
   freshDb.exec(schemaSql);
   for (const tbl of ['presale_order_reservations', 'pending_reward_vouchers', 'actuarial_reconciliation_items']) {
@@ -1279,7 +1280,7 @@ await test('Public /api/config & getQuota remove legacy 2002/PROTOCOL_FIXED_QUOT
   }
 
   // Verify schema.sql parity for 0016 (v17_round_finality_snapshots + index) and 0018 (hot_wallet_payout_debits)
-  const schemaSql = fs.readFileSync(path.join(WORKER_DIR, 'schema.sql'), 'utf8');
+  const schemaSql = freshSchema();
   const freshDb = createSqliteD1([]);
   freshDb.exec(schemaSql);
   for (const tbl of ['v17_round_finality_snapshots', 'presale_order_reservations', 'pending_reward_vouchers', 'actuarial_reconciliation_items', 'hot_wallet_payout_debits']) {

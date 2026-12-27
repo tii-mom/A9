@@ -10,7 +10,7 @@
 // - 管理会话签发只接受经 Telegram initData 验签的流程（POST /api/admin/sessions，由服务端验签）。
 // - 真实告警测试会向 A9_ADMIN_ALERT_TG_ID 发送一条 Telegram 消息；测试中一律 mock fetch，不真实发送。
 import { readFileSync, statSync, realpathSync } from 'node:fs';
-import { resolve, relative, isAbsolute, dirname, sep } from 'node:path';
+import { resolve, relative, isAbsolute, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildWebhookPlan, WEBHOOK_URL, TELEGRAM_API } from './telegram-webhook-plan.mjs';
 

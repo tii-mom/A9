@@ -3,6 +3,7 @@ import {deliveryStep} from './checkout.js';
 import {mainnetKey} from './client.js';
 import {a9Display} from '../js/money.js';
 import {icon} from '../js/primitives.js';
+import {element as node} from './workbench.js';
 import {face} from './panels.js';
 
 const tierId = /^T[1-5]$/;
@@ -81,13 +82,6 @@ export function nextFusion(cards,output,wallet,recipe) {
     /^qc_[0-9a-f]{12}$/.test(c.cardId)).map(c=>c.cardId));
   if (!cards.some(c=>c?.cardId===output.cardId && c.tier===output.tier && c.ownerWalletKey===wallet && c.status==='OWNED')) return null;
   return Math.max(0,recipe.requiredCount-ids.size);
-}
-
-function node(tag,cls,text) {
-  const n=document.createElement(tag);
-  n.className=cls;
-  if (text!=null) n.textContent=text;
-  return n;
 }
 
 export function panel(t,title,kind) {

@@ -28,15 +28,15 @@ const custom = {
 export function icon(name, size=20) {
   return custom[name] ? `<svg class="a9-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${custom[name]}</svg>` : originalIcon(name, size);
 }
-export function cardFace(tier, valueRaw) {
-  const tiers = ['T1','T2','T3','T4','T5'];
-  const i = tiers.indexOf(tier);
-  if (i < 0) return '';
-  return `<span class="pass pass-${i+1}" style="--rank:${i+1}">
-    <i></i><span class="pass-tier">${tier}</span><span class="stamp"></span>
-    <span class="emblem"></span>
-    <b>${a9Markup(valueRaw)} A9</b>
-  </span>`;
+// Keep the printed card ranks explicit. Decorative fans need neither an
+// amount nor the stamp on the occluded cards. All other cards keep both.
+const ranks = ['pass-1','pass-2','pass-3','pass-4','pass-5'];
+export function cardFace(tier, valueRaw, fan = false) {
+  const rank = ranks[['T1','T2','T3','T4','T5'].indexOf(tier)];
+  if (!rank) return '';
+  const stamp = fan === 'back' ? '' : '<span class="stamp"></span>';
+  const amount = fan ? '' : ` <b>${a9Markup(valueRaw)} A9</b>`;
+  return `<span class="pass ${rank}"><i></i><span class="pass-tier">${tier}</span>${stamp}<span class="emblem"></span>${amount}</span>`;
 }
 
 // Reading preferences travel with the link. No account data is included.

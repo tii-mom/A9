@@ -1069,3 +1069,29 @@ test('unopened mainnet round never keeps the last catalog beyond its 60s sync de
   await visible('.m-grid');
   assert.equal(state.reads.length,6);
 });
+
+test('the countdown wakes only on the quest and returns at the correct server second', async t=>{
+  const {page,find,click,visible,open}=await fixture(t,'web');
+  await open('#/market');
+  await visible('.m-grid');
+  await page.evaluate(()=>{
+    const get=document.getElementById.bind(document);
+    window.clockReads=0;
+    document.getElementById=id=>{
+      if (id==='timer') window.clockReads++;
+      return get(id);
+    };
+  });
+  await page.clock.runFor(3000);
+  assert.equal(await page.evaluate(()=>window.clockReads),0);
+  await click('header nav a[href="#/round"]');
+  await visible('#timer');
+  assert.equal(await find('#timer').textContent(),'00:00:57');
+  await page.clock.runFor(2000);
+  assert.equal(await find('#timer').textContent(),'00:00:55');
+  await click('header nav a[href="#/market"]');
+  await visible('.m-grid');
+  const reads=await page.evaluate(()=>window.clockReads);
+  await page.clock.runFor(2000);
+  assert.equal(await page.evaluate(()=>window.clockReads),reads);
+});

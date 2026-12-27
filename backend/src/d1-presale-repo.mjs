@@ -1,3 +1,4 @@
+import { bindSql } from './d1-statement.mjs';
 import { ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import { directRunnerStatements } from './direct-runner-statements.mjs';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
@@ -92,6 +93,11 @@ function buildSet(patch, cols) {
   }
   return { sql: sets.join(', '), vals };
 }
+
+// Filter only ordinary decimal rows in chest history. Forward malformed amounts
+// to the existing BigInt checks, even when a NUL would truncate SQLite GLOB.
+const amounts = '(ton_nano || a9_amount_raw || bonus_a9_raw || refund_ton_nano)';
+export const CHECK_CHEST_AMOUNTS_SQL = `${amounts} GLOB '*[^0-9]*' OR instr(${amounts}, char(0)) > 0`;
 
 function rowToOrder(r) {
   if (!r) return null;
@@ -230,32 +236,25 @@ export class D1PresaleRepo {
     const DEC9 = 1_000_000_000n;
     const hiExpr = (col) => `CASE WHEN length(${col}) > 9 THEN CAST(substr(${col}, 1, length(${col}) - 9) AS INTEGER) ELSE 0 END`;
     const loExpr = (col) => `CAST(CASE WHEN length(${col}) > 9 THEN substr(${col}, length(${col}) - 8) ELSE ${col} END AS INTEGER)`;
-    const totalRow = await this.db
-      .prepare(
-        `SELECT COALESCE(SUM(${hiExpr('a9_amount_raw')}), 0) AS hi_a9,
+    const totalRow = await bindSql(this.db,
+      `SELECT COALESCE(SUM(${hiExpr('a9_amount_raw')}), 0) AS hi_a9,
                 COALESCE(SUM(${loExpr('a9_amount_raw')}), 0) AS lo_a9
          FROM presale_orders WHERE ${RESERVING_SQL}`,
-      )
-      .bind(nowSec)
-      .first();
+      nowSec).first();
     const reservedA9Raw = BigInt(totalRow?.hi_a9 || 0) * DEC9 + BigInt(totalRow?.lo_a9 || 0);
 
     let userReservedNano = 0n;
     if (walletKey) {
-      const userRow = await this.db
-        .prepare(
-          `SELECT COALESCE(SUM(${hiExpr('ton_nano')}), 0) AS hi_ton,
+      const userRow = await bindSql(this.db,
+        `SELECT COALESCE(SUM(${hiExpr('ton_nano')}), 0) AS hi_ton,
                   COALESCE(SUM(${loExpr('ton_nano')}), 0) AS lo_ton
            FROM presale_orders WHERE ${RESERVING_SQL} AND wallet_key = ?`,
-        )
-        .bind(nowSec, walletKey)
-        .first();
+        nowSec, walletKey).first();
       userReservedNano = BigInt(userRow?.hi_ton || 0) * DEC9 + BigInt(userRow?.lo_ton || 0);
       // 兼容旧数据 wallet_key 为 NULL 的遗留订单（0001..0004 兼容路径）
-      const legacyNullRows = await this.db
-        .prepare(`SELECT wallet_address, ton_nano FROM presale_orders WHERE ${RESERVING_SQL} AND wallet_key IS NULL`)
-        .bind(nowSec)
-        .all();
+      const legacyNullRows = await bindSql(this.db,
+        `SELECT wallet_address, ton_nano FROM presale_orders WHERE ${RESERVING_SQL} AND wallet_key IS NULL`,
+        nowSec).all();
       for (const r of legacyNullRows?.results || []) {
         if (addressKey(r.wallet_address) === walletKey) {
           userReservedNano += BigInt(r.ton_nano || '0');
@@ -342,19 +341,19 @@ export class D1PresaleRepo {
   async readOrderRows(where, key, includeCardDelivery) {
     if (includeCardDelivery) {
       try {
-        return await this.db.prepare(
+        return await bindSql(this.db,
           `SELECT o.*, j.status AS card_delivery_status,
              (SELECT json_group_array(json_object('tier', p.tier))
                 FROM quest_card_chest_drop_plans p WHERE p.order_id = o.order_id
                 AND p.status = 'MINTED' AND p.card_id IS NOT NULL) AS issued_cards
            FROM presale_orders o
            LEFT JOIN quest_card_chest_jobs j USING (order_id) WHERE ${where}`,
-        ).bind(key).all();
+          key).all();
       } catch (error) {
         if (!/no such table:\s*(?:main\.)?(?:quest_card_chest_jobs|quest_card_chest_drop_plans)\b/i.test(String(error?.message || error))) throw error;
       }
     }
-    return this.db.prepare(`SELECT o.* FROM presale_orders o WHERE ${where}`).bind(key).all();
+    return bindSql(this.db, `SELECT o.* FROM presale_orders o WHERE ${where}`, key).all();
   }
 
   async getOrder(id, { includeCardDelivery = false } = {}) {
@@ -390,7 +389,7 @@ export class D1PresaleRepo {
   }
 
   async getOrderByMemo(memo) {
-    return rowToOrder(await this.db.prepare('SELECT * FROM presale_orders WHERE memo = ?').bind(memo).first());
+    return rowToOrder(await bindSql(this.db, 'SELECT * FROM presale_orders WHERE memo = ?', memo).first());
   }
 
   /**
@@ -410,20 +409,29 @@ export class D1PresaleRepo {
         .bind(nowSec,nowSec,orderId,walletKey,nowSec).run();
       return changes(result) === 1;
     }
-    const res = await this.db.prepare(
+    const res = await bindSql(this.db,
       `UPDATE presale_orders SET status = 'EXPIRED', expires_at = ?, updated_at = ?
         WHERE order_id = ? AND wallet_key = ?
           AND status IN ('PENDING_PAYMENT', 'PENDING_TON')
           AND inbound_tx_hash IS NULL
           AND (expires_at = 0 OR expires_at >= ?)`,
-    ).bind(nowSec - 1, nowSec, orderId, walletKey, nowSec).run();
+      nowSec - 1, nowSec, orderId, walletKey, nowSec).run();
     return Number(res?.meta?.changes ?? 0) === 1;
   }
 
-  async listOrdersByWallet(walletKey, { includeCardDelivery = false } = {}) {
-    const res = await this.readOrderRows(
-      'o.wallet_key = ? OR o.wallet_key IS NULL ORDER BY o.created_at DESC', walletKey, includeCardDelivery,
+  async listOrdersByWallet(walletKey, { includeCardDelivery = false, boostRecovery = false } = {}) {
+    const read = filter => this.readOrderRows(
+      `(o.wallet_key = ? OR o.wallet_key IS NULL)${filter} ORDER BY o.created_at DESC`, walletKey, includeCardDelivery,
     );
+    // Wallet recovery ignores every non-BOOST row. Keep the original wallet
+    // checks and row parser below, including on databases before 0015.
+    const res = boostRecovery
+      ? await read(` AND ((o.status = 'COMPLETED' AND o.open_mode = 'BOOST') OR ${CHECK_CHEST_AMOUNTS_SQL})`)
+        .catch(error => {
+          if (!/no such column:\s*(?:o\.)?(?:open_mode|bonus_a9_raw)\b/i.test(String(error?.message || error))) throw error;
+          return read('');
+        })
+      : await read('');
     return (res?.results || [])
       .filter((r) => (r.wallet_key ? r.wallet_key === walletKey : addressKey(r.wallet_address) === walletKey))
       .map(rowToOrder);
@@ -437,9 +445,9 @@ export class D1PresaleRepo {
     const rows = res?.results || [];
     if (!rows.length) return 0;
     const stmts = rows.map((r) =>
-      this.db
-        .prepare('UPDATE presale_orders SET wallet_key = ? WHERE order_id = ? AND wallet_key IS NULL')
-        .bind(addressKey(r.wallet_address), r.order_id),
+      bindSql(this.db,
+        'UPDATE presale_orders SET wallet_key = ? WHERE order_id = ? AND wallet_key IS NULL',
+        addressKey(r.wallet_address), r.order_id),
     );
     const out = await this.db.batch(stmts);
     return out.reduce((n, r) => n + changes(r), 0);
@@ -449,17 +457,16 @@ export class D1PresaleRepo {
     const safeLimit = limit === null || limit === undefined ? null : Math.max(1, Math.min(Number(limit) || 100, 1000));
     const res = safeLimit
       ? await this.db.prepare('SELECT * FROM presale_orders WHERE status = ? ORDER BY created_at ASC LIMIT ?').bind(status, safeLimit).all()
-      : await this.db.prepare('SELECT * FROM presale_orders WHERE status = ? ORDER BY created_at ASC').bind(status).all();
+      : await bindSql(this.db, 'SELECT * FROM presale_orders WHERE status = ? ORDER BY created_at ASC', status).all();
     return (res?.results || []).map(rowToOrder);
   }
 
   /** 按部分索引精准拉取已完成、选择 BOOST 且尚未生成膨胀箱的订单，避免被大表历史完成单截断。 */
   async listCompletedBoostOrdersNeedingChest({ limit = 100 } = {}) {
     const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 500));
-    const res = await this.db
-      .prepare("SELECT * FROM presale_orders WHERE status = 'COMPLETED' AND open_mode = 'BOOST' AND bonus_rolled = 0 ORDER BY created_at ASC LIMIT ?")
-      .bind(safeLimit)
-      .all();
+    const res = await bindSql(this.db,
+      "SELECT * FROM presale_orders WHERE status = 'COMPLETED' AND open_mode = 'BOOST' AND bonus_rolled = 0 ORDER BY created_at ASC LIMIT ?",
+      safeLimit).all();
     return (res?.results || []).map(rowToOrder);
   }
 
@@ -483,17 +490,16 @@ export class D1PresaleRepo {
   }
 
   async countOrdersByStatus(status) {
-    const row = await this.db.prepare('SELECT COUNT(*) AS cnt FROM presale_orders WHERE status = ?').bind(status).first();
+    const row = await bindSql(this.db, 'SELECT COUNT(*) AS cnt FROM presale_orders WHERE status = ?', status).first();
     return Number(row?.cnt || 0);
   }
 
   async getScanCursor(walletAddress) {
     const key = addressKey(walletAddress);
     try {
-      const row = await this.db
-        .prepare('SELECT last_lt, last_hash, updated_at FROM chain_scan_cursors WHERE wallet_address = ? LIMIT 1')
-        .bind(key)
-        .first();
+      const row = await bindSql(this.db,
+        'SELECT last_lt, last_hash, updated_at FROM chain_scan_cursors WHERE wallet_address = ? LIMIT 1',
+        key).first();
       return row ? { lt: String(row.last_lt), hash: String(row.last_hash), updatedAt: Number(row.updated_at || 0) } : null;
     } catch (e) {
       if (isMissingTableErr(e)) return null;
@@ -594,19 +600,16 @@ export class D1PresaleRepo {
   /** One transaction: close the anomaly (only if still OPEN) + queue the refund + move the owned order. */
   async resolveAnomaly(txHash, resolution, payout, orderPatch, auditStatement = null) {
     const stmts = [
-      this.db
-        .prepare(
-          `UPDATE presale_inbound_txs SET anomaly_status = ?, fault_party = ?, fee_nano = ?, resolved_by = ?, resolved_at = ?, resolution_note = ?
+      bindSql(this.db,
+        `UPDATE presale_inbound_txs SET anomaly_status = ?, fault_party = ?, fee_nano = ?, resolved_by = ?, resolved_at = ?, resolution_note = ?
            WHERE tx_hash = ? AND decision = 'ANOMALY' AND anomaly_status = 'OPEN'`,
-        )
-        .bind(resolution.status, resolution.faultParty, resolution.feeNano.toString(), resolution.operator, resolution.resolvedAt, resolution.note, txHash),
+        resolution.status, resolution.faultParty, resolution.feeNano.toString(), resolution.operator, resolution.resolvedAt, resolution.note, txHash),
     ];
     if (payout) {
       // 仅当本事务中的异常记录处于目标已决态且该入账交易尚未生成退款 payout 时插入，彻底避免同秒并发触发脏冲突。
       stmts.push(
-        this.db
-          .prepare(
-            `INSERT INTO presale_payouts
+        bindSql(this.db,
+          `INSERT INTO presale_payouts
                (payout_id, order_id, inbound_tx_hash, kind, recipient, amount, query_id, status, attempts, ambiguous, tx_hash, last_error, created_at, updated_at)
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, NULL, ?, ?
              WHERE EXISTS (
@@ -615,12 +618,9 @@ export class D1PresaleRepo {
              ) AND NOT EXISTS (
                SELECT 1 FROM presale_payouts WHERE payout_id = ? OR (kind = 'REFUND' AND inbound_tx_hash = ?)
              )`,
-          )
-          .bind(
-            payout.payoutId, payout.orderId, payout.inboundTxHash, payout.kind, payout.recipient, payout.amount, payout.queryId, payout.status, payout.createdAt, payout.updatedAt,
+          payout.payoutId, payout.orderId, payout.inboundTxHash, payout.kind, payout.recipient, payout.amount, payout.queryId, payout.status, payout.createdAt, payout.updatedAt,
             txHash, resolution.status, resolution.operator, resolution.resolvedAt,
-            payout.payoutId, payout.inboundTxHash,
-          ),
+            payout.payoutId, payout.inboundTxHash),
       );
     }
     if (orderPatch) {
@@ -641,13 +641,11 @@ export class D1PresaleRepo {
   }
 
   _insertPayoutStmt(p) {
-    return this.db
-      .prepare(
-        `INSERT INTO presale_payouts
+    return bindSql(this.db,
+      `INSERT INTO presale_payouts
            (payout_id, order_id, inbound_tx_hash, kind, recipient, amount, query_id, status, attempts, ambiguous, tx_hash, last_error, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
-      )
-      .bind(p.payoutId, p.orderId, p.inboundTxHash, p.kind, p.recipient, p.amount, p.queryId, p.status, p.attempts, p.ambiguous ? 1 : 0, p.createdAt, p.updatedAt);
+      p.payoutId, p.orderId, p.inboundTxHash, p.kind, p.recipient, p.amount, p.queryId, p.status, p.attempts, p.ambiguous ? 1 : 0, p.createdAt, p.updatedAt);
   }
 
   /**
@@ -748,17 +746,13 @@ export class D1PresaleRepo {
       if (orderUpdate) {
         // 仅当同事务内订单确实绑定到当前入账时才插入 payout，绝不产生孤儿 payout。
         stmts.push(
-          this.db
-            .prepare(
-              `INSERT INTO presale_payouts
+          bindSql(this.db,
+            `INSERT INTO presale_payouts
                  (payout_id, order_id, inbound_tx_hash, kind, recipient, amount, query_id, status, attempts, ambiguous, tx_hash, last_error, created_at, updated_at)
                SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?
                WHERE EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND inbound_tx_hash = ?)`,
-            )
-            .bind(
-              payout.payoutId, payout.orderId, payout.inboundTxHash, payout.kind, payout.recipient, payout.amount, payout.queryId, payout.status, payout.attempts, payout.ambiguous ? 1 : 0, payout.createdAt, payout.updatedAt,
-              orderUpdate.orderId, inbound.txHash,
-            ),
+            payout.payoutId, payout.orderId, payout.inboundTxHash, payout.kind, payout.recipient, payout.amount, payout.queryId, payout.status, payout.attempts, payout.ambiguous ? 1 : 0, payout.createdAt, payout.updatedAt,
+              orderUpdate.orderId, inbound.txHash),
         );
       } else {
         stmts.push(this._insertPayoutStmt(payout));
@@ -792,15 +786,13 @@ export class D1PresaleRepo {
     const runWithPatch = async (effectivePatch) => {
       const set = buildSet(effectivePatch, ORDER_COLS);
       const out = await this.db.batch([
-        this.db
-          .prepare(
-            `INSERT INTO presale_payouts
+        bindSql(this.db,
+          `INSERT INTO presale_payouts
                (payout_id, order_id, inbound_tx_hash, kind, recipient, amount, query_id, status, attempts, ambiguous, tx_hash, last_error, created_at, updated_at)
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?
              WHERE EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = ?)
              ON CONFLICT DO NOTHING`,
-          )
-          .bind(p.payoutId, p.orderId, p.inboundTxHash, p.kind, p.recipient, p.amount, p.queryId, p.status, p.attempts, 0, p.createdAt, p.updatedAt, orderId, fromStatus),
+          p.payoutId, p.orderId, p.inboundTxHash, p.kind, p.recipient, p.amount, p.queryId, p.status, p.attempts, 0, p.createdAt, p.updatedAt, orderId, fromStatus),
         this.db.prepare(`UPDATE presale_orders SET ${set.sql} WHERE order_id = ? AND status = ?`).bind(...set.vals, orderId, fromStatus),
       ]);
       return changes(out?.[1]) === 1;
@@ -868,7 +860,7 @@ export class D1PresaleRepo {
   }
 
   async getPayout(id) {
-    return rowToPayout(await this.db.prepare('SELECT * FROM presale_payouts WHERE payout_id = ?').bind(id).first());
+    return rowToPayout(await bindSql(this.db, 'SELECT * FROM presale_payouts WHERE payout_id = ?', id).first());
   }
 
   // Reuse the verified checkout snapshot for both the atomic claim and the final
@@ -1006,9 +998,8 @@ export class D1PresaleRepo {
     const owner = String(ownerId || '').trim();
     const until = Number(nowSec) + Math.max(10, Number(ttlSec || 120));
     if (!key || !owner) throw new PresaleError('BAD_REQUEST', 'leaseKey and ownerId required');
-    const res = await this.db
-      .prepare(
-        `INSERT INTO runner_leases (lease_key, owner_id, lease_until, updated_at, lease_epoch)
+    const res = await bindSql(this.db,
+      `INSERT INTO runner_leases (lease_key, owner_id, lease_until, updated_at, lease_epoch)
          VALUES (?, ?, ?, ?, 1)
          ON CONFLICT(lease_key) DO UPDATE SET
            owner_id = excluded.owner_id,
@@ -1016,9 +1007,7 @@ export class D1PresaleRepo {
            updated_at = excluded.updated_at,
            lease_epoch = runner_leases.lease_epoch + 1
          WHERE runner_leases.lease_until < ? OR runner_leases.owner_id = excluded.owner_id`,
-      )
-      .bind(key, owner, until, nowSec, nowSec)
-      .run();
+      key, owner, until, nowSec, nowSec).run();
     return changes(res) === 1;
   }
 
@@ -1165,25 +1154,21 @@ export class D1PresaleRepo {
     }
     if (credit) {
       stmts.push(
-        this.db
-          .prepare(
-            `INSERT OR IGNORE INTO presale_referral_credits (order_id, referrer, amount_raw, status, created_at, updated_at)
+        bindSql(this.db,
+          `INSERT OR IGNORE INTO presale_referral_credits (order_id, referrer, amount_raw, status, created_at, updated_at)
              SELECT ?, ?, ?, ?, ?, ?
              WHERE EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = 'COMPLETED')`,
-          )
-          .bind(credit.orderId, credit.referrer, credit.amountRaw, credit.status, credit.createdAt, credit.updatedAt, orderId),
+          credit.orderId, credit.referrer, credit.amountRaw, credit.status, credit.createdAt, credit.updatedAt, orderId),
       );
     }
     if (await this._hasTable('presale_gram_reservations')) {
       stmts.push(
-        this.db
-          .prepare(
-            `UPDATE presale_gram_reservations
+        bindSql(this.db,
+          `UPDATE presale_gram_reservations
              SET status = 'FULFILLED', release_reason = 'A9_CONFIRMED', updated_at = ?
              WHERE order_id = ? AND status IN ('RESERVED', 'PAID_ACTIVE', 'REFUND_PENDING')
                AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = 'COMPLETED')`,
-          )
-          .bind(nowSec, orderId, orderId),
+          nowSec, orderId, orderId),
       );
     }
     const out = await this.db.batch(stmts);
@@ -1213,31 +1198,31 @@ export class D1PresaleRepo {
     ];
     if (orderId) {
       stmts.push(
-        this.db.prepare(
+        bindSql(this.db,
           `UPDATE presale_orders SET status = 'REFUNDED', payout_tx_hash = ?, last_error = NULL, updated_at = ?
            WHERE order_id = ? AND inbound_tx_hash = ? AND status IN ('REFUND_PENDING', 'REFUND_SENT')
              AND changes() = 1`,
-        ).bind(txHash, nowSec, orderId, inboundTxHash),
+          txHash, nowSec, orderId, inboundTxHash),
         // A zero-row order update is not a D1 batch error. Use the NOT NULL
         // constraint to roll back an otherwise isolated payout confirmation.
-        this.db.prepare(
+        bindSql(this.db,
           `UPDATE presale_payouts SET status = NULL
            WHERE payout_id = ? AND status = 'CONFIRMED' AND tx_hash = ? AND updated_at = ?
              AND changes() = 0 AND NOT EXISTS (SELECT 1 FROM presale_orders
                WHERE order_id = ? AND inbound_tx_hash = ? AND status = 'REFUNDED' AND payout_tx_hash = ?)`,
-        ).bind(payoutId, txHash, nowSec, orderId, inboundTxHash, txHash),
+          payoutId, txHash, nowSec, orderId, inboundTxHash, txHash),
       );
       if (opts.directRefundVerified && await this._hasTable('direct_refunds')) {
-        stmts.push(this.db.prepare(directRunnerStatements.refund).bind(payoutId,txHash,nowSec));
+        stmts.push(bindSql(this.db, directRunnerStatements.refund, payoutId,txHash,nowSec));
       }
       if (await this._hasTable('presale_gram_reservations')) {
         stmts.push(
-          this.db.prepare(
+          bindSql(this.db,
             `UPDATE presale_gram_reservations
              SET status = 'REFUNDED', release_reason = 'REFUND_CONFIRMED', updated_at = ?
              WHERE order_id = ? AND status IN ('RESERVED', 'PAID_ACTIVE', 'REFUND_PENDING')
                AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = 'REFUNDED')`,
-          ).bind(nowSec, orderId, orderId),
+            nowSec, orderId, orderId),
         );
       }
     }
@@ -1246,27 +1231,25 @@ export class D1PresaleRepo {
   }
 
   async listCredits(status) {
-    const res = await this.db.prepare('SELECT * FROM presale_referral_credits WHERE status = ?').bind(status).all();
+    const res = await bindSql(this.db, 'SELECT * FROM presale_referral_credits WHERE status = ?', status).all();
     return (res?.results || []).map(rowToCredit);
   }
 
   async getCredit(orderId) {
-    return rowToCredit(await this.db.prepare('SELECT * FROM presale_referral_credits WHERE order_id = ?').bind(orderId).first());
+    return rowToCredit(await bindSql(this.db, 'SELECT * FROM presale_referral_credits WHERE order_id = ?', orderId).first());
   }
 
   async claimCredit(orderId, from, to, nowSec) {
-    const res = await this.db
-      .prepare('UPDATE presale_referral_credits SET status = ?, updated_at = ? WHERE order_id = ? AND status = ?')
-      .bind(to, nowSec, orderId, from)
-      .run();
+    const res = await bindSql(this.db,
+      'UPDATE presale_referral_credits SET status = ?, updated_at = ? WHERE order_id = ? AND status = ?',
+      to, nowSec, orderId, from).run();
     return changes(res) === 1;
   }
 
   async patchCredit(orderId, patch) {
-    await this.db
-      .prepare('UPDATE presale_referral_credits SET status = ?, updated_at = ? WHERE order_id = ?')
-      .bind(patch.status, patch.updatedAt, orderId)
-      .run();
+    await bindSql(this.db,
+      'UPDATE presale_referral_credits SET status = ?, updated_at = ? WHERE order_id = ?',
+      patch.status, patch.updatedAt, orderId).run();
   }
 
   async _assertOrderSchema() {
@@ -1291,10 +1274,7 @@ export class D1PresaleRepo {
 
   async getReservation(orderId) {
     try {
-      const row = await this.db
-        .prepare('SELECT * FROM presale_order_reservations WHERE order_id = ? LIMIT 1')
-        .bind(orderId)
-        .first();
+      const row = await bindSql(this.db, 'SELECT * FROM presale_order_reservations WHERE order_id = ? LIMIT 1', orderId).first();
       return rowToReservation(row);
     } catch (e) {
       if (isMissingTableErr(e)) return null;
@@ -1368,45 +1348,6 @@ export class D1PresaleRepo {
     return BigInt(row?.sum_hi || 0) * DEC9 + BigInt(row?.sum_lo || 0);
   }
 
-  async _promoOutstandingA9(promoSnap) {
-    const confirmedGuard = this._confirmedPayoutGuard(promoSnap, 'promo_payouts');
-    const row = await this.db
-      .prepare(
-        `SELECT
-           COALESCE(SUM(hi_v), 0) AS sum_hi,
-           COALESCE(SUM(lo_v), 0) AS sum_lo
-         FROM (
-           SELECT ${hiExpr('claimable_raw')} AS hi_v, ${loExpr('claimable_raw')} AS lo_v
-           FROM promo_balances WHERE claimable_raw != '0'
-           UNION ALL
-           SELECT ${hiExpr('amount_raw')} AS hi_v, ${loExpr('amount_raw')} AS lo_v
-           FROM promo_payouts
-           WHERE status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')
-              ${confirmedGuard.sql}
-           UNION ALL
-           SELECT ${hiExpr('c.amount_raw')} AS hi_v, ${loExpr('c.amount_raw')} AS lo_v
-           FROM promo_claims c
-           LEFT JOIN promo_payouts p ON p.claim_id = c.claim_id
-           WHERE c.status IN ('FEE_CONFIRMED', 'PAYOUT_SENT') AND p.claim_id IS NULL
-           UNION ALL
-           SELECT ${hiExpr('reserved_referral_raw')} AS hi_v, ${loExpr('reserved_referral_raw')} AS lo_v
-           FROM presale_order_reservations
-           WHERE referral_status = 'RESERVED'
-           UNION ALL
-           SELECT ${hiExpr('rc.amount_raw')} AS hi_v, ${loExpr('rc.amount_raw')} AS lo_v
-           FROM presale_referral_credits rc
-           WHERE rc.status IN ('PENDING', 'CREDITING', 'NEEDS_REVIEW')
-             AND NOT EXISTS (
-               SELECT 1 FROM presale_order_reservations r
-               WHERE r.order_id = rc.order_id AND r.referral_status = 'RESERVED'
-             )
-         )`,
-      )
-      .bind(...confirmedGuard.args)
-      .first();
-    return BigInt(row?.sum_hi || 0) * DEC9 + BigInt(row?.sum_lo || 0);
-  }
-
   /**
    * Single D1 transaction (db.batch) for creating a payable mall order:
    * - Enforces pool cap, optional personal quota, presale hot-wallet inventory, promo hot-wallet inventory,
@@ -1416,10 +1357,8 @@ export class D1PresaleRepo {
    */
   async _hasTable(tableName) {
     try {
-      const row = await this.db
-        .prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
-        .bind(tableName)
-        .first();
+      const row = await bindSql(this.db,
+        "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1", tableName).first();
       return row?.ok === 1;
     } catch (error) {
       // 受限生产容器 D1 bridge（未放行直购表白名单）会返回 STATEMENT_DENIED；
@@ -1450,12 +1389,12 @@ export class D1PresaleRepo {
         if (r.order_id) payoutOrderIds.add(r.order_id);
       }
     }
-    const orderRows = await this.db.prepare(
+    const orderRows = await bindSql(this.db,
       `SELECT order_id, status, ton_nano, checkout_quote_json FROM presale_orders o
        WHERE ${unpaidGramSql(await this._hasTable('presale_gram_reservations'))}
           OR status IN ('PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
                         'NEEDS_REVIEW', 'PAYMENT_EXCEPTION', 'REFUND_PENDING', 'REFUND_SENT', 'PAID_A9')`,
-    ).bind(LATE_PAYMENT_RESERVE_GRACE_SEC, nowSec).all();
+      LATE_PAYMENT_RESERVE_GRACE_SEC, nowSec).all();
     for (const r of (orderRows?.results || [])) {
       if (payoutOrderIds.has(r.order_id)) continue;
       let payTon = BigInt(r.ton_nano || 0) + DELIVERY_GAS_FEE_NANO;
@@ -1804,21 +1743,17 @@ export class D1PresaleRepo {
       if (needCardReserve) {
         const cnt = Number(resv.promoCardCount);
         stmts.push(
-          this.db
-            .prepare(
-              `UPDATE quest_card_promo_quotas
+          bindSql(this.db,
+            `UPDATE quest_card_promo_quotas
                SET reserved_count = reserved_count + ?, updated_at = ?
                WHERE channel = 'CHEST_REFERRAL' AND tier = ?
                  AND (reserved_count + minted_count + ?) <= cap_count
                  AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ?)`,
-            )
-            .bind(cnt, nowSec, resv.promoCardTier, cnt, o.orderId),
-          this.db
-            .prepare(
-              `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
+            cnt, nowSec, resv.promoCardTier, cnt, o.orderId),
+          bindSql(this.db,
+            `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
                VALUES (?, NULL, CASE WHEN (SELECT changes()) = 1 THEN 'CHEST_REFERRAL_QUOTA_RESERVE' ELSE NULL END, ?, ?, ?)`,
-            )
-            .bind(`qce_r_${o.orderId}_${attempt}`, o.referrerId || null, JSON.stringify({ orderId: o.orderId, tier: resv.promoCardTier, count: cnt }), nowSec),
+            `qce_r_${o.orderId}_${attempt}`, o.referrerId || null, JSON.stringify({ orderId: o.orderId, tier: resv.promoCardTier, count: cnt }), nowSec),
         );
       }
 
@@ -1893,10 +1828,9 @@ export class D1PresaleRepo {
           }
         }
         if (needCardReserve) {
-          const qRow = await this.db
-            .prepare("SELECT cap_count, reserved_count, minted_count FROM quest_card_promo_quotas WHERE channel = 'CHEST_REFERRAL' AND tier = ?")
-            .bind(resv.promoCardTier)
-            .first()
+          const qRow = await bindSql(this.db,
+            "SELECT cap_count, reserved_count, minted_count FROM quest_card_promo_quotas WHERE channel = 'CHEST_REFERRAL' AND tier = ?",
+            resv.promoCardTier).first()
             .catch(() => null);
           if (!qRow || Number(qRow.reserved_count) + Number(qRow.minted_count) + Number(resv.promoCardCount) > Number(qRow.cap_count)) {
             return { ok: false, code: 'PROMO_CARD_QUOTA_EXHAUSTED', message: `CHEST_REFERRAL 渠道 ${resv.promoCardTier} 冲关卡额度已耗尽` };
@@ -1941,19 +1875,15 @@ export class D1PresaleRepo {
         : null;
 
       const stmts = [
-        this.db
-          .prepare(
-            `INSERT INTO presale_payouts
+        bindSql(this.db,
+          `INSERT INTO presale_payouts
                (payout_id, order_id, inbound_tx_hash, kind, recipient, amount, query_id, status, attempts, ambiguous, tx_hash, last_error, created_at, updated_at)
              SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?
              WHERE EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = ?)
                AND EXISTS (SELECT 1 FROM presale_order_reservations WHERE order_id = ? AND bonus_status = 'RESERVED')
              ON CONFLICT DO NOTHING`,
-          )
-          .bind(
-            p.payoutId, p.orderId, p.inboundTxHash, p.kind, p.recipient, p.amount, p.queryId, p.status, p.attempts, 0, p.createdAt, p.updatedAt,
-            orderId, fromStatus, orderId,
-          ),
+          p.payoutId, p.orderId, p.inboundTxHash, p.kind, p.recipient, p.amount, p.queryId, p.status, p.attempts, 0, p.createdAt, p.updatedAt,
+            orderId, fromStatus, orderId),
         this.db
           .prepare(`UPDATE presale_orders SET ${set.sql} WHERE order_id = ? AND status = ?`)
           .bind(...set.vals, orderId, fromStatus),
@@ -2021,16 +1951,13 @@ export class D1PresaleRepo {
 
   async markReservationReferralCredited(orderId, nowSec) {
     try {
-      const res = await this.db
-        .prepare(
-          `UPDATE presale_order_reservations
+      const res = await bindSql(this.db,
+        `UPDATE presale_order_reservations
            SET referral_status = 'CREDITED',
                status = CASE WHEN bonus_status IN ('SETTLED', 'RELEASED') THEN 'COMPLETED' ELSE status END,
                updated_at = ?
            WHERE order_id = ? AND referral_status = 'RESERVED'`,
-        )
-        .bind(nowSec, orderId)
-        .run();
+        nowSec, orderId).run();
       return changes(res) === 1;
     } catch (e) {
       if (isMissingTableErr(e)) return false;
@@ -2061,7 +1988,7 @@ export class D1PresaleRepo {
           || !scanHash(anchor.hash) || !/^[1-9]\d*$/.test(anchor.lt)) return;
       const end = next || anchor;
       if (!scanHash(end.hash) || !/^[1-9]\d*$/.test(end.lt)) return;
-      const prior=await this.db.prepare(directRunnerStatements.previous).bind(address,String(anchor.lt),anchor.hash).first();
+      const prior=await bindSql(this.db, directRunnerStatements.previous, address,String(anchor.lt),anchor.hash).first();
       if (end.hash===anchor.hash && String(end.lt)===String(anchor.lt)) {
         if (prior && !s.txs.length) witnesses.push({address,lt:String(end.lt),hash:end.hash,time:prior.through_sec,since:prior.since_sec});
         continue;
@@ -2103,7 +2030,7 @@ export class D1PresaleRepo {
 
   async releaseExpiredGramReservations(scanThroughSec) {
     if (!await this._hasTable('presale_gram_reservations')) return 0;
-    const result = await this.db.prepare(
+    const result = await bindSql(this.db,
       `UPDATE presale_gram_reservations SET status='RELEASED', release_reason='UNPAID_AFTER_GRACE', updated_at=?
        WHERE status='RESERVED' AND order_id IN (
          SELECT g.order_id FROM presale_gram_reservations g JOIN presale_orders o ON o.order_id=g.order_id
@@ -2115,7 +2042,7 @@ export class D1PresaleRepo {
            AND NOT EXISTS (SELECT 1 FROM presale_referral_credits c WHERE c.order_id=o.order_id)
          ORDER BY g.updated_at LIMIT 50
        )`,
-    ).bind(scanThroughSec, scanThroughSec - LATE_PAYMENT_RESERVE_GRACE_SEC).run();
+      scanThroughSec, scanThroughSec - LATE_PAYMENT_RESERVE_GRACE_SEC).run();
     return changes(result);
   }
 
@@ -2154,9 +2081,8 @@ export class D1PresaleRepo {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit || 50))));
     let rows = [];
     try {
-      const res = await this.db
-        .prepare(
-          `SELECT r.*, o.status AS order_status, o.expires_at AS order_expires_at, o.inbound_tx_hash AS order_inbound_tx_hash
+      const res = await bindSql(this.db,
+        `SELECT r.*, o.status AS order_status, o.expires_at AS order_expires_at, o.inbound_tx_hash AS order_inbound_tx_hash
            FROM presale_order_reservations r
            JOIN presale_orders o ON o.order_id = r.order_id
            WHERE r.status = 'ACTIVE'
@@ -2176,9 +2102,7 @@ export class D1PresaleRepo {
              )
            ORDER BY r.created_at ASC
            LIMIT ?`,
-        )
-        .bind(nowSec, safeLimit)
-        .all();
+        nowSec, safeLimit).all();
       rows = res?.results || [];
     } catch (e) {
       if (isMissingTableErr(e)) return { expiredReleased: 0, refundedReleased: 0, releasedRaw: '0' };
@@ -2204,21 +2128,18 @@ export class D1PresaleRepo {
         const stmts = [];
         if (isExpiredUnpaid) {
           stmts.push(
-            this.db
-              .prepare(
-                `UPDATE presale_orders
+            bindSql(this.db,
+              `UPDATE presale_orders
                  SET status = 'EXPIRED', updated_at = ?
                  WHERE order_id = ?
                    AND status IN ('PENDING_PAYMENT', 'PENDING_TON')
                    AND inbound_tx_hash IS NULL
                    AND expires_at > 0 AND expires_at < ?`,
-              )
-              .bind(nowSec, r.orderId, nowSec),
+              nowSec, r.orderId, nowSec),
           );
           stmts.push(
-            this.db
-              .prepare(
-                `UPDATE presale_order_reservations
+            bindSql(this.db,
+              `UPDATE presale_order_reservations
                  SET bonus_status = CASE WHEN bonus_status = 'RESERVED' THEN 'RELEASED' ELSE bonus_status END,
                      released_bonus_raw = CASE WHEN bonus_status = 'RESERVED' THEN reserved_bonus_raw ELSE released_bonus_raw END,
                      referral_status = CASE WHEN referral_status = 'RESERVED' THEN 'RELEASED' ELSE referral_status END,
@@ -2230,14 +2151,12 @@ export class D1PresaleRepo {
                        THEN 'RELEASED' ELSE NULL END,
                      updated_at = ?
                  WHERE order_id = ?`,
-              )
-              .bind(r.orderId, r.orderId, nowSec, r.orderId),
+              r.orderId, r.orderId, nowSec, r.orderId),
           );
         } else {
           stmts.push(
-            this.db
-              .prepare(
-                `UPDATE presale_order_reservations
+            bindSql(this.db,
+              `UPDATE presale_order_reservations
                  SET bonus_status = CASE WHEN bonus_status = 'RESERVED' THEN 'RELEASED' ELSE bonus_status END,
                      released_bonus_raw = CASE WHEN bonus_status = 'RESERVED' THEN reserved_bonus_raw ELSE released_bonus_raw END,
                      referral_status = CASE WHEN referral_status = 'RESERVED' THEN 'RELEASED' ELSE referral_status END,
@@ -2255,21 +2174,18 @@ export class D1PresaleRepo {
                        THEN 'RELEASED' ELSE NULL END,
                      updated_at = ?
                  WHERE order_id = ?`,
-              )
-              .bind(r.orderId, r.orderId, nowSec, r.orderId),
+              r.orderId, r.orderId, nowSec, r.orderId),
           );
         }
 
         if (r.promoCardStatus === 'RESERVED' && r.promoCardTier && Number(r.promoCardCount || 0) > 0) {
           stmts.push(
-            this.db
-              .prepare(
-                `UPDATE quest_card_promo_quotas
+            bindSql(this.db,
+              `UPDATE quest_card_promo_quotas
                  SET reserved_count = MAX(0, reserved_count - ?), updated_at = ?
                  WHERE channel = 'CHEST_REFERRAL' AND tier = ?
                    AND EXISTS (SELECT 1 FROM presale_order_reservations WHERE order_id = ? AND status = 'RELEASED')`,
-              )
-              .bind(Number(r.promoCardCount), nowSec, r.promoCardTier, r.orderId),
+              Number(r.promoCardCount), nowSec, r.promoCardTier, r.orderId),
           );
         }
 

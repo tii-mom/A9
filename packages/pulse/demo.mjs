@@ -24,7 +24,7 @@ for(const name of ['style.css','market.css']) {
   const base = await readFile(join(root,name));
   const css = name==='style.css' ? await shellStyles(base) : base;
   const mini = surface==='mini' && name==='style.css' ?
-    await readFile(join(root,'quest-mini.css'),'utf8') + await readFile(join(root,'mini-pages.css'),'utf8') : '';
+    await readFile(join(root,'quest-mini.css'),'utf8') + (await Promise.all(['mini-details.css','mini-pages.css','mini-wide.css'].map(file=>readFile(join(root,file),'utf8')))).join('') : '';
   const content=await compactStyle(css+mini);
   digest.update(name).update('\0').update(content);
   await writeFile(join(out,name),content);

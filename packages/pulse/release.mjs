@@ -1,14 +1,14 @@
 import {installImages, installHead, manifest} from './pwa.mjs';
 import {reader, withReadingLinks, iconLinks} from './reader.mjs';
 import {policyPage} from './policy.mjs';
-import {addIllustratedPaper, illustratedAssets} from './illustrated/build.mjs';
+import {addIllustratedPaper, illustratedAssets, illustratedStyle} from './illustrated/build.mjs';
 import {mainnetDocument} from './c-docs.mjs';
 import { writeReleaseManifest } from './release-manifest.mjs';
 // Build a self-contained Cloudflare Pages directory. No deployment or runtime credentials.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { constants, copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -19,18 +19,26 @@ const upstreams = {
   mainnet: 'https://api.a9.lat',
 };
 const modules = new Set(['experience', 'live', 'live-market', 'install', 'round-guide', 'public-data', 'route-metadata', 'money', 'icons', 'primitives'].map(name => 'js/' + name + '.js'));
+// One cascade order for the read-only links and the transaction bundle.
+const shellSheets = ['style.css', 'market.css', 'account.css', 'live.css', 'live-market.css'];
+const stylesheet = path => '<link rel="stylesheet" href="' + path + '">';
+const shellLinks = shellSheets.map(name => stylesheet('./' + name)).join('\n');
+const readerSheet = 'greenpaper/reader.css';
+const policySheet = 'legal.css';
 const resources = [
   ...installImages,
-  'style.css', 'market.css', 'live.css', 'live-market.css', 'mark.svg', 'favicon.ico', 'avatar.svg', 'foil/greenpaper.webp',
+  'style.css', 'market.css', 'live.css', 'live-market.css', 'mark.svg', 'favicon.ico', 'avatar.svg',
   'fonts/Rubik-OFL.txt', 'fonts/rubik-ui.woff2',
   ...['foil/levels', 'foil/round', 'foil/crest', 'foil/mint', 'chests/cases'].flatMap(base => [base + '.avif', base + '.webp']),
 ];
-export const releaseAssets = Object.freeze([...resources, 'a9.webmanifest', 'account.css', 'live.js', 'index.html',
-  'terms.html', 'privacy.html', 'greenpaper/index.html', '404.html', 'robots.txt']);
+const commonAssets = [...resources, 'a9.webmanifest', 'account.css', 'live.js', 'index.html',
+  'terms.html', 'privacy.html', '404.html', 'robots.txt'];
+const readerCover = 'foil/greenpaper.webp';
+export const releaseAssets = Object.freeze([...commonAssets, 'greenpaper/index.html', readerCover]);
 // The public official site adds only crawler and share metadata. The app tree itself is unchanged.
 const tokenIcon = 'assets/token/a9-token-2048.png';
 const metadataFiles = ['a9.json', 'tonconnect-manifest.json', tokenIcon];
-const mainnetAssets = Object.freeze([...releaseAssets.filter(name => name !== 'greenpaper/index.html'), ...illustratedAssets]);
+const mainnetAssets = Object.freeze([...commonAssets, ...illustratedAssets]);
 const officialAssets = Object.freeze([...mainnetAssets, 'sitemap.xml', 'share/a9-mainnet-1200x630.png']);
 const mainnetMiniAssets = Object.freeze([...mainnetAssets, ...metadataFiles]);
 export function assetsFor(network, surface) {
@@ -93,7 +101,7 @@ export async function shellStyles(base) {
 }
 
 export async function compactStyle(css) {
-  const result=await transform(css,{loader:'css',minify:true,charset:'utf8',target:'es2022'});
+  const result=await transform(css,{loader:'css',supported:{nesting:false},minify:true,charset:'utf8',target:'es2022'});
   if(result.warnings.length) throw Error(result.warnings[0].text);
   return result.code;
 }
@@ -102,14 +110,14 @@ async function bundle(network, surface) {
   const result = await build({
     absWorkingDir: root, entryPoints: ['js/live.js'], bundle: true, minify: true, write: false,
     format: 'esm', target: 'es2022', charset: 'utf8', metafile: true,
-    define: { __A9_NETWORK__: JSON.stringify(network), __A9_SURFACE__: JSON.stringify(surface) },
+    define: { __A9_NETWORK__: JSON.stringify(network), __A9_TRANSACTION_UI__: 'false', __A9_SURFACE__: JSON.stringify(surface) },
   });
   for (const [file, meta] of Object.entries(result.metafile.inputs)) {
     if (!modules.has(file) || meta.imports.some(i => i.external)) throw new Error('Unapproved live dependency: ' + file);
   }
   const code = result.outputFiles[0].text;
   if (result.outputFiles.length !== 1 || !code.includes('/api/config') || !code.includes('/api/rounds') ||
-      /\bimport\s*\(|__A9_(?:NETWORK|SURFACE)__|demo-(?:data|history|market)|sendTransaction\b/.test(code)) {
+      /\bimport\s*\(|__A9_(?:NETWORK|SURFACE|TRANSACTION_UI)__|demo-(?:data|history|market)|sendTransaction\b/.test(code)) {
     throw new Error('Unexpected live bundle');
   }
   return code;
@@ -175,7 +183,7 @@ function page(html,network,surface='mini') {
 ${iconLinks}
 ${official ? officialHead() + '\n' : ''}${installHead(network)}
 <link rel="preload" href="./fonts/rubik-ui.woff2" as="font" type="font/woff2" crossorigin>
-${['style', 'market', 'account', 'live', 'live-market'].map(name => '<link rel="stylesheet" href="./' + name + '.css">').join('\n')}
+${shellLinks}
 </head><body>${body}<script type="module" src="./live.js"></script></body></html>\n`;
 }
 
@@ -388,9 +396,79 @@ async function serveMainnetMini(request, env) {
   return response;
 }
 
+// These classes belong to the demo market (js/market.js). Retain a rule if
+// any selector might apply in the shipping shell, including shared lists.
+// Work only on the flat, esbuild-minified declarations, never on source CSS.
+const demoMarket = new Set((
+  'card recipe input toolbar price pricing money tail precise wide order sort floor layout filters trades shelf trade ' +
+  'fusion orders info label stage compact stock result network entry risk serial order-group order-title ticket gap ' +
+  'remainder reveal opened upgrade merge award qty finish green lengthy'
+).split(' ').map(name => 'm-' + name));
+
+// Reviewed roots from the demo account, chart, and entry panels. Never infer
+// removal from absence alone. The demo and read-only builders keep all rules.
+const demoShell = new Set((
+  'chart-toggle chart-head bounds growth plot section-head display-card stub-owner target-guide chart-source ' +
+  'ticket-info ticket-phase ticket-stub entry-info entry-limit quest-target chart-label funds-top inspect-amount balance-number ' +
+  'funds-figure valuation vesting-top claim-caption reward-number agenda payline figures stacked ' +
+  'vault-passes vault-message empty-passes dim-label vault-sample guest-round guest-tag guest-copy ' +
+  'guest-next ranking rank-count leader-bar pass-hour pass-goal suffix'
+).split(' '));
+
+// Match only reviewed, literal class names. Consume the rest of each token
+// as well so a shorter prefix (m-order) cannot hide m-order-group.
+const demoPhone = [...demoMarket,...demoShell,...(
+  'm-pager chart-type chart-guide mini-source entry-detail credit-tag pool-guide account-links ' +
+  'big-card target-caption round-timing vault-info fusion-view replot stub'
+).split(' ')];
+// Only js/live.js's public quest, squad and vault or testnet timing
+// templates create these classes. Keep each one if a client uses it again.
+const previewClasses = new Set(['vault-preview','unlock-split','public-squad','public-grid',
+  'price-pair','round-summary','test-periods','standard-label']);
+const demoTokens = new RegExp('(?:'+[...demoPhone,...previewClasses].join('|')+')[\\w-]*','g');
+function demoUsage(...clients) {
+  const seen = clients.flatMap(client => client.match(demoTokens) || []).join(' ');
+  const dynamic = clients.flatMap(client => client.match(/\b[a-z][\w-]*-(?=\$\{|["'`]\s*\+)/g) || []);
+  // Preserve the original market opt-out even inside a longer template token.
+  if (clients.some(client => /m-(?:\$\{|["'`]\s*\+)/.test(client))) dynamic.push('m-');
+  return name => seen.includes(name) || dynamic.some(prefix => name.startsWith(prefix));
+}
+
+export function transactionMarketStyles(css, client) {
+  return stripDemoRules(css, demoUsage(client), demoMarket);
+}
+
+export function transactionShellStyles(css, client, phone = false) {
+  return stripDemoRules(css, demoUsage(client), phone ? demoPhone : demoShell, phone);
+}
+
+function stripDemoRules(css, used, candidates, phone = false) {
+  // Unknown syntax or a dynamically constructed prefix keeps the rule.
+  if (css.includes('\\') || css.includes('/*')) return css;
+  for (const [text] of css.matchAll(/"[^"]*"|'[^']*'/g)) if (/[{}]/.test(text)) return css;
+  const unused = new Set([...candidates].filter(name => !used(name)));
+  function demoOnly(selector) {
+    if (!phone) return unused.has(/^\.([\w-]+)(?=[ >~+.:\[]|$)/.exec(selector)?.[1]);
+    // Require a positive class, at the root or under a known parent.
+    // Complex, negative and mixed selectors retain the original cascade.
+    const preview = /^(?:\.(?:public-ticket|public-copy|claim-guide) )?\.([\w-]+)[\w. >+~:-]*$/.exec(selector)?.[1];
+    if (previewClasses.has(preview)) return !used(preview);
+    // Only recognized contexts. Ignore everything inside modifiers, including
+    // negative conditions. Unrecognized modifiers and nested syntax fail closed.
+    const chain = selector.replace(/^:where\(\[data-mini\]\) /,'').replace(/:(?:not|has|lang|nth-child)\([.:\w+-]+\)|:has\(#timer\)| #timer$|\[data-level\]|\[(?:data-size|aria-pressed)=[\w-]+\]/g,' ');
+    if (/^[\w. >+~:-]+$/.test(chain) && unused.has(/^a?\.([\w-]+)/.exec(chain)?.[1])) return true;
+    if (!/^(?:\.(?:mini-round|public-ticket|m-page|m-phone|vault-info|m-pager|quest-grid|ranges|chart|expanded|quest-entry|sheet|claim|funds|squad|vault|offer|bill-row|m-compact|m-live|record|collectible|loss-guide|trace)(?![\w-])|main +\.vault(?![\w-]))[\w. >+~:-]*$/.test(chain)) return false;
+    return chain.match(/\.[\w-]+/g).some(token => unused.has(token.slice(1)));
+  }
+  // Commas inside a simple selector function do not separate rules. Ignore
+  // the whole condition and only accept a required class outside it.
+  return css.replace(/([^{}]+)\{[^{}]*\}/g, (rule, selectors) =>
+    selectors.replace(/:(?:has|is|not)\([.:\w-]+(?:,[.:\w-]+)+\)/g,'').split(',').every(demoOnly) ? '' : rule);
+}
+
 // Called only after the transaction graph and its dependency checks complete.
 // Fingerprint leaves first so CSS and JS hashes cover their final nested URLs.
-export function versionAssets(files) {
+export async function versionAssets(files) {
   const versions = Object.create(null);
   const record = name => {
     versions['/'+name] = createHash('sha256').update(files.get(name)).digest('hex').slice(0,16);
@@ -401,19 +479,59 @@ export function versionAssets(files) {
   // Keep external metadata and URLs with their own query strings untouched.
   const stamp = text => text.replace(/(url\(["']?|(?:src|srcset|href|data-art)=["']|import\(["'])(\.\/|\/)?([\w./-]+)(?=["')])/g,
     (match, prefix, base, path) => versions['/'+path] ? match+'?v='+versions['/'+path] : match);
-  for (const name of ['style.css','market.css','account.css','live.css','live-market.css','live.js']) {
+  // These sheets share a base URL. Preserve their exact order and all media
+  // rules. The four reader variants share their own sheet with root URLs.
+  const used = demoUsage(files.get('index.html'), files.get('live.js'), files.get('wallet.js'));
+  files.set('market.css', stripDemoRules(files.get('market.css'), used, demoMarket));
+  for (const name of ['style.css','account.css']) {
+    files.set(name, stripDemoRules(files.get(name), used, demoShell));
+  }
+  // The same local mark is also a CSS background. Match its request mode so
+  // the browser can reuse the header's image without a second transfer.
+  for (const name of ['index.html','live.js']) {
+    const markup = files.get(name);
+    files.set(name, markup.replace(/<img crossorigin (?=(?:alt="" )?src="mark\.svg")/g, '<img '));
+  }
+  const layers = shellSheets.map(name => {
+    const css = files.get(name);
+    if (!css || /@(import|namespace|charset)\b/i.test(css)) throw Error('Review stylesheet: ' + name);
+    return css;
+  });
+  for (const name of shellSheets) if (name !== 'live.css') files.delete(name);
+  // Pruning can leave empty media blocks. Remove them with the CSS parser.
+  const [shell,reader] = await Promise.all([
+    compactStyle(stripDemoRules(layers.join(''), used, demoPhone, true)),compactStyle(illustratedStyle),
+  ]);
+  files.set('live.css',shell);
+  files.set(readerSheet,reader);
+  // Terms and privacy use one root-relative cascade, including their translated
+  // and light variants. Keep standalone documents inline on read-only builds.
+  const legal = files.get('terms.html').match(/<style>([^]*?)<\/style>/);
+  if (!legal?.[1] || !files.get('privacy.html').includes(legal[0])) throw Error('Review policy stylesheet');
+  files.set(policySheet,legal[1]);
+  for (const name of ['live.css',readerSheet,policySheet,'live.js']) {
     files.set(name,stamp(String(files.get(name))));
     record(name);
   }
-  if (!files.get('live.js').includes('import("./wallet.js?v='+versions['/wallet.js']+'")'))
-    throw Error('Review lazy wallet URL');
+  const wallet = '"./wallet.js?v=' + versions['/wallet.js'] + '"';
+  if (!files.get('live.js').includes('import('+wallet+')') || !files.get('live.js').includes('.href='+wallet))
+    throw Error('Review wallet import and preload URLs');
   for (const [name,bytes] of files) {
     if (!name.endsWith('.html')) continue;
     let html = String(bytes);
     if (name === 'index.html') {
-      html = html.replace('<script>','<script data-art="./foil/round.avif">')
-        .replace('<link rel="stylesheet"', '<link rel="preload" as="style" href="./live.css">\n'+
-          '<link rel="modulepreload" href="./live.js">\n<link rel="stylesheet"');
+      if (!html.includes(shellLinks)) throw Error('Review shell stylesheets');
+      // Start CSS transfer without blocking the inline public reads. Apply
+      // the same URL immediately after them, before the font and metadata.
+      html = html.replace('<script>', '<link rel="preload" href="./live.css" as="style">\n<script data-art="./foil/round.avif">')
+        .replace(shellLinks, '')
+        .replace('</script>', '</script>\n'+stylesheet('./live.css')+'\n<link rel="modulepreload" href="./live.js">');
+    } else if (name === 'terms.html' || name === 'privacy.html') {
+      html = html.replace(legal[0], stylesheet('/' + policySheet));
+    } else if (name.startsWith('greenpaper/')) {
+      const inline = '<style>' + illustratedStyle + '</style>';
+      if (!html.includes(inline)) throw Error('Review reader stylesheet');
+      html = html.replace(inline, stylesheet('/' + readerSheet));
     }
     files.set(name,stamp(html));
   }
@@ -421,40 +539,82 @@ export function versionAssets(files) {
 }
 
 export function releaseWorker(network, surface = 'web', versions = {}) {
+  return workerParts(network, surface, versions).join('');
+}
+
+// Keep the policy and URL declarations as auditable JSON on their own lines.
+export function workerParts(network, surface, versions) {
   if (!Object.hasOwn(upstreams, network)) throw new Error('Unknown release network');
   if (!['mini', 'web'].includes(surface)) throw new Error('Unknown release surface');
   const assets = assetsFor(network, surface);
-  const paths = ['/', '/greenpaper/', '/terms', '/privacy', ...assets.map(name => '/' + name.replace(/^(greenpaper\/[^/]+\/)index\.html$/, '$1'))];
+  const published = Object.hasOwn(versions, '/' + readerSheet)
+    ? [...assets.filter(name => !shellSheets.includes(name) || name === 'live.css'), readerSheet, policySheet]
+    : assets;
+  const paths = ['/', '/greenpaper/', '/terms', '/privacy', ...published.map(name => '/' + name.replace(/^(greenpaper\/[^/]+\/)index\.html$/, '$1'))];
   const canonical = assets === officialAssets ? 'https://a9.lat' : null;
   const handler = assets === mainnetMiniAssets
     ? 'const METADATA = new Set(' + JSON.stringify(metadataFiles.map(name => '/' + name)) + ');\n'
       + serve.toString() + '\nexport default { fetch: ' + serveMainnetMini.toString() + ' };\n'
     : 'export default { fetch: ' + serve.toString() + ' };\n';
-  return 'const NOT_FOUND = ' + JSON.stringify(notFound) + ';\nconst CANONICAL = ' + JSON.stringify(canonical)
+  const settings = 'const NOT_FOUND = ' + JSON.stringify(notFound) + ';\nconst CANONICAL = ' + JSON.stringify(canonical)
     + ';\nconst VERSIONS = ' + JSON.stringify(versions)
     + ';\nconst PUBLIC = new Set(' + JSON.stringify(paths) + ');\nconst CSP = ' + JSON.stringify(policy)
-    + ';\nconst UPSTREAM = ' + JSON.stringify(upstreams[network]) + ';\n' + readerView.toString() + '\n'
-    + assetCache.toString() + '\n' + handler;
+    + ';\nconst UPSTREAM = ' + JSON.stringify(upstreams[network]) + ';\n';
+  return [settings, readerView.toString() + '\n' + assetCache.toString() + '\n' + handler];
 }
 
-export async function collectAssets({out, network, surface}) {
+// Bound file operations and preserve input order. Finish every in-flight
+// write before reporting an error so cleanup cannot race a late write.
+async function mapFiles(files, run) {
+  const results = [];
+  const limit = 8;
+  for (let i = 0; i < files.length; i += limit) {
+    const batch = files.slice(i, i + limit).map(run);
+    for (const item of await Promise.allSettled(batch)) {
+      if (item.status === 'rejected') throw item.reason;
+      results.push(item.value);
+    }
+  }
+  return results;
+}
+
+// No channel-specific HTML, permissions or API endpoints in this map.
+// Build once per pair. A new invocation always rereads the source tree.
+export async function commonAssetsFor(network) {
+  const [assetsByName, legal] = await Promise.all([
+    mapFiles([...resources, 'account.css'], async name => {
+      let bytes = await source(name === 'account.css' ? 'js/account.css' : name);
+      if (name === 'style.css') bytes = await shellStyles(bytes);
+      return [name, name.endsWith('.css') ? await compactStyle(bytes) : bytes];
+    }),
+    policies(network),
+  ]);
+  const files = new Map(assetsByName);
+  files.set('a9.webmanifest',manifest(network));
+  for (const [name,html] of legal) files.set(name,html);
+  if (network === 'mainnet') await addIllustratedPaper(files, transform);
+  else {
+    files.set(readerCover, await source(readerCover));
+    files.set('greenpaper/index.html', withReadingLinks(await greenpaper(network)));
+  }
+  files.set('404.html', notFound);
+  return files;
+}
+
+export async function collectAssets({out, network, surface}, buildClient, shared) {
   if (!out?.trim() || !['testnet', 'mainnet'].includes(network) || !['mini', 'web'].includes(surface)) {
     throw new Error('Expected --out <new directory> --network testnet|mainnet --surface mini|web');
   }
-  const files = new Map();
-  for (const file of resources) files.set(file, await source(file));
-  files.set('style.css', await shellStyles(files.get('style.css')));
-  files.set('account.css', await source('js/account.css'));
-  for (const [name,content] of files) {
-    if(name.endsWith('.css'))files.set(name,await compactStyle(content));
-  }
-  files.set('live.js', await bundle(network, surface));
-  files.set('index.html', page(String(await source('index.html')),network,surface));
-  files.set('a9.webmanifest',manifest(network));
-  for (const [name,html] of await policies(network)) files.set(name,html);
-  if (network === 'mainnet') addIllustratedPaper(files);
-  else files.set('greenpaper/index.html', withReadingLinks(await greenpaper(network)));
-  files.set('404.html', notFound);
+  // Build only the selected client graph. Transaction and QA supply their own
+  // checked entries and never use the read-only worker.
+  const [base, live, index] = await Promise.all([
+    shared ?? commonAssetsFor(network),
+    buildClient ? buildClient() : bundle(network, surface),
+    source('index.html'),
+  ]);
+  const files = new Map(base);
+  files.set('live.js', live);
+  files.set('index.html', page(String(index),network,surface));
   const assets = assetsFor(network, surface);
   const closed = network === 'testnet' || surface === 'mini';
   const official = assets === officialAssets;
@@ -467,7 +627,7 @@ export async function collectAssets({out, network, surface}) {
   }
   if (assets === mainnetMiniAssets) await addMainnetMetadata(files);
   if (files.size !== assets.length || !assets.every(name => files.has(name))) throw new Error('Unexpected release assets');
-  files.set('_worker.js', releaseWorker(network, surface));
+  if (!buildClient) files.set('_worker.js', releaseWorker(network, surface));
   return files;
 }
 
@@ -475,15 +635,36 @@ export async function release({out, network, surface}) {
   return writeTree(await collectAssets({out, network, surface}),out,network,surface);
 }
 
-export async function writeTree(files,out,network,surface) {
+export async function writeTree(files,out,network,surface,previous) {
   const dir = resolve(out);
   await mkdir(dir); // Existing output directories, including symlinks, must never be updated.
   try {
-    for (const [name, bytes] of files) {
-      const file = join(dir, name);
-      await mkdir(dirname(file), {recursive: true});
-      await writeFile(file, bytes, {flag: 'wx'});
+    const pending = [...files].map(([name, bytes]) => [join(dir, name), bytes, name]);
+    const folders = new Set(pending.map(([file]) => dirname(file)));
+    folders.delete(dir);
+    for (const path of folders) await mkdir(path, {recursive: true});
+    // Node can silently copy on APFS even with COPYFILE_FICLONE. Clone
+    // the newly built sibling once, in private staging. Only checked names
+    // are linked into the empty output and staging is removed before return.
+    let staged;
+    if (previous && process.platform === 'darwin' && dirname(previous.dir) === dirname(dir)) {
+      const {execFile} = await import('node:child_process');
+      const {promisify} = await import('node:util');
+      staged = await mkdtemp(join(dir, '.assets-'));
+      await promisify(execFile)('/bin/cp', ['-cR', previous.dir + '/', staged]);
     }
+    await mapFiles(pending, async ([file, bytes, name]) => {
+      if (!previous || previous.files.get(name) !== bytes) return writeFile(file, bytes, {flag: 'wx'});
+      // Independent inodes. On filesystems without reflinks Node copies the
+      // contents. Never trust a sibling file that changed after it was built.
+      if (staged) {
+        await link(join(staged, name), file);
+        if (!(await lstat(file)).isFile()) throw Error('Invalid shared asset: ' + name);
+      } else await copyFile(join(previous.dir, name), file, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+      if (!(await readFile(file)).equals(typeof bytes === 'string' ? Buffer.from(bytes) : bytes))
+        throw Error('Shared release asset changed: ' + name);
+    });
+    if (staged) await rm(staged, {recursive: true});
   } catch (error) {
     await rm(dir, {recursive: true, force: true});
     throw error;

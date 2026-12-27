@@ -26,6 +26,7 @@ import { makeCheckoutQuote, readCheckoutQuote, checkoutSourceAvailable, chestRew
 import { addressKey, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { parseDecimalUnits, MoneyError } from './money.mjs';
 import { randomHex } from './auth.mjs';
+import { rankedPage } from './ranked-page.mjs';
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU, rollPaidChestBonusRaw } from './chest-engine.mjs';
 import { CHEST_JOB_LIMIT, jobRewardVersion, reconcileExhaustedChestJob } from './chest-job-recovery.mjs';
 import { CHEST_REFERRAL_CARD_REWARDS, normalizeTxHashKey } from './quest-card-engine.mjs';
@@ -970,7 +971,7 @@ export class PresaleEngine {
   async ensureShopBoostChests(walletAddress = null, nowSec = Math.floor(Date.now() / 1000)) {
     if (!this.chestEngine || typeof this.chestEngine.createShopBoostChest !== 'function') return [];
     const orders = walletAddress
-      ? (await this.repo.listOrdersByWallet(addressKey(walletAddress))).filter((o) => o.status === PRESALE_STATUS.COMPLETED)
+      ? (await this.repo.listOrdersByWallet(addressKey(walletAddress), { boostRecovery: true })).filter((o) => o.status === PRESALE_STATUS.COMPLETED)
       : (typeof this.repo.listCompletedBoostOrdersNeedingChest === 'function'
           ? await this.repo.listCompletedBoostOrdersNeedingChest({ limit: 100 })
           : await this.repo.listOrdersByStatus(PRESALE_STATUS.COMPLETED, { limit: null }));
@@ -2237,6 +2238,22 @@ export class PresaleEngine {
 // ---------------------------------------------------------------------------
 const clone = (o) => (o ? { ...o } : null);
 
+// Keep pending queues bounded and clone only the requested records. Preserve
+// the old Array.sort order for malformed timestamps (not a total ordering).
+function oldestPage(records, limit, include, timestamp) {
+  const compare = (a, b) => timestamp(a) - timestamp(b);
+  let malformed = false;
+  const page = rankedPage(records.values(), limit, compare, row => {
+    if (!include(row)) return false;
+    if (!Number.isFinite(timestamp(row))) malformed = true;
+    return true;
+  });
+  if (malformed) return [...records.values()].filter(include).sort(compare).slice(0, limit).map(clone);
+  return page.map(clone);
+}
+
+const orderTime = row => Number(row.createdAt || 0);
+
 export class MemoryPresaleRepo {
   constructor() {
     this.orders = new Map();
@@ -2386,41 +2403,6 @@ export class MemoryPresaleRepo {
         const payTon = BigInt(quote?.payTonNano ?? (BigInt(o.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
         const principal = gasOnly && !['NEEDS_REVIEW','PAYMENT_EXCEPTION','REFUND_PENDING','REFUND_SENT'].includes(o.status) ? 0n : payTon;
         sum += principal + BigInt(JETTON_TRANSFER_GAS_NANO);
-      }
-    }
-    return sum;
-  }
-
-  _promoOutstandingA9Sync(promoEngine) {
-    let sum = 0n;
-    if (promoEngine?.balances instanceof Map) {
-      for (const b of promoEngine.balances.values()) sum += BigInt(b.claimableRaw || 0n);
-    }
-    if (promoEngine?.payouts instanceof Map) {
-      for (const p of promoEngine.payouts.values()) {
-        if (['PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW', 'CONFIRMED'].includes(p.status)) {
-          sum += BigInt(p.amountRaw || 0n);
-        }
-      }
-    }
-    if (promoEngine?.claims instanceof Map) {
-      for (const c of promoEngine.claims.values()) {
-        if (['FEE_CONFIRMED', 'PAYOUT_SENT'].includes(c.status)) {
-          const hasPayout = promoEngine.payouts instanceof Map && [...promoEngine.payouts.values()].some((p) => p.claimId === c.claimId);
-          if (!hasPayout) sum += BigInt(c.amountRaw || 0n);
-        }
-      }
-    }
-    const reservedOrderIds = new Set();
-    for (const r of this.reservations.values()) {
-      if (r.referralStatus === 'RESERVED') {
-        sum += BigInt(r.reservedReferralRaw || 0n);
-        reservedOrderIds.add(r.orderId);
-      }
-    }
-    for (const c of this.credits.values()) {
-      if (['PENDING', 'CREDITING', 'NEEDS_REVIEW'].includes(c.status) && !reservedOrderIds.has(c.orderId)) {
-        sum += BigInt(c.amountRaw || 0n);
       }
     }
     return sum;
@@ -2679,19 +2661,13 @@ export class MemoryPresaleRepo {
     return [...this.orders.values()].filter((o) => o.walletKey === walletKey).sort((a, b) => b.createdAt - a.createdAt).map(clone);
   }
   async listOrdersByStatus(status, { limit = 100 } = {}) {
-    const rows = [...this.orders.values()]
-      .filter((o) => o.status === status)
-      .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0))
-      .map(clone);
-    return limit === null || limit === undefined ? rows : rows.slice(0, Math.max(1, Number(limit) || 100));
+    const size = limit == null ? Infinity : Math.max(1, Number(limit) || 100);
+    return oldestPage(this.orders, size, row => row.status === status, orderTime);
   }
   async listCompletedBoostOrdersNeedingChest({ limit = 100 } = {}) {
-    const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 500));
-    return [...this.orders.values()]
-      .filter((o) => o.status === PRESALE_STATUS.COMPLETED && o.openMode === 'BOOST' && !o.bonusRolled)
-      .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0))
-      .slice(0, safeLimit)
-      .map(clone);
+    const size = Math.max(1, Math.min(Number(limit) || 100, 500));
+    return oldestPage(this.orders, size, row =>
+      row.status === PRESALE_STATUS.COMPLETED && row.openMode === 'BOOST' && !row.bonusRolled, orderTime);
   }
   async listCompletedWalletKeys() {
     const set = new Set();
@@ -2801,26 +2777,32 @@ export class MemoryPresaleRepo {
       throw new TypeError('invalid excludedOrderIds');
     }
     const excluded = new Set(excludedOrderIds);
-    const rows = [...this.payouts.values()]
-      .filter(p => !(p.orderId && excluded.has(p.orderId)))
-      .filter((p) => reconcileOnly
+    const size = limit == null ? Infinity : Math.max(1, Number(limit) || 50);
+    return oldestPage(this.payouts, size, p => {
+      if (p.orderId && excluded.has(p.orderId)) return false;
+      return reconcileOnly
         ? ['BROADCASTING', 'SENT'].includes(p.status) || (p.status === 'RETRY' && p.ambiguous)
-        : ['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status))
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .map(clone);
-    return limit === null || limit === undefined ? rows : rows.slice(0, Math.max(1, Number(limit) || 50));
+        : ['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status);
+    }, p => Number(p.createdAt));
   }
 
   async getQueueMetrics(nowSec = Math.floor(Date.now() / 1000)) {
-    const open = [...this.payouts.values()].filter((p) => ['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status));
-    const conf = [...this.orders.values()].filter((o) => o.status === 'PAYMENT_CONFIRMED');
-    const oldestPayout = open.reduce((min, p) => (min === 0 || p.createdAt < min ? p.createdAt : min), 0);
-    const oldestConf = conf.reduce((min, o) => (min === 0 || o.createdAt < min ? o.createdAt : min), 0);
+    const ages = (records, include) => {
+      let count = 0, oldest = 0;
+      for (const row of records.values()) {
+        if (!include(row)) continue;
+        count++;
+        if (oldest === 0 || row.createdAt < oldest) oldest = row.createdAt;
+      }
+      return { count, age: oldest > 0 ? Math.max(0, nowSec - oldest) : 0 };
+    };
+    const open = ages(this.payouts, p => ['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status));
+    const confirmed = ages(this.orders, o => o.status === 'PAYMENT_CONFIRMED');
     return {
-      openPayoutCount: open.length,
-      oldestOpenPayoutAgeSec: open.length > 0 && oldestPayout > 0 ? Math.max(0, nowSec - oldestPayout) : 0,
-      pendingConfirmCount: conf.length,
-      oldestPendingConfirmAgeSec: conf.length > 0 && oldestConf > 0 ? Math.max(0, nowSec - oldestConf) : 0,
+      openPayoutCount: open.count,
+      oldestOpenPayoutAgeSec: open.age,
+      pendingConfirmCount: confirmed.count,
+      oldestPendingConfirmAgeSec: confirmed.age,
     };
   }
 

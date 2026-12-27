@@ -16,8 +16,12 @@ for (const [surface,motion] of [['web','no-preference'],['mini','reduce']]) {
     await connect.waitFor();
     const btn=page.locator('.quest-stage .pass').first();
     assert.equal(await btn.evaluate(el=>getComputedStyle(el).animationName),reduced?'none':'deal-cards');
+    const sweepCount=()=>page.locator('.quest-stage .pass').evaluateAll(cards=>
+      cards.filter(card=>getComputedStyle(card,'::before').content!=='none').length);
+    assert.equal(await sweepCount(),reduced?0:3);
     await page.locator('[data-action=language]').click();
     assert.equal(await page.locator('.quest-stage[data-deal]').count(),0);
+    assert.equal(await sweepCount(),0);
     await page.locator('[data-action=language]').click();
 
     // Pause only the fixture. The app must not show a linked account while
@@ -93,6 +97,28 @@ for (const [surface,motion] of [['web','no-preference'],['mini','reduce']]) {
     assert.equal(await fold.getAttribute('aria-expanded'),'false');
     await page.getByRole('button',{name:'Track delivery'}).click();
     assert.equal(await fold.getAttribute('aria-expanded'),'true');
+    // Freeze a partial fold so slow machines cannot accidentally pass by
+    // waiting until a stale animation finishes. A preference change must
+    // release both the transform and clipping, even before the next click.
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await receipt.evaluate(panel=>{
+      const button=panel.querySelector('.instant-fold');
+      button.focus();
+      button.click();
+      const move=panel.getAnimations().find(a=>a.id==='a9-receipt');
+      move.pause();
+      move.currentTime=120;
+    });
+    assert.notEqual(await receipt.evaluate(p=>getComputedStyle(p).transform),'none');
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.waitForFunction(()=>!document.querySelector('.instant-panel').getAnimations().some(a=>a.id==='a9-receipt'));
+    assert.ok(await fold.evaluate(b=>b.matches(':focus[aria-expanded=false]')));
+    await page.keyboard.press('Enter');
+    assert.ok(await fold.evaluate(b=>b.matches(':focus[aria-expanded=true]')));
+    assert.deepEqual(await receipt.evaluate(p=>{
+      const style=getComputedStyle(p);
+      return [style.transform,style.clipPath,p.getBoundingClientRect().width];
+    }),['none','none',expanded.width]);
     await receipt.locator('.moment-close').click();
     await expectNoOverflow('wallet & receipt');
     assert.equal(state.submissions.length+state.signingActions.length,0);
@@ -127,6 +153,70 @@ test('card motion follows actual selections, retains the order filter focus and 
   const filter=page.locator('.exchange .segments button').nth(1);
   await filter.press('Space');
   assert.ok(await filter.evaluate(el=>el.matches(':focus[aria-pressed=true]')));
+  assert.equal(state.submissions.length+state.signingActions.length,0);
+  assert.deepEqual(errors,[]);
+});
+
+for (const surface of ['web','mini']) test(surface+' · refreshed reading sheets return keyboard focus only to their original control',async t=>{
+  const {page,state,origin,errors}=await openCandidate(t,surface,{deferNavigation:true});
+  await page.clock.install();
+  await page.goto(origin+'/#/round');
+  const guide=page.locator('.quest-tools [data-action=guide]');
+  const rules=page.locator('.quest-caution [data-action=rules]');
+  const modal=page.locator('#modal[open]');
+  const refresh=async (trigger,reopen=false)=>{
+    const old=await trigger.elementHandle();
+    if (reopen) {
+      // Reopen synchronously before the guide's queued close event runs.
+      await guide.press('Enter');
+      await trigger.evaluate(button=>{
+        document.querySelector('#modal').close();
+        button.focus();
+        button.click();
+      });
+    } else await trigger.press('Enter');
+    await modal.waitFor();
+    const round=state.rounds.at(-1);
+    round.totalAcceptedStakeRaw=round.totalWeightRaw=String(BigInt(round.totalAcceptedStakeRaw)+1000000000n);
+    // Keep the mock chain data fresh through multiple polls.
+    round.chainReadAt+=8000;
+    round.updatedAt+=8000;
+    round.secondsRemaining-=8;
+    await page.clock.fastForward(8200);
+    await page.waitForFunction(node=>!node.isConnected,old);
+    await old.dispose();
+    assert.ok(await modal.evaluate(el=>el.contains(document.activeElement)));
+  };
+  for (const trigger of [guide,rules]) {
+    await refresh(trigger,trigger===rules);
+    await page.keyboard.press('Escape');
+    await page.locator('#modal:empty').waitFor({state:'attached'});
+    assert.ok(await trigger.evaluate(el=>el===document.activeElement));
+  }
+
+  // Rules inside the guide replace just the contents of the same dialog.
+  await refresh(guide);
+  await modal.locator('.guide-risk').press('Enter');
+  await modal.locator('.public-copy').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#modal:empty').waitFor({state:'attached'});
+  assert.ok(await guide.evaluate(el=>el===document.activeElement));
+
+  // Closing queues a native event. A new focus choice takes precedence.
+  await refresh(rules);
+  await modal.evaluate(el=>{
+    el.close();
+    document.querySelector('#header [data-action=theme]').focus();
+  });
+  await page.locator('#modal:empty').waitFor({state:'attached'});
+  assert.equal(await page.locator('#header [data-action=theme]:focus').count(),1);
+
+  // A matching button on another route is not the original opener.
+  await refresh(guide);
+  await page.evaluate(()=>{location.hash='/quest';});
+  await page.locator('#modal:empty').waitFor({state:'attached'});
+  await guide.waitFor();
+  assert.ok(await guide.evaluate(el=>el!==document.activeElement));
   assert.equal(state.submissions.length+state.signingActions.length,0);
   assert.deepEqual(errors,[]);
 });

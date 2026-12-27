@@ -7,8 +7,9 @@
  * 并统一改写为 IF NOT EXISTS 形式，使新库一次建好、重复执行不破坏既有数据。
  *
  * 用法：node db/build-baseline.mjs [--check]
- *   --check  只比较现有 db/baseline.sql 与重新生成结果是否逐字节一致（不写文件）
+ *   --check  在内存校验冻结摘要，如有导出文件则逐字节核对（不写文件）
  */
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -78,20 +79,29 @@ export function buildBaselineSql(rootDir = ROOT) {
   }
 }
 
-const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
-  const target = join(HERE, 'baseline.sql');
-  const { sql, objects } = buildBaselineSql();
-  if (process.argv.includes('--check')) {
-    const current = existsSync(target) ? readFileSync(target, 'utf8') : '';
-    if (current !== sql) {
-      console.error(JSON.stringify({ ok: false, error: 'db/baseline.sql is out of date; run node db/build-baseline.mjs' }));
-      process.exitCode = 1;
-    } else {
-      console.log(JSON.stringify({ ok: true, objects, bytes: Buffer.byteLength(sql) }));
-    }
-  } else {
-    writeFileSync(target, sql);
-    console.log(JSON.stringify({ ok: true, written: 'db/baseline.sql', objects, bytes: Buffer.byteLength(sql) }));
+// Pin the exact reviewed 0049 export, independently of the migration inputs.
+// The older production 0001 is a different artifact, verified in init-local.
+const BASELINE_SHA256 = 'a9f1a9f5b307d5ffdb154d975ad014b98b369241cb0cd969ddf7a226d6c4acb0';
+
+function reviewed(rootDir, checkExport = true) {
+  const result = buildBaselineSql(rootDir);
+  if (createHash('sha256').update(result.sql).digest('hex') !== BASELINE_SHA256) throw Error('FROZEN_BASELINE_DRIFT');
+  const file = join(rootDir, 'db', 'baseline.sql');
+  if (checkExport && existsSync(file) && !readFileSync(file).equals(Buffer.from(result.sql))) {
+    throw Error('BASELINE_EXPORT_DRIFT');
   }
+  return result;
+}
+
+export function reviewedBaseline(rootDir = ROOT) {
+  return reviewed(rootDir).sql;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const check = process.argv.includes('--check');
+  const { sql, objects } = reviewed(ROOT, check);
+  if (!check) writeFileSync(join(HERE, 'baseline.sql'), sql);
+  console.log(JSON.stringify({
+    ok: true, written: check ? undefined : 'db/baseline.sql', objects, bytes: Buffer.byteLength(sql),
+  }));
 }

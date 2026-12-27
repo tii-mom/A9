@@ -1,5 +1,6 @@
 // A9 Protocol v15 — Cloudflare D1 persistence adapter for 0-contract promo hot-wallet claims.
 // Matches worker/schema.sql (promo_balances, promo_claims).
+import { bindSql } from './d1-statement.mjs';
 import { randomBytes } from 'node:crypto';
 import {
   CLAIM_STATUS,
@@ -8,11 +9,40 @@ import {
   DEFAULT_CLAIM_TTL_SEC,
   PromoError,
   deriveClaimQueryId,
+  checkClaimPayer,
+  claimAndTransfer,
+  promoTransfer,
 } from './promo-hotwallet.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
 
 const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
 const isMissingTableErr = (e) => /no such table/i.test(String(e?.message || e));
+
+// A canonical balance takes precedence over every legacy alias.
+export async function findPromoBalance(db, walletAddress) {
+  const key = addressKey(walletAddress);
+  const row = await bindSql(db,
+    'SELECT wallet_address, claimable_raw, total_claimed_raw FROM promo_balances WHERE wallet_address = ?',
+    key).first();
+  if (row) return row;
+  const aliases = addressAliases(walletAddress).filter((a) => a !== key);
+  if (!aliases.length) return null;
+  const ph = aliases.map(() => '?').join(', ');
+  return db
+    .prepare(`SELECT wallet_address, claimable_raw, total_claimed_raw FROM promo_balances WHERE wallet_address IN (${ph}) LIMIT 1`)
+    .bind(...aliases)
+    .first();
+}
+
+export async function ensurePromoBalance(db, walletAddress, key, nowSec) {
+  const row = await findPromoBalance(db, walletAddress);
+  if (row) return row;
+  await bindSql(db,
+    `INSERT OR IGNORE INTO promo_balances (wallet_address, claimable_raw, total_claimed_raw, updated_at)
+     VALUES (?, '0', '0', ?)`,
+    key, nowSec).run();
+  return findPromoBalance(db, walletAddress);
+}
 
 export class D1PromoStore {
   constructor({
@@ -31,24 +61,8 @@ export class D1PromoStore {
     this.claimTtlSec = Number(claimTtlSec);
   }
 
-  async _findBalanceRow(walletAddress) {
-    const key = addressKey(walletAddress);
-    const row = await this.db
-      .prepare('SELECT wallet_address, claimable_raw, total_claimed_raw FROM promo_balances WHERE wallet_address = ?')
-      .bind(key)
-      .first();
-    if (row) return row;
-    const aliases = addressAliases(walletAddress).filter((a) => a !== key);
-    if (!aliases.length) return null;
-    const ph = aliases.map(() => '?').join(', ');
-    return this.db
-      .prepare(`SELECT wallet_address, claimable_raw, total_claimed_raw FROM promo_balances WHERE wallet_address IN (${ph}) LIMIT 1`)
-      .bind(...aliases)
-      .first();
-  }
-
   async getBalance(walletAddress) {
-    const row = await this._findBalanceRow(walletAddress);
+    const row = await findPromoBalance(this.db, walletAddress);
     return {
       walletAddress,
       claimableRaw: row ? String(row.claimable_raw) : '0',
@@ -96,7 +110,7 @@ export class D1PromoStore {
       ? [...fromAliases, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT, CLAIM_STATUS.PENDING_FEE, nowSec]
       : [];
 
-    const srcRow = await this._findBalanceRow(fromWallet);
+    const srcRow = await findPromoBalance(this.db, fromWallet);
     const move = BigInt(srcRow?.claimable_raw || '0');
     if (!srcRow || move <= 0n) {
       const srcAliases = Array.from(new Set([fromKey, ...fromAliases].filter(Boolean)));
@@ -111,22 +125,24 @@ export class D1PromoStore {
       };
     }
 
+    const dstRow = await ensurePromoBalance(this.db, toWallet, toKey, nowSec);
+    if (!dstRow) throw new PromoError('CONFLICT', '目标钱包推广余额行初始化冲突，请重试');
+    const transfer = this.#balanceTransfer(srcRow, dstRow, move, nowSec);
+    const { srcKey, srcCurStr, dstKey, dstCurStr } = transfer;
+    return {
+      ...transfer,
+      guardSql:
+        `${noPendingClaimSql}` +
+        ' AND EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address = ? AND claimable_raw = ?)' +
+        ' AND EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address = ? AND claimable_raw = ?)',
+      guardArgs: [...noPendingClaimArgs, srcKey, srcCurStr, dstKey, dstCurStr],
+    };
+  }
+
+  // Both rebind routes must check both balances inside one atomic batch.
+  #balanceTransfer(srcRow, dstRow, move, nowSec) {
     const srcKey = String(srcRow.wallet_address);
     const srcCurStr = String(srcRow.claimable_raw);
-    let dstRow = await this._findBalanceRow(toWallet);
-    if (!dstRow) {
-      await this.db
-        .prepare(
-          `INSERT OR IGNORE INTO promo_balances (wallet_address, claimable_raw, total_claimed_raw, updated_at)
-           VALUES (?, '0', '0', ?)`,
-        )
-        .bind(toKey, nowSec)
-        .run();
-      dstRow = await this._findBalanceRow(toWallet);
-    }
-    if (!dstRow) {
-      throw new PromoError('CONFLICT', '目标钱包推广余额行初始化冲突，请重试');
-    }
     const dstKey = String(dstRow.wallet_address);
     const dstCurStr = String(dstRow.claimable_raw || '0');
     const dstNextStr = (BigInt(dstCurStr) + move).toString();
@@ -139,11 +155,6 @@ export class D1PromoStore {
       srcCurStr,
       dstCurStr,
       dstNextStr,
-      guardSql:
-        `${noPendingClaimSql}` +
-        ' AND EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address = ? AND claimable_raw = ?)' +
-        ' AND EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address = ? AND claimable_raw = ?)',
-      guardArgs: [...noPendingClaimArgs, srcKey, srcCurStr, dstKey, dstCurStr],
       buildStmts: (bindingGuardSql = '', bindingGuardArgs = []) => [
         this.db
           .prepare(
@@ -185,58 +196,16 @@ export class D1PromoStore {
       throw new PromoError('PENDING_CLAIM_ACTIVE', '原钱包存在处理中的推广领币单，请完成后再合并余额');
     }
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const srcRow = await this._findBalanceRow(fromWallet);
+      const srcRow = await findPromoBalance(this.db, fromWallet);
       const move = BigInt(srcRow?.claimable_raw || '0');
       if (!srcRow || move <= 0n) {
         return { mergedRaw: '0', fromWallet, toWallet };
       }
-      const srcKey = String(srcRow.wallet_address);
-      const srcCurStr = String(srcRow.claimable_raw);
-      let dstRow = await this._findBalanceRow(toWallet);
-      if (!dstRow) {
-        await this.db
-          .prepare(
-            `INSERT OR IGNORE INTO promo_balances (wallet_address, claimable_raw, total_claimed_raw, updated_at)
-             VALUES (?, '0', '0', ?)`,
-          )
-          .bind(toKey, nowSec)
-          .run();
-        dstRow = await this._findBalanceRow(toWallet);
-      }
+      const dstRow = await ensurePromoBalance(this.db, toWallet, toKey, nowSec);
       if (!dstRow) continue;
-      const dstKey = String(dstRow.wallet_address);
-      const dstCurStr = String(dstRow.claimable_raw || '0');
-      const dstNextStr = (BigInt(dstCurStr) + move).toString();
-
+      const { buildStmts, dstNextStr } = this.#balanceTransfer(srcRow, dstRow, move, nowSec);
       try {
-        const out = await this.db.batch([
-          this.db
-            .prepare(
-              `UPDATE promo_balances
-               SET claimable_raw = CASE
-                     WHEN claimable_raw = ?
-                      AND EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address = ? AND claimable_raw = ?)
-                     THEN '0'
-                     ELSE NULL
-                   END,
-                   updated_at = ?
-               WHERE wallet_address = ?`,
-            )
-            .bind(srcCurStr, dstKey, dstCurStr, nowSec, srcKey),
-          this.db
-            .prepare(
-              `UPDATE promo_balances
-               SET claimable_raw = CASE
-                     WHEN claimable_raw = ?
-                      AND EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address = ? AND claimable_raw = '0')
-                     THEN ?
-                     ELSE NULL
-                   END,
-                   updated_at = ?
-               WHERE wallet_address = ?`,
-            )
-            .bind(dstCurStr, srcKey, dstNextStr, nowSec, dstKey),
-        ]);
+        const out = await this.db.batch(buildStmts());
         if (changes(out?.[0]) === 1 && changes(out?.[1]) === 1) {
           return { mergedRaw: move.toString(), fromWallet, toWallet, targetClaimableRaw: dstNextStr };
         }
@@ -260,15 +229,12 @@ export class D1PromoStore {
 
     const key = addressKey(wallet);
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const existing = await this._findBalanceRow(wallet);
+      const existing = await findPromoBalance(this.db, wallet);
       if (!existing) {
-        const ins = await this.db
-          .prepare(
-            `INSERT OR IGNORE INTO promo_balances (wallet_address, claimable_raw, total_claimed_raw, updated_at)
+        const ins = await bindSql(this.db,
+          `INSERT OR IGNORE INTO promo_balances (wallet_address, claimable_raw, total_claimed_raw, updated_at)
              VALUES (?, ?, '0', ?)`,
-          )
-          .bind(key, add.toString(), nowSec)
-          .run();
+          key, add.toString(), nowSec).run();
         if (changes(ins) === 1) {
           return { walletAddress: wallet, claimableRaw: add.toString(), totalClaimedRaw: '0' };
         }
@@ -276,14 +242,11 @@ export class D1PromoStore {
       }
       const curRaw = String(existing.claimable_raw || '0');
       const nextClaimable = BigInt(curRaw) + add;
-      const upd = await this.db
-        .prepare(
-          `UPDATE promo_balances
+      const upd = await bindSql(this.db,
+        `UPDATE promo_balances
            SET claimable_raw = ?, updated_at = ?
            WHERE wallet_address = ? AND claimable_raw = ?`,
-        )
-        .bind(nextClaimable.toString(), nowSec, existing.wallet_address, curRaw)
-        .run();
+        nextClaimable.toString(), nowSec, existing.wallet_address, curRaw).run();
       if (changes(upd) === 1) {
         return {
           walletAddress: wallet,
@@ -296,10 +259,7 @@ export class D1PromoStore {
   }
 
   async getClaim(claimId) {
-    const row = await this.db
-      .prepare('SELECT * FROM promo_claims WHERE claim_id = ?')
-      .bind(claimId)
-      .first();
+    const row = await bindSql(this.db, 'SELECT * FROM promo_claims WHERE claim_id = ?', claimId).first();
     return row ? this._formatRow(row) : null;
   }
 
@@ -320,14 +280,11 @@ export class D1PromoStore {
     const claimId = randomBytes(6).toString('hex');
     const memo = `claim:${claimId}`;
     const expiresAt = nowSec + this.claimTtlSec;
-    await this.db
-      .prepare(
-        `INSERT INTO promo_claims
+    await bindSql(this.db,
+      `INSERT INTO promo_claims
          (claim_id, wallet_address, amount_raw, fee_required_nano, memo, status, created_at, expires_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        claimId,
+      claimId,
         walletAddress,
         bal.claimableRaw,
         this.userFeeNano.toString(),
@@ -335,9 +292,7 @@ export class D1PromoStore {
         CLAIM_STATUS.PENDING_FEE,
         nowSec,
         expiresAt,
-        nowSec,
-      )
-      .run();
+        nowSec).run();
 
     return {
       claimId,
@@ -355,63 +310,9 @@ export class D1PromoStore {
     };
   }
 
-  /**
-   * Read-only dry-run verification: validates finalized 0.06 GRAM inbound fee tx WITHOUT mutating D1.
-   */
+  // No writes on preview, including expired claims and stale balances.
   async planInboundFeeTx(tx, nowSec = Math.floor(Date.now() / 1000)) {
-    if (!tx || !tx.txHash) throw new PromoError('BAD_TX', 'missing txHash');
-    if (tx.finality !== 'finalized') throw new PromoError('NOT_FINALIZED', 'fee tx must be finalized');
-    if (addressKey(tx.to) !== addressKey(this.hotWalletAddress)) {
-      throw new PromoError('WRONG_DEST', 'destination is not promo hot wallet');
-    }
-
-    const replay = await this.db
-      .prepare('SELECT claim_id FROM promo_claims WHERE fee_tx_hash = ? LIMIT 1')
-      .bind(tx.txHash)
-      .first();
-    if (replay) throw new PromoError('REPLAY_TX', 'fee tx already processed');
-
-    const memo = String(tx.memo || '').trim();
-    const claimRow = await this.db
-      .prepare('SELECT * FROM promo_claims WHERE memo = ? LIMIT 1')
-      .bind(memo)
-      .first();
-    if (!claimRow) throw new PromoError('UNKNOWN_MEMO', `no claim matches memo: ${memo}`);
-    if (claimRow.status !== CLAIM_STATUS.PENDING_FEE) {
-      throw new PromoError('INVALID_STATE', `claim ${claimRow.claim_id} is ${claimRow.status}`);
-    }
-    if (!tx.from || addressKey(tx.from) !== addressKey(claimRow.wallet_address)) {
-      throw new PromoError('WRONG_PAYER', 'fee sender does not match claim wallet');
-    }
-    const paidAt = Number(tx.utime) > 0 ? Number(tx.utime) : nowSec;
-    if (paidAt > Number(claimRow.expires_at)) {
-      throw new PromoError('CLAIM_EXPIRED', `claim ${claimRow.claim_id} expired`);
-    }
-    const receivedNano = BigInt(tx.valueNano || 0);
-    const feeRequired = BigInt(claimRow.fee_required_nano || '0');
-    if (receivedNano < feeRequired) {
-      throw new PromoError('INSUFFICIENT_FEE', `received ${receivedNano} < required ${feeRequired}`);
-    }
-    const balRow = await this._findBalanceRow(claimRow.wallet_address);
-    const amountRaw = BigInt(claimRow.amount_raw || '0');
-    const curClaimable = BigInt(balRow?.claimable_raw || '0');
-    if (!balRow || curClaimable < amountRaw) {
-      throw new PromoError('INSUFFICIENT_BALANCE', 'claimable balance changed');
-    }
-    const formatted = this._formatRow(claimRow);
-    return {
-      claim: formatted,
-      payoutInstruction: {
-        op: '0x0f8a7ea5',
-        queryId: deriveClaimQueryId(formatted.claimId),
-        fromHotWallet: this.hotWalletAddress,
-        recipient: formatted.walletAddress,
-        jettonAmountRaw: formatted.amountRaw,
-        attachedTonNano: this.transferGasNano.toString(),
-        sendExcessesTo: this.hotWalletAddress,
-        forwardTonNano: '0',
-      },
-    };
+    return this.#inboundFee(tx, nowSec, false);
   }
 
   /**
@@ -421,36 +322,32 @@ export class D1PromoStore {
    * (eliminating partial-commit balance evaporation).
    */
   async verifyInboundFeeTx(tx, nowSec = Math.floor(Date.now() / 1000)) {
+    return this.#inboundFee(tx, nowSec, true);
+  }
+
+  #failPendingFee(claimId, status, nowSec) {
+    return bindSql(this.db,
+      'UPDATE promo_claims SET status = ?, updated_at = ? WHERE claim_id = ? AND status = ?',
+      status, nowSec, claimId, CLAIM_STATUS.PENDING_FEE).run();
+  }
+
+  async #inboundFee(tx, nowSec, commit) {
     if (!tx || !tx.txHash) throw new PromoError('BAD_TX', 'missing txHash');
     if (tx.finality !== 'finalized') throw new PromoError('NOT_FINALIZED', 'fee tx must be finalized');
     if (addressKey(tx.to) !== addressKey(this.hotWalletAddress)) {
       throw new PromoError('WRONG_DEST', 'destination is not promo hot wallet');
     }
 
-    const replay = await this.db
-      .prepare('SELECT claim_id FROM promo_claims WHERE fee_tx_hash = ? LIMIT 1')
-      .bind(tx.txHash)
-      .first();
+    const replay = await bindSql(this.db, 'SELECT claim_id FROM promo_claims WHERE fee_tx_hash = ? LIMIT 1', tx.txHash).first();
     if (replay) throw new PromoError('REPLAY_TX', 'fee tx already processed');
 
     const memo = String(tx.memo || '').trim();
-    const claimRow = await this.db
-      .prepare('SELECT * FROM promo_claims WHERE memo = ? LIMIT 1')
-      .bind(memo)
-      .first();
+    const claimRow = await bindSql(this.db, 'SELECT * FROM promo_claims WHERE memo = ? LIMIT 1', memo).first();
     if (!claimRow) throw new PromoError('UNKNOWN_MEMO', `no claim matches memo: ${memo}`);
-    if (claimRow.status !== CLAIM_STATUS.PENDING_FEE) {
-      throw new PromoError('INVALID_STATE', `claim ${claimRow.claim_id} is ${claimRow.status}`);
-    }
-    if (!tx.from || addressKey(tx.from) !== addressKey(claimRow.wallet_address)) {
-      throw new PromoError('WRONG_PAYER', 'fee sender does not match claim wallet');
-    }
+    checkClaimPayer(tx, claimRow.claim_id, claimRow.status, claimRow.wallet_address);
     const paidAt = Number(tx.utime) > 0 ? Number(tx.utime) : nowSec;
     if (paidAt > Number(claimRow.expires_at)) {
-      await this.db
-        .prepare('UPDATE promo_claims SET status = ?, updated_at = ? WHERE claim_id = ? AND status = ?')
-        .bind(CLAIM_STATUS.EXPIRED, nowSec, claimRow.claim_id, CLAIM_STATUS.PENDING_FEE)
-        .run();
+      if (commit) await this.#failPendingFee(claimRow.claim_id, CLAIM_STATUS.EXPIRED, nowSec);
       throw new PromoError('CLAIM_EXPIRED', `claim ${claimRow.claim_id} expired`);
     }
     const receivedNano = BigInt(tx.valueNano || 0);
@@ -459,16 +356,15 @@ export class D1PromoStore {
       throw new PromoError('INSUFFICIENT_FEE', `received ${receivedNano} < required ${feeRequired}`);
     }
 
-    const balRow = await this._findBalanceRow(claimRow.wallet_address);
+    const balRow = await findPromoBalance(this.db, claimRow.wallet_address);
     const amountRaw = BigInt(claimRow.amount_raw || '0');
     const curClaimable = BigInt(balRow?.claimable_raw || '0');
     if (!balRow || curClaimable < amountRaw) {
-      await this.db
-        .prepare('UPDATE promo_claims SET status = ?, updated_at = ? WHERE claim_id = ? AND status = ?')
-        .bind(CLAIM_STATUS.FAILED, nowSec, claimRow.claim_id, CLAIM_STATUS.PENDING_FEE)
-        .run();
+      if (commit) await this.#failPendingFee(claimRow.claim_id, CLAIM_STATUS.FAILED, nowSec);
       throw new PromoError('INSUFFICIENT_BALANCE', 'claimable balance changed');
     }
+
+    if (!commit) return claimAndTransfer(this, this._formatRow(claimRow));
 
     const nextClaimable = curClaimable - amountRaw;
     const nextClaimed = BigInt(balRow.total_claimed_raw || '0') + amountRaw;
@@ -477,9 +373,8 @@ export class D1PromoStore {
       out = await this.db.batch([
         // 守卫 1：校验 claim 仍为 PENDING_FEE、fee_tx_hash 未被使用、且 promo_balances 快照未变动；
         // 任一条件不成立时向 NOT NULL 列 status 写 NULL，强制 SQLite/D1 回滚整笔 batch 事务。
-        this.db
-          .prepare(
-            `UPDATE promo_claims
+        bindSql(this.db,
+          `UPDATE promo_claims
              SET status = CASE
                    WHEN status = ?
                     AND NOT EXISTS (SELECT 1 FROM promo_claims WHERE fee_tx_hash = ?)
@@ -493,22 +388,18 @@ export class D1PromoStore {
                  fee_tx_hash = ?,
                  updated_at = ?
              WHERE claim_id = ?`,
-          )
-          .bind(
-            CLAIM_STATUS.PENDING_FEE,
+          CLAIM_STATUS.PENDING_FEE,
             tx.txHash,
             balRow.wallet_address,
             String(balRow.claimable_raw),
             CLAIM_STATUS.FEE_CONFIRMED,
             tx.txHash,
             nowSec,
-            claimRow.claim_id,
-          ),
+            claimRow.claim_id),
         // 守卫 2：仅当守卫 1 确实已将目标 claim 原子置为 FEE_CONFIRMED 且余额快照仍一致时扣款；
         // 否则向 NOT NULL 列 claimable_raw 写 NULL 触发整批回滚。
-        this.db
-          .prepare(
-            `UPDATE promo_balances
+        bindSql(this.db,
+          `UPDATE promo_balances
              SET claimable_raw = CASE
                    WHEN claimable_raw = ?
                     AND EXISTS (
@@ -521,17 +412,14 @@ export class D1PromoStore {
                  total_claimed_raw = ?,
                  updated_at = ?
              WHERE wallet_address = ?`,
-          )
-          .bind(
-            String(balRow.claimable_raw),
+          String(balRow.claimable_raw),
             claimRow.claim_id,
             CLAIM_STATUS.FEE_CONFIRMED,
             tx.txHash,
             nextClaimable.toString(),
             nextClaimed.toString(),
             nowSec,
-            balRow.wallet_address,
-          ),
+            balRow.wallet_address),
       ]);
     } catch (e) {
       const msg = String(e?.message || e);
@@ -546,67 +434,36 @@ export class D1PromoStore {
 
     const updated = await this.getClaim(claimRow.claim_id);
     const queryId = deriveClaimQueryId(updated.claimId);
-    // 幂等写入 promo_payouts 持久化出账意图（兼容尚未执行 0010 迁移的旧库）
     try {
-      await this.db
-        .prepare(
-          `INSERT OR IGNORE INTO promo_payouts
-             (payout_id, claim_id, wallet_address, wallet_key, amount_raw, query_id, status, attempts, ambiguous, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, 0, ?, ?)`,
-        )
-        .bind(
-          `promo:${updated.claimId}`,
-          updated.claimId,
-          updated.walletAddress,
-          addressKey(updated.walletAddress),
-          updated.amountRaw,
-          queryId,
-          nowSec,
-          nowSec,
-        )
-        .run();
+      await this.#queuePayout(updated.claimId, updated.walletAddress, updated.amountRaw, queryId, nowSec);
     } catch (e) {
-      if (!isMissingTableErr(e)) throw e;
-      // 旧库无 promo_payouts 表时退化兼容
+      if (!isMissingTableErr(e)) throw e; // Legacy database before migration 0010.
     }
-    return {
-      claim: updated,
-      payoutInstruction: {
-        op: '0x0f8a7ea5',
-        queryId,
-        fromHotWallet: this.hotWalletAddress,
-        recipient: updated.walletAddress,
-        jettonAmountRaw: updated.amountRaw,
-        attachedTonNano: this.transferGasNano.toString(),
-        sendExcessesTo: this.hotWalletAddress,
-        forwardTonNano: '0',
-      },
-    };
+    return claimAndTransfer(this, updated, queryId);
+  }
+
+  #queuePayout(claimId, wallet, amount, queryId, nowSec) {
+    return bindSql(this.db,
+      `INSERT OR IGNORE INTO promo_payouts
+           (payout_id, claim_id, wallet_address, wallet_key, amount_raw, query_id, status, attempts, ambiguous, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, 0, ?, ?)`,
+      `promo:${claimId}`, claimId, wallet, addressKey(wallet), amount, queryId, nowSec, nowSec).run();
   }
 
   /** 将所有历史停留在 FEE_CONFIRMED 但尚未生成 promo_payouts 的记录幂等补建出账意图。 */
   async queueConfirmedPromoPayouts(nowSec = Math.floor(Date.now() / 1000)) {
     let queued = 0;
     try {
-      const res = await this.db
-        .prepare(
-          `SELECT c.* FROM promo_claims c
+      const res = await bindSql(this.db,
+        `SELECT c.* FROM promo_claims c
            LEFT JOIN promo_payouts p ON p.claim_id = c.claim_id
            WHERE c.status = ? AND p.claim_id IS NULL
            ORDER BY c.created_at ASC`,
-        )
-        .bind(CLAIM_STATUS.FEE_CONFIRMED)
-        .all();
+        CLAIM_STATUS.FEE_CONFIRMED).all();
       for (const r of res?.results || []) {
-        const qid = deriveClaimQueryId(r.claim_id);
-        const ins = await this.db
-          .prepare(
-            `INSERT OR IGNORE INTO promo_payouts
-               (payout_id, claim_id, wallet_address, wallet_key, amount_raw, query_id, status, attempts, ambiguous, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, 0, ?, ?)`,
-          )
-          .bind(`promo:${r.claim_id}`, r.claim_id, r.wallet_address, addressKey(r.wallet_address), String(r.amount_raw), qid, nowSec, nowSec)
-          .run();
+        const ins = await this.#queuePayout(
+          r.claim_id, r.wallet_address, String(r.amount_raw), deriveClaimQueryId(r.claim_id), nowSec,
+        );
         if (changes(ins) === 1) queued += 1;
       }
     } catch (e) {
@@ -663,41 +520,40 @@ export class D1PromoStore {
 
   async markPromoPayoutSent(payoutId, claimId, txHash, nowSec) {
     await this.db.batch([
-      this.db
-        .prepare("UPDATE promo_payouts SET status = 'SENT', ambiguous = 0, tx_hash = COALESCE(?, tx_hash), updated_at = ? WHERE payout_id = ? AND status IN ('BROADCASTING', 'RETRY', 'PENDING', 'SENT')")
-        .bind(txHash, nowSec, payoutId),
-      this.db
-        .prepare('UPDATE promo_claims SET status = ?, payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE claim_id = ? AND status IN (?, ?)')
-        .bind(CLAIM_STATUS.PAYOUT_SENT, txHash, nowSec, claimId, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT),
+      bindSql(this.db,
+        "UPDATE promo_payouts SET status = 'SENT', ambiguous = 0, tx_hash = COALESCE(?, tx_hash), updated_at = ? WHERE payout_id = ? AND status IN ('BROADCASTING', 'RETRY', 'PENDING', 'SENT')",
+        txHash, nowSec, payoutId),
+      bindSql(this.db,
+        'UPDATE promo_claims SET status = ?, payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE claim_id = ? AND status IN (?, ?)',
+        CLAIM_STATUS.PAYOUT_SENT, txHash, nowSec, claimId, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT),
     ]);
   }
 
   async markPromoPayoutRetry(payoutId, { ambiguous = true, lastError = null }, nowSec) {
-    await this.db
-      .prepare("UPDATE promo_payouts SET status = 'RETRY', ambiguous = ?, last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('BROADCASTING', 'SENT', 'RETRY', 'PENDING')")
-      .bind(ambiguous ? 1 : 0, lastError, nowSec, payoutId)
-      .run();
+    await bindSql(this.db,
+      "UPDATE promo_payouts SET status = 'RETRY', ambiguous = ?, last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('BROADCASTING', 'SENT', 'RETRY', 'PENDING')",
+      ambiguous ? 1 : 0, lastError, nowSec, payoutId).run();
   }
 
   async markPromoPayoutNeedsReview(payoutId, reason, nowSec) {
     await this.db.batch([
-      this.db
-        .prepare("UPDATE promo_payouts SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')")
-        .bind(reason, nowSec, payoutId),
-      this.db
-        .prepare("UPDATE promo_claims SET status = 'NEEDS_REVIEW', updated_at = ? WHERE claim_id = (SELECT claim_id FROM promo_payouts WHERE payout_id = ?) AND status IN ('FEE_CONFIRMED', 'PAYOUT_SENT')")
-        .bind(nowSec, payoutId),
+      bindSql(this.db,
+        "UPDATE promo_payouts SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')",
+        reason, nowSec, payoutId),
+      bindSql(this.db,
+        "UPDATE promo_claims SET status = 'NEEDS_REVIEW', updated_at = ? WHERE claim_id = (SELECT claim_id FROM promo_payouts WHERE payout_id = ?) AND status IN ('FEE_CONFIRMED', 'PAYOUT_SENT')",
+        nowSec, payoutId),
     ]);
   }
 
   async completePromoPayout(payoutId, claimId, txHash, nowSec) {
     await this.db.batch([
-      this.db
-        .prepare("UPDATE promo_payouts SET status = 'CONFIRMED', ambiguous = 0, tx_hash = COALESCE(?, tx_hash), updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')")
-        .bind(txHash, nowSec, payoutId),
-      this.db
-        .prepare('UPDATE promo_claims SET status = ?, payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE claim_id = ? AND status IN (?, ?, ?)')
-        .bind(CLAIM_STATUS.COMPLETED, txHash, nowSec, claimId, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT, 'NEEDS_REVIEW'),
+      bindSql(this.db,
+        "UPDATE promo_payouts SET status = 'CONFIRMED', ambiguous = 0, tx_hash = COALESCE(?, tx_hash), updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')",
+        txHash, nowSec, payoutId),
+      bindSql(this.db,
+        'UPDATE promo_claims SET status = ?, payout_tx_hash = COALESCE(?, payout_tx_hash), updated_at = ? WHERE claim_id = ? AND status IN (?, ?, ?)',
+        CLAIM_STATUS.COMPLETED, txHash, nowSec, claimId, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT, 'NEEDS_REVIEW'),
     ]);
     return this.getClaim(claimId);
   }
@@ -711,10 +567,7 @@ export class D1PromoStore {
     if (typeof payoutVerifier !== 'function') {
       throw new PromoError('VERIFIER_REQUIRED', 'chain payoutVerifier is required before resolving NEEDS_REVIEW');
     }
-    const r = await this.db
-      .prepare('SELECT * FROM promo_payouts WHERE payout_id = ? LIMIT 1')
-      .bind(payoutId)
-      .first();
+    const r = await bindSql(this.db, 'SELECT * FROM promo_payouts WHERE payout_id = ? LIMIT 1', payoutId).first();
     if (!r) throw new PromoError('NOT_FOUND', `promo payout not found: ${payoutId}`);
     if (r.status !== 'NEEDS_REVIEW') {
       throw new PromoError('INVALID_STATE', `payout ${payoutId} is ${r.status}, expected NEEDS_REVIEW`);
@@ -743,10 +596,9 @@ export class D1PromoStore {
       throw new PromoError('PAYOUT_STILL_UNCERTAIN', `cannot re-queue payout while chain state is ${v?.state || 'UNKNOWN'}`);
     }
     const freshQueryId = deriveClaimQueryId(payout.claimId, payout.attempts + 100 + (nowSec % 97));
-    const res = await this.db
-      .prepare("UPDATE promo_payouts SET status = 'PENDING', attempts = 0, ambiguous = 0, query_id = ?, tx_hash = NULL, updated_at = ? WHERE payout_id = ? AND status = 'NEEDS_REVIEW'")
-      .bind(freshQueryId, nowSec, payoutId)
-      .run();
+    const res = await bindSql(this.db,
+      "UPDATE promo_payouts SET status = 'PENDING', attempts = 0, ambiguous = 0, query_id = ?, tx_hash = NULL, updated_at = ? WHERE payout_id = ? AND status = 'NEEDS_REVIEW'",
+      freshQueryId, nowSec, payoutId).run();
     if (changes(res) !== 1) throw new PromoError('CONFLICT', 'concurrent NEEDS_REVIEW resolution conflict');
     return { action: 'REQUEUED', payoutId, queryId: freshQueryId };
   }
@@ -754,10 +606,9 @@ export class D1PromoStore {
   async getScanCursor(walletAddress) {
     const key = addressKey(walletAddress);
     try {
-      const row = await this.db
-        .prepare('SELECT last_lt, last_hash, updated_at FROM chain_scan_cursors WHERE wallet_address = ? LIMIT 1')
-        .bind(key)
-        .first();
+      const row = await bindSql(this.db,
+        'SELECT last_lt, last_hash, updated_at FROM chain_scan_cursors WHERE wallet_address = ? LIMIT 1',
+        key).first();
       return row ? { lt: String(row.last_lt), hash: String(row.last_hash), updatedAt: Number(row.updated_at || 0) } : null;
     } catch (e) {
       if (isMissingTableErr(e)) return null;
@@ -769,17 +620,14 @@ export class D1PromoStore {
     if (!lt || !hash) return;
     const key = addressKey(walletAddress);
     try {
-      await this.db
-        .prepare(
-          `INSERT INTO chain_scan_cursors (wallet_address, last_lt, last_hash, updated_at)
+      await bindSql(this.db,
+        `INSERT INTO chain_scan_cursors (wallet_address, last_lt, last_hash, updated_at)
            VALUES (?, ?, ?, ?)
            ON CONFLICT(wallet_address) DO UPDATE SET
              last_lt = excluded.last_lt,
              last_hash = excluded.last_hash,
              updated_at = excluded.updated_at`,
-        )
-        .bind(key, String(lt), String(hash), nowSec)
-        .run();
+        key, String(lt), String(hash), nowSec).run();
     } catch (e) {
       if (!isMissingTableErr(e)) throw e;
     }
@@ -789,25 +637,16 @@ export class D1PromoStore {
     return {
       payoutId: p.payoutId,
       claimId: p.claimId,
-      op: '0x0f8a7ea5',
-      queryId: p.queryId,
-      fromHotWallet: this.hotWalletAddress,
-      recipient: p.recipient,
-      jettonAmountRaw: p.amount,
-      attachedTonNano: this.transferGasNano.toString(),
-      sendExcessesTo: this.hotWalletAddress,
-      forwardTonNano: '0',
+      ...promoTransfer(this, p.recipient, p.amount, p.queryId),
     };
   }
 
   async markPayoutCompleted(claimId, payoutTxHash, nowSec = Math.floor(Date.now() / 1000)) {
-    const res = await this.db
-      .prepare(
-        `UPDATE promo_claims
+    const res = await bindSql(this.db,
+      `UPDATE promo_claims
          SET status = ?, payout_tx_hash = ?, updated_at = ?
          WHERE claim_id = ? AND status IN (?, ?)`,
-      )
-      .bind(CLAIM_STATUS.COMPLETED, payoutTxHash, nowSec, claimId, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT)
+      CLAIM_STATUS.COMPLETED, payoutTxHash, nowSec, claimId, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT)
       .run();
     if (changes(res) !== 1) {
       const cur = await this.getClaim(claimId);

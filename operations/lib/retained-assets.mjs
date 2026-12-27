@@ -1,8 +1,7 @@
 // Offline staging adapter. Construct a fresh registry before swapping the active
 // shell. This never forwards a request, executes an input worker or parses cookies.
-import { readFile } from 'node:fs/promises';
-import { join, extname } from 'node:path';
-import { buildReleaseManifest, sha256Hex } from '../../packages/pulse/release-manifest.mjs';
+import { extname } from 'node:path';
+import { readReleaseSnapshot, sha256Hex } from '../../packages/pulse/release-manifest.mjs';
 
 const types = {
   '.js':'text/javascript', '.css':'text/css', '.svg':'image/svg+xml',
@@ -15,16 +14,20 @@ const reject = status => new Response(null, {
 // expectedTree must come from the reviewed release list, never from the
 // requested path, a response header or a freshly generated sidecar alone.
 export async function collectAssets({dir, surface, network, expectedTree}) {
-  const actual = await buildReleaseManifest({dir, surface, network, kind:'transactions-'+surface});
+  // Use only the bytes hashed in this scan. Reopening the tree after the
+  // approval check would need a second read and verification for every asset.
+  const {manifest:actual, contents} = await readReleaseSnapshot(
+    {dir, surface, network, kind:'transactions-'+surface},
+    path => path === 'index.html' || Object.hasOwn(types,extname(path))
+  );
   if (actual.treeSha256 !== expectedTree) throw Error('unapproved release tree');
   const allowed = new Map(actual.files.map(file => ['/'+file.path, file.sha256]));
-  async function read(path) {
-    if (!allowed.has(path)) throw Error('unlisted release file');
-    const bytes = await readFile(join(dir,path));
-    if (sha256Hex(bytes) !== allowed.get(path)) throw Error('changed during assembly');
+  function read(path) {
+    const bytes = contents.get(path.slice(1));
+    if (!bytes) throw Error('unlisted release file');
     return bytes;
   }
-  const worker = (await read('/_worker.js')).toString();
+  const worker = read('/_worker.js').toString();
   const versions = JSON.parse(worker.match(/^const VERSIONS = (.+);$/m)?.[1] ?? 'null');
   if (!versions?.['/live.js'] || !versions['/wallet.js']) throw Error('incomplete asset list');
   for (const path of ['/mark.svg','/favicon.ico']) versions[path] = allowed.get(path).slice(0,12);
@@ -36,19 +39,20 @@ export async function collectAssets({dir, surface, network, expectedTree}) {
     if (!type || !/^\/(?:[\w-]+\/)*[\w-]+\.[a-z0-9]+$/.test(path) ||
         /^\/(?:api|auth)\//.test(path) || !sha || typeof version !== 'string' ||
         ![12,16].includes(version.length) || !sha.startsWith(version)) throw Error('invalid asset '+path);
-    entries.push({path, version, type, sha, bytes:await read(path)});
+    entries.push({path, version, type, sha, bytes:read(path)});
   }
-  const html = await read('/index.html');
-  const script = await read('/live.js');
+  const html = read('/index.html');
+  const script = read('/live.js');
   if (!html.includes('live.js?v='+versions['/live.js']) ||
       !script.includes('wallet.js?v='+versions['/wallet.js'])) throw Error('unbound entrypoint');
-  return {surface,network,tree:expectedTree,htmlSha:sha256Hex(html),entries};
+  return {surface,network,tree:expectedTree,htmlSha:allowed.get('/index.html'),entries};
 }
 
 export function retainedRouter({origin,surface,network,releases}) {
   const base = new URL(origin);
   if (base.origin !== origin || !releases.length) throw Error('invalid registry');
   const rows = new Map();
+  const bodies = new Map();
   const paths = new Set();
   const shells = new Set();
   for (const release of releases) {
@@ -61,7 +65,10 @@ export function retainedRouter({origin,surface,network,releases}) {
       if (previous && previous.sha !== sha) throw Error('ambiguous version');
       if (sha256Hex(bytes) !== sha || !sha.startsWith(version)) throw Error('asset integrity');
       paths.add(path);
-      rows.set(target, {sha,type,bytes:Buffer.from(bytes)});
+      // Check each release independently above, then isolate a single copy
+      // per full digest even if multiple versions or URLs refer to it.
+      if (!bodies.has(sha)) bodies.set(sha,Buffer.from(bytes));
+      rows.set(target, {sha,type,bytes:bodies.get(sha)});
     }
   }
   return {

@@ -46,7 +46,7 @@ test('only iPhone Safari on Web needs the manual return hint',()=>{
 for (const [surface,origin] of [['web',web],['mini',mini]]) test(surface+' · connect and send use back across route changes',async()=>{
   const {build} = createRequire(import.meta.url)('../../../.github/ci-tools/node_modules/esbuild');
   const compiled = await build({entryPoints:[new URL('./wallet.js',import.meta.url).pathname],format:'cjs',bundle:true,
-    external:['@tonconnect/ui'],define:{__A9_SURFACE__:JSON.stringify(surface)},write:false});
+    external:['@tonconnect/ui'],write:false});
   const location = {origin,hash:'#/round'};
   const calls = [];
   class TonConnectUI {
@@ -61,12 +61,21 @@ for (const [surface,origin] of [['web',web],['mini',mini]]) test(surface+' · co
     assert.equal(name,'@tonconnect/ui');
     return {TonConnect:class {},TonConnectUI,getTmaPlatform:()=>'ios'};
   }});
-  const provider = module.exports.walletProvider(()=>{});
-  location.hash = '#/rewards';
-  await provider.connect('challenge');
-  location.hash = '#/market';
-  await provider.send({});
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)),['#/round','#/rewards','#/market'].map(route=>actions(surface,origin,route)));
+  for (const args of [[surface], []]) {
+    calls.length = 0;
+    location.hash = '#/round';
+    const provider = module.exports.walletProvider(()=>{},...args);
+    location.hash = '#/rewards';
+    await provider.connect('challenge');
+    location.hash = '#/market';
+    await provider.send({});
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)),['#/round','#/rewards','#/market'].map(route=>actions(surface,origin,route)));
+  }
+  calls.length = 0;
+  module.exports.walletProvider(()=>{},surface === 'mini' ? 'web' : 'mini');
+  location.origin += '.invalid';
+  module.exports.walletProvider(()=>{});
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{returnStrategy:'none'},{returnStrategy:'none'}]);
 });
 
 test('Tonviewer accepts mainnet workchain 0 and exact tx hashes only, never order IDs',()=>{

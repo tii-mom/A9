@@ -39,6 +39,32 @@ export function deriveClaimQueryId(claimId, attempt = 1) {
   return (h === 0n ? 1n : h).toString();
 }
 
+export function promoTransfer(engine, recipient, amountRaw, queryId) {
+  return {
+    op: '0x0f8a7ea5', // TEP-74 AskToTransfer
+    queryId,
+    fromHotWallet: engine.hotWalletAddress,
+    recipient,
+    jettonAmountRaw: amountRaw,
+    attachedTonNano: engine.transferGasNano.toString(),
+    sendExcessesTo: engine.hotWalletAddress, // Return excess gas to the sending wallet.
+    forwardTonNano: '0',
+  };
+}
+
+export function claimAndTransfer(engine, claim, queryId = deriveClaimQueryId(claim.claimId)) {
+  return { claim, payoutInstruction: promoTransfer(engine, claim.walletAddress, claim.amountRaw, queryId) };
+}
+
+export function checkClaimPayer(tx, claimId, status, walletAddress) {
+  if (status !== CLAIM_STATUS.PENDING_FEE) {
+    throw new PromoError('INVALID_STATE', `claim ${claimId} is ${status}`);
+  }
+  if (!tx.from || addressKey(tx.from) !== addressKey(walletAddress)) {
+    throw new PromoError('WRONG_PAYER', 'fee sender does not match claim wallet');
+  }
+}
+
 export class PromoHotWalletEngine {
   constructor({
     hotWalletAddress,
@@ -144,59 +170,16 @@ export class PromoHotWalletEngine {
     return this.formatClaim(record);
   }
 
-  /**
-   * Read-only dry-run verification: validates a finalized 0.06 GRAM fee inbound tx and builds
-   * a payoutInstruction WITHOUT modifying balances, claims, or usedFeeTxHashes.
-   */
+  // Planning and committing must check the same receipt, with no writes in a plan.
   planInboundFeeTx(tx, nowSec = Math.floor(Date.now() / 1000)) {
-    if (!tx || !tx.txHash) throw new PromoError('BAD_TX', 'missing txHash');
-    if (tx.finality !== 'finalized') throw new PromoError('NOT_FINALIZED', 'fee tx must be finalized');
-    if (this.usedFeeTxHashes.has(tx.txHash)) throw new PromoError('REPLAY_TX', 'fee tx already processed');
-    if (addressKey(tx.to) !== addressKey(this.hotWalletAddress)) throw new PromoError('WRONG_DEST', 'destination is not promo hot wallet');
-
-    const memo = String(tx.memo || '').trim();
-    const claimId = this.memoIndex.get(memo);
-    if (!claimId) throw new PromoError('UNKNOWN_MEMO', `no claim matches memo: ${memo}`);
-
-    const claim = this.claims.get(claimId);
-    if (claim.status !== CLAIM_STATUS.PENDING_FEE) {
-      throw new PromoError('INVALID_STATE', `claim ${claimId} is ${claim.status}`);
-    }
-    if (!tx.from || addressKey(tx.from) !== addressKey(claim.walletAddress)) {
-      throw new PromoError('WRONG_PAYER', 'fee sender does not match claim wallet');
-    }
-    const paidAt = Number(tx.utime) > 0 ? Number(tx.utime) : nowSec;
-    if (paidAt > claim.expiresAt) {
-      throw new PromoError('CLAIM_EXPIRED', `claim ${claimId} expired`);
-    }
-    const receivedNano = BigInt(tx.valueNano || 0);
-    if (receivedNano < claim.feeRequiredNano) {
-      throw new PromoError('INSUFFICIENT_FEE', `received ${receivedNano} < required ${claim.feeRequiredNano}`);
-    }
-    const bal = this.balances.get(addressKey(claim.walletAddress));
-    if (!bal || bal.claimableRaw < claim.amountRaw) {
-      throw new PromoError('INSUFFICIENT_BALANCE', 'claimable balance changed');
-    }
-    return {
-      claim: this.formatClaim(claim),
-      payoutInstruction: {
-        op: '0x0f8a7ea5',
-        queryId: deriveClaimQueryId(claim.claimId),
-        fromHotWallet: this.hotWalletAddress,
-        recipient: claim.walletAddress,
-        jettonAmountRaw: claim.amountRaw.toString(),
-        attachedTonNano: this.transferGasNano.toString(),
-        sendExcessesTo: this.hotWalletAddress,
-        forwardTonNano: '0',
-      },
-    };
+    return this.#inboundFee(tx, nowSec, false);
   }
 
-  /**
-   * Process a finalized inbound GRAM transfer to the promo hot wallet.
-   * Returns a ready-to-broadcast TEP-74 payout instruction when valid.
-   */
   verifyInboundFeeTx(tx, nowSec = Math.floor(Date.now() / 1000)) {
+    return this.#inboundFee(tx, nowSec, true);
+  }
+
+  #inboundFee(tx, nowSec, commit) {
     if (!tx || !tx.txHash) throw new PromoError('BAD_TX', 'missing txHash');
     if (tx.finality !== 'finalized') throw new PromoError('NOT_FINALIZED', 'fee tx must be finalized');
     if (this.usedFeeTxHashes.has(tx.txHash)) throw new PromoError('REPLAY_TX', 'fee tx already processed');
@@ -207,16 +190,13 @@ export class PromoHotWalletEngine {
     if (!claimId) throw new PromoError('UNKNOWN_MEMO', `no claim matches memo: ${memo}`);
 
     const claim = this.claims.get(claimId);
-    if (claim.status !== CLAIM_STATUS.PENDING_FEE) {
-      throw new PromoError('INVALID_STATE', `claim ${claimId} is ${claim.status}`);
-    }
-    if (!tx.from || addressKey(tx.from) !== addressKey(claim.walletAddress)) {
-      throw new PromoError('WRONG_PAYER', 'fee sender does not match claim wallet');
-    }
+    checkClaimPayer(tx, claimId, claim.status, claim.walletAddress);
     const paidAt = Number(tx.utime) > 0 ? Number(tx.utime) : nowSec;
     if (paidAt > claim.expiresAt) {
-      claim.status = CLAIM_STATUS.EXPIRED;
-      claim.updatedAt = nowSec;
+      if (commit) {
+        claim.status = CLAIM_STATUS.EXPIRED;
+        claim.updatedAt = nowSec;
+      }
       throw new PromoError('CLAIM_EXPIRED', `claim ${claimId} expired`);
     }
     const receivedNano = BigInt(tx.valueNano || 0);
@@ -227,32 +207,22 @@ export class PromoHotWalletEngine {
     // Lock balance atomically before dispatching A9 transfer
     const bal = this.balances.get(addressKey(claim.walletAddress));
     if (!bal || bal.claimableRaw < claim.amountRaw) {
-      claim.status = CLAIM_STATUS.FAILED;
-      claim.updatedAt = nowSec;
+      if (commit) {
+        claim.status = CLAIM_STATUS.FAILED;
+        claim.updatedAt = nowSec;
+      }
       throw new PromoError('INSUFFICIENT_BALANCE', 'claimable balance changed');
     }
-    bal.claimableRaw -= claim.amountRaw;
-    bal.totalClaimedRaw += claim.amountRaw;
 
-    this.usedFeeTxHashes.add(tx.txHash);
-    claim.feeTxHash = tx.txHash;
-    claim.status = CLAIM_STATUS.FEE_CONFIRMED;
-    claim.updatedAt = nowSec;
-
-    return {
-      claim: this.formatClaim(claim),
-      payoutInstruction: {
-        op: '0x0f8a7ea5', // Standard TEP-74 AskToTransfer
-        queryId: deriveClaimQueryId(claim.claimId),
-        fromHotWallet: this.hotWalletAddress,
-        recipient: claim.walletAddress,
-        jettonAmountRaw: claim.amountRaw.toString(),
-        attachedTonNano: this.transferGasNano.toString(),
-        // CRITICAL: excesses return to the hot wallet so net project gas cost <= 0
-        sendExcessesTo: this.hotWalletAddress,
-        forwardTonNano: '0',
-      },
-    };
+    if (commit) {
+      bal.claimableRaw -= claim.amountRaw;
+      bal.totalClaimedRaw += claim.amountRaw;
+      this.usedFeeTxHashes.add(tx.txHash);
+      claim.feeTxHash = tx.txHash;
+      claim.status = CLAIM_STATUS.FEE_CONFIRMED;
+      claim.updatedAt = nowSec;
+    }
+    return claimAndTransfer(this, this.formatClaim(claim));
   }
 
   markPayoutCompleted(claimId, payoutTxHash, nowSec = Math.floor(Date.now() / 1000)) {

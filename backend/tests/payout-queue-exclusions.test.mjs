@@ -67,3 +67,25 @@ test('memory repository mirrors single-case exclusion before payout batching', a
   for (const p of all) repo.payouts.set(p.payoutId, { ...p });
   await assertQueue(repo);
 });
+
+test('Memory queues preserve ties, isolation and legacy timestamp order across page cutoffs', async () => {
+  const repo = new MemoryPresaleRepo();
+  const rows = Array.from({length: 43}, (_, i) => ({
+    ...payout(i, 'o' + i, 'A9', 'PENDING'), createdAt: 50 - (i % 7),
+  }));
+  for (const row of rows) {
+    repo.payouts.set(row.payoutId, row);
+    repo.orders.set(row.orderId, {...row, status: 'COMPLETED', openMode: 'BOOST'});
+  }
+  for (const time of [50, 'bad timestamp']) {
+    rows[5].createdAt = time;
+    const expected = [...rows].sort((a,b) => a.createdAt - b.createdAt).slice(0, 4);
+    const page = await repo.listOpenPayouts({limit: 4});
+    assert.deepEqual(ids(page), ids(expected));
+    assert.notEqual(page[0], expected[0]);
+  }
+  const boost = await repo.listCompletedBoostOrdersNeedingChest({limit: 3});
+  assert.deepEqual(ids(boost), ['pay-6', 'pay-13', 'pay-20']);
+  assert.deepEqual(await repo.listOrdersByStatus('COMPLETED', {limit: 3}), boost);
+  assert.equal((await repo.listOrdersByStatus('COMPLETED', {limit: null})).length, rows.length);
+});

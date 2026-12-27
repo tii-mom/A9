@@ -1,12 +1,13 @@
 import {icon} from '../js/primitives.js';
 import {workbench} from './workbench.js';
 
+const walletIcon='<span class="account-icon">'+icon('wallet',18)+'</span>';
+
 export function walletButton(t,address,connecting) {
   const pending=!address && connecting;
   const label=address || (pending ? t('连接中','Connecting') : t('连接钱包','Connect wallet'));
   return '<button data-wallet class="account" aria-haspopup="dialog"'+
-    (pending?' aria-busy="true"':'')+(address?' data-linked':'')+'>'+label+
-    '<span class="account-icon">'+icon('wallet',18)+'</span></button>';
+    (pending?' aria-busy="true"':'')+(address?' data-linked':'')+'>'+label+walletIcon+'</button>';
 }
 
 // Only signed-out entry points carry this state. Never relabel an order,

@@ -10,7 +10,6 @@ import { normalizeTonAddress, parseTonAddress } from '../../backend/src/ton-addr
 import { A9_PRESALE_MIN_DEFAULT_RAW, inventoryThresholdErrors } from '../../backend/src/live-funds.mjs';
 import {
   LAUNCH_STAGES,
-  PAYMENT_APPROVAL_GATES,
   REQUIRED_GATE_OFF,
   validateLaunchGates,
   wranglerStageVars,
@@ -29,6 +28,7 @@ export const PRODUCTION_NAMES = Object.freeze({
 
 export const BOOTSTRAP_MIGRATION = Object.freeze({
   path: 'backend/db/release/0001_a9_v175_bootstrap.sql',
+  sourceRevision: '0729b7ee7c39aeeeba50eece0b197906b99c4559',
   source: ['backend/db/baseline.sql', 'backend/db/seed.sql'],
   name: '0001_a9_v175_bootstrap.sql',
   sha256: 'b66a2d70f6beaccc4f5bb64a556c67c698bcb1ef384f05615fa49fdac705a586',

@@ -1,6 +1,6 @@
+import { freshSchema } from '../db/build-fresh.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {deliveryWake,finalizedDelivery,limitedTransport,readFinalizedSSE,retryDeadline} from '../src/finalized-delivery.mjs';
 import {createPayoutDaemon} from '../src/payout-daemon.mjs';
 import {createSqliteFileD1} from '../src/d1-http-client.mjs';
@@ -122,7 +122,7 @@ test('V2 indexed payment requires successful transaction and matching direct/ind
 
 test('actual leader wait → dual cursor ingestion → single broadcast → verified receiver → mint once, including restart',async t=>{
   const db=createSqliteFileD1(':memory:');
-  db.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));
+  db.exec(freshSchema());
   t.after(()=>db.close());
   const base=Math.floor(Date.now()/1000)-30;
   let streams=0,wire,transfer,confirmed=false,sends=0,credited=false,scanned=0;
@@ -221,7 +221,7 @@ test('a finalized hint can interrupt a stalled read-only idle probe without wait
 
 test('disconnect, 60s reconnect limit, incomplete sweep and late duplicate: the timer keeps scanning and pays once',async t=>{
   const {waitForDelivery}=await import('../src/delivery-schedule.mjs');
-  const db=createSqliteFileD1(':memory:');db.exec(readFileSync(new URL('../schema.sql',import.meta.url),'utf8'));
+  const db=createSqliteFileD1(':memory:');db.exec(freshSchema());
   t.after(()=>db.close());
   const base=1800000000;
   let ms=base*1000,calls=0,wire,deadline,release,scans=0,sends=0,verified=false,partial=true,tx;

@@ -185,7 +185,7 @@ function takeEarlyRead() {
   return early;
 }
 
-export async function loadPublicData({ expectedNetwork = 'testnet', signal } = {}) {
+export async function loadPublicData({ expectedNetwork = 'testnet', signal, onPending } = {}) {
   requireField(['testnet', 'mainnet'].includes(expectedNetwork), 'NETWORK_MISMATCH');
   signal?.throwIfAborted();
   const early = takeEarlyRead();
@@ -195,7 +195,9 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal } = {
   signal?.addEventListener('abort', abort, { once: true });
   const timer = early ? null : setTimeout(abort, 8000);
   try {
-    const results = await (early?.result ?? Promise.allSettled([read('/api/config', controller.signal), read('/api/rounds', controller.signal)]));
+    const pending = early?.result ?? Promise.allSettled([read('/api/config', controller.signal), read('/api/rounds', controller.signal)]);
+    if (!early?.settled) onPending?.();
+    const results = await pending;
     const failures = results.map(r=>r.value?.failure).filter(r=>r && !r.redirected);
     const limited = failures.filter(r=>r.status === 429);
     const busy = failures.filter(r=>r.status === 503 && r.headers.has('retry-after'));
@@ -262,7 +264,9 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal } = {
     }
     return {
       network, protocolVersion, syncedAt, roundAgeMs, poolRemainingRaw: amount(poolState.poolRemainingRaw),
-      config, rawRounds: list.data, rounds, skus: catalog(config.chestMall?.skus), ...(rounds.at(-1) ?? noRound),
+      // History renders from verified rows. Staking only reads the unmodified
+      // current round, or the verified empty list before the first round.
+      config, rawRounds: list.data.slice(-1), rounds, skus: catalog(config.chestMall?.skus), ...(rounds.at(-1) ?? noRound),
     };
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -273,4 +277,20 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal } = {
     signal?.removeEventListener('abort', abort);
     controller.abort();
   }
+}
+
+// Compare normalized rows, not raw responses. All values are scalars except
+// testnet timing. Read timestamps update the clock and expiry independently.
+export function samePublicRows(before,after) {
+  if (before.length !== after.length) return false;
+  for (let i=0; i<before.length; i++) {
+    const a=before[i], b=after[i];
+    const keys=Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys) {
+      if (a[key] === b[key] || key === 'serverTime' || key === 'chainReadAt' || key === 'secondsRemaining') continue;
+      if (key !== 'timing' || JSON.stringify(a.timing) !== JSON.stringify(b.timing)) return false;
+    }
+  }
+  return true;
 }

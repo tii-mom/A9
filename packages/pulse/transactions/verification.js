@@ -17,7 +17,25 @@ export function explorer(kind,value) {
   return '';
 }
 
-export function reference(t,label,kind,value,contract=false) {
+// Folded histories retain their searchable text, copy targets and links.
+// Only decorative SVGs wait for the first disclosure.
+export function bindReferenceIcons(host,onOpen) {
+  const reveal=refs=>{
+    if (!refs?.matches('details.refs')) return;
+    for (const control of refs.querySelectorAll('.verify-tools > :is(button,a):empty'))
+      control.innerHTML=icon(control.tagName==='BUTTON'?'copy':'upRight',16);
+  };
+  host.addEventListener('click',e=>{if(e.target.tagName==='SUMMARY')reveal(e.target.parentElement);});
+  host.addEventListener('toggle',({target})=>{
+    if (!target.open || !target.matches('details.refs')) return;
+    reveal(target);
+    onOpen?.(target);
+  },true);
+}
+
+export const foldedReference=(t,label,kind,value)=>reference(t,label,kind,value,false,true);
+
+export function reference(t,label,kind,value,contract=false,folded=false) {
   const wallet = kind === 'address' && !contract;
   let id = String(value ?? '');
   if (wallet) {
@@ -27,11 +45,11 @@ export function reference(t,label,kind,value,contract=false) {
   const url = explorer(kind,id);
   const short = wallet && id ? shortWallet(id) : id.length > (kind==='intent'?12:16) ? id.slice(0,6)+'…'+id.slice(-6) : id;
   const copy = html(t('复制','Copy ')+label);
-  return `<div class="verify-row"><span>${html(label)}</span>
-    <div class="verify-tools"><b dir="ltr" title="${html(id)}">${html(short)||'—'}</b>
-      ${id ? `<button type="button" data-copy-ref="${html(id)}" aria-label="${copy}" title="${copy}">${icon('copy',16)}</button>` : ''}
-      ${url ? `<a href="${url}" ${external} aria-label="Tonviewer · ${html(label)}">${contract?'Tonviewer':''}${icon('upRight',16)}</a>` : ''}
-    </div></div>`;
+  const button=id ? `<button type="button" data-copy-ref="${html(id)}" aria-label="${copy}" title="${copy}">${folded?'':icon('copy',16)}</button>` : '';
+  const link=url ? `<a href="${url}" ${external} aria-label="Tonviewer · ${html(label)}">${contract?'Tonviewer':''}${folded?'':icon('upRight',16)}</a>` : '';
+  // The flex gap separates controls without extra text nodes in every receipt.
+  return `<div class="verify-row"><span>${html(label)}</span><div class="verify-tools">`+
+    `<b dir="ltr" title="${html(id)}">${html(short)||'—'}</b>${button}${link}</div></div>`;
 }
 
 function duration(t,seconds,fallback) {

@@ -12,6 +12,7 @@
 //   - Hardened replay protection (quest_card_used_tx_hashes), voucher freeze on lock, payment-submitted
 //     expiry guard, partial-payment reconciliation, stake intent TTL/cancel, and persistent chest drop plans.
 
+import { rankedPage } from './ranked-page.mjs';
 import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
 import { FIXED_CHEST_REWARDS, FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
@@ -42,80 +43,35 @@ export const MIN_LISTING_PRICE_RAW = 1n * A9_RAW; // >= 1 A9
 
 export const DEFAULT_TEAM_WALLET = 'UQAPyr01QQ4sECK5jcJPw7h_IFyLaQaVn22D20B_ndaDbyD-';
 
+// Fixed v3 terms for new fusions. Already quoted orders use their own recipe.
+function passTier(rank, zh, en, face, fee, serialTracked = false) {
+  const faceRaw = face * A9_RAW;
+  return Object.freeze({
+    tier: 'T' + rank, rank, zh, en,
+    faceValueA9: String(face), faceValueRaw: String(faceRaw),
+    fusableTo: fee === null ? null : 'T' + (rank + 1),
+    fusionInputCount: fee === null ? null : FUSION_INPUT_COUNT,
+    fusionFeeA9Raw: fee === null ? null : String(fee * A9_RAW),
+    serialTracked,
+    // Official non-tradable cap is 2.5% of face for T4 and T5 only.
+    officialCapPriceRaw: rank === 4 || rank === 5 ? String(faceRaw * 250n / BPS) : null,
+  });
+}
+
 export const QUEST_CARD_TIERS = Object.freeze({
-  T1: Object.freeze({
-    tier: 'T1',
-    rank: 1,
-    zh: 'T1 白卡',
-    en: 'T1 White Pass Card',
-    faceValueA9: '100',
-    faceValueRaw: String(100n * A9_RAW),
-    fusableTo: 'T2',
-    fusionInputCount: 10,
-    fusionFeeA9Raw: String(5n * A9_RAW), // 5 A9 -> teamWallet
-    serialTracked: false,
-    officialCapPriceRaw: null,
-  }),
-  T2: Object.freeze({
-    tier: 'T2',
-    rank: 2,
-    zh: 'T2 红卡',
-    en: 'T2 Red Pass Card',
-    faceValueA9: '1000',
-    faceValueRaw: String(1_000n * A9_RAW),
-    fusableTo: 'T3',
-    fusionInputCount: 10,
-    fusionFeeA9Raw: String(20n * A9_RAW), // 20 A9 -> teamWallet
-    serialTracked: false,
-    officialCapPriceRaw: null,
-  }),
-  T3: Object.freeze({
-    tier: 'T3',
-    rank: 3,
-    zh: 'T3 石墨黑卡',
-    en: 'T3 Graphite Pass Card',
-    faceValueA9: '10000',
-    faceValueRaw: String(10_000n * A9_RAW),
-    fusableTo: 'T4',
-    fusionInputCount: 10,
-    fusionFeeA9Raw: String(200n * A9_RAW), // 200 A9 -> teamWallet
-    serialTracked: false,
-    officialCapPriceRaw: null,
-  }),
-  T4: Object.freeze({
-    tier: 'T4',
-    rank: 4,
-    zh: 'T4 熔金卡',
-    en: 'T4 Molten Gold Pass Card',
-    faceValueA9: '100000',
-    faceValueRaw: String(100_000n * A9_RAW),
-    fusableTo: 'T5',
-    fusionInputCount: 10,
-    fusionFeeA9Raw: String(1_000n * A9_RAW), // 1,000 A9 -> teamWallet
-    serialTracked: true,
-    officialCapPriceRaw: String(2_500n * A9_RAW), // 2.5% of face value official cap valve (non-tradable)
-  }),
-  T5: Object.freeze({
-    tier: 'T5',
-    rank: 5,
-    zh: 'T5 幻彩透明卡',
-    en: 'T5 Phantom Pass Card',
-    faceValueA9: '1000000',
-    faceValueRaw: String(1_000_000n * A9_RAW),
-    fusableTo: null,
-    fusionInputCount: null,
-    fusionFeeA9Raw: null,
-    serialTracked: true,
-    officialCapPriceRaw: String(25_000n * A9_RAW), // 2.5% of face value official cap valve (non-tradable)
-  }),
+  T1: passTier(1, 'T1 白卡', 'T1 White Pass Card', 100n, 5n),
+  T2: passTier(2, 'T2 红卡', 'T2 Red Pass Card', 1_000n, 20n),
+  T3: passTier(3, 'T3 石墨黑卡', 'T3 Graphite Pass Card', 10_000n, 200n),
+  T4: passTier(4, 'T4 熔金卡', 'T4 Molten Gold Pass Card', 100_000n, 1_000n, true),
+  T5: passTier(5, 'T5 幻彩透明卡', 'T5 Phantom Pass Card', 1_000_000n, null, true),
 });
 
-export const FUSION_RECIPES = Object.freeze({
-  T1: Object.freeze({ fromTier: 'T1', toTier: 'T2', requiredCount: 10, feeA9Raw: String(5n * A9_RAW), recipeVersion: 'v3' }),
-  T2: Object.freeze({ fromTier: 'T2', toTier: 'T3', requiredCount: 10, feeA9Raw: String(20n * A9_RAW), recipeVersion: 'v3' }),
-  T3: Object.freeze({ fromTier: 'T3', toTier: 'T4', requiredCount: 10, feeA9Raw: String(200n * A9_RAW), recipeVersion: 'v3' }),
-  T4: Object.freeze({ fromTier: 'T4', toTier: 'T5', requiredCount: 10, feeA9Raw: String(1_000n * A9_RAW), recipeVersion: 'v3' }),
-});
+export const FUSION_RECIPES = Object.freeze(Object.fromEntries(
+  Object.values(QUEST_CARD_TIERS).filter(t => t.fusableTo).map(t => [t.tier, Object.freeze({
+    fromTier: t.tier, toTier: t.fusableTo, requiredCount: t.fusionInputCount,
+    feeA9Raw: t.fusionFeeA9Raw, recipeVersion: 'v3',
+  })]),
+));
 
 export function getFusionRecipe(tier) {
   const t = String(tier || '').trim().toUpperCase();
@@ -193,35 +149,38 @@ export const PROMO_CARD_DEFAULT_QUOTAS = Object.freeze({
   PREDICTION: Object.freeze({ T1: 20000, T2: 1000 }),
 });
 
+// Bound promotional cards cannot be traded or fused.
+function promoCards(tier, count, tradable) {
+  return Object.freeze([Object.freeze({ tier, count, tradable, fusable: tradable })]);
+}
+
 export const CHEST_REFERRAL_CARD_REWARDS = Object.freeze({
-  chest_bronze: Object.freeze([Object.freeze({ tier: 'T1', count: 2, tradable: true, fusable: true })]),
-  chest_silver: Object.freeze([Object.freeze({ tier: 'T2', count: 1, tradable: true, fusable: true })]),
-  chest_gold: Object.freeze([Object.freeze({ tier: 'T2', count: 2, tradable: true, fusable: true })]),
-  chest_platinum: Object.freeze([Object.freeze({ tier: 'T2', count: 4, tradable: true, fusable: true })]),
-  chest_diamond: Object.freeze([Object.freeze({ tier: 'T3', count: 2, tradable: true, fusable: true })]),
-  chest_legendary: Object.freeze([Object.freeze({ tier: 'T4', count: 1, tradable: true, fusable: true })]),
+  chest_bronze: promoCards('T1', 2, true),
+  chest_silver: promoCards('T2', 1, true),
+  chest_gold: promoCards('T2', 2, true),
+  chest_platinum: promoCards('T2', 4, true),
+  chest_diamond: promoCards('T3', 2, true),
+  chest_legendary: promoCards('T4', 1, true),
 });
 
 export const FREE_CHEST_CARD_REWARDS = Object.freeze({
-  bronze: Object.freeze([Object.freeze({ tier: 'T1', count: 2, tradable: false, fusable: false })]),
-  silver: Object.freeze([Object.freeze({ tier: 'T1', count: 5, tradable: false, fusable: false })]),
-  gold: Object.freeze([Object.freeze({ tier: 'T2', count: 2, tradable: true, fusable: true })]),
-  platinum: Object.freeze([Object.freeze({ tier: 'T2', count: 8, tradable: true, fusable: true })]),
-  diamond: Object.freeze([Object.freeze({ tier: 'T3', count: 2, tradable: true, fusable: true })]),
+  bronze: promoCards('T1', 2, false),
+  silver: promoCards('T1', 5, false),
+  gold: promoCards('T2', 2, true),
+  platinum: promoCards('T2', 8, true),
+  diamond: promoCards('T3', 2, true),
 });
 
-export const CAPTAIN_FOUNDING_CARD_REWARDS = Object.freeze([
-  Object.freeze({ tier: 'T2', count: 3, tradable: true, fusable: true }),
-]);
+export const CAPTAIN_FOUNDING_CARD_REWARDS = promoCards('T2', 3, true);
 
 export const ROUND_AIRDROP_CARD_REWARDS = Object.freeze({
-  normal: Object.freeze([Object.freeze({ tier: 'T2', count: 1, tradable: true, fusable: true })]),
-  jackpot: Object.freeze([Object.freeze({ tier: 'T3', count: 1, tradable: true, fusable: true })]),
+  normal: promoCards('T2', 1, true),
+  jackpot: promoCards('T3', 1, true),
 });
 
 export const PREDICTION_CARD_REWARDS = Object.freeze({
-  win: Object.freeze([Object.freeze({ tier: 'T1', count: 1, tradable: false, fusable: false })]),
-  firstLoss: Object.freeze([Object.freeze({ tier: 'T1', count: 1, tradable: false, fusable: false })]),
+  win: promoCards('T1', 1, false),
+  firstLoss: promoCards('T1', 1, false),
 });
 
 export const STAKE_REFERRAL_T3_UNIT_RAW = 100_000n * A9_RAW;
@@ -482,6 +441,23 @@ export function formatCardRecord(c) {
   };
 }
 
+// Both stores count only the returned cards. Unknown historical tiers remain
+// visible in the inventory but cannot change the five published counters.
+export function summarizeCardsByTier(cards) {
+  const summary = {};
+  for (const tier of TIER_ORDER) summary[tier] = { owned: 0, tradableOwned: 0, fusableOwned: 0, listed: 0 };
+  for (const card of cards) {
+    if (!Object.hasOwn(summary, card.tier)) continue;
+    const counts = summary[card.tier];
+    if (card.status === 'LISTED') counts.listed++;
+    if (card.status !== 'OWNED') continue;
+    counts.owned++;
+    if (card.tradable) counts.tradableOwned++;
+    if (card.fusable) counts.fusableOwned++;
+  }
+  return summary;
+}
+
 export const MAX_PAGINATION_LIMIT = 100;
 export const MAX_PAGINATION_OFFSET = 2000;
 
@@ -510,17 +486,13 @@ export function decodeMarketCursor(raw, kind) {
     for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
     const data = JSON.parse(new TextDecoder().decode(bytes));
     if (!data || typeof data !== 'object') throw new Error('invalid');
-    if (kind === 'orders') {
+    if (kind === 'orders' || kind === 'listings') {
       const createdAt = Number(data.createdAt);
       const listingId = String(data.listingId || '').trim();
       if (!Number.isSafeInteger(createdAt) || createdAt < 0 || !listingId) throw new Error('invalid');
-      return { createdAt, listingId };
-    }
-    if (kind === 'listings') {
+      if (kind === 'orders') return { createdAt, listingId };
       const ask = String(data.ask || '').trim();
-      const createdAt = Number(data.createdAt);
-      const listingId = String(data.listingId || '').trim();
-      if (!/^\d+$/.test(ask) || !Number.isSafeInteger(createdAt) || createdAt < 0 || !listingId) throw new Error('invalid');
+      if (!/^\d+$/.test(ask)) throw new Error('invalid');
       return { len: ask.length, ask, createdAt, listingId };
     }
     if (kind === 'trades') {
@@ -561,6 +533,46 @@ export function marketTradePage(query, records) {
     nextCursor: hasMore ? encodeMarketCursor({ tier: query.tier, period: query.period, rangeEnd: query.rangeEnd,
       filledAt: last.filledAt, listingId: last.listingId }) : null,
   };
+}
+
+function afterListingCursor(listing, cursor) {
+  const ask = String(listing.askA9Raw);
+  if (ask.length !== cursor.len) return ask.length > cursor.len;
+  if (ask !== cursor.ask) return ask > cursor.ask;
+  if (listing.createdAt !== cursor.createdAt) return listing.createdAt > cursor.createdAt;
+  return listing.listingId > cursor.listingId;
+}
+
+export function marketFloors(price) {
+  return { floorByTier: Object.fromEntries(TIER_ORDER.map(tier => [tier, { floorA9Raw: price(tier) ?? null }])) };
+}
+
+// Both stores fetch one extra entry to detect the next page. Never publish
+// that entry or derive a cursor from it. Only public listings sort by price.
+export function marketPage(rows, format, { safeLimit, safeOffset, cursorObj }, listings = null) {
+  const items = rows.slice(0, safeLimit).map(format);
+  const last = rows.length > safeLimit && items.at(-1);
+  const key = last && { createdAt: last.createdAt, listingId: last.listingId };
+  const page = {
+    limit: safeLimit,
+    offset: cursorObj ? 0 : safeOffset,
+    nextOffset: !cursorObj && last ? safeOffset + safeLimit : null,
+    nextCursor: last ? encodeMarketCursor(listings ? { ask: String(last.askA9Raw), ...key } : key) : null,
+  };
+  if (!listings || listings.view === 'page') return { items, ...page };
+
+  const { totalOpen, stats, recentTrades, supplyCaps, teamWalletAddress } = listings;
+  const floorByTier = {};
+  for (const tier of TIER_ORDER) {
+    const { openCount = 0, floorA9Raw = null } = stats.get(tier) || {};
+    floorByTier[tier] = {
+      openCount, floorA9Raw: floorA9Raw === null ? null : String(floorA9Raw),
+      lowStockPulse: (tier === 'T4' || tier === 'T5') && openCount > 0 && openCount < 5,
+      officialCapPriceRaw: QUEST_CARD_TIERS[tier].officialCapPriceRaw,
+    };
+  }
+  return { items, totalOpen, ...page, floorByTier, recentTrades: recentTrades.slice(0, 10),
+    tradeHistory: recentTrades, supplyCaps, teamWalletAddress };
 }
 
 export function formatListingRecord(l) {
@@ -996,30 +1008,26 @@ export class QuestCardEngine {
     this._releaseExpiredLocks(nowSec);
     this._releaseExpiredStakeIntents(nowSec);
     const uid = String(userId || '').trim();
-    const items = [...this.cards.values()]
-      .filter((c) => c.ownerUserId === uid)
-      .filter((c) => (!status ? c.status !== 'FUSED_BURNED' : c.status === status))
-      .filter((c) => (!tier ? true : c.tier === normalizeTier(tier)))
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .map(formatCardRecord);
-
-    const summaryByTier = {};
-    for (const t of TIER_ORDER) {
-      const owned = items.filter((c) => c.tier === t && c.status === 'OWNED');
-      summaryByTier[t] = {
-        owned: owned.length,
-        tradableOwned: owned.filter((c) => c.tradable).length,
-        fusableOwned: owned.filter((c) => c.fusable).length,
-        listed: items.filter((c) => c.tier === t && c.status === 'LISTED').length,
-      };
+    const items = [];
+    let tierKey;
+    for (const card of this.cards.values()) {
+      if (card.ownerUserId !== uid || (status ? card.status !== status : card.status === 'FUSED_BURNED')) continue;
+      if (tier && card.tier !== (tierKey ??= normalizeTier(tier))) continue;
+      items.push(card);
     }
-    const vouchers = [...this.discountVouchers.values()].filter((v) => v.userId === uid && v.status === 'AVAILABLE');
-    const pendingStakeIntents = [...this.stakeIntents.values()]
-      .filter((it) => it.userId === uid && it.status === 'PENDING')
-      .map((it) => ({ ...it }));
+    const vouchers = [];
+    for (const v of this.discountVouchers.values()) {
+      if (v.userId === uid && v.status === 'AVAILABLE') vouchers.push(v);
+    }
+    const pendingStakeIntents = [];
+    for (const it of this.stakeIntents.values()) {
+      if (it.userId === uid && it.status === 'PENDING') pendingStakeIntents.push({ ...it });
+    }
+    items.sort((a, b) => b.createdAt - a.createdAt);
+    for (let i = 0; i < items.length; i++) items[i] = formatCardRecord(items[i]);
     return {
       cards: items,
-      summaryByTier,
+      summaryByTier: summarizeCardsByTier(items),
       newbieClaimed: this.newbieClaims.has(uid),
       newbieQuota: this.getNewbieQuota(),
       discountVouchers: vouchers,
@@ -1201,10 +1209,8 @@ export class QuestCardEngine {
   }
 
   async listPromoJobs({ status = null, channel = null, limit = 50 } = {}) {
-    return [...this.promoJobs.values()]
-      .filter((j) => (!status || j.status === status) && (!channel || j.channel === channel))
-      .sort((a, b) => b.createdAt - a.createdAt)
-      .slice(0, limit)
+    return rankedPage(this.promoJobs.values(), limit, (a, b) => b.createdAt - a.createdAt,
+      j => (!status || j.status === status) && (!channel || j.channel === channel))
       .map((j) => ({ ...j }));
   }
 
@@ -1716,106 +1722,68 @@ export class QuestCardEngine {
     const uid = String(userId || '').trim();
     const { safeLimit, safeOffset } = clampPagination({ limit, offset });
     const cursorObj = decodeMarketCursor(cursor, 'orders');
-    const sorted = [...this.listings.values()]
-      .filter((l) => l.sellerUserId === uid || l.buyerUserId === uid)
-      .filter((l) => (!status ? true : l.status === status))
-      .sort((a, b) => (b.createdAt - a.createdAt) || (b.listingId > a.listingId ? 1 : (b.listingId < a.listingId ? -1 : 0)))
-      .filter((l) => (!cursorObj ? true : (l.createdAt < cursorObj.createdAt || (l.createdAt === cursorObj.createdAt && l.listingId < cursorObj.listingId))));
-    const sliced = (cursorObj ? sorted.slice(0, safeLimit + 1) : sorted.slice(safeOffset, safeOffset + safeLimit + 1))
-      .map((l) => ({ ...formatListingRecord(l), role: l.sellerUserId === uid ? 'seller' : 'buyer' }));
-    const hasMore = sliced.length > safeLimit;
-    const pageItems = sliced.slice(0, safeLimit);
-    const last = pageItems[pageItems.length - 1] || null;
-    return {
-      items: pageItems,
-      limit: safeLimit,
-      offset: cursorObj ? 0 : safeOffset,
-      nextOffset: !cursorObj && hasMore ? safeOffset + safeLimit : null,
-      nextCursor: hasMore && last ? encodeMarketCursor({ createdAt: last.createdAt, listingId: last.listingId }) : null,
-    };
+    const offsetStart = cursorObj ? 0 : safeOffset;
+    const rows = rankedPage(this.listings.values(), offsetStart + safeLimit + 1,
+      (a, b) => b.createdAt - a.createdAt || (a.listingId < b.listingId ? 1 : a.listingId > b.listingId ? -1 : 0),
+      l => (l.sellerUserId === uid || l.buyerUserId === uid) && (!status || l.status === status)
+        && (!cursorObj || l.createdAt < cursorObj.createdAt
+          || (l.createdAt === cursorObj.createdAt && l.listingId < cursorObj.listingId))).slice(offsetStart);
+    return marketPage(rows, l => ({
+      ...formatListingRecord(l), role: l.sellerUserId === uid ? 'seller' : 'buyer',
+    }), { safeLimit, safeOffset, cursorObj });
   }
 
   async listMarketTradeHistory(options = {}, nowSec = Math.floor(Date.now() / 1000)) {
     const query = marketTradeQuery(options, nowSec);
-    const items = [...this.listings.values()]
-      .filter((listing) => listing.status === 'FILLED' && listing.tier === query.tier
+    const items = rankedPage(this.listings.values(), query.limit + 1,
+      (a, b) => b.updatedAt - a.updatedAt || (a.listingId < b.listingId ? 1 : a.listingId > b.listingId ? -1 : 0),
+      listing => listing.status === 'FILLED' && listing.tier === query.tier
         && listing.updatedAt >= query.rangeStart && listing.updatedAt <= query.rangeEnd
         && (!query.cursor || listing.updatedAt < query.cursor.filledAt
           || (listing.updatedAt === query.cursor.filledAt && listing.listingId < query.cursor.listingId)))
-      .sort((a, b) => b.updatedAt - a.updatedAt || (a.listingId < b.listingId ? 1 : a.listingId > b.listingId ? -1 : 0))
-      .slice(0, query.limit + 1)
       .map((listing) => ({ listingId: listing.listingId, tier: listing.tier, askA9Raw: String(listing.askA9Raw), filledAt: listing.updatedAt }));
     return marketTradePage(query, items);
   }
 
-  async listMarketListings({ tier = null, limit = 50, offset = 0, cursor = null, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+  async listMarketListings({ view, tier = null, limit = 50, offset = 0, cursor = null, roundId = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
     this._releaseExpiredLocks(nowSec);
     const { safeLimit, safeOffset } = clampPagination({ limit, offset });
     const cursorObj = decodeMarketCursor(cursor, 'listings');
     const filterTier = tier ? normalizeTier(tier) : null;
-    const openAll = [...this.listings.values()].filter((l) => l.status === 'OPEN');
-    const sorted = openAll
-      .filter((l) => (!filterTier ? true : l.tier === filterTier))
-      .sort((a, b) => {
-        const diff = BigInt(a.askA9Raw) - BigInt(b.askA9Raw);
-        if (diff !== 0n) return diff < 0n ? -1 : 1;
-        if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
-        return a.listingId < b.listingId ? -1 : (a.listingId > b.listingId ? 1 : 0);
-      });
-    const afterCursor = cursorObj
-      ? sorted.filter((l) => {
-          const ask = String(l.askA9Raw);
-          if (ask.length !== cursorObj.len) return ask.length > cursorObj.len;
-          if (ask !== cursorObj.ask) return ask > cursorObj.ask;
-          if (l.createdAt !== cursorObj.createdAt) return l.createdAt > cursorObj.createdAt;
-          return l.listingId > cursorObj.listingId;
-        })
-      : sorted;
-    const sliced = (cursorObj ? afterCursor.slice(0, safeLimit + 1) : afterCursor.slice(safeOffset, safeOffset + safeLimit + 1))
-      .map(formatListingRecord);
-    const hasMore = sliced.length > safeLimit;
-    const filtered = sliced.slice(0, safeLimit);
-    const last = filtered[filtered.length - 1] || null;
-
-    const floorByTier = {};
-    for (const t of TIER_ORDER) {
-      const same = openAll.filter((l) => l.tier === t);
-      let floor = null;
-      for (const s of same) {
-        const p = BigInt(s.askA9Raw);
-        if (floor === null || p < floor) floor = p;
+    const stats = new Map();
+    const offsetStart = cursorObj ? 0 : safeOffset;
+    let totalOpen = 0;
+    const include = l => {
+      if (l.status !== 'OPEN') return false;
+      if (view !== 'page' && TIER_ORDER.includes(l.tier)) {
+        const stat = stats.get(l.tier);
+        const value = BigInt(l.askA9Raw);
+        if (!stat) stats.set(l.tier, { openCount: 1, floorA9Raw: value });
+        else {
+          stat.openCount++;
+          if (value < stat.floorA9Raw) stat.floorA9Raw = value;
+        }
       }
-      floorByTier[t] = {
-        openCount: same.length,
-        floorA9Raw: floor !== null ? floor.toString() : null,
-        lowStockPulse: (t === 'T4' || t === 'T5') && same.length > 0 && same.length < 5,
-        officialCapPriceRaw: QUEST_CARD_TIERS[t].officialCapPriceRaw,
-      };
-    }
-    const recentTrades = [...this.listings.values()]
-      .filter((l) => l.status === 'FILLED')
-      .sort((a, b) => b.updatedAt - a.updatedAt || b.listingId.localeCompare(a.listingId))
-      .slice(0, 120)
-      .map((l) => ({
-        listingId: l.listingId,
-        tier: l.tier,
-        askA9Raw: l.askA9Raw,
-        filledAt: l.updatedAt,
-      }));
-    const supplyCaps = roundId ? await this.getRoundSupplyStatus(roundId) : null;
-    return {
-      items: filtered,
-      totalOpen: sorted.length,
-      limit: safeLimit,
-      offset: cursorObj ? 0 : safeOffset,
-      nextOffset: !cursorObj && hasMore ? safeOffset + safeLimit : null,
-      nextCursor: hasMore && last ? encodeMarketCursor({ ask: String(last.askA9Raw), createdAt: last.createdAt, listingId: last.listingId }) : null,
-      floorByTier,
-      recentTrades: recentTrades.slice(0, 10),
-      tradeHistory: recentTrades,
-      supplyCaps,
-      teamWalletAddress: this.teamWalletAddress,
+      if (view === 'floors' || (filterTier && l.tier !== filterTier)) return false;
+      totalOpen++;
+      return !cursorObj || afterListingCursor(l, cursorObj);
     };
+    const rows = rankedPage(this.listings.values(), offsetStart + safeLimit + 1, (a, b) => {
+      const diff = BigInt(a.askA9Raw) - BigInt(b.askA9Raw);
+      if (diff !== 0n) return diff < 0n ? -1 : 1;
+      if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+      return a.listingId < b.listingId ? -1 : (a.listingId > b.listingId ? 1 : 0);
+    }, include).slice(offsetStart);
+    if (view === 'floors') return marketFloors(tier => stats.get(tier)?.floorA9Raw.toString());
+    const paging = { safeLimit, safeOffset, cursorObj };
+    if (view === 'page') return marketPage(rows, formatListingRecord, paging, { view });
+    const recentTrades = rankedPage(this.listings.values(), 120,
+      (a, b) => b.updatedAt - a.updatedAt || b.listingId.localeCompare(a.listingId), l => l.status === 'FILLED')
+      .map(({ listingId, tier, askA9Raw, updatedAt }) => ({ listingId, tier, askA9Raw, filledAt: updatedAt }));
+    const supplyCaps = roundId ? await this.getRoundSupplyStatus(roundId) : null;
+    return marketPage(rows, formatListingRecord, paging, {
+      totalOpen, stats, recentTrades, supplyCaps, teamWalletAddress: this.teamWalletAddress,
+    });
   }
 
   async lockListingForBuy(

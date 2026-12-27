@@ -2,6 +2,7 @@
 import {deliveryPath, ordersPath, orderState} from './checkout.js';
 import {mainnetKey, requireThat} from './client.js';
 import {creditSku, shareableSku, stage} from './milestones.js';
+import {element} from './workbench.js';
 import {reference} from './verification.js';
 import {a9Display} from '../js/money.js';
 import {icon, reduce} from '../js/primitives.js';
@@ -362,22 +363,30 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
 
 // Move only the live panel. Avoid snapshots of receipts and never delay
 // status updates or navigation for an animation.
+function stopFold(panel) {
+  panel.getAnimations?.().find(a=>a.id==='a9-receipt')?.cancel();
+}
+
 function setCompact(panel,small) {
   const motion=panel.animate && !reduce?.matches && !document.hidden;
   const before=motion && panel.getBoundingClientRect();
+  stopFold(panel);
   panel.classList.toggle('compact',small);
   panel.querySelector('.instant-fold')?.setAttribute('aria-expanded',String(!small));
   if (!before?.width) return;
-  panel.getAnimations().find(a=>a.id==='a9-receipt')?.cancel();
   const after=panel.getBoundingClientRect();
   if (!after.width) return;
   const x=before.right-after.right, y=before.top-after.top;
   const crop=Math.max(0,after.height-before.height);
-  panel.animate([
+  const move=panel.animate([
     {transform:`translate(${x}px,${y}px) scaleX(${before.width/after.width})`,
      clipPath:`inset(0 0 ${crop}px round 32px)`},
     {transform:'none',clipPath:'inset(0 round 25px)'}
   ],{id:'a9-receipt',duration:320,easing:'cubic-bezier(.2,.78,.2,1)'});
+  // CSS cannot stop a running Web Animation. Listen only during this fold.
+  const stop=event=>{if(event.matches) move.cancel();};
+  reduce?.addEventListener?.('change',stop);
+  move.oncancel=move.onfinish=()=>reduce?.removeEventListener?.('change',stop);
 }
 
 export function expandDelivery(panel) {
@@ -393,12 +402,7 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
   };
   const label=labels[state]||orderState(o,t);
   const done=state==='done', credit=done||state==='credit';
-  const make=(tag,cls,text)=>{
-    const el=document.createElement(tag);
-    el.className=cls;
-    if (text) el.textContent=text;
-    return el;
-  };
+  const make=(tag,cls,text)=>element(tag,cls,text||null);
   const remainSec = p?.retryAt > Date.now() ? Math.ceil((p.retryAt - Date.now()) / 1000) : 0;
   const note=(offline || remainSec > 0)
     ? (remainSec > 0
@@ -408,6 +412,7 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
     done ? '' : t('请勿重复付款。','Do not pay again.');
   const signature=[state,!!(offline || remainSec > 0),remainSec > 0 ? 'wait:'+remainSec : '',t('zh','en'),o?.status,o?.inboundTxHash,o?.payoutTxHash].join('/');
   if (panel.dataset.state===state && panel.signature===signature) return;
+  stopFold(panel);
   panel.signature=signature;
   panel.dataset.state=state;
   const dismiss=make('button','moment-close');

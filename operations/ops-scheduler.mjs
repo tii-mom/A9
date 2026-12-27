@@ -9,8 +9,8 @@ import { resolve } from 'node:path';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  DEFAULT_JOB_TIMEOUT_MS, DEFAULT_LOG_MAX_BYTES, DEFAULT_LOCK_MAX_AGE_MS, ENV_EXAMPLE, JOB_NAMES, PLAN_SCHEMA,
-  REPO_ROOT, buildPlan, formatCommand, installSchedule, pauseSchedule, readOpsEnv, readLastRun, renderPlist,
+  DEFAULT_JOB_TIMEOUT_MS, DEFAULT_LOG_MAX_BYTES, DEFAULT_LOCK_MAX_AGE_MS, JOB_NAMES,
+  REPO_ROOT, buildPlan, installSchedule, pauseSchedule, readOpsEnv,
   resumeSchedule, runJob, statusSchedule, uninstallSchedule,
 } from './lib/ops-scheduler.mjs';
 

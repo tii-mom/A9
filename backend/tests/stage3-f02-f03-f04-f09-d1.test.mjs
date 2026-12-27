@@ -424,7 +424,7 @@ test('F-04: old prod release 0001 -> 0002 -> 0003 -> 0004 upgrade preserves data
   assert.equal(histRow.to_address, null); // 历史未知地址保持 NULL，绝不伪造！
 
   // Verify both frozen schemas before the isolated incremental migration.
-  const { db: base } = baselineDb(join(BACKEND_ROOT, 'db/baseline.sql'));
+  const { db: base } = baselineDb();
   assert.deepEqual(schemaSnapshot(prod), schemaSnapshot(base));
   const incremental = readFileSync(join(BACKEND_ROOT, 'migrations/0050_v175_round_oracle.sql'), 'utf8');
   prod.exec(incremental);

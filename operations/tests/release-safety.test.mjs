@@ -49,6 +49,26 @@ test('scan checks the staged copy, deleted files, test fixtures, commit text and
   assert.match(cli('--git', '--history', shallow).stderr, /shallow repository/);
 });
 
+test('batch reader handles empty objects, binary data, large split payloads and missing objects', async t => {
+  const dir = await scratch(t);
+  const git = (...args) => execFileSync('git', args, { cwd: dir });
+  git('init', '-q');
+  await writeFile(join(dir, 'a'), '');
+  const pattern = 'private' + '_key=' + 'b'.repeat(42);
+  const payload = Buffer.concat([Buffer.alloc(1024 * 1024 - 4), Buffer.from(pattern + '\n\0')]);
+  await writeFile(join(dir, 'b.bin'), payload);
+  await writeFile(join(dir, 'c'), 'tail');
+  git('add', '.');
+  await writeFile(join(dir, 'b.bin'), 'clean');
+  const result = await scanForSecrets(dir, { useGit: true });
+  assert.equal(result.gitObjects, 3);
+  assert.deepEqual(result.findings, [{ file: 'b.bin', rule: 'hardcoded-secret-assignment',
+    object: git('rev-parse', ':b.bin').toString().trim() }]);
+  const missing = git('rev-parse', ':c').toString().trim().replace(/^./, c => c === '0' ? '1' : '0');
+  git('update-index', '--cacheinfo', '100644', missing, 'c');
+  await assert.rejects(scanForSecrets(dir, { useGit: true }), /incomplete Git object scan/);
+});
+
 test('production manifest binds reviewed private Wrangler and rejects all role/contract collisions', async t => {
   const dir = await scratch(t);
   const configPath = join(dir, 'ops.json'), wranglerPath = join(dir, 'worker.toml');

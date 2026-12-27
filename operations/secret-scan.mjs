@@ -2,11 +2,14 @@
 // Offline scan. --git checks the index, tracked files and non-ignored new files.
 // --history also inspects every reachable object, including deleted files and commit messages.
 import { readdir, readFile, lstat } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { pipeline } from 'node:stream/promises';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const MAX_GIT_BYTES = 128 * 1024 * 1024;
 const RULES = [
   ['telegram-bot-token', /\b\d{8,10}:[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])/g],
   ['mnemonic-like-words', /^[ \t]*[a-z]{3,8}(?:[ \t]+[a-z]{3,8}){11,23}[ \t]*$/gm],
@@ -47,33 +50,62 @@ function inspect(bytes, file, findings, object = null) {
 
 function git(cwd, args, input) {
   return execFileSync('git', ['--no-replace-objects', ...args], {
-    cwd, input, maxBuffer: 128 * 1024 * 1024, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
+    cwd, input, maxBuffer: MAX_GIT_BYTES, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
   });
 }
 
-function scanObjects(repo, objects, findings) {
-  const ids = [...objects.keys()];
-  let scanned = 0;
-  // Parse by byte length. Binary assets can contain newlines and NULs.
-  for (let offset = 0; offset < ids.length; offset += 32) {
-    const batch = ids.slice(offset, offset + 32);
-    const bytes = git(repo, ['cat-file', '--batch'], batch.join('\n') + '\n');
-    let at = 0;
-    for (const id of batch) {
-      const end = bytes.indexOf(10, at);
-      const [actual, type, size] = bytes.subarray(at, end).toString().split(' ');
-      const next = end + 1 + Number(size);
-      if (end < 0 || actual !== id || !Number.isSafeInteger(next) || bytes[next] !== 10) {
-        throw new Error('incomplete Git object scan');
+// Read one batch with backpressure. Keep a partial header or one object at a
+// time, even when the payload contains newlines, NULs or spans many chunks.
+async function scanObjects(repo, objects, findings) {
+  if (!objects.size) return 0;
+  const child = spawn('git', ['--no-replace-objects', 'cat-file', '--batch'], {
+    cwd: repo, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' }, stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  const closed = once(child, 'close');
+  const ids = objects.keys();
+  let header = '', body, offset, id, type, scanned = 0;
+  async function consume() {
+    for await (const chunk of child.stdout) {
+      let at = 0;
+      while (at < chunk.length) {
+        if (!body) {
+          const end = chunk.indexOf(10, at);
+          header += chunk.toString('ascii', at, end < 0 ? chunk.length : end);
+          if (header.length > 128) throw new Error('invalid Git object header');
+          if (end < 0) break;
+          const match = /^([a-f0-9]+) (blob|tree|commit|tag) ([0-9]+)$/.exec(header);
+          if (!match || match[1] !== ids.next().value) throw new Error('incomplete Git object scan');
+          [, id, type] = match;
+          const length = Number(match[3]);
+          if (length > MAX_GIT_BYTES) throw new Error('Git object exceeds scan limit');
+          body = Buffer.allocUnsafe(length);
+          offset = 0;
+          header = '';
+          at = end + 1;
+        }
+        const count = chunk.copy(body, offset, at, at + body.length - offset);
+        offset += count;
+        at += count;
+        if (at === chunk.length) break;
+        if (chunk[at++] !== 10) throw new Error('invalid Git object terminator');
+        if (type !== 'tree') {
+          inspect(body, objects.get(id) || type, findings, id);
+          scanned++;
+        }
+        body = null;
       }
-      if (type !== 'tree') {
-        inspect(bytes.subarray(end + 1, next), objects.get(id) || type, findings, id);
-        scanned++;
-      }
-      at = next + 1;
     }
+    if (header || body || !ids.next().done) throw new Error('incomplete Git object scan');
   }
-  return scanned;
+  try {
+    const [[code]] = await Promise.all([closed, consume(), pipeline(
+      [Array.from(objects.keys()).join('\n') + '\n'], child.stdin,
+    )]);
+    if (code !== 0) throw new Error('Git object reader failed');
+    return scanned;
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+  }
 }
 
 async function walk(dir, base, out = []) {
@@ -118,7 +150,7 @@ export async function scanForSecrets(repoDir, { useGit = false, history = false 
     if (!(await lstat(path)).isFile()) throw new Error('non-regular scan target');
     inspect(await readFile(path), file, findings);
   }
-  const gitObjects = scanObjects(repo, objects, findings);
+  const gitObjects = await scanObjects(repo, objects, findings);
   return { ok: findings.length === 0, scanned: files.length, gitObjects, findings };
 }
 

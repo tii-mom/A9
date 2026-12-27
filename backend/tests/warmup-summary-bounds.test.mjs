@@ -66,3 +66,35 @@ test('bounded buyer query uses a wallet-key index, no schema changes needed', as
   const plan=await prepare('EXPLAIN QUERY PLAN '+countSql).bind(1).all();
   assert.match(plan.results.map(r=>r.detail).join('\n'),/SEARCH p(?: EXISTS)? USING (?:COVERING )?INDEX \S+ \(wallet_key=\?/);
 });
+
+test('warmup updates share limits, partial changes and stable leaderboard ties', async()=>{
+  const memory = new SocialStore(), d1 = new D1SocialStore({db:createSqliteD1(FRESH_SCHEMA)});
+  for (const input of [
+    {roundId:2,status:' paused ',targetUsers:20,chestMinInvites:8,plannedOpenAt:400,chestStepA9Raw:'00017'},
+    {roundId:2,plannedOpenAt:null,chestMaxInvites:3,status:'open'},
+  ]) {
+    const expected = memory.upsertWarmupRoundConfig(input,100);
+    assert.equal(expected.chestMaxInvites,8);
+    assert.deepEqual(await d1.upsertWarmupRoundConfig(input,100),expected);
+  }
+  for (let i=0;i<60;i++) memory.warmupReservations.set(i,{
+    tgUserId:String(i),roundId:2,status:'ACTIVE',validInvites:i===59?2:1,rawInvites:2,createdAt:1,
+  });
+  const summary = memory.getWarmupAdminSummary(2,{actualOnchainStakers:5});
+  assert.deepEqual(summary.topInviters.map(r=>r.tgUserId),['59',...Array.from({length:19},(_,i)=>String(i))]);
+  assert.equal(summary.conversionRatePct,8.33);
+});
+
+test('leaderboard keeps earlier entries on ties through repeated bounded sorts', () => {
+  const store = new SocialStore();
+  const entries = Array.from({ length: 1500 }, (_, i) => ({
+    roundId: 2, status: i % 7 ? 'ACTIVE' : 'CANCELLED', walletAddress: String(i),
+    validInvites: Math.floor(i / 9), createdAt: 10,
+  }));
+  for (const row of entries) store.warmups.set(row.walletAddress, row);
+  const sorted = entries.filter(r => r.status === 'ACTIVE').sort((a, b) => b.validInvites - a.validInvites);
+  for (const limit of [0, 1, 11, 50, 2000, -1, '3']) {
+    assert.deepEqual(store.getWarmupLeaderboard(2, limit).map(r => r.walletAddress),
+      sorted.slice(0, limit).map(r => r.walletAddress));
+  }
+});

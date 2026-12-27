@@ -857,7 +857,7 @@ for (const surface of ['web','mini']) {
     const request=(tier,cursor=null)=>state.requests.some(r=>{
       if(r.method!=='GET'||r.path!=='/api/market/listings')return false;
       const params=new URLSearchParams(r.query);
-      return params.get('tier')===tier&&params.get('cursor')===cursor;
+      return params.get('view')==='page'&&params.get('tier')===tier&&params.get('cursor')===cursor;
     });
     const listings=page.locator('.offer-grid .listing');
     const waitTier=(tier,count)=>page.waitForFunction(({tier,count})=>{
@@ -868,14 +868,27 @@ for (const surface of ['web','mini']) {
     await page.evaluate(()=>{location.hash='#/market?tab=trade&view=buy';});
     await waitTier('T1',50);
     assert.equal(request(null),true);
+    // Sorting retains existing controls, moving the old first listing to the end.
+    const first=await listings.first().elementHandle();
     // Sort remains selected across a fresh query; T5 is absent from the first unfiltered page.
     await page.getByLabel('Sort',{exact:true}).selectOption({index:2});
+    assert.equal(await first.evaluate(n=>n.isConnected && !n.nextElementSibling),true);
+    assert.match(await first.evaluate(n=>n.querySelector('.between b').textContent),/No\. 50$/);
     await selectTier('T5');
     await waitTier('T5',50);
+    assert.equal(await first.evaluate(n=>n.isConnected),false);
     assert.equal(request('T5'),true);
     assert.equal(await page.getByLabel('Sort',{exact:true}).evaluate(e=>e.selectedIndex),2);
+    const beforeAppend=await listings.first().elementHandle();
+    // A repriced listing may reappear past the cursor. Keep one Buy control.
+    const priorPage=synthetic.find(item=>item.tier==='T5');
+    state.listings=[...synthetic,{...priorPage,askA9Raw:'999000000000'}];
     await button('Load more').click();
     await waitTier('T5',51);
+    assert.equal(await beforeAppend.evaluate(n=>n.isConnected && n.previousElementSibling?.previousElementSibling===null),true);
+    assert.match(await beforeAppend.evaluate(n=>n.querySelector('.between b').textContent),/No\. 2$/);
+    assert.doesNotMatch(await page.locator('.offer-grid').innerText(),/999 A9/);
+    state.listings=synthetic;
     assert.equal(request('T5','50'),true);
     assert.equal(await button('Load more').count(),0);
     for(const tier of ['T2','T3','T4']){
@@ -906,6 +919,10 @@ for (const surface of ['web','mini']) {
     // Direct fusion-to-market tier link uses the same server-side filter.
     await page.evaluate(()=>{location.hash='#/market?tab=trade&view=sell';});
     await page.locator('.sale-card').first().waitFor();
+    const floors=state.requests.filter(r=>r.path==='/api/market/listings' && new URLSearchParams(r.query).get('view')==='floors');
+    assert.equal(floors.length,1);
+    // T2's floor is not in the first unfiltered page.
+    assert.match(await page.locator('.sale-card').filter({hasText:'T2'}).innerText(),/Floor price\s+51\b/);
     await page.evaluate(()=>{location.hash='#/market?tab=trade&view=buy&tier=T5';});
     await waitTier('T5',50);
     assert.equal(await page.locator('.tier-filter button[aria-pressed=true]').textContent(),'T5');

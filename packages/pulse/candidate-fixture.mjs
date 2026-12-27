@@ -126,10 +126,10 @@ function apiResponse(route,data,status=200) {
 async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},embedded=false,deferNavigation=false,supply,source,motion='reduce',density=1,engine=chromium}={}) {
   const dir=await mkdtemp(join(tmpdir(),'a9-candidate-ui-'));
   const out=join(dir,surface);
-  const browser=await engine.launch({
+  const browser=await engine.launch(engine.name()==='chromium'?{
     executablePath:process.env.A9_CHROMIUM_EXECUTABLE,
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND'],
-  });
+  }:{});
   t.after(async()=>{await browser.close();await rm(dir,{recursive:true,force:true});});
   if(!source) await transactions({out,surface});
   const origin=surface==='web'?'https://a9.lat':'https://app.a9.lat';
@@ -274,6 +274,11 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       const items=state.listings.filter(item=>item.status==='OPEN'&&(!tier||item.tier===tier))
         .sort((a,b)=>BigInt(a.askA9Raw)<BigInt(b.askA9Raw)?-1:BigInt(a.askA9Raw)>BigInt(b.askA9Raw)?1:
           a.createdAt-b.createdAt||a.listingId.localeCompare(b.listingId));
+      if(url.searchParams.get('view')==='floors'){
+        const floorByTier=Object.fromEntries(Object.keys(QUEST_CARD_TIERS).map(tier=>
+          [tier,{floorA9Raw:items.find(item=>item.tier===tier)?.askA9Raw??null}]));
+        return apiResponse(route,{floorByTier});
+      }
       await state.listingsReadGate?.(tier,offset);
       return apiResponse(route,{items:structuredClone(items.slice(offset,offset+pageSize)),
         nextCursor:offset+pageSize<items.length?String(offset+pageSize):null});

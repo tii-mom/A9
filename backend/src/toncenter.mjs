@@ -235,7 +235,7 @@ function internalTransferMemo(msg) {
 }
 
 // 按 apiBase 共享实例间节流槽位，避免同进程并发多实例突破 TonCenter 配额。
-const SHARED_NEXT_ALLOWED_AT = new Map();
+const REQUEST_SLOTS = new Map();
 
 function deriveV3Base(v2Base) {
   const clean = String(v2Base || '').replace(/\/+$/, '');
@@ -432,7 +432,7 @@ export class TonCenterClient {
   }
 
   _nextRequestSlot(now) {
-    return Math.max(now, this._nextAllowedAt, SHARED_NEXT_ALLOWED_AT.get(this.apiBase) || 0);
+    return Math.max(now, this._nextAllowedAt, REQUEST_SLOTS.get(this.apiBase)?.next || 0);
   }
 
   // Lower bound only. Include reservations already made by this isolate,
@@ -446,19 +446,36 @@ export class TonCenterClient {
     const headers = { 'content-type': 'application/json', ...(options.headers || {}) };
     if (this.apiKey) headers['X-API-Key'] = this.apiKey;
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      let shared, slot;
       if (this.minIntervalMs > 0) {
-        const now = Date.now();
-        const slot = this._nextRequestSlot(now);
-        const nextAllowed = slot + this.minIntervalMs;
-        this._nextAllowedAt = nextAllowed;
-        SHARED_NEXT_ALLOWED_AT.set(this.apiBase, nextAllowed);
-        const wait = slot - now;
-        if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+        let now = Date.now();
+        slot = this._nextRequestSlot(now);
+        shared = REQUEST_SLOTS.get(this.apiBase) ?? { next: 0, afterStart: 0 };
+        shared.next = this._nextAllowedAt = slot + this.minIntervalMs;
+        REQUEST_SLOTS.set(this.apiBase, shared);
+        // Several reserved timers can wake together after a stall. Recheck
+        // the last actual start synchronously before dispatch, not completion.
+        // Only timestamps cross request contexts in the same isolate.
+        let wait = slot - now;
+        while (wait > 0) {
+          await new Promise(resolve => setTimeout(resolve, wait));
+          now = Date.now();
+          wait = Math.max(slot, shared.afterStart) - now;
+        }
       }
       const signal = options.signal || (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(this.timeoutMs) : undefined);
       let res;
       try {
-        res = await this.fetch(fullUrl, { ...options, headers, ...(signal ? { signal } : {}) });
+        const init = { ...options, headers, ...(signal ? { signal } : {}) };
+        if (shared) {
+          // Preparing the signal or options can itself stall. Account for
+          // new delays once when estimating the remaining queue.
+          const start = Date.now();
+          const late = Math.max(0, start - Math.max(slot, shared.afterStart));
+          shared.afterStart = start + this.minIntervalMs;
+          shared.next = Math.max(shared.next + late, shared.afterStart);
+        }
+        res = await this.fetch(fullUrl, init);
       } catch (e) {
         if (attempt < this.maxRetries) {
           await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));

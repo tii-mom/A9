@@ -1,5 +1,6 @@
 // A9 Protocol v15 — Cloudflare D1 Persistence Adapters for Social, Prediction & Presale.
 // Matches worker/schema.sql tables and mirrors the in-memory engine interfaces 1:1.
+import { bindSql } from './d1-statement.mjs';
 import { parseOptionalBigInt } from './runtime-utils.mjs';
 import {
   rewardForWarmupRank,
@@ -8,10 +9,14 @@ import {
   DEFAULT_WARMUP_ROUND_CONFIG,
   WARMUP_INTENT_A9_ESTIMATE,
   normalizeWarmupIntentTier,
+  warmupConfigUpdate, warmupRoundId, warmupSummary,
   maskWarmupUser,
 } from './social-store.mjs';
 import {
   GrowthError,
+  predictionRoundStats,
+  predictionCardRound,
+  predictionUserSummary,
   VOUCHER_TTL_MS,
   DEFAULT_FIRST_LOSS_BONUS_RAW,
   DEFAULT_FIRST_LOSS_CAP_RAW,
@@ -28,11 +33,11 @@ import {
 } from './growth-engine.mjs';
 import { PresaleEngine, REFERRAL_BPS } from './presale-hotwallet.mjs';
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
-import { PREDICTION_CARD_REWARDS } from './quest-card-engine.mjs';
 import { D1PromoBudgetLedger } from './promo-budget.mjs';
+import { ensurePromoBalance } from './d1-promo-store.mjs';
 import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
-import { D1PresaleRepo, isUnique, isNotNullOrConstraint, isMissingTableErr, changes } from './d1-presale-repo.mjs';
+import { D1PresaleRepo, CHECK_CHEST_AMOUNTS_SQL, isUnique, isNotNullOrConstraint, isMissingTableErr, changes } from './d1-presale-repo.mjs';
 import { D1WarmupRewardHolds } from './d1-warmup-reward-holds.mjs';
 export { D1PresaleRepo };
 
@@ -110,16 +115,13 @@ export class D1SocialStore {
     }
 
     for (const s of allSubjects) {
-      const existing = await this.db
-        .prepare('SELECT subject_key, referrer_id, bound_at FROM referrals WHERE subject_key = ?')
-        .bind(s)
-        .first();
+      const existing = await bindSql(this.db,
+        'SELECT subject_key, referrer_id, bound_at FROM referrals WHERE subject_key = ?', s).first();
       if (existing) {
         if (s !== subj) {
-          await this.db
-            .prepare('INSERT OR IGNORE INTO referrals (subject_key, referrer_id, bound_at) VALUES (?, ?, ?)')
-            .bind(subj, existing.referrer_id, Number(existing.bound_at))
-            .run();
+          await bindSql(this.db,
+            'INSERT OR IGNORE INTO referrals (subject_key, referrer_id, bound_at) VALUES (?, ?, ?)',
+            subj, existing.referrer_id, Number(existing.bound_at)).run();
         }
         return {
           subjectKey: subj,
@@ -140,10 +142,9 @@ export class D1SocialStore {
     }
 
     for (const s of allSubjects) {
-      await this.db
-        .prepare('INSERT OR IGNORE INTO referrals (subject_key, referrer_id, bound_at) VALUES (?, ?, ?)')
-        .bind(s, ref, nowSec)
-        .run();
+      await bindSql(this.db,
+        'INSERT OR IGNORE INTO referrals (subject_key, referrer_id, bound_at) VALUES (?, ?, ?)',
+        s, ref, nowSec).run();
     }
     return { subjectKey: subj, referrerId: ref, boundAt: nowSec };
   }
@@ -164,10 +165,8 @@ export class D1SocialStore {
       }
     }
 
-    const existing = await this.db
-      .prepare('SELECT * FROM warmup_registrations WHERE round_id = ? AND wallet_address = ?')
-      .bind(rId, walletAddress)
-      .first();
+    const existing = await bindSql(this.db,
+      'SELECT * FROM warmup_registrations WHERE round_id = ? AND wallet_address = ?', rId, walletAddress).first();
     if (existing && existing.status === 'ACTIVE') {
       return this._formatWarmup(existing);
     }
@@ -177,29 +176,23 @@ export class D1SocialStore {
     const createdAt = existing ? Number(existing.created_at) : nowSec;
     const refToStore = effectiveRef && addressKey(effectiveRef) !== addressKey(walletAddress) ? effectiveRef : null;
 
-    await this.db
-      .prepare(
-        `INSERT INTO warmup_registrations
+    await bindSql(this.db,
+      `INSERT INTO warmup_registrations
          (round_id, wallet_address, referrer_wallet, valid_invites, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)
          ON CONFLICT(round_id, wallet_address) DO UPDATE SET
            referrer_wallet = excluded.referrer_wallet,
            status = 'ACTIVE',
            updated_at = excluded.updated_at`,
-      )
-      .bind(rId, walletAddress, refToStore, validInvites, createdAt, nowSec)
-      .run();
+      rId, walletAddress, refToStore, validInvites, createdAt, nowSec).run();
 
     // 仅首次报名时累加推荐人有效邀请，封堵反复 cancel -> register 刷榜漏洞
     if (isFirstSignup && refToStore) {
-      await this.db
-        .prepare(
-          `UPDATE warmup_registrations
+      await bindSql(this.db,
+        `UPDATE warmup_registrations
            SET valid_invites = valid_invites + 1, updated_at = ?
            WHERE round_id = ? AND wallet_address = ? AND status = 'ACTIVE'`,
-        )
-        .bind(nowSec, rId, refToStore)
-        .run();
+        nowSec, rId, refToStore).run();
     }
 
     return {
@@ -215,27 +208,21 @@ export class D1SocialStore {
 
   async cancelWarmup({ roundId = 1, walletAddress }, nowSec = Math.floor(Date.now() / 1000)) {
     const rId = Number(roundId);
-    const existing = await this.db
-      .prepare('SELECT * FROM warmup_registrations WHERE round_id = ? AND wallet_address = ?')
-      .bind(rId, walletAddress)
-      .first();
+    const existing = await bindSql(this.db,
+      'SELECT * FROM warmup_registrations WHERE round_id = ? AND wallet_address = ?', rId, walletAddress).first();
     if (!existing) return null;
-    await this.db
-      .prepare("UPDATE warmup_registrations SET status = 'CANCELLED', updated_at = ? WHERE round_id = ? AND wallet_address = ?")
-      .bind(nowSec, rId, walletAddress)
-      .run();
+    await bindSql(this.db,
+      "UPDATE warmup_registrations SET status = 'CANCELLED', updated_at = ? WHERE round_id = ? AND wallet_address = ?",
+      nowSec, rId, walletAddress).run();
     return { ...this._formatWarmup(existing), status: 'CANCELLED', updatedAt: nowSec };
   }
 
   async getWarmupLeaderboard(roundId = 1, limit = 50) {
-    const res = await this.db
-      .prepare(
-        `SELECT wallet_address, valid_invites FROM warmup_registrations
+    const res = await bindSql(this.db,
+      `SELECT wallet_address, valid_invites FROM warmup_registrations
          WHERE round_id = ? AND status = 'ACTIVE'
          ORDER BY valid_invites DESC, created_at ASC LIMIT ?`,
-      )
-      .bind(Number(roundId), Number(limit))
-      .all();
+      Number(roundId), Number(limit)).all();
     return (res?.results || []).map((r, i) => ({
       rank: i + 1,
       walletAddress: r.wallet_address,
@@ -246,7 +233,7 @@ export class D1SocialStore {
 
   async createOrBindTeamGroup({ teamId, name, captainWallet, tgGroupHandle, tgChatId = null }, nowSec = Math.floor(Date.now() / 1000)) {
     if (!teamId || !captainWallet) throw new SocialError('BAD_REQUEST', 'teamId and captainWallet required');
-    const cur = await this.db.prepare('SELECT * FROM team_groups WHERE team_id = ?').bind(teamId).first();
+    const cur = await bindSql(this.db, 'SELECT * FROM team_groups WHERE team_id = ?', teamId).first();
     if (cur && addressKey(cur.captain_wallet) !== addressKey(captainWallet)) {
       throw new SocialError('NOT_CAPTAIN', 'only captain can bind TG group');
     }
@@ -272,9 +259,8 @@ export class D1SocialStore {
     const createdAt = cur ? Number(cur.created_at) : nowSec;
     const memberCount = cur ? Number(cur.member_count) : 1;
 
-    await this.db
-      .prepare(
-        `INSERT INTO team_groups
+    await bindSql(this.db,
+      `INSERT INTO team_groups
          (team_id, name, captain_wallet, tg_group_handle, tg_chat_id, bind_status, member_count, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(team_id) DO UPDATE SET
@@ -283,28 +269,21 @@ export class D1SocialStore {
            tg_chat_id = excluded.tg_chat_id,
            bind_status = excluded.bind_status,
            updated_at = excluded.updated_at`,
-      )
-      .bind(teamId, nextName, captainWallet, nextHandle, nextChatId, nextStatus, memberCount, createdAt, nowSec)
-      .run();
+      teamId, nextName, captainWallet, nextHandle, nextChatId, nextStatus, memberCount, createdAt, nowSec).run();
 
     const effectiveJoinedAt = prevTeamId === teamId && prevJoinedAt > 0 ? prevJoinedAt : nowSec;
     if (prevRow && prevRow.wallet_address !== captainWallet) {
-      await this.db.prepare('DELETE FROM team_members WHERE wallet_address = ?').bind(prevRow.wallet_address).run();
+      await bindSql(this.db, 'DELETE FROM team_members WHERE wallet_address = ?', prevRow.wallet_address).run();
     }
-    await this.db
-      .prepare('INSERT OR REPLACE INTO team_members (wallet_address, team_id, joined_at) VALUES (?, ?, ?)')
-      .bind(captainWallet, teamId, effectiveJoinedAt)
-      .run();
+    await bindSql(this.db,
+      'INSERT OR REPLACE INTO team_members (wallet_address, team_id, joined_at) VALUES (?, ?, ?)',
+      captainWallet, teamId, effectiveJoinedAt).run();
 
     if (prevTeamId && prevTeamId !== teamId) {
-      const prevCntRow = await this.db
-        .prepare('SELECT COUNT(*) AS cnt FROM team_members WHERE team_id = ?')
-        .bind(prevTeamId)
-        .first();
-      await this.db
-        .prepare('UPDATE team_groups SET member_count = ?, updated_at = ? WHERE team_id = ?')
-        .bind(Number(prevCntRow?.cnt || 0), nowSec, prevTeamId)
-        .run();
+      const prevCntRow = await bindSql(this.db, 'SELECT COUNT(*) AS cnt FROM team_members WHERE team_id = ?', prevTeamId).first();
+      await bindSql(this.db,
+        'UPDATE team_groups SET member_count = ?, updated_at = ? WHERE team_id = ?',
+        Number(prevCntRow?.cnt || 0), nowSec, prevTeamId).run();
     }
 
     return {
@@ -325,7 +304,7 @@ export class D1SocialStore {
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     if (!teamId || !captainWallet) throw new SocialError('BAD_REQUEST', 'teamId and captainWallet required');
-    const cur = await this.db.prepare('SELECT * FROM team_groups WHERE team_id = ?').bind(teamId).first();
+    const cur = await bindSql(this.db, 'SELECT * FROM team_groups WHERE team_id = ?', teamId).first();
     if (!cur) throw new SocialError('TEAM_NOT_FOUND', `team ${teamId} not found`);
     if (addressKey(cur.captain_wallet) !== addressKey(captainWallet)) {
       throw new SocialError('NOT_CAPTAIN', 'only captain can verify TG group binding');
@@ -356,38 +335,34 @@ export class D1SocialStore {
 
     if (!check?.botInGroup || !check?.chatId) {
       const nextStatus = cur.bind_status === 'bound' ? 'expired' : 'verifying';
-      await this.db
-        .prepare('UPDATE team_groups SET bind_status = ?, updated_at = ? WHERE team_id = ?')
-        .bind(nextStatus, nowSec, teamId)
-        .run();
+      await bindSql(this.db,
+        'UPDATE team_groups SET bind_status = ?, updated_at = ? WHERE team_id = ?',
+        nextStatus, nowSec, teamId).run();
       throw new SocialError('BOT_NOT_IN_GROUP', '机器人尚未加入该群组或无访问权限');
     }
 
     const canonicalChatId = String(check.chatId);
-    const conflict = await this.db
-      .prepare("SELECT team_id FROM team_groups WHERE tg_chat_id = ? AND bind_status = 'bound' AND team_id != ? LIMIT 1")
-      .bind(canonicalChatId, teamId)
-      .first();
+    const conflict = await bindSql(this.db,
+      "SELECT team_id FROM team_groups WHERE tg_chat_id = ? AND bind_status = 'bound' AND team_id != ? LIMIT 1",
+      canonicalChatId, teamId).first();
     if (conflict) {
       throw new SocialError('GROUP_ALREADY_BOUND', '该 Telegram 群组已被其他战队绑定');
     }
 
     if (!check.operatorIsAdmin) {
       if (cur.bind_status === 'bound') {
-        await this.db
-          .prepare("UPDATE team_groups SET bind_status = 'expired', updated_at = ? WHERE team_id = ?")
-          .bind(nowSec, teamId)
-          .run();
+        await bindSql(this.db,
+          "UPDATE team_groups SET bind_status = 'expired', updated_at = ? WHERE team_id = ?",
+          nowSec, teamId).run();
       }
       throw new SocialError('NOT_GROUP_ADMIN', '操作者不是该 Telegram 群组的管理员');
     }
 
     const nextHandle = check.groupHandle ? String(check.groupHandle) : (cur.tg_group_handle || null);
     const nextTgMembers = Number.isFinite(Number(check.tgMemberCount)) ? Number(check.tgMemberCount) : Number(cur.tg_member_count || 0);
-    await this.db
-      .prepare("UPDATE team_groups SET tg_chat_id = ?, tg_group_handle = ?, bind_status = 'bound', tg_member_count = ?, updated_at = ? WHERE team_id = ?")
-      .bind(canonicalChatId, nextHandle, nextTgMembers, nowSec, teamId)
-      .run();
+    await bindSql(this.db,
+      "UPDATE team_groups SET tg_chat_id = ?, tg_group_handle = ?, bind_status = 'bound', tg_member_count = ?, updated_at = ? WHERE team_id = ?",
+      canonicalChatId, nextHandle, nextTgMembers, nowSec, teamId).run();
 
     return {
       teamId: cur.team_id,
@@ -404,7 +379,7 @@ export class D1SocialStore {
   }
 
   async joinTeam({ teamId, walletAddress, referrerId = null, aliases = [] }, nowSec = Math.floor(Date.now() / 1000)) {
-    const team = await this.db.prepare('SELECT * FROM team_groups WHERE team_id = ?').bind(teamId).first();
+    const team = await bindSql(this.db, 'SELECT * FROM team_groups WHERE team_id = ?', teamId).first();
     if (!team) throw new Error(`team ${teamId} not found`);
 
     const memberAliases = addressAliases(walletAddress);
@@ -424,34 +399,25 @@ export class D1SocialStore {
 
     const effectiveJoinedAt = prevTeamId === teamId && prevJoinedAt > 0 ? prevJoinedAt : nowSec;
     if (prevRow && prevRow.wallet_address !== walletAddress) {
-      await this.db.prepare('DELETE FROM team_members WHERE wallet_address = ?').bind(prevRow.wallet_address).run();
+      await bindSql(this.db, 'DELETE FROM team_members WHERE wallet_address = ?', prevRow.wallet_address).run();
     }
-    await this.db
-      .prepare('INSERT OR REPLACE INTO team_members (wallet_address, team_id, joined_at) VALUES (?, ?, ?)')
-      .bind(walletAddress, teamId, effectiveJoinedAt)
-      .run();
+    await bindSql(this.db,
+      'INSERT OR REPLACE INTO team_members (wallet_address, team_id, joined_at) VALUES (?, ?, ?)',
+      walletAddress, teamId, effectiveJoinedAt).run();
 
     // 若发生换队，同步重算旧队人数，避免旧队 member_count 虚高
     if (prevTeamId && prevTeamId !== teamId) {
-      const prevCntRow = await this.db
-        .prepare('SELECT COUNT(*) AS cnt FROM team_members WHERE team_id = ?')
-        .bind(prevTeamId)
-        .first();
-      await this.db
-        .prepare('UPDATE team_groups SET member_count = ?, updated_at = ? WHERE team_id = ?')
-        .bind(Number(prevCntRow?.cnt || 0), nowSec, prevTeamId)
-        .run();
+      const prevCntRow = await bindSql(this.db, 'SELECT COUNT(*) AS cnt FROM team_members WHERE team_id = ?', prevTeamId).first();
+      await bindSql(this.db,
+        'UPDATE team_groups SET member_count = ?, updated_at = ? WHERE team_id = ?',
+        Number(prevCntRow?.cnt || 0), nowSec, prevTeamId).run();
     }
 
-    const cntRow = await this.db
-      .prepare('SELECT COUNT(*) AS cnt FROM team_members WHERE team_id = ?')
-      .bind(teamId)
-      .first();
+    const cntRow = await bindSql(this.db, 'SELECT COUNT(*) AS cnt FROM team_members WHERE team_id = ?', teamId).first();
     const memberCount = Number(cntRow?.cnt || 1);
-    await this.db
-      .prepare('UPDATE team_groups SET member_count = ?, updated_at = ? WHERE team_id = ?')
-      .bind(memberCount, nowSec, teamId)
-      .run();
+    await bindSql(this.db,
+      'UPDATE team_groups SET member_count = ?, updated_at = ? WHERE team_id = ?',
+      memberCount, nowSec, teamId).run();
 
     return {
       teamId: team.team_id,
@@ -489,18 +455,12 @@ export class D1SocialStore {
   }
 
   async listTeamMemberWallets(teamId) {
-    const res = await this.db
-      .prepare('SELECT wallet_address FROM team_members WHERE team_id = ?')
-      .bind(String(teamId))
-      .all();
+    const res = await bindSql(this.db, 'SELECT wallet_address FROM team_members WHERE team_id = ?', String(teamId)).all();
     return (res?.results || []).map((r) => String(r.wallet_address));
   }
 
   async listTeamMembersWithJoinTime(teamId) {
-    const res = await this.db
-      .prepare('SELECT wallet_address, joined_at FROM team_members WHERE team_id = ?')
-      .bind(String(teamId))
-      .all();
+    const res = await bindSql(this.db, 'SELECT wallet_address, joined_at FROM team_members WHERE team_id = ?', String(teamId)).all();
     return (res?.results || []).map((r) => ({
       walletAddress: String(r.wallet_address),
       joinedAt: Number(r.joined_at || 0),
@@ -561,7 +521,7 @@ export class D1SocialStore {
   async getWarmupRoundConfig(roundId) {
     const rId = Number(roundId || 1);
     try {
-      const r = await this.db.prepare('SELECT * FROM warmup_rounds WHERE round_id = ? LIMIT 1').bind(rId).first();
+      const r = await bindSql(this.db, 'SELECT * FROM warmup_rounds WHERE round_id = ? LIMIT 1', rId).first();
       if (!r) return { roundId: rId, ...DEFAULT_WARMUP_ROUND_CONFIG };
       return {
         roundId: Number(r.round_id),
@@ -581,34 +541,11 @@ export class D1SocialStore {
     }
   }
 
-  async upsertWarmupRoundConfig(
-    {
-      roundId,
-      status = undefined,
-      plannedOpenAt = undefined,
-      targetUsers = undefined,
-      chestBaseA9Raw = undefined,
-      chestStepA9Raw = undefined,
-      chestMinInvites = undefined,
-      chestMaxInvites = undefined,
-    },
-    nowSec = Math.floor(Date.now() / 1000),
-  ) {
-    const rId = Number(roundId);
-    if (!Number.isInteger(rId) || rId < 1) throw new SocialError('BAD_REQUEST', 'roundId must be a positive integer');
-    const cur = await this.getWarmupRoundConfig(rId);
-    const nextStatus = status !== undefined ? String(status).trim().toUpperCase() : cur.status;
-    if (!['OPEN', 'PAUSED', 'CLOSED'].includes(nextStatus)) throw new SocialError('BAD_REQUEST', 'invalid warmup round status');
-    const nextTarget = targetUsers !== undefined ? Math.max(1, Number(targetUsers)) : cur.targetUsers;
-    const nextMin = chestMinInvites !== undefined ? Math.max(1, Number(chestMinInvites)) : cur.chestMinInvites;
-    const nextMax = chestMaxInvites !== undefined ? Math.max(nextMin, Number(chestMaxInvites)) : Math.max(nextMin, cur.chestMaxInvites);
-    const nextPlanned = plannedOpenAt === undefined ? cur.plannedOpenAt : (plannedOpenAt === null ? null : Number(plannedOpenAt));
-    const nextBase = chestBaseA9Raw !== undefined ? String(BigInt(String(chestBaseA9Raw))) : cur.chestBaseA9Raw;
-    const nextStep = chestStepA9Raw !== undefined ? String(BigInt(String(chestStepA9Raw))) : cur.chestStepA9Raw;
-
-    await this.db
-      .prepare(
-        `INSERT INTO warmup_rounds
+  async upsertWarmupRoundConfig({ roundId, ...input }, nowSec = Math.floor(Date.now() / 1000)) {
+    const rId = warmupRoundId(roundId);
+    const next = warmupConfigUpdate(await this.getWarmupRoundConfig(rId), input, nowSec);
+    await bindSql(this.db,
+      `INSERT INTO warmup_rounds
          (round_id, status, planned_open_at, target_users, chest_base_a9_raw, chest_step_a9_raw, chest_min_invites, chest_max_invites, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(round_id) DO UPDATE SET
@@ -620,9 +557,8 @@ export class D1SocialStore {
            chest_min_invites = excluded.chest_min_invites,
            chest_max_invites = excluded.chest_max_invites,
            updated_at = excluded.updated_at`,
-      )
-      .bind(rId, nextStatus, nextPlanned, nextTarget, nextBase, nextStep, nextMin, nextMax, cur.createdAt || nowSec, nowSec)
-      .run();
+      rId, next.status, next.plannedOpenAt, next.targetUsers, next.chestBaseA9Raw, next.chestStepA9Raw,
+        next.chestMinInvites, next.chestMaxInvites, next.createdAt, next.updatedAt).run();
     return this.getWarmupRoundConfig(rId);
   }
 
@@ -630,17 +566,15 @@ export class D1SocialStore {
     const rId = Number(roundId);
     const clean = String(refId || '').trim();
     if (!clean) return null;
-    const direct = await this.db
-      .prepare("SELECT * FROM warmup_reservations WHERE round_id = ? AND tg_user_id = ? AND status = 'ACTIVE' LIMIT 1")
-      .bind(rId, clean)
-      .first();
+    const direct = await bindSql(this.db,
+      "SELECT * FROM warmup_reservations WHERE round_id = ? AND tg_user_id = ? AND status = 'ACTIVE' LIMIT 1",
+      rId, clean).first();
     if (direct) return direct;
     const refKey = addressKey(clean);
     if (!refKey) return null;
-    return this.db
-      .prepare("SELECT * FROM warmup_reservations WHERE round_id = ? AND wallet_key = ? AND status = 'ACTIVE' LIMIT 1")
-      .bind(rId, refKey)
-      .first();
+    return bindSql(this.db,
+      "SELECT * FROM warmup_reservations WHERE round_id = ? AND wallet_key = ? AND status = 'ACTIVE' LIMIT 1",
+      rId, refKey).first();
   }
 
   async _recomputeReferrerInvites(roundId, refId, nowSec) {
@@ -664,10 +598,9 @@ export class D1SocialStore {
       .first();
     const rawInvites = Number(agg?.raw_cnt || 0);
     const validInvites = Number(agg?.valid_cnt || 0);
-    await this.db
-      .prepare('UPDATE warmup_reservations SET raw_invites = ?, valid_invites = ?, updated_at = ? WHERE round_id = ? AND tg_user_id = ?')
-      .bind(rawInvites, validInvites, nowSec, rId, refUid)
-      .run();
+    await bindSql(this.db,
+      'UPDATE warmup_reservations SET raw_invites = ?, valid_invites = ?, updated_at = ? WHERE round_id = ? AND tg_user_id = ?',
+      rawInvites, validInvites, nowSec, rId, refUid).run();
     return { tgUserId: refUid, rawInvites, validInvites };
   }
 
@@ -685,10 +618,9 @@ export class D1SocialStore {
     const cleanWallet = walletAddress ? String(walletAddress).trim() : null;
     const wKey = cleanWallet ? addressKey(cleanWallet) : null;
     if (wKey) {
-      const conflict = await this.db
-        .prepare('SELECT tg_user_id FROM warmup_reservations WHERE round_id = ? AND wallet_key = ? AND tg_user_id != ? LIMIT 1')
-        .bind(rId, wKey, uid)
-        .first();
+      const conflict = await bindSql(this.db,
+        'SELECT tg_user_id FROM warmup_reservations WHERE round_id = ? AND wallet_key = ? AND tg_user_id != ? LIMIT 1',
+        rId, wKey, uid).first();
       if (conflict) throw new SocialError('WALLET_ALREADY_RESERVED', '该 TON 钱包已在本轮完成预热预约');
     }
 
@@ -698,10 +630,8 @@ export class D1SocialStore {
     const storedRef = (await this.getReferrer(uid)) || (cleanWallet ? await this.getReferrer(cleanWallet) : null) || rawRef;
     const effectiveRef = storedRef && storedRef !== uid && (!wKey || addressKey(storedRef) !== wKey) ? storedRef : null;
 
-    const existing = await this.db
-      .prepare('SELECT * FROM warmup_reservations WHERE round_id = ? AND tg_user_id = ? LIMIT 1')
-      .bind(rId, uid)
-      .first();
+    const existing = await bindSql(this.db,
+      'SELECT * FROM warmup_reservations WHERE round_id = ? AND tg_user_id = ? LIMIT 1', rId, uid).first();
     const isNewSignup = !existing;
 
     const nextWallet = cleanWallet || existing?.wallet_address || null;
@@ -787,10 +717,7 @@ export class D1SocialStore {
     const allowed = Array.isArray(roundIds) ? new Set(roundIds.map(Number)) : null;
     let rows = [];
     try {
-      const res = await this.db
-        .prepare("SELECT * FROM warmup_reservations WHERE tg_user_id = ? AND status = 'ACTIVE'")
-        .bind(uid)
-        .all();
+      const res = await bindSql(this.db, "SELECT * FROM warmup_reservations WHERE tg_user_id = ? AND status = 'ACTIVE'", uid).all();
       rows = res?.results || [];
     } catch (e) {
       if (/no such table/i.test(String(e?.message || e))) return [];
@@ -800,17 +727,15 @@ export class D1SocialStore {
     for (const r of rows) {
       const rId = Number(r.round_id);
       if (allowed && !allowed.has(rId)) continue;
-      const conflict = await this.db
-        .prepare('SELECT 1 AS hit FROM warmup_reservations WHERE round_id = ? AND wallet_key = ? AND tg_user_id != ? LIMIT 1')
-        .bind(rId, wKey, uid)
-        .first();
+      const conflict = await bindSql(this.db,
+        'SELECT 1 AS hit FROM warmup_reservations WHERE round_id = ? AND wallet_key = ? AND tg_user_id != ? LIMIT 1',
+        rId, wKey, uid).first();
       if (conflict?.hit) continue;
       const nextActive = (Number(r.wallet_active || 0) === 1 || walletActive) ? 1 : 0;
       try {
-        await this.db
-          .prepare('UPDATE warmup_reservations SET wallet_address = ?, wallet_key = ?, wallet_active = ?, updated_at = ? WHERE round_id = ? AND tg_user_id = ?')
-          .bind(cleanWallet, wKey, nextActive, nowSec, rId, uid)
-          .run();
+        await bindSql(this.db,
+          'UPDATE warmup_reservations SET wallet_address = ?, wallet_key = ?, wallet_active = ?, updated_at = ? WHERE round_id = ? AND tg_user_id = ?',
+          cleanWallet, wKey, nextActive, nowSec, rId, uid).run();
       } catch (e) {
         if (/UNIQUE|constraint/i.test(String(e?.message || e))) continue;
         throw e;
@@ -857,18 +782,15 @@ export class D1SocialStore {
 
   async getWarmupRoundStats(roundId) {
     const rId = Number(roundId);
-    const row = await this.db
-      .prepare(
-        `SELECT
+    const row = await bindSql(this.db,
+      `SELECT
            COUNT(*) AS total_registered,
            SUM(CASE WHEN wallet_key IS NOT NULL THEN 1 ELSE 0 END) AS wallet_bound,
            SUM(CASE WHEN wallet_active = 1 THEN 1 ELSE 0 END) AS active_wallet,
            SUM(CASE WHEN remind_enabled = 1 THEN 1 ELSE 0 END) AS remind_enabled
          FROM warmup_reservations
          WHERE round_id = ? AND status = 'ACTIVE'`,
-      )
-      .bind(rId)
-      .first();
+      rId).first();
     return {
       roundId: rId,
       totalRegistered: Number(row?.total_registered || 0),
@@ -879,15 +801,12 @@ export class D1SocialStore {
   }
 
   async getWarmupLeaderboardV2(roundId = 1, limit = 50) {
-    const res = await this.db
-      .prepare(
-        `SELECT tg_user_id, wallet_address, wallet_key, valid_invites, raw_invites
+    const res = await bindSql(this.db,
+      `SELECT tg_user_id, wallet_address, wallet_key, valid_invites, raw_invites
          FROM warmup_reservations
          WHERE round_id = ? AND status = 'ACTIVE'
          ORDER BY valid_invites DESC, raw_invites DESC, created_at ASC LIMIT ?`,
-      )
-      .bind(Number(roundId), Number(limit))
-      .all();
+      Number(roundId), Number(limit)).all();
     return (res?.results || []).map((r, i) => ({
       rank: i + 1,
       label: maskWarmupUser(r.tg_user_id, r.wallet_address),
@@ -939,35 +858,19 @@ export class D1SocialStore {
         readyCapitalCount += row.n;
       }
     }
-    const stakers = actualOnchainStakers === null || actualOnchainStakers === undefined ? null : Number(actualOnchainStakers);
-    const conversionRatePct = stakers !== null && totalActive > 0 ? Number(((stakers / totalActive) * 100).toFixed(2)) : null;
-    return {
-      roundId: rId,
-      config,
-      totalActive,
-      totalCancelled,
-      walletBoundCount,
-      activeWalletCount,
+    return warmupSummary({
+      roundId: rId, config, totalActive, totalCancelled, walletBoundCount, activeWalletCount,
       readyCapitalCount: readyWalletSet == null ? null : readyCapitalCount,
-      remindEnabledCount,
-      remindedCount,
-      intentBreakdown,
-      estimatedIntentA9Min,
-      topInviters,
-      actualOnchainStakers: stakers,
-      conversionRatePct,
-    };
+      remindEnabledCount, remindedCount, intentBreakdown, estimatedIntentA9Min, topInviters,
+    }, actualOnchainStakers);
   }
 
   async listPendingWarmupReminders(roundId, limit = 25) {
-    const res = await this.db
-      .prepare(
-        `SELECT * FROM warmup_reservations
+    const res = await bindSql(this.db,
+      `SELECT * FROM warmup_reservations
          WHERE round_id = ? AND status = 'ACTIVE' AND remind_enabled = 1 AND reminded_at IS NULL
          ORDER BY created_at ASC LIMIT ?`,
-      )
-      .bind(Number(roundId), Number(limit))
-      .all();
+      Number(roundId), Number(limit)).all();
     return (res?.results || []).map((r) => this._formatReservationRow(r));
   }
 
@@ -982,10 +885,9 @@ export class D1SocialStore {
   async getNotificationPrefs(tgUserId) {
     const uid = String(tgUserId || '').trim();
     if (!uid) throw new SocialError('BAD_REQUEST', 'tgUserId required');
-    const row = await this.db
-      .prepare('SELECT tg_user_id, settlement_push, updated_at FROM user_notification_prefs WHERE tg_user_id = ?')
-      .bind(uid)
-      .first();
+    const row = await bindSql(this.db,
+      'SELECT tg_user_id, settlement_push, updated_at FROM user_notification_prefs WHERE tg_user_id = ?',
+      uid).first();
     return {
       tgUserId: uid,
       settlementPush: row ? Number(row.settlement_push) === 1 : true,
@@ -999,16 +901,13 @@ export class D1SocialStore {
     const uid = String(tgUserId || '').trim();
     if (!uid) throw new SocialError('BAD_REQUEST', 'tgUserId required');
     const next = Boolean(settlementPush);
-    await this.db
-      .prepare(
-        `INSERT INTO user_notification_prefs (tg_user_id, settlement_push, updated_at)
+    await bindSql(this.db,
+      `INSERT INTO user_notification_prefs (tg_user_id, settlement_push, updated_at)
          VALUES (?, ?, ?)
          ON CONFLICT(tg_user_id) DO UPDATE SET
            settlement_push = excluded.settlement_push,
            updated_at = excluded.updated_at`,
-      )
-      .bind(uid, next ? 1 : 0, Number(nowSec))
-      .run();
+      uid, next ? 1 : 0, Number(nowSec)).run();
     return {
       tgUserId: uid,
       settlementPush: next,
@@ -1021,10 +920,9 @@ export class D1SocialStore {
   async ensureDefaultNotificationPrefs(tgUserId, nowSec = Math.floor(Date.now() / 1000)) {
     const uid = String(tgUserId || '').trim();
     if (!uid) throw new SocialError('BAD_REQUEST', 'tgUserId required');
-    await this.db
-      .prepare('INSERT OR IGNORE INTO user_notification_prefs (tg_user_id, settlement_push, updated_at) VALUES (?, 1, ?)')
-      .bind(uid, Number(nowSec))
-      .run();
+    await bindSql(this.db,
+      'INSERT OR IGNORE INTO user_notification_prefs (tg_user_id, settlement_push, updated_at) VALUES (?, 1, ?)',
+      uid, Number(nowSec)).run();
     return this.getNotificationPrefs(uid);
   }
 
@@ -1034,15 +932,12 @@ export class D1SocialStore {
 
   async listSettlementPushSubscribers({ limit = 25 } = {}) {
     const lim = Math.max(1, Math.min(500, Math.floor(Number(limit) || 25)));
-    const res = await this.db
-      .prepare(
-        `SELECT tg_user_id FROM user_notification_prefs
+    const res = await bindSql(this.db,
+      `SELECT tg_user_id FROM user_notification_prefs
          WHERE settlement_push = 1
          ORDER BY updated_at ASC, tg_user_id ASC
          LIMIT ?`,
-      )
-      .bind(lim)
-      .all();
+      lim).all();
     return (res?.results || []).map((r) => String(r.tg_user_id));
   }
 
@@ -1075,8 +970,8 @@ export class D1SocialStore {
          ORDER BY p.updated_at ASC, p.tg_user_id ASC
          LIMIT ?`;
     const res = cutoff !== null
-      ? await this.db.prepare(sql).bind(cutoff, prefix, lim).all()
-      : await this.db.prepare(sql).bind(prefix, lim).all();
+      ? await bindSql(this.db, sql, cutoff, prefix, lim).all()
+      : await bindSql(this.db, sql, prefix, lim).all();
     return (res?.results || []).map((r) => String(r.tg_user_id));
   }
 }
@@ -1114,16 +1009,10 @@ export class D1PredictionEngine {
     if (!uid || !Number.isInteger(rId) || rId < 1) throw new GrowthError('BAD_REQUEST', 'valid roundId and userId required');
     if (normSide !== 'PASS' && normSide !== 'BURN') throw new GrowthError('BAD_REQUEST', 'side must be PASS or BURN');
 
-    const settled = await this.db
-      .prepare('SELECT winning_side FROM prediction_rounds WHERE round_id = ?')
-      .bind(rId)
-      .first();
+    const settled = await bindSql(this.db, 'SELECT winning_side FROM prediction_rounds WHERE round_id = ?', rId).first();
     if (settled) throw new GrowthError('ROUND_SETTLED', `round ${rId} prediction already settled`);
 
-    const existing = await this.db
-      .prepare('SELECT user_id FROM prediction_bets WHERE round_id = ? AND user_id = ?')
-      .bind(rId, uid)
-      .first();
+    const existing = await bindSql(this.db, 'SELECT user_id FROM prediction_bets WHERE round_id = ? AND user_id = ?', rId, uid).first();
     if (existing) throw new GrowthError('ALREADY_BET', 'user already placed a prediction for this round');
 
     const slots = guessSlots === null || guessSlots === undefined ? null : Number(guessSlots);
@@ -1132,13 +1021,10 @@ export class D1PredictionEngine {
     }
 
     const cleanRef = referrerId && String(referrerId).trim() !== uid ? String(referrerId).trim() : null;
-    await this.db
-      .prepare(
-        `INSERT INTO prediction_bets (round_id, user_id, side, guess_slots, referrer_id, status, reward_raw, created_at)
+    await bindSql(this.db,
+      `INSERT INTO prediction_bets (round_id, user_id, side, guess_slots, referrer_id, status, reward_raw, created_at)
          VALUES (?, ?, ?, ?, ?, 'OPEN', '0', ?)`,
-      )
-      .bind(rId, uid, normSide, slots, cleanRef, nowSec)
-      .run();
+      rId, uid, normSide, slots, cleanRef, nowSec).run();
 
     return {
       roundId: rId,
@@ -1163,43 +1049,19 @@ export class D1PredictionEngine {
 
   async getRoundStats(roundId) {
     const rId = Number(roundId);
-    const rows = await this.db
-      .prepare('SELECT side, COUNT(*) AS cnt FROM prediction_bets WHERE round_id = ? GROUP BY side')
-      .bind(rId)
-      .all();
-    let passCount = 0;
-    let burnCount = 0;
-    for (const r of rows?.results || []) {
-      if (r.side === 'PASS') passCount += Number(r.cnt || 0);
-      else burnCount += Number(r.cnt || 0);
-    }
-    const total = passCount + burnCount;
-    const pr = await this.db
-      .prepare('SELECT winning_side FROM prediction_rounds WHERE round_id = ?')
-      .bind(rId)
-      .first();
-    const winningSide = pr ? String(pr.winning_side) : null;
-    return {
-      roundId: rId,
-      passCount,
-      burnCount,
-      total,
-      passPct: total > 0 ? Math.round((passCount / total) * 100) : 50,
-      burnPct: total > 0 ? Math.round((burnCount / total) * 100) : 50,
-      settled: winningSide !== null,
-      winningSide,
-    };
+    const row = await this.db.prepare(`
+      SELECT COUNT(*) AS total, COUNT(CASE WHEN side='PASS' THEN 1 END) AS passed,
+        (SELECT winning_side FROM prediction_rounds WHERE round_id = ?) AS winner
+      FROM prediction_bets WHERE round_id = ?`).bind(rId, rId).first();
+    return predictionRoundStats(rId, row.passed, row.total - row.passed, row.winner);
   }
 
   async _ensureUserStatsRow(uid, nowSec) {
-    await this.db
-      .prepare(
-        `INSERT OR IGNORE INTO prediction_rewards
+    await bindSql(this.db,
+      `INSERT OR IGNORE INTO prediction_rewards
          (user_id, pending_activation_raw, activated_raw, pending_expires_at, total_settled, total_won, streak, updated_at)
          VALUES (?, '0', '0', NULL, 0, 0, 0, ?)`,
-      )
-      .bind(uid, nowSec)
-      .run();
+      uid, nowSec).run();
   }
 
   /**
@@ -1229,9 +1091,8 @@ export class D1PredictionEngine {
     const nextWon = curStats.totalWon + (item.isWin ? 1 : 0);
     const nextStreak = item.isWin ? curStats.streak + 1 : 0;
     const stmts = [
-      this.db
-        .prepare(
-          `UPDATE prediction_rewards
+      bindSql(this.db,
+        `UPDATE prediction_rewards
            SET pending_activation_raw = (
                  SELECT ?
                  FROM prediction_bets
@@ -1247,9 +1108,7 @@ export class D1PredictionEngine {
                streak = ?,
                updated_at = ?
            WHERE user_id = ?`,
-        )
-        .bind(
-          nextPending,
+        nextPending,
           rId,
           item.userId,
           item.userId,
@@ -1260,27 +1119,22 @@ export class D1PredictionEngine {
           nextWon,
           nextStreak,
           nowSec,
-          item.userId,
-        ),
-      this.db
-        .prepare("UPDATE prediction_bets SET status = ?, reward_raw = ? WHERE round_id = ? AND user_id = ? AND status = 'OPEN'")
-        .bind(item.targetStatus, item.rewardRaw.toString(), rId, item.userId),
+          item.userId),
+      bindSql(this.db,
+        "UPDATE prediction_bets SET status = ?, reward_raw = ? WHERE round_id = ? AND user_id = ? AND status = 'OPEN'",
+        item.targetStatus, item.rewardRaw.toString(), rId, item.userId),
     ];
     if (item.deltaPending > 0n) {
       const voucherId = item.isWin ? `pred_win:${rId}:${item.userId}` : `pred_fl:${rId}:${item.userId}`;
       const sourceKind = item.isWin ? 'PREDICTION_WIN' : 'PREDICTION_FIRST_LOSS';
       stmts.push(
-        this.db
-          .prepare(
-            `INSERT OR IGNORE INTO pending_reward_vouchers
+        bindSql(this.db,
+          `INSERT OR IGNORE INTO pending_reward_vouchers
                (voucher_id, user_id, source_bucket, source_kind, source_ref, amount_raw, expires_at_ms, status, activation_id, legacy_backfilled, resolved_at, created_at, updated_at)
              SELECT ?, ?, 'prediction', ?, ?, ?, ?, 'PENDING', NULL, 0, NULL, ?, ?
              WHERE EXISTS (SELECT 1 FROM prediction_bets WHERE round_id = ? AND user_id = ? AND status = ?)`,
-          )
-          .bind(
-            voucherId, item.userId, sourceKind, `round:${rId}`, item.deltaPending.toString(), nextExpiresAt, nowSec, nowSec,
-            rId, item.userId, item.targetStatus,
-          ),
+          voucherId, item.userId, sourceKind, `round:${rId}`, item.deltaPending.toString(), nextExpiresAt, nowSec, nowSec,
+            rId, item.userId, item.targetStatus),
       );
     }
     return stmts;
@@ -1289,10 +1143,8 @@ export class D1PredictionEngine {
   async _settleSingleUserWithCas(rId, item, nowMs, nowSec, { budgetLedger = null } = {}) {
     const useAtomicBudget = Boolean(item.deltaPending > 0n && budgetLedger && typeof budgetLedger.prepareAtomicReserve === 'function');
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      const betRow = await this.db
-        .prepare('SELECT status FROM prediction_bets WHERE round_id = ? AND user_id = ?')
-        .bind(rId, item.userId)
-        .first();
+      const betRow = await bindSql(this.db,
+        'SELECT status FROM prediction_bets WHERE round_id = ? AND user_id = ?', rId, item.userId).first();
       if (!betRow || String(betRow.status) !== 'OPEN') return false;
 
       await this._ensureUserStatsRow(item.userId, nowSec);
@@ -1327,10 +1179,7 @@ export class D1PredictionEngine {
 
   async settleRoundBets(roundId, passed, actualQualified, poolA9Raw = this.defaultPoolA9Raw, nowMs = Date.now(), { batchSize = 25, budgetLedger = this.budgetLedger, questCardEngine = this.questCardEngine } = {}) {
     const rId = Number(roundId);
-    const already = await this.db
-      .prepare('SELECT winning_side FROM prediction_rounds WHERE round_id = ?')
-      .bind(rId)
-      .first();
+    const already = await bindSql(this.db, 'SELECT winning_side FROM prediction_rounds WHERE round_id = ?', rId).first();
     if (already) throw new GrowthError('ROUND_SETTLED', `round ${rId} already settled`);
 
     const winSide = passed ? 'PASS' : 'BURN';
@@ -1338,92 +1187,41 @@ export class D1PredictionEngine {
     const nowSec = Math.floor(nowMs / 1000);
     const chunkSize = Math.max(1, Math.min(50, Number(batchSize) || 25));
 
-    const betsRes = await this.db
-      .prepare('SELECT * FROM prediction_bets WHERE round_id = ? ORDER BY created_at ASC, user_id ASC')
-      .bind(rId)
-      .all();
+    const betsRes = await bindSql(this.db,
+      'SELECT * FROM prediction_bets WHERE round_id = ? ORDER BY created_at ASC, user_id ASC', rId).all();
     const bets = betsRes?.results || [];
 
     if (questCardEngine && typeof questCardEngine.issuePromoCards === 'function') {
-      let winnersCount = 0;
-      let firstLossBonusCount = 0;
-      let mintedCardsCount = 0;
+      const { issue, summary } = predictionCardRound(questCardEngine, rId, winSide, nowSec);
       for (const b of bets) {
         const uid = String(b.user_id);
+        const isWin = b.side === winSide;
         if (String(b.status) !== 'OPEN') {
-          if (b.side === winSide) winnersCount += 1;
-          else if (String(b.status) === 'LOST_FIRST_BONUS') firstLossBonusCount += 1;
+          // Include persisted results when resuming an interrupted round.
+          if (isWin) summary.winnersCount++;
+          else if (String(b.status) === 'LOST_FIRST_BONUS') summary.firstLossBonusCount++;
           continue;
         }
-        const isWin = b.side === winSide;
-        let targetStatus = 'LOST';
-        if (isWin) {
-          const res = await questCardEngine.issuePromoCards(
-            {
-              channel: 'PREDICTION',
-              sourceRef: `win:${rId}:${uid}`,
-              recipientUserId: uid,
-              cards: PREDICTION_CARD_REWARDS.win,
-              roundId: rId,
-            },
-            nowSec,
-          );
-          if (res?.minted) mintedCardsCount += (res.cards || []).length;
-          targetStatus = 'WON_CARD_ISSUED';
-          winnersCount += 1;
-        } else {
-          const flRef = `first_loss:${uid}`;
-          const prevFl = typeof questCardEngine.getPromoJob === 'function'
-            ? await questCardEngine.getPromoJob('PREDICTION', flRef)
-            : null;
-          if (!prevFl || prevFl.status !== 'COMPLETED') {
-            const res = await questCardEngine.issuePromoCards(
-              {
-                channel: 'PREDICTION',
-                sourceRef: flRef,
-                recipientUserId: uid,
-                cards: PREDICTION_CARD_REWARDS.firstLoss,
-                roundId: rId,
-              },
-              nowSec,
-            );
-            if (res?.minted) mintedCardsCount += (res.cards || []).length;
-            targetStatus = 'LOST_FIRST_BONUS';
-            firstLossBonusCount += 1;
-          }
-        }
+        const targetStatus = await issue(uid, isWin);
         await this._ensureUserStatsRow(uid, nowSec);
         await this.db.batch([
-          this.db
-            .prepare("UPDATE prediction_bets SET status = ?, reward_raw = '0' WHERE round_id = ? AND user_id = ? AND status = 'OPEN'")
-            .bind(targetStatus, rId, uid),
-          this.db
-            .prepare(
-              `UPDATE prediction_rewards
+          bindSql(this.db,
+            "UPDATE prediction_bets SET status = ?, reward_raw = '0' WHERE round_id = ? AND user_id = ? AND status = 'OPEN'",
+            targetStatus, rId, uid),
+          bindSql(this.db,
+            `UPDATE prediction_rewards
                SET total_settled = total_settled + 1,
                    total_won = total_won + ?,
                    streak = CASE WHEN ? = 1 THEN streak + 1 ELSE 0 END,
                    updated_at = ?
                WHERE user_id = ?`,
-            )
-            .bind(isWin ? 1 : 0, isWin ? 1 : 0, nowSec, uid),
+            isWin ? 1 : 0, isWin ? 1 : 0, nowSec, uid),
         ]);
       }
-      await this.db
-        .prepare('INSERT OR IGNORE INTO prediction_rounds (round_id, winning_side, actual_qualified, settled_at) VALUES (?, ?, ?, ?)')
-        .bind(rId, winSide, Number(actualQualified), nowSec)
-        .run();
-      return {
-        roundId: rId,
-        winSide,
-        winnersCount,
-        effectivePoolRaw: '0',
-        distributedRaw: '0',
-        firstLossBonusCount,
-        firstLossBonusDistributedRaw: '0',
-        mintedCardsCount,
-        rewardMode: 'QUEST_CARDS',
-      };
+      await bindSql(this.db,
+        'INSERT OR IGNORE INTO prediction_rounds (round_id, winning_side, actual_qualified, settled_at) VALUES (?, ?, ?, ?)',
+        rId, winSide, Number(actualQualified), nowSec).run();
+      return summary;
     }
     const dynamicCap = this.poolPerBetRaw > 0n ? BigInt(bets.length) * this.poolPerBetRaw : rawPool;
     const effectivePool = rawPool < dynamicCap ? rawPool : dynamicCap;
@@ -1436,15 +1234,12 @@ export class D1PredictionEngine {
     let firstLossBonusDistributed = 0n;
 
     // 一次聚合查询获取全轮邀请加成，消除每个 winner 的 N+1 查询
-    const inviteRowsRes = await this.db
-      .prepare(
-        `SELECT referrer_id, COUNT(DISTINCT user_id) AS cnt
+    const inviteRowsRes = await bindSql(this.db,
+      `SELECT referrer_id, COUNT(DISTINCT user_id) AS cnt
          FROM prediction_bets
          WHERE round_id = ? AND referrer_id IS NOT NULL
          GROUP BY referrer_id`,
-      )
-      .bind(rId)
-      .all();
+      rId).all();
     const inviteBoostMap = new Map();
     for (const row of inviteRowsRes?.results || []) {
       inviteBoostMap.set(String(row.referrer_id), Math.min(5, Number(row.cnt || 0)));
@@ -1539,13 +1334,11 @@ export class D1PredictionEngine {
       for (let i = 0; i < pendingItems.length; i += chunkSize) {
         const slice = pendingItems.slice(i, i + chunkSize);
         const ensureStmts = slice.map((item) =>
-          this.db
-            .prepare(
-              `INSERT OR IGNORE INTO prediction_rewards
+          bindSql(this.db,
+            `INSERT OR IGNORE INTO prediction_rewards
                (user_id, pending_activation_raw, activated_raw, pending_expires_at, total_settled, total_won, streak, updated_at)
                VALUES (?, '0', '0', NULL, 0, 0, 0, ?)`,
-            )
-            .bind(item.userId, nowSec),
+            item.userId, nowSec),
         );
         if (ensureStmts.length) await this.db.batch(ensureStmts);
 
@@ -1599,17 +1392,14 @@ export class D1PredictionEngine {
     }
 
     // 全部注单结清后才落库 prediction_rounds 终态标记，确保半途失败可安全续跑
-    const remainOpenRow = await this.db
-      .prepare("SELECT COUNT(*) AS cnt FROM prediction_bets WHERE round_id = ? AND status = 'OPEN'")
-      .bind(rId)
-      .first();
+    const remainOpenRow = await bindSql(this.db,
+      "SELECT COUNT(*) AS cnt FROM prediction_bets WHERE round_id = ? AND status = 'OPEN'", rId).first();
     if (Number(remainOpenRow?.cnt || 0) > 0) {
       throw new GrowthError('SETTLE_INCOMPLETE', `round ${rId} still has unsettled OPEN bets`);
     }
-    await this.db
-      .prepare('INSERT OR IGNORE INTO prediction_rounds (round_id, winning_side, actual_qualified, settled_at) VALUES (?, ?, ?, ?)')
-      .bind(rId, winSide, Number(actualQualified), nowSec)
-      .run();
+    await bindSql(this.db,
+      'INSERT OR IGNORE INTO prediction_rounds (round_id, winning_side, actual_qualified, settled_at) VALUES (?, ?, ?, ?)',
+      rId, winSide, Number(actualQualified), nowSec).run();
 
     return {
       roundId: rId,
@@ -1624,10 +1414,8 @@ export class D1PredictionEngine {
 
   async _getActivationById(activationId) {
     if (!activationId) return null;
-    const row = await this.db
-      .prepare('SELECT * FROM prediction_activations WHERE activation_id = ? LIMIT 1')
-      .bind(String(activationId))
-      .first();
+    const row = await bindSql(this.db,
+      'SELECT * FROM prediction_activations WHERE activation_id = ? LIMIT 1', String(activationId)).first();
     if (!row) return null;
     return {
       activationId: String(row.activation_id),
@@ -1637,22 +1425,6 @@ export class D1PredictionEngine {
       activatedRaw: String(row.amount_raw),
       createdAt: Number(row.created_at),
     };
-  }
-
-  async _findPromoBalanceRow(walletAddress) {
-    const key = addressKey(walletAddress);
-    const row = await this.db
-      .prepare('SELECT wallet_address, claimable_raw, total_claimed_raw FROM promo_balances WHERE wallet_address = ?')
-      .bind(key)
-      .first();
-    if (row) return row;
-    const aliases = addressAliases(walletAddress).filter((a) => a !== key);
-    if (!aliases.length) return null;
-    const ph = aliases.map(() => '?').join(', ');
-    return this.db
-      .prepare(`SELECT wallet_address, claimable_raw, total_claimed_raw FROM promo_balances WHERE wallet_address IN (${ph}) LIMIT 1`)
-      .bind(...aliases)
-      .first();
   }
 
   async creditPendingBonus(
@@ -1677,25 +1449,21 @@ export class D1PredictionEngine {
       const next = computeNextPendingState(st.pendingActivationRaw, st.pendingExpiresAt, amt, nowMs);
       const nextPending = next.nextPendingRaw.toString();
       const stmts = [
-        this.db
-          .prepare(
-            `UPDATE prediction_rewards
+        bindSql(this.db,
+          `UPDATE prediction_rewards
              SET pending_activation_raw = CASE WHEN pending_activation_raw = ? THEN ? ELSE NULL END,
                  pending_expires_at = ?, updated_at = ?
              WHERE user_id = ?`,
-          )
-          .bind(curStr, nextPending, next.nextExpiresAt, nowSec, uid),
+          curStr, nextPending, next.nextExpiresAt, nowSec, uid),
       ];
       if (sourceBucket) {
         const vId = voucherId ? String(voucherId) : `v_${sourceKind || 'BONUS'}_${uid}_${nowMs}_${randomHex(4)}`;
         stmts.push(
-          this.db
-            .prepare(
-              `INSERT OR IGNORE INTO pending_reward_vouchers
+          bindSql(this.db,
+            `INSERT OR IGNORE INTO pending_reward_vouchers
                  (voucher_id, user_id, source_bucket, source_kind, source_ref, amount_raw, expires_at_ms, status, activation_id, legacy_backfilled, resolved_at, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, 0, NULL, ?, ?)`,
-            )
-            .bind(vId, uid, String(sourceBucket), String(sourceKind || 'PENDING_BONUS'), String(sourceRef || vId), amt.toString(), next.nextExpiresAt, nowSec, nowSec),
+            vId, uid, String(sourceBucket), String(sourceKind || 'PENDING_BONUS'), String(sourceRef || vId), amt.toString(), next.nextExpiresAt, nowSec, nowSec),
         );
       }
       try {
@@ -1761,14 +1529,11 @@ export class D1PredictionEngine {
         if (hasVoucherTable) {
           await this.reclaimExpiredVouchers(nowMs, { budgetLedger, userId: uid, limit: 1 });
         } else {
-          await this.db
-            .prepare(
-              `UPDATE prediction_rewards
+          await bindSql(this.db,
+            `UPDATE prediction_rewards
                SET pending_activation_raw = '0', pending_expires_at = NULL, updated_at = ?
                WHERE user_id = ? AND pending_activation_raw = ? AND pending_expires_at = ?`,
-            )
-            .bind(nowSec, uid, st.pendingActivationRaw.toString(), st.pendingExpiresAt)
-            .run();
+            nowSec, uid, st.pendingActivationRaw.toString(), st.pendingExpiresAt).run();
         }
         throw new GrowthError('VOUCHER_EXPIRED', '待激活预言奖励已过期');
       }
@@ -1776,26 +1541,15 @@ export class D1PredictionEngine {
       const amt = st.pendingActivationRaw;
       const nextActivated = st.activatedRaw + amt;
 
-      let balRow = await this._findPromoBalanceRow(wallet);
-      if (!balRow) {
-        await this.db
-          .prepare(
-            `INSERT OR IGNORE INTO promo_balances (wallet_address, claimable_raw, total_claimed_raw, updated_at)
-             VALUES (?, '0', '0', ?)`,
-          )
-          .bind(walletKey, nowSec)
-          .run();
-        balRow = await this._findPromoBalanceRow(wallet);
-      }
+      const balRow = await ensurePromoBalance(this.db, wallet, walletKey, nowSec);
       if (!balRow) continue;
       const targetBalKey = String(balRow.wallet_address);
       const curClaimable = String(balRow.claimable_raw || '0');
       const nextClaimable = (BigInt(curClaimable) + amt).toString();
 
       const stmts = [
-        this.db
-          .prepare(
-            `INSERT INTO prediction_activations (activation_id, user_id, wallet_key, wallet_address, amount_raw, created_at)
+        bindSql(this.db,
+          `INSERT INTO prediction_activations (activation_id, user_id, wallet_key, wallet_address, amount_raw, created_at)
              VALUES (
                ?, ?, ?, ?,
                (SELECT pending_activation_raw FROM prediction_rewards
@@ -1804,32 +1558,25 @@ export class D1PredictionEngine {
                    AND EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address = ? AND claimable_raw = ?)),
                ?
              )`,
-          )
-          .bind(actId, uid, walletKey, wallet, uid, amt.toString(), nowMs, targetBalKey, curClaimable, nowSec),
-        this.db
-          .prepare(
-            `UPDATE prediction_rewards
+          actId, uid, walletKey, wallet, uid, amt.toString(), nowMs, targetBalKey, curClaimable, nowSec),
+        bindSql(this.db,
+          `UPDATE prediction_rewards
              SET pending_activation_raw = '0', activated_raw = ?, pending_expires_at = NULL, updated_at = ?
              WHERE user_id = ? AND pending_activation_raw = ?`,
-          )
-          .bind(nextActivated.toString(), nowSec, uid, amt.toString()),
-        this.db
-          .prepare(
-            `UPDATE promo_balances
+          nextActivated.toString(), nowSec, uid, amt.toString()),
+        bindSql(this.db,
+          `UPDATE promo_balances
              SET claimable_raw = ?, updated_at = ?
              WHERE wallet_address = ? AND claimable_raw = ?`,
-          )
-          .bind(nextClaimable, nowSec, targetBalKey, curClaimable),
+          nextClaimable, nowSec, targetBalKey, curClaimable),
       ];
       if (hasVoucherTable) {
         stmts.push(
-          this.db
-            .prepare(
-              `UPDATE pending_reward_vouchers
+          bindSql(this.db,
+            `UPDATE pending_reward_vouchers
                SET status = 'ACTIVATED', activation_id = ?, resolved_at = ?, updated_at = ?
                WHERE user_id = ? AND status = 'PENDING' AND expires_at_ms >= ?`,
-            )
-            .bind(actId, nowSec, nowSec, uid, nowMs),
+            actId, nowSec, nowSec, uid, nowMs),
         );
       }
 
@@ -1860,24 +1607,18 @@ export class D1PredictionEngine {
       if (userId) {
         candidateUsers = [String(userId).trim()];
       } else {
-        const vRes = await this.db
-          .prepare(
-            `SELECT DISTINCT user_id FROM pending_reward_vouchers
+        const vRes = await bindSql(this.db,
+          `SELECT DISTINCT user_id FROM pending_reward_vouchers
              WHERE status = 'PENDING' AND expires_at_ms < ?
              ORDER BY expires_at_ms ASC LIMIT ?`,
-          )
-          .bind(nowMs, safeLimit)
-          .all();
+          nowMs, safeLimit).all();
         const set = new Set((vRes?.results || []).map((r) => String(r.user_id)));
         if (set.size < safeLimit) {
-          const pRes = await this.db
-            .prepare(
-              `SELECT user_id FROM prediction_rewards
+          const pRes = await bindSql(this.db,
+            `SELECT user_id FROM prediction_rewards
                WHERE pending_activation_raw != '0' AND pending_expires_at IS NOT NULL AND pending_expires_at < ?
                ORDER BY pending_expires_at ASC LIMIT ?`,
-            )
-            .bind(nowMs, safeLimit - set.size)
-            .all();
+            nowMs, safeLimit - set.size).all();
           for (const r of pRes?.results || []) set.add(String(r.user_id));
         }
         candidateUsers = [...set];
@@ -1897,15 +1638,12 @@ export class D1PredictionEngine {
     for (const uid of candidateUsers) {
       for (let attempt = 0; attempt < 8; attempt += 1) {
         const st = await this._getUserStatsRow(uid);
-        const vRowsRes = await this.db
-          .prepare(
-            `SELECT voucher_id, source_bucket, amount_raw, expires_at_ms
+        const vRowsRes = await bindSql(this.db,
+          `SELECT voucher_id, source_bucket, amount_raw, expires_at_ms
              FROM pending_reward_vouchers
              WHERE user_id = ? AND status = 'PENDING' AND expires_at_ms < ?
              ORDER BY created_at ASC`,
-          )
-          .bind(uid, nowMs)
-          .all();
+          uid, nowMs).all();
         const expiredVouchers = vRowsRes?.results || [];
         const vaultExpired = st.pendingActivationRaw > 0n && st.pendingExpiresAt !== null && nowMs > st.pendingExpiresAt;
         if (expiredVouchers.length === 0 && !vaultExpired) break;
@@ -1927,9 +1665,8 @@ export class D1PredictionEngine {
         const stmts = [];
         if (st.pendingActivationRaw > 0n || vaultExpired) {
           stmts.push(
-            this.db
-              .prepare(
-                `UPDATE prediction_rewards
+            bindSql(this.db,
+              `UPDATE prediction_rewards
                  SET pending_activation_raw = CASE
                        WHEN pending_activation_raw = ?
                         AND (pending_expires_at IS NULL OR pending_expires_at < ? OR ? = 0)
@@ -1937,30 +1674,25 @@ export class D1PredictionEngine {
                      pending_expires_at = ?,
                      updated_at = ?
                  WHERE user_id = ?`,
-              )
-              .bind(
-                st.pendingActivationRaw.toString(),
+              st.pendingActivationRaw.toString(),
                 nowMs,
                 vaultExpired ? 1 : 0,
                 nextPending.toString(),
                 nextExpiresAt,
                 nowSec,
-                uid,
-              ),
+                uid),
           );
         }
 
         for (const v of expiredVouchers) {
           stmts.push(
-            this.db
-              .prepare(
-                `UPDATE pending_reward_vouchers
+            bindSql(this.db,
+              `UPDATE pending_reward_vouchers
                  SET status = CASE WHEN status = 'PENDING' AND expires_at_ms < ? THEN 'EXPIRED_RELEASED' ELSE NULL END,
                      resolved_at = ?,
                      updated_at = ?
                  WHERE voucher_id = ?`,
-              )
-              .bind(nowMs, nowSec, nowSec, String(v.voucher_id)),
+              nowMs, nowSec, nowSec, String(v.voucher_id)),
           );
         }
 
@@ -2032,10 +1764,8 @@ export class D1PredictionEngine {
     const st = await this._getUserStatsRow(uid);
     let currentBet = null;
     if (roundId) {
-      const row = await this.db
-        .prepare('SELECT * FROM prediction_bets WHERE round_id = ? AND user_id = ?')
-        .bind(Number(roundId), uid)
-        .first();
+      const row = await bindSql(this.db,
+        'SELECT * FROM prediction_bets WHERE round_id = ? AND user_id = ?', Number(roundId), uid).first();
       if (row) {
         currentBet = {
           roundId: Number(row.round_id),
@@ -2050,25 +1780,14 @@ export class D1PredictionEngine {
       }
     }
     const inviteBoostCount = roundId ? await this.getInviteBoostCount(roundId, uid) : 0;
-    const winRate = st.totalSettled > 0 ? Math.round((st.totalWon / st.totalSettled) * 100) : null;
-    return {
-      userId: uid,
-      pendingActivationRaw: st.pendingActivationRaw.toString(),
-      activatedRaw: st.activatedRaw.toString(),
-      currentBet,
-      streak: st.streak,
-      winRate,
-      inviteBoostCount,
-      pendingExpiresAt: st.pendingExpiresAt,
-    };
+    return predictionUserSummary(uid, st, currentBet, inviteBoostCount);
   }
 
   async listExpiringPendingVaults({ nowMs = Date.now(), windowMs = 6 * 3600 * 1000, limit = 50 } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit) || 50)));
     const deadlineMs = Number(nowMs) + Number(windowMs);
-    const res = await this.db
-      .prepare(
-        `SELECT user_id, pending_activation_raw, pending_expires_at
+    const res = await bindSql(this.db,
+      `SELECT user_id, pending_activation_raw, pending_expires_at
          FROM prediction_rewards
          WHERE pending_activation_raw != '0'
            AND pending_expires_at IS NOT NULL
@@ -2076,9 +1795,7 @@ export class D1PredictionEngine {
            AND pending_expires_at <= ?
          ORDER BY pending_expires_at ASC
          LIMIT ?`,
-      )
-      .bind(Number(nowMs), deadlineMs, safeLimit)
-      .all();
+      Number(nowMs), deadlineMs, safeLimit).all();
     return (res?.results || [])
       .filter((r) => {
         try { return BigInt(r.pending_activation_raw || '0') > 0n; } catch { return false; }
@@ -2091,10 +1808,7 @@ export class D1PredictionEngine {
   }
 
   async _getUserStatsRow(uid) {
-    const row = await this.db
-      .prepare('SELECT * FROM prediction_rewards WHERE user_id = ?')
-      .bind(uid)
-      .first();
+    const row = await bindSql(this.db, 'SELECT * FROM prediction_rewards WHERE user_id = ?', uid).first();
     if (!row) {
       return {
         pendingActivationRaw: 0n,
@@ -2114,37 +1828,6 @@ export class D1PredictionEngine {
       streak: Number(row.streak || 0),
     };
   }
-
-  _upsertUserStatsStmt(uid, st, nowSec) {
-    return this.db
-      .prepare(
-        `INSERT INTO prediction_rewards
-         (user_id, pending_activation_raw, activated_raw, pending_expires_at, total_settled, total_won, streak, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(user_id) DO UPDATE SET
-           pending_activation_raw = excluded.pending_activation_raw,
-           activated_raw = excluded.activated_raw,
-           pending_expires_at = excluded.pending_expires_at,
-           total_settled = excluded.total_settled,
-           total_won = excluded.total_won,
-           streak = excluded.streak,
-           updated_at = excluded.updated_at`,
-      )
-      .bind(
-        uid,
-        st.pendingActivationRaw.toString(),
-        st.activatedRaw.toString(),
-        st.pendingExpiresAt,
-        st.totalSettled,
-        st.totalWon,
-        st.streak,
-        nowSec,
-      );
-  }
-
-  async _upsertUserStats(uid, st, nowSec) {
-    await this._upsertUserStatsStmt(uid, st, nowSec).run();
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2157,10 +1840,7 @@ export class D1ProgressionEngine {
   }
 
   async _getUserRow(uid) {
-    const row = await this.db
-      .prepare('SELECT * FROM user_progression WHERE user_id = ?')
-      .bind(uid)
-      .first();
+    const row = await bindSql(this.db, 'SELECT * FROM user_progression WHERE user_id = ?', uid).first();
     if (!row) {
       return {
         userId: uid,
@@ -2187,33 +1867,29 @@ export class D1ProgressionEngine {
     const uid = String(userId || '').trim();
     if (!uid) throw new GrowthError('BAD_REQUEST', 'userId required');
     const todayStr = utcDayFromSec(nowSec);
-    const u = await this._getUserRow(uid);
-
-    const claimsRes = await this.db
-      .prepare("SELECT task_key, period_key FROM user_task_claims WHERE user_id = ? AND (period_key = ? OR period_key = 'ONCE' OR task_key = 'daily_prediction')")
-      .bind(uid, todayStr)
-      .all();
-
-    const todayClaims = [];
-    const onceClaims = [];
-    let hasEverPredicted = Boolean(hasPredictionBet);
-    for (const c of claimsRes?.results || []) {
-      if (c.period_key === todayStr) todayClaims.push(String(c.task_key));
-      if (c.period_key === 'ONCE') onceClaims.push(String(c.task_key));
-      if (c.task_key === 'daily_prediction') hasEverPredicted = true;
+    // Read a single snapshot. Past predictions unlock one achievement,
+    // so only their existence matters, even for years of daily activity.
+    const [profile, claims] = await this.db.batch([
+      this.db.prepare(`
+        SELECT p.exp, p.checkin_streak AS checkinStreak, p.last_checkin_day AS lastCheckinDay,
+          p.total_stamps AS totalStamps, EXISTS (
+            SELECT 1 FROM user_task_claims WHERE user_id = member.uid AND task_key = 'daily_prediction'
+          ) AS hasEverPredicted
+        FROM (SELECT ? AS uid) member LEFT JOIN user_progression p ON p.user_id = member.uid`).bind(uid),
+      this.db.prepare(`
+        SELECT task_key, period_key FROM user_task_claims
+        WHERE user_id = ? AND period_key IN (?, 'ONCE') ORDER BY period_key, task_key`).bind(uid, todayStr),
+    ]);
+    if (profile?.success === false || profile?.results?.length !== 1 ||
+        claims?.success === false || !Array.isArray(claims?.results)) {
+      throw new Error('Incomplete progression summary');
     }
-
+    const todayClaims = [], onceClaims = [];
+    for (const claim of claims.results) {
+      (claim.period_key === todayStr ? todayClaims : onceClaims).push(claim.task_key);
+    }
     return buildProgressionSummary({
-      userId: uid,
-      exp: u.exp,
-      checkinStreak: u.checkinStreak,
-      lastCheckinDay: u.lastCheckinDay,
-      totalStamps: u.totalStamps,
-      todayStr,
-      todayClaims,
-      onceClaims,
-      hasPredictionBet,
-      hasEverPredicted,
+      ...profile.results[0], userId: uid, todayStr, todayClaims, onceClaims, hasPredictionBet,
     });
   }
 
@@ -2227,10 +1903,9 @@ export class D1ProgressionEngine {
     const todayStr = utcDayFromSec(nowSec);
     const periodKey = task.periodType === 'ONCE' ? 'ONCE' : todayStr;
 
-    const existing = await this.db
-      .prepare('SELECT 1 AS hit FROM user_task_claims WHERE user_id = ? AND task_key = ? AND period_key = ?')
-      .bind(uid, tKey, periodKey)
-      .first();
+    const existing = await bindSql(this.db,
+      'SELECT 1 AS hit FROM user_task_claims WHERE user_id = ? AND task_key = ? AND period_key = ?',
+      uid, tKey, periodKey).first();
     if (existing) {
       throw new GrowthError('ALREADY_CLAIMED', '该手账印章已盖章领取，不可重复领取');
     }
@@ -2242,13 +1917,10 @@ export class D1ProgressionEngine {
       throw new GrowthError('TASK_PREREQUISITE_UNMET', '请先参与本轮 0 GRAM 12H 达标竞猜后再盖章');
     }
     if (tKey === 'daily_full_bonus') {
-      const cntRow = await this.db
-        .prepare(
-          `SELECT COUNT(DISTINCT task_key) AS cnt FROM user_task_claims
+      const cntRow = await bindSql(this.db,
+        `SELECT COUNT(DISTINCT task_key) AS cnt FROM user_task_claims
            WHERE user_id = ? AND period_key = ? AND task_key IN ('daily_checkin', 'daily_prediction', 'daily_observe', 'daily_share')`,
-        )
-        .bind(uid, todayStr)
-        .first();
+        uid, todayStr).first();
       if (Number(cntRow?.cnt || 0) < DAILY_STAMP_KEYS.length) {
         throw new GrowthError('TASK_PREREQUISITE_UNMET', '集齐今日全部 4 枚日常印章后方可领取满章加赠');
       }
@@ -2262,10 +1934,9 @@ export class D1ProgressionEngine {
     if (tKey === 'ach_pred_pioneer') {
       let hasEverPred = Boolean(hasPredictionBet);
       if (!hasEverPred) {
-        const predClaim = await this.db
-          .prepare("SELECT 1 AS hit FROM user_task_claims WHERE user_id = ? AND task_key = 'daily_prediction' LIMIT 1")
-          .bind(uid)
-          .first();
+        const predClaim = await bindSql(this.db,
+          "SELECT 1 AS hit FROM user_task_claims WHERE user_id = ? AND task_key = 'daily_prediction' LIMIT 1",
+          uid).first();
         hasEverPred = Boolean(predClaim);
       }
       if (!hasEverPred) {
@@ -2277,13 +1948,10 @@ export class D1ProgressionEngine {
     }
 
     // 原子唯一插入防并发重复发奖：仅当 INSERT OR IGNORE 实际写入 1 行时才累加 EXP
-    const ins = await this.db
-      .prepare(
-        `INSERT OR IGNORE INTO user_task_claims (user_id, task_key, period_key, exp_awarded, claimed_at)
+    const ins = await bindSql(this.db,
+      `INSERT OR IGNORE INTO user_task_claims (user_id, task_key, period_key, exp_awarded, claimed_at)
          VALUES (?, ?, ?, ?, ?)`,
-      )
-      .bind(uid, tKey, periodKey, task.exp, nowSec)
-      .run();
+      uid, tKey, periodKey, task.exp, nowSec).run();
     const changed = Number(ins?.meta?.changes ?? ins?.changes ?? 0);
     if (changed !== 1) {
       throw new GrowthError('ALREADY_CLAIMED', '该手账印章已盖章领取，不可重复领取');
@@ -2307,9 +1975,8 @@ export class D1ProgressionEngine {
     const stampDelta = task.kind === 'daily' ? 1 : 0;
     const nextStamps = u.totalStamps + stampDelta;
 
-    await this.db
-      .prepare(
-        `INSERT INTO user_progression (user_id, exp, level, checkin_streak, last_checkin_day, total_stamps, updated_at)
+    await bindSql(this.db,
+      `INSERT INTO user_progression (user_id, exp, level, checkin_streak, last_checkin_day, total_stamps, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            exp = user_progression.exp + ?,
@@ -2318,9 +1985,7 @@ export class D1ProgressionEngine {
            last_checkin_day = ?,
            total_stamps = user_progression.total_stamps + ?,
            updated_at = ?`,
-      )
-      .bind(
-        uid,
+      uid,
         nextExp,
         nextLevel,
         nextStreak,
@@ -2332,9 +1997,7 @@ export class D1ProgressionEngine {
         nextStreak,
         nextCheckinDay,
         stampDelta,
-        nowSec,
-      )
-      .run();
+        nowSec).run();
 
     return {
       claimedTask: tKey,
@@ -2400,22 +2063,17 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
 
     if (!pack) {
       const itemId = `legacy_presale_ambiguous:${row.order_id}`;
-      const ins = await db
-        .prepare(
-          `INSERT OR IGNORE INTO actuarial_reconciliation_items
+      const ins = await bindSql(db,
+        `INSERT OR IGNORE INTO actuarial_reconciliation_items
              (item_id, category, entity_key, recorded_raw, evidenced_raw, unexplained_raw, detail_json, status, created_at, updated_at)
            VALUES (?, 'LEGACY_PRESALE_UNRESERVED', ?, ?, '0', ?, ?, 'OPEN', ?, ?)`,
-        )
-        .bind(
-          itemId,
+        itemId,
           String(row.order_id),
           baseA9Raw.toString(),
           baseA9Raw.toString(),
           JSON.stringify({ orderId: row.order_id, status, tonNano: String(row.ton_nano || '0'), reason: 'unknown_legacy_sku' }),
           nowSec,
-          nowSec,
-        )
-        .run();
+          nowSec).run();
       if (changes(ins) === 1) reconciliationLogged += 1;
       continue;
     }
@@ -2443,14 +2101,11 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
       const disputedRaw = BigInt(row.credit_amount_raw || '0');
       const holdRaw = disputedRaw > 0n ? disputedRaw : expectedRefRaw;
       const itemId = `legacy_referral_review:${row.order_id}`;
-      const insAmb = await db
-        .prepare(
-          `INSERT OR IGNORE INTO actuarial_reconciliation_items
+      const insAmb = await bindSql(db,
+        `INSERT OR IGNORE INTO actuarial_reconciliation_items
              (item_id, category, entity_key, recorded_raw, evidenced_raw, unexplained_raw, detail_json, status, created_at, updated_at)
            VALUES (?, 'LEGACY_REFERRAL_CREDITING_REVIEW', ?, ?, ?, ?, ?, 'OPEN', ?, ?)`,
-        )
-        .bind(
-          itemId,
+        itemId,
           String(row.order_id),
           holdRaw.toString(),
           '0',
@@ -2465,9 +2120,7 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
             reason: 'legacy_referral_crediting_or_needs_review_no_auto_deduct',
           }),
           nowSec,
-          nowSec,
-        )
-        .run();
+          nowSec).run();
       if (changes(insAmb) === 1) reconciliationLogged += 1;
     }
 
@@ -2485,16 +2138,13 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
         if (!budgetPrep) break;
         try {
           const out = await db.batch([
-            db
-              .prepare(
-                `INSERT INTO presale_order_reservations
+            bindSql(db,
+              `INSERT INTO presale_order_reservations
                    (order_id, sku_id, base_a9_raw, reserved_bonus_raw, settled_bonus_raw, released_bonus_raw,
                     reserved_referral_raw, referral_bps, max_boost_bps, bonus_status, referral_status, status,
                     legacy_backfilled, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, '0', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              )
-              .bind(
-                String(row.order_id),
+              String(row.order_id),
                 skuId,
                 baseA9Raw.toString(),
                 reservedBonusRaw.toString(),
@@ -2507,8 +2157,7 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
                 resStatus,
                 legacyFlag,
                 nowSec,
-                nowSec,
-              ),
+                nowSec),
             budgetPrep.buildStrictUpdateStmt(
               ' AND EXISTS (SELECT 1 FROM presale_order_reservations WHERE order_id = ?)',
               [String(row.order_id)],
@@ -2532,16 +2181,13 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
     }
 
     if (!reservedInBudget) {
-      const insRes = await db
-        .prepare(
-          `INSERT OR IGNORE INTO presale_order_reservations
+      const insRes = await bindSql(db,
+        `INSERT OR IGNORE INTO presale_order_reservations
              (order_id, sku_id, base_a9_raw, reserved_bonus_raw, settled_bonus_raw, released_bonus_raw,
               reserved_referral_raw, referral_bps, max_boost_bps, bonus_status, referral_status, status,
               legacy_backfilled, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, '0', ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-        )
-        .bind(
-          String(row.order_id),
+        String(row.order_id),
           skuId,
           baseA9Raw.toString(),
           reservedBonusRaw.toString(),
@@ -2553,21 +2199,16 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
           referralStatus,
           resStatus,
           nowSec,
-          nowSec,
-        )
-        .run();
+          nowSec).run();
       if (changes(insRes) === 1) backfilled += 1;
 
       if (autoReserveNeed > 0n) {
         const itemId = `legacy_presale_unreserved:${row.order_id}`;
-        const insRec = await db
-          .prepare(
-            `INSERT OR IGNORE INTO actuarial_reconciliation_items
+        const insRec = await bindSql(db,
+          `INSERT OR IGNORE INTO actuarial_reconciliation_items
                (item_id, category, entity_key, recorded_raw, evidenced_raw, unexplained_raw, detail_json, status, created_at, updated_at)
              VALUES (?, 'LEGACY_PRESALE_UNRESERVED', ?, ?, ?, ?, ?, 'OPEN', ?, ?)`,
-          )
-          .bind(
-            itemId,
+          itemId,
             String(row.order_id),
             autoReserveNeed.toString(),
             autoReserveNeed.toString(),
@@ -2583,9 +2224,7 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
               reason: 'budget_exhausted_during_reconcile',
             }),
             nowSec,
-            nowSec,
-          )
-          .run();
+            nowSec).run();
         if (changes(insRec) === 1) reconciliationLogged += 1;
       }
     }
@@ -2594,10 +2233,155 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
   return { scanned: rows.length, backfilled, reservedBudgetCount, reconciliationLogged, skippedTerminal };
 }
 
+// Fixed, internal catalog only. No order or user data is interpolated in SQL.
+const mallPacks = Object.values(CHEST_MALL_CATALOG);
+const knownSku = mallPacks.map(({ skuId }) => `sku_id = '${skuId}'`).join(' OR ');
+const mallCounts = mallPacks.map(({ tier, skuId }) => `COUNT(*) FILTER (WHERE sku_id = '${skuId}') AS ${tier}`).join(', ');
+// A CASE uses direct comparisons. An IN list builds a temporary index that
+// adds a read per matching order in the local D1 engine.
+// A price pair proves decimal syntax only. The order SKU still decides
+// the tier, and only completed orders can ever contribute to a holding.
+const plainAmounts = `bonus_a9_raw = '0' AND refund_ton_nano = '0' AND CASE ton_nano ${mallPacks.map(({ priceNano, baseA9Raw }) =>
+  `WHEN '${priceNano}' THEN a9_amount_raw = '${baseA9Raw}'`
+).join(' ')} END`;
+
 /** D1-backed presale engine (production). Constructor options match PresaleHotWalletEngine + `db`. */
 export class D1PresaleStore extends PresaleEngine {
   constructor({ db, ...opts }) {
     super({ ...opts, repo: new D1PresaleRepo({ db }) });
+  }
+
+  // Return a usable inventory only if this wallet has no pending BOOST repair.
+  // A missing legacy column or failed read must still take the normal recovery path.
+  async listChestOrdersWithoutRecovery(walletAddress) {
+    if (this.chestEngine?.db !== this.repo.db) return null;
+    return this.listChestHoldingOrders(walletAddress, { beforeRecovery: true }).catch(() => null);
+  }
+
+  // Display-only inventory. Keep the same legacy address and BigInt checks as listOrders,
+  // including malformed historical amounts, without loading quotes or card deliveries.
+  async listChestHoldingOrders(walletAddress, { beforeRecovery = false } = {}) {
+    let query, result;
+    try {
+      query = this.prepareChestHoldings(walletAddress, beforeRecovery);
+      result = await query.statement.all();
+    } catch (error) {
+      if (beforeRecovery) throw error;
+      // Older schemas or historical binary values cannot use this JSON projection.
+      if (!/no such column:\s*(?:sku_id|bonus_a9_raw)\b|JSON cannot hold BLOB values/i.test(String(error?.message || error))) throw error;
+      return this.listOrders(walletAddress);
+    }
+    return query.decode(result);
+  }
+
+  prepareChestHoldings(walletAddress, beforeRecovery, inventoryOwner = null) {
+    const key = addressKey(walletAddress);
+    // Numeric markers cannot collide with TEXT statuses. Only 2 allows same-snapshot verification.
+    const state = beforeRecovery
+      ? `CASE WHEN status = 'COMPLETED' AND open_mode = 'BOOST' AND bonus_rolled IS NOT 1
+          AND (wallet_key IS NULL OR NOT EXISTS (SELECT 1 FROM user_chests c WHERE c.order_id = presale_orders.order_id
+            AND c.source = 'SHOP_BOOST' AND c.owner_wallet_key = presale_orders.wallet_key))
+          THEN CASE WHEN wallet_key IS NULL AND bonus_rolled = 0 AND (tg_user_id IS NULL OR tg_user_id = ?)
+                    THEN 2 ELSE 1 END ELSE status END`
+      : 'status';
+    const group = beforeRecovery && !!inventoryOwner;
+    const id = group ? `CASE WHEN wallet_key IS NOT NULL AND status = 'COMPLETED' AND open_mode = 'INSTANT'
+      AND NOT EXISTS (SELECT 1 FROM user_chests WHERE owner_user_id = ?
+        AND source = 'SHOP_BOOST' AND order_id IS NOT NULL) THEN 0 ELSE order_id END` : 'order_id';
+    const args = group ? [inventoryOwner, key, inventoryOwner, key] : beforeRecovery ? [key, key] : [key];
+    const item = `json_array(${id}, ${state}, sku_id, ton_nano, a9_amount_raw, bonus_a9_raw, refund_ton_nano,
+                             CASE WHEN wallet_key IS NULL THEN wallet_address ELSE 1 END)`;
+    // Count only unlinked INSTANT orders. Exact catalog prices take the short
+    // path. Other digit-only amounts also need no BigInt conversion for counts.
+    // An unknown SKU, a legacy owner or any nondecimal field needs full checks.
+    const projection = group ? `COUNT(*) AS quantity, ${mallCounts},
+      json_group_array(${item}) FILTER (WHERE CASE
+        WHEN ${id} IS NOT 0 THEN 1
+        WHEN (${knownSku}) IS NOT TRUE THEN 1
+        WHEN ${plainAmounts} THEN 0
+        ELSE typeof(ton_nano) <> 'text' OR typeof(a9_amount_raw) <> 'text'
+          OR typeof(bonus_a9_raw) <> 'text' OR typeof(refund_ton_nano) <> 'text'
+          OR ${CHECK_CHEST_AMOUNTS_SQL} END) AS item` : `${item} AS item`;
+    // addressKey always returns text. The two keys are disjoint, and keeping
+    // them on the left prevents a full order scan after statistics refresh.
+    const source = group
+      ? 'FROM (SELECT ? AS target UNION ALL SELECT NULL) AS owners CROSS JOIN presale_orders WHERE wallet_key IS owners.target'
+      : 'FROM presale_orders WHERE (wallet_key = ? OR wallet_key IS NULL)';
+    const invalid = group
+      ? `CASE WHEN ${plainAmounts} THEN 0 ELSE ${CHECK_CHEST_AMOUNTS_SQL} END`
+      : CHECK_CHEST_AMOUNTS_SQL;
+    const statement = this.repo.db.prepare(`SELECT ${projection} ${source}
+      AND (status = 'COMPLETED' OR ${invalid})`).bind(...args);
+    return { statement, decode: (result, userId, chests) => this._decodeChestHoldings(result, key, beforeRecovery, userId, chests, group) };
+  }
+
+  _decodeChestHoldings(result, key, beforeRecovery, userId, chests, group) {
+    if (beforeRecovery && (result.success === false || !Array.isArray(result.results))) return null;
+    const orders = [];
+    const totals = group ? { ...result.results[0] } : null;
+    if (group && (result.results.length !== 1 || typeof totals.item !== 'string')) return null;
+    const rows = group ? JSON.parse(totals.item) : result.results;
+    if (!Array.isArray(rows)) return null;
+    // Each detailed row was also counted by its SKU. Subtract it before
+    // applying individual checks, even for legacy wallets belonging to others.
+    if (group) {
+      for (const fields of rows) {
+        const tier = CHEST_MALL_CATALOG[fields?.[2]]?.tier;
+        if (tier) {
+          if (!Number.isSafeInteger(totals[tier]) || totals[tier] < 1) return null;
+          totals[tier]--;
+        }
+      }
+      let n = rows.length;
+      for (const { tier } of mallPacks) {
+        if (!Number.isSafeInteger(totals[tier]) || totals[tier] < 0) return null;
+        n += totals[tier];
+      }
+      if (n !== totals.quantity) return null;
+    }
+    // One previously verified spelling, scoped to this query and wallet.
+    let legacyTiers, verifiedOwner;
+    // The WHERE clause proves a keyed match (1). Legacy addresses are TEXT and still need normalization.
+    for (const row of rows) {
+      const fields = group ? row : JSON.parse(row.item);
+      if (!Array.isArray(fields) || fields.length !== 8) return null;
+      const [orderId, status, skuId, ton, amount, bonus, refund, owner] = fields;
+      if (group && orderId !== 0 && orderId !== null && typeof orderId !== 'string') return null;
+      const sameOwner = verifiedOwner && owner === verifiedOwner;
+      if (owner !== 1 && !sameOwner && addressKey(owner) !== key) continue;
+      if (beforeRecovery && (status === 1 || (status === 2 && !chests))) return null;
+      const tonNano = BigInt(ton || '0').toString();
+      BigInt(amount || '0');
+      BigInt(bonus || '0');
+      BigInt(refund || '0');
+      if (beforeRecovery && status === 2) {
+        // Unkeyed orders require an exact match in this authenticated wallet's own batch.
+        if (userId !== key || !orderId || (!sameOwner && normalizeTonAddress(owner) !== key)) return null;
+        verifiedOwner = owner;
+        if (!legacyTiers) {
+          legacyTiers = new Map();
+          for (const c of chests) {
+            if (c.source === 'SHOP_BOOST' && c.ownerUserId === key && c.ownerWalletKey === key &&
+                c.chestId && c.orderId) {
+              if (legacyTiers.has(c.orderId)) return null;
+              legacyTiers.set(c.orderId, c.tier);
+            }
+          }
+        }
+        const tier = CHEST_MALL_CATALOG[skuId || CHEST_MALL_NANO_TO_SKU[tonNano]]?.tier;
+        if (!tier || legacyTiers.get(orderId) !== tier) return null;
+      } else if (status !== 'COMPLETED') continue;
+      if (group && orderId === 0) {
+        // Distinct amounts need separate validation but not separate JS records.
+        if (owner !== 1 || status !== 'COMPLETED') return null;
+        const tier = CHEST_MALL_CATALOG[skuId || CHEST_MALL_NANO_TO_SKU[tonNano]]?.tier;
+        if (tier) totals[tier]++;
+      } else orders.push({ orderId, status: 'COMPLETED', skuId, tonNano });
+    }
+    if (group) for (const { tier } of mallPacks) {
+      if (totals[tier]) orders.push({ orderId: 0, status: 'COMPLETED', tier, quantity: totals[tier] });
+    }
+    return orders;
   }
 }
 
@@ -2782,10 +2566,9 @@ export async function backfillLegacyPendingVouchers(db, nowSec = Math.floor(Date
     if (pendingRaw <= 0n) continue;
     scanned += 1;
 
-    const existingRes = await db
-      .prepare("SELECT voucher_id, amount_raw FROM pending_reward_vouchers WHERE user_id = ? AND status = 'PENDING'")
-      .bind(uid)
-      .all();
+    const existingRes = await bindSql(db,
+      "SELECT voucher_id, amount_raw FROM pending_reward_vouchers WHERE user_id = ? AND status = 'PENDING'",
+      uid).all();
     const existingRows = existingRes?.results || [];
     const existingIds = new Set(existingRows.map((x) => String(x.voucher_id)));
     let existingSum = 0n;
@@ -2825,27 +2608,22 @@ export async function backfillLegacyPendingVouchers(db, nowSec = Math.floor(Date
     const windowStartSec = Math.floor((expiresAtMs - VOUCHER_TTL_MS) / 1000) - 1;
     const windowEndSec = Math.ceil(expiresAtMs / 1000);
 
-    const lastActRow = await db
-      .prepare('SELECT MAX(created_at) AS last_act FROM prediction_activations WHERE user_id = ?')
-      .bind(uid)
-      .first();
+    const lastActRow = await bindSql(db,
+      'SELECT MAX(created_at) AS last_act FROM prediction_activations WHERE user_id = ?', uid).first();
     const lastActSec = Number(lastActRow?.last_act || 0);
     const minGrantSec = Math.max(windowStartSec, lastActSec);
 
     const candidates = [];
 
     // 1) Free Bronze / Silver & Warmup chests opened inside window after last activation
-    const chestRes = await db
-      .prepare(
-        `SELECT chest_id, source, tier, base_a9_raw, boost_a9_raw, opened_at
+    const chestRes = await bindSql(db,
+      `SELECT chest_id, source, tier, base_a9_raw, boost_a9_raw, opened_at
          FROM user_chests
          WHERE owner_user_id = ? AND status = 'OPENED'
            AND (source = 'WARMUP_ROUND' OR (source = 'FREE_TIER' AND tier IN ('bronze', 'silver')))
            AND opened_at IS NOT NULL AND opened_at >= ? AND opened_at <= ?
          ORDER BY opened_at ASC`,
-      )
-      .bind(uid, minGrantSec, windowEndSec)
-      .all();
+      uid, minGrantSec, windowEndSec).all();
     for (const c of chestRes?.results || []) {
       const vId = `chest:${c.chest_id}`;
       if (existingIds.has(vId)) continue;
@@ -2863,15 +2641,12 @@ export async function backfillLegacyPendingVouchers(db, nowSec = Math.floor(Date
     }
 
     // 2) Captain founding bonus granted inside window after last activation
-    const capRes = await db
-      .prepare(
-        `SELECT team_id, amount_raw, created_at
+    const capRes = await bindSql(db,
+      `SELECT team_id, amount_raw, created_at
          FROM captain_founding_bonuses
          WHERE captain_user_id = ? AND created_at >= ? AND created_at <= ?
          ORDER BY created_at ASC`,
-      )
-      .bind(uid, minGrantSec, windowEndSec)
-      .all();
+      uid, minGrantSec, windowEndSec).all();
     for (const cb of capRes?.results || []) {
       const vId = `captain:${cb.team_id}`;
       if (existingIds.has(vId)) continue;
@@ -2888,9 +2663,8 @@ export async function backfillLegacyPendingVouchers(db, nowSec = Math.floor(Date
     }
 
     // 3) Settled prediction win / first-loss bonuses settled inside window after last activation
-    const predRes = await db
-      .prepare(
-        `SELECT b.round_id, b.status, b.reward_raw, pr.settled_at
+    const predRes = await bindSql(db,
+      `SELECT b.round_id, b.status, b.reward_raw, pr.settled_at
          FROM prediction_bets b
          JOIN prediction_rounds pr ON pr.round_id = b.round_id
          WHERE b.user_id = ?
@@ -2898,9 +2672,7 @@ export async function backfillLegacyPendingVouchers(db, nowSec = Math.floor(Date
            AND b.reward_raw != '0'
            AND pr.settled_at >= ? AND pr.settled_at <= ?
          ORDER BY pr.settled_at ASC`,
-      )
-      .bind(uid, minGrantSec, windowEndSec)
-      .all();
+      uid, minGrantSec, windowEndSec).all();
     for (const pb of predRes?.results || []) {
       const isWin = String(pb.status) === 'WON_PENDING_ACTIVATION';
       const vId = `${isWin ? 'pred_win' : 'pred_fl'}:${pb.round_id}:${uid}`;
@@ -2922,14 +2694,11 @@ export async function backfillLegacyPendingVouchers(db, nowSec = Math.floor(Date
 
     if (candidates.length > 0 && evidencedSum === remainingNeed) {
       const stmts = candidates.map((c) =>
-        db
-          .prepare(
-            `INSERT OR IGNORE INTO pending_reward_vouchers
+        bindSql(db,
+          `INSERT OR IGNORE INTO pending_reward_vouchers
                (voucher_id, user_id, source_bucket, source_kind, source_ref, amount_raw, expires_at_ms, status, activation_id, legacy_backfilled, resolved_at, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING', NULL, 1, NULL, ?, ?)`,
-          )
-          .bind(
-            c.voucherId,
+          c.voucherId,
             uid,
             c.sourceBucket,
             c.sourceKind,
@@ -2937,8 +2706,7 @@ export async function backfillLegacyPendingVouchers(db, nowSec = Math.floor(Date
             c.amountRaw.toString(),
             expiresAtMs,
             c.grantAtSec,
-            nowSec,
-          ),
+            nowSec),
       );
       const out = await db.batch(stmts);
       const inserted = out.reduce((n, resItem) => n + changes(resItem), 0);
@@ -2950,14 +2718,11 @@ export async function backfillLegacyPendingVouchers(db, nowSec = Math.floor(Date
       const totalEvidenced = existingSum + evidencedSum;
       const diff = pendingRaw > totalEvidenced ? pendingRaw - totalEvidenced : totalEvidenced - pendingRaw;
       const itemId = `legacy_pending_unattributable:${uid}`;
-      const ins = await db
-        .prepare(
-          `INSERT OR IGNORE INTO actuarial_reconciliation_items
+      const ins = await bindSql(db,
+        `INSERT OR IGNORE INTO actuarial_reconciliation_items
              (item_id, category, entity_key, recorded_raw, evidenced_raw, unexplained_raw, detail_json, status, created_at, updated_at)
            VALUES (?, 'LEGACY_PENDING_UNATTRIBUTABLE', ?, ?, ?, ?, ?, 'OPEN', ?, ?)`,
-        )
-        .bind(
-          itemId,
+        itemId,
           uid,
           pendingRaw.toString(),
           totalEvidenced.toString(),
@@ -2969,9 +2734,7 @@ export async function backfillLegacyPendingVouchers(db, nowSec = Math.floor(Date
             reason: 'source_amount_mismatch',
           }),
           nowSec,
-          nowSec,
-        )
-        .run();
+          nowSec).run();
       if (changes(ins) === 1) reconciliationLogged += 1;
     }
   }

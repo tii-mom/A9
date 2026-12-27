@@ -25,7 +25,7 @@
 //        --approved-by <owner> --ttl-minutes 30 --out output/exec/step-1-authorization.json
 //   node operations/v175-mainnet-exec.mjs submit --signed ... --authorization ... --broadcast
 //   node operations/v175-mainnet-exec.mjs receipt --step 1 --wait 180
-import { readFile, writeFile, mkdir, rename, chmod, stat, open, unlink } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { dirname, join, resolve, relative, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
@@ -51,13 +51,7 @@ import {
   EXIT_CODES,
   EXEC_RESULT_SCHEMA,
   JOURNAL_SCHEMA,
-  JOURNAL_STATUSES,
   PRE_ATTEMPT_STATUSES,
-  BROADCAST_ATTEMPT_STATUSES as SAFE_BROADCAST_ATTEMPT_STATUSES,
-  EVIDENCE_STATUSES,
-  PREPARE_ALLOWED_STATUSES,
-  TERMINAL_EVIDENCE_STATUSES,
-  EXIT_CODES as SAFE_EXIT_CODES,
   atomicWriteJson as atomicWriteJsonSafe,
   journalPath as safeJournalPath,
   readJournalStrict,
@@ -69,13 +63,8 @@ import {
   journalCoversGuard,
   acquireStepLock as acquireSafeStepLock,
   resolveGuardDir,
-  guardPath,
-  assertSafeArtifactPath,
   assertSafeStepOutputPath,
-  isHex64,
-  isIsoTimestamp,
   exitCodeForEvidenceStatus,
-  sha256Hex as safeSha256Hex,
 } from './lib/v175-exec-safe.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -289,11 +278,6 @@ const KNOWN_CODE = Object.freeze({
   jettonWallet: (plan) => plan.code.JettonWallet.codeHash.toLowerCase(),
   stakeTicket: (plan) => plan.code.StakeTicket.codeHash.toLowerCase(),
 });
-
-const getterOrNull = async (chain, address, method) => {
-  try { return decodeGetterResult(method, await chain.runGet(address, method)); }
-  catch { return null; }
-};
 
 /**
  * Read all chain facts needed to evaluate the five steps.  Only public getters
@@ -612,13 +596,6 @@ function archiveCurrentAttempt(journal) {
     evidence: journal.evidence || null,
     archivedAt: nowIso(),
   };
-}
-
-async function saveJournal(stateDir, plan, step, journal) {
-  validateJournalForPlan(journal, plan, step);
-  const next = { ...journal, updatedAt: nowIso() };
-  await writeJournalFile(stateDir, step.step, next);
-  return next;
 }
 
 function guardRecordFor(plan, step, attempt) {
@@ -2254,78 +2231,6 @@ async function assertGuardConsistentForPreAttempt({ plan, step, stateDir, journa
     }
   }
   return guard;
-}
-
-async function recordSignedJournal({ plan, step, request, signed, stateDir, guardDir }) {
-  const { verification } = await assertSignedMatchesPlan(signed, plan, { now: null, requireUnexpired: false });
-  const gdir = resolveGuardDir(guardDir);
-  const lock = await acquireSafeStepLock({ guardDir: gdir, planHash: plan.planHash, step: step.step, command: 'sign' });
-  try {
-    const journal = await readJournal(stateDir, step.step);
-    if (!journal) fail('JOURNAL_MISSING_RUN_PREPARE', `step ${step.step} has no prepared journal; run prepare first`, EXIT_CODES.MANUAL_REVIEW);
-    validateJournalForPlan(journal, plan, step);
-    if (journal.status === 'authorized') fail('STEP_ALREADY_AUTHORIZED', `step ${step.step} is already authorized; submit that exact signed message or re-prepare after an approved recovery`, EXIT_CODES.MANUAL_REVIEW);
-    if (!PRE_ATTEMPT_STATUSES.includes(journal.status)) fail('STEP_ALREADY_ATTEMPTED', `step ${step.step} journal status is ${journal.status}; cannot sign/overwrite it`, EXIT_CODES.MANUAL_REVIEW);
-    if (journal.requestHash !== request.requestHash || signed.requestHash !== request.requestHash) {
-      fail('SIGNED_REQUEST_MISMATCH', 'signed requestHash does not match the current prepared journal requestHash', EXIT_CODES.MANUAL_REVIEW);
-    }
-    await assertGuardConsistentForPreAttempt({ plan, step, stateDir, journal, guardDir: gdir });
-    const next = journalWithHistory(journal, 'signed', 'offline signature recorded (not broadcast)', {
-      requestHash: signed.requestHash,
-      externalMessageHashHex: signed.externalMessageHashHex,
-      signedPayloadHashHex: verification.signedPayloadHashHex,
-      signedBocBase64: signed.bocBase64,
-      bocSha256: sha256Hex(Buffer.from(signed.bocBase64, 'base64')),
-      walletVersion: signed.walletVersion,
-      publicKeyHex: signed.publicKeyHex,
-      seqno: Number(signed.seqno),
-      deployed: Boolean(signed.deployed),
-      transferHashHex: signed.transferHashHex,
-      bodyHashHex: signed.bodyHashHex,
-      signedTimeout: Number(verification.timeout),
-      signedAt: signed.signedAt,
-      approvedBy: null,
-      authorizationExpiresAt: null,
-      broadcastRequestedAt: null,
-      broadcastChainTimeSec: null,
-      broadcastChainSeqno: null,
-    });
-    validateJournalForPlan(next, plan, step);
-    await writeJournalFile(stateDir, step.step, next);
-    return next;
-  } finally {
-    await lock.release();
-  }
-}
-
-async function recordAuthorizedJournal({ plan, step, signed, authorization, stateDir, guardDir }) {
-  const { verification } = await assertSignedMatchesPlan(signed, plan, { now: null, requireUnexpired: false });
-  assertAuthorizationMatches({ authorization, signed, plan, now: Date.now() });
-  const gdir = resolveGuardDir(guardDir);
-  const lock = await acquireSafeStepLock({ guardDir: gdir, planHash: plan.planHash, step: step.step, command: 'authorize' });
-  try {
-    const journal = await readJournal(stateDir, step.step);
-    if (!journal) fail('JOURNAL_MISSING_RUN_PREPARE', `step ${step.step} has no journal; run prepare/sign first`, EXIT_CODES.MANUAL_REVIEW);
-    validateJournalForPlan(journal, plan, step);
-    if (journal.status === 'authorized') fail('STEP_ALREADY_AUTHORIZED', 'step is already authorized; submit the authorized message (or recover if uncertain)', EXIT_CODES.MANUAL_REVIEW);
-    if (journal.status !== 'signed') fail('JOURNAL_NOT_SIGNED', `step ${step.step} journal status is ${journal.status}; authorize requires the recorded signed message`, EXIT_CODES.MANUAL_REVIEW);
-    if (journal.requestHash !== signed.requestHash || journal.externalMessageHashHex !== signed.externalMessageHashHex
-        || journal.signedPayloadHashHex !== verification.signedPayloadHashHex
-        || journal.bocSha256 !== sha256Hex(Buffer.from(signed.bocBase64, 'base64'))) {
-      fail('SIGNED_JOURNAL_MISMATCH', 'signed file does not match the exact signed message recorded in the journal; re-sign the current request', EXIT_CODES.MANUAL_REVIEW);
-    }
-    await assertGuardConsistentForPreAttempt({ plan, step, stateDir, journal, guardDir: gdir });
-    const next = journalWithHistory(journal, 'authorized', `single-step authorization by ${authorization.approvedBy} (not broadcast)`, {
-      approvedBy: authorization.approvedBy,
-      authorizationExpiresAt: authorization.expiresAt,
-      authorizationHash: authorization.authorizationHash || null,
-    });
-    validateJournalForPlan(next, plan, step);
-    await writeJournalFile(stateDir, step.step, next);
-    return next;
-  } finally {
-    await lock.release();
-  }
 }
 
 /**

@@ -6,7 +6,7 @@ import { isIsolatedFast } from './isolated-fast.mjs';
 import { allowedBrowserOrigin } from './wallet-sessions.mjs';
 import { MAX_BODY_BYTES } from './rate-limit.mjs';
 import { createServer } from 'node:http';
-import { createApiRouter } from './api.mjs';
+import { createApiRouter, parseApiQuery } from './api.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';
 import { PresaleHotWalletEngine } from './presale-hotwallet.mjs';
 import { SocialStore } from './social-store.mjs';
@@ -293,7 +293,7 @@ const server = createServer(async (req, res) => {
     }
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { body = {}; }
   }
-  const query = Object.fromEntries(url.searchParams.entries());
+  const query = parseApiQuery(url);
   const out = await router({ method: req.method, pathname: url.pathname, query, body, headers: req.headers, origin: url.origin });
   const headers = {
     'content-type': out.contentType || 'application/json; charset=utf-8',

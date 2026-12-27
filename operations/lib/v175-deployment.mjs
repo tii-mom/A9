@@ -20,11 +20,9 @@ import {
 import {
   PINNED_CODE_HASH,
   PINNED_VERSION,
-  sha256Hex,
 } from './contracts.mjs';
 import {
   V175_MAINNET_EXECUTION,
-  V175_TESTNET_EXECUTION_EVIDENCE,
   computeExecutionBudget,
 } from './v175-economics.mjs';
 

@@ -22,7 +22,7 @@ const ACTIONS = {
     when: '低库存、异常出账、对账差异、行情/心跳告警需要止住新增风险时',
     steps: [
       CHECK_API,
-      '仅停卖时，经授权在所有 API 入口拦截 POST /api/presale/intent。核实新下单被拒，已付款订单仍能查询和履约。保留生产 Container Runner 与心跳。',
+      '仅停卖时，经授权同时阻止 POST /api/presale/intent 与 POST /api/presale/direct-intent 创建新单，覆盖所有 API 入口。保留服务端已鉴权、原钱包与原幂等键匹配且 recoverOnly === true 的直付原单恢复。恢复失败不得转为新单。核实两个入口均拒绝新单，已付款订单仍能查询和履约。保留生产 Container Runner 与心跳。',
       'public 阶段禁止单独关闭部分开关，否则触发 LAUNCH_STAGE_GATES_INCOMPLETE。仅当需要扩大到全站只读且获单独授权时，才使用下列配置和部署命令。先备份 D1。',
       CLOSE_API,
       '查看 Runner 心跳与 operations/reconcile.mjs 输出。全站只读会影响其他写入和定时任务，须跟踪在途订单至结案。',

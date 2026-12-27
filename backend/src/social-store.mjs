@@ -1,5 +1,6 @@
 // A9 Protocol v15 — Warm-Up Leaderboard, Team / TG-Group Binding & First-Touch Referral Store.
 // Backed by in-memory maps locally and schema.sql tables in D1 production.
+import { rankedPage } from './ranked-page.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
 
 export const TEAM_SWITCH_COOLDOWN_SEC = 7 * 86400;
@@ -21,6 +22,39 @@ export const DEFAULT_WARMUP_ROUND_CONFIG = Object.freeze({
   chestMinInvites: 2,
   chestMaxInvites: 5,
 });
+
+export function warmupRoundId(value) {
+  const id = Number(value);
+  if (!Number.isInteger(id) || id < 1) throw new SocialError('BAD_REQUEST', 'roundId must be a positive integer');
+  return id;
+}
+
+export function warmupConfigUpdate(cur, input, nowSec) {
+  const { status, plannedOpenAt, targetUsers, chestBaseA9Raw, chestStepA9Raw, chestMinInvites, chestMaxInvites } = input;
+  const nextStatus = status !== undefined ? String(status).trim().toUpperCase() : cur.status;
+  if (!['OPEN', 'PAUSED', 'CLOSED'].includes(nextStatus)) throw new SocialError('BAD_REQUEST', 'invalid warmup round status');
+  const min = chestMinInvites !== undefined ? Math.max(1, Number(chestMinInvites)) : cur.chestMinInvites;
+  return {
+    roundId: cur.roundId,
+    status: nextStatus,
+    plannedOpenAt: plannedOpenAt === undefined ? cur.plannedOpenAt : (plannedOpenAt === null ? null : Number(plannedOpenAt)),
+    targetUsers: targetUsers !== undefined ? Math.max(1, Number(targetUsers)) : cur.targetUsers,
+    chestBaseA9Raw: chestBaseA9Raw !== undefined ? String(BigInt(String(chestBaseA9Raw))) : cur.chestBaseA9Raw,
+    chestStepA9Raw: chestStepA9Raw !== undefined ? String(BigInt(String(chestStepA9Raw))) : cur.chestStepA9Raw,
+    chestMinInvites: min,
+    chestMaxInvites: Math.max(min, chestMaxInvites === undefined ? cur.chestMaxInvites : Number(chestMaxInvites)),
+    createdAt: cur.createdAt || nowSec,
+    updatedAt: nowSec,
+  };
+}
+
+export function warmupSummary(stats, actualOnchainStakers) {
+  const stakers = actualOnchainStakers == null ? null : Number(actualOnchainStakers);
+  const pct = stakers !== null && stats.totalActive > 0 ? Number(((stakers / stats.totalActive) * 100).toFixed(2)) : null;
+  return { ...stats, actualOnchainStakers: stakers, conversionRatePct: pct };
+}
+
+const inviteRank = (a, b) => (b.validInvites - a.validInvites) || (b.rawInvites - a.rawInvites) || (a.createdAt - b.createdAt);
 
 export function normalizeWarmupIntentTier(raw) {
   if (raw === undefined) return undefined;
@@ -354,10 +388,9 @@ export class SocialStore {
   }
 
   getWarmupLeaderboard(roundId = 1, limit = 50) {
-    const active = Array.from(this.warmups.values())
-      .filter((r) => r.roundId === Number(roundId) && r.status === 'ACTIVE')
-      .sort((a, b) => (b.validInvites - a.validInvites) || (a.createdAt - b.createdAt))
-      .slice(0, limit);
+    const active = rankedPage(this.warmups.values(), limit,
+      (a, b) => (b.validInvites - a.validInvites) || (a.createdAt - b.createdAt),
+      r => r.roundId === Number(roundId) && r.status === 'ACTIVE');
 
     return active.map((r, i) => ({
       rank: i + 1,
@@ -463,13 +496,7 @@ export class SocialStore {
     const team = this.teams.get(teamId);
     if (!team) throw new Error(`team ${teamId} not found`);
     const wKey = addressKey(walletAddress);
-    let prevTeamId = this.memberTeam.get(walletAddress);
-    if (!prevTeamId) {
-      for (const alias of addressAliases(walletAddress)) {
-        prevTeamId = this.memberTeam.get(alias);
-        if (prevTeamId) break;
-      }
-    }
+    const prevTeamId = this._teamIdByWallet(walletAddress);
     if (prevTeamId && prevTeamId !== teamId) {
       const prevJoinedAt = Number(this.memberJoinedAt.get(wKey) || 0);
       if (prevJoinedAt > 0 && nowSec < prevJoinedAt + TEAM_SWITCH_COOLDOWN_SEC) {
@@ -482,7 +509,7 @@ export class SocialStore {
     if (prevTeamId && prevTeamId !== teamId) {
       const prevTeam = this.teams.get(prevTeamId);
       if (prevTeam) {
-        for (const m of Array.from(prevTeam.members)) {
+        for (const m of prevTeam.members) {
           if (addressKey(m) === wKey) prevTeam.members.delete(m);
         }
         prevTeam.memberJoinedAt?.delete(wKey);
@@ -500,7 +527,7 @@ export class SocialStore {
     return this.formatTeam(team);
   }
 
-  getTeamByWallet(walletAddress) {
+  _teamIdByWallet(walletAddress) {
     let teamId = this.memberTeam.get(walletAddress);
     if (!teamId) {
       for (const alias of addressAliases(walletAddress)) {
@@ -508,6 +535,11 @@ export class SocialStore {
         if (teamId) break;
       }
     }
+    return teamId;
+  }
+
+  getTeamByWallet(walletAddress) {
+    const teamId = this._teamIdByWallet(walletAddress);
     if (!teamId) return null;
     const team = this.teams.get(teamId);
     return team ? this.formatTeam(team) : null;
@@ -532,7 +564,7 @@ export class SocialStore {
   listTeamMembersWithJoinTime(teamId) {
     const t = this.teams.get(teamId);
     if (!t) return [];
-    return Array.from(t.members).map((walletAddress) => ({
+    return Array.from(t.members, (walletAddress) => ({
       walletAddress,
       joinedAt: Number(t.memberJoinedAt?.get(addressKey(walletAddress)) ?? t.createdAt ?? 0),
     }));
@@ -566,39 +598,10 @@ export class SocialStore {
     };
   }
 
-  upsertWarmupRoundConfig(
-    {
-      roundId,
-      status = undefined,
-      plannedOpenAt = undefined,
-      targetUsers = undefined,
-      chestBaseA9Raw = undefined,
-      chestStepA9Raw = undefined,
-      chestMinInvites = undefined,
-      chestMaxInvites = undefined,
-    },
-    nowSec = Math.floor(Date.now() / 1000),
-  ) {
-    const rId = Number(roundId);
-    if (!Number.isInteger(rId) || rId < 1) throw new SocialError('BAD_REQUEST', 'roundId must be a positive integer');
-    const cur = this.getWarmupRoundConfig(rId);
-    const nextStatus = status !== undefined ? String(status).trim().toUpperCase() : cur.status;
-    if (!['OPEN', 'PAUSED', 'CLOSED'].includes(nextStatus)) throw new SocialError('BAD_REQUEST', 'invalid warmup round status');
-    const nextTarget = targetUsers !== undefined ? Math.max(1, Number(targetUsers)) : cur.targetUsers;
-    const nextMin = chestMinInvites !== undefined ? Math.max(1, Number(chestMinInvites)) : cur.chestMinInvites;
-    const nextMax = chestMaxInvites !== undefined ? Math.max(nextMin, Number(chestMaxInvites)) : Math.max(nextMin, cur.chestMaxInvites);
-    const next = {
-      roundId: rId,
-      status: nextStatus,
-      plannedOpenAt: plannedOpenAt === undefined ? cur.plannedOpenAt : (plannedOpenAt === null ? null : Number(plannedOpenAt)),
-      targetUsers: Number.isFinite(nextTarget) ? nextTarget : DEFAULT_WARMUP_ROUND_CONFIG.targetUsers,
-      chestBaseA9Raw: chestBaseA9Raw !== undefined ? String(BigInt(String(chestBaseA9Raw))) : cur.chestBaseA9Raw,
-      chestStepA9Raw: chestStepA9Raw !== undefined ? String(BigInt(String(chestStepA9Raw))) : cur.chestStepA9Raw,
-      chestMinInvites: nextMin,
-      chestMaxInvites: nextMax,
-      createdAt: cur.createdAt || nowSec,
-      updatedAt: nowSec,
-    };
+  upsertWarmupRoundConfig(input, nowSec = Math.floor(Date.now() / 1000)) {
+    const rId = warmupRoundId(input.roundId);
+    const next = warmupConfigUpdate(this.getWarmupRoundConfig(rId), input, nowSec);
+    if (!Number.isFinite(next.targetUsers)) next.targetUsers = DEFAULT_WARMUP_ROUND_CONFIG.targetUsers;
     this.warmupRounds.set(rId, next);
     return next;
   }
@@ -622,6 +625,19 @@ export class SocialStore {
     return { tgUserId: refRec.tgUserId, rawInvites, validInvites };
   }
 
+  _walletReservedByOther(roundId, walletKey, uid) {
+    for (const other of this.warmupReservations.values()) {
+      if (other.roundId === roundId && other.walletKey === walletKey && other.tgUserId !== uid) return true;
+    }
+    return false;
+  }
+
+  _refreshReferrer(rec, nowSec) {
+    if (!rec.referrerTgId) return null;
+    const updated = this._recomputeReferrerInvites(rec.roundId, rec.referrerTgId, nowSec);
+    return updated && updated.tgUserId !== rec.tgUserId ? updated : null;
+  }
+
   reserveWarmup(
     { roundId = 1, tgUserId, walletAddress = null, walletActive = false, referrerId = null, intentTier = undefined, remindEnabled = undefined },
     nowSec = Math.floor(Date.now() / 1000),
@@ -635,12 +651,8 @@ export class SocialStore {
     const normIntent = normalizeWarmupIntentTier(intentTier);
     const cleanWallet = walletAddress ? String(walletAddress).trim() : null;
     const wKey = cleanWallet ? addressKey(cleanWallet) : null;
-    if (wKey) {
-      for (const other of this.warmupReservations.values()) {
-        if (other.roundId === rId && other.walletKey === wKey && other.tgUserId !== uid) {
-          throw new SocialError('WALLET_ALREADY_RESERVED', '该 TON 钱包已在本轮完成预热预约');
-        }
-      }
+    if (wKey && this._walletReservedByOther(rId, wKey, uid)) {
+      throw new SocialError('WALLET_ALREADY_RESERVED', '该 TON 钱包已在本轮完成预热预约');
     }
 
     const rawRef = String(referrerId || '').trim() || null;
@@ -683,12 +695,7 @@ export class SocialStore {
     this.warmupReservations.set(key, rec);
 
     this._recomputeReferrerInvites(rId, uid, nowSec);
-    let referrerUpdated = null;
-    if (rec.referrerTgId) {
-      const updated = this._recomputeReferrerInvites(rId, rec.referrerTgId, nowSec);
-      if (updated && updated.tgUserId !== uid) referrerUpdated = updated;
-    }
-
+    const referrerUpdated = this._refreshReferrer(rec, nowSec);
     return { reservation: this._formatReservation(rec), referrerUpdated, isNewSignup };
   }
 
@@ -716,23 +723,12 @@ export class SocialStore {
     for (const rec of this.warmupReservations.values()) {
       if (rec.tgUserId !== uid || rec.status !== 'ACTIVE') continue;
       if (allowed && !allowed.has(rec.roundId)) continue;
-      let conflict = false;
-      for (const other of this.warmupReservations.values()) {
-        if (other.roundId === rec.roundId && other.walletKey === wKey && other.tgUserId !== uid) {
-          conflict = true;
-          break;
-        }
-      }
-      if (conflict) continue;
+      if (this._walletReservedByOther(rec.roundId, wKey, uid)) continue;
       rec.walletAddress = cleanWallet;
       rec.walletKey = wKey;
       rec.walletActive = Boolean(rec.walletActive || walletActive);
       rec.updatedAt = nowSec;
-      let referrerUpdated = null;
-      if (rec.referrerTgId) {
-        const updated = this._recomputeReferrerInvites(rec.roundId, rec.referrerTgId, nowSec);
-        if (updated && updated.tgUserId !== uid) referrerUpdated = updated;
-      }
+      const referrerUpdated = this._refreshReferrer(rec, nowSec);
       updates.push({ roundId: rec.roundId, reservation: this._formatReservation(rec), referrerUpdated });
     }
     return updates;
@@ -745,11 +741,7 @@ export class SocialStore {
     if (!rec) return null;
     rec.status = 'CANCELLED';
     rec.updatedAt = nowSec;
-    let referrerUpdated = null;
-    if (rec.referrerTgId) {
-      const updated = this._recomputeReferrerInvites(rId, rec.referrerTgId, nowSec);
-      if (updated && updated.tgUserId !== uid) referrerUpdated = updated;
-    }
+    const referrerUpdated = this._refreshReferrer(rec, nowSec);
     return { ...this._formatReservation(rec), referrerUpdated };
   }
 
@@ -776,10 +768,8 @@ export class SocialStore {
 
   getWarmupLeaderboardV2(roundId = 1, limit = 50) {
     const rId = Number(roundId);
-    return Array.from(this.warmupReservations.values())
-      .filter((r) => r.roundId === rId && r.status === 'ACTIVE')
-      .sort((a, b) => (b.validInvites - a.validInvites) || (b.rawInvites - a.rawInvites) || (a.createdAt - b.createdAt))
-      .slice(0, limit)
+    return rankedPage(this.warmupReservations.values(), limit, inviteRank,
+      r => r.roundId === rId && r.status === 'ACTIVE')
       .map((r, i) => ({
         rank: i + 1,
         label: maskWarmupUser(r.tgUserId, r.walletAddress),
@@ -802,7 +792,7 @@ export class SocialStore {
     let remindedCount = 0;
     let readyCapitalCount = 0;
     let estimatedIntentA9Min = 0;
-    const activeRows = [];
+    const leaders = [];
 
     for (const r of this.warmupReservations.values()) {
       if (r.roundId !== rId) continue;
@@ -811,7 +801,13 @@ export class SocialStore {
         continue;
       }
       totalActive += 1;
-      activeRows.push(r);
+      // Bound the leaderboard during the scan. Preserve insertion order on exact ties.
+      if ((r.rawInvites > 0 || r.validInvites > 0) && (leaders.length < 20 || inviteRank(r, leaders[19]) < 0)) {
+        if (leaders.length === 20) leaders.pop();
+        let pos = leaders.length;
+        while (pos && inviteRank(r, leaders[pos - 1]) < 0) pos--;
+        leaders.splice(pos, 0, r);
+      }
       if (r.walletKey) walletBoundCount += 1;
       if (r.walletActive) activeWalletCount += 1;
       if (r.remindEnabled) remindEnabledCount += 1;
@@ -824,44 +820,25 @@ export class SocialStore {
         intentBreakdown.unset += 1;
       }
     }
-    const topInviters = activeRows
-      .filter((r) => r.rawInvites > 0 || r.validInvites > 0)
-      .sort((a, b) => (b.validInvites - a.validInvites) || (b.rawInvites - a.rawInvites) || (a.createdAt - b.createdAt))
-      .slice(0, 20)
-      .map((r, i) => ({
-        rank: i + 1,
-        tgUserId: r.tgUserId,
-        walletAddress: r.walletAddress,
-        validInvites: r.validInvites,
-        rawInvites: r.rawInvites,
-        intentTier: r.intentTier,
-      }));
-    const stakers = actualOnchainStakers === null || actualOnchainStakers === undefined ? null : Number(actualOnchainStakers);
-    const conversionRatePct = stakers !== null && totalActive > 0 ? Number(((stakers / totalActive) * 100).toFixed(2)) : null;
-    return {
-      roundId: rId,
-      config,
-      totalActive,
-      totalCancelled,
-      walletBoundCount,
-      activeWalletCount,
+    const topInviters = leaders.map((r, i) => ({
+      rank: i + 1,
+      tgUserId: r.tgUserId,
+      walletAddress: r.walletAddress,
+      validInvites: r.validInvites,
+      rawInvites: r.rawInvites,
+      intentTier: r.intentTier,
+    }));
+    return warmupSummary({
+      roundId: rId, config, totalActive, totalCancelled, walletBoundCount, activeWalletCount,
       readyCapitalCount: readyWalletSet == null ? null : readyCapitalCount,
-      remindEnabledCount,
-      remindedCount,
-      intentBreakdown,
-      estimatedIntentA9Min,
-      topInviters,
-      actualOnchainStakers: stakers,
-      conversionRatePct,
-    };
+      remindEnabledCount, remindedCount, intentBreakdown, estimatedIntentA9Min, topInviters,
+    }, actualOnchainStakers);
   }
 
   listPendingWarmupReminders(roundId, limit = 25) {
     const rId = Number(roundId);
-    return Array.from(this.warmupReservations.values())
-      .filter((r) => r.roundId === rId && r.status === 'ACTIVE' && r.remindEnabled && !r.remindedAt)
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .slice(0, limit)
+    return rankedPage(this.warmupReservations.values(), limit, (a, b) => a.createdAt - b.createdAt,
+      r => r.roundId === rId && r.status === 'ACTIVE' && r.remindEnabled && !r.remindedAt)
       .map((r) => this._formatReservation(r));
   }
 
@@ -889,32 +866,19 @@ export class SocialStore {
   setNotificationPrefs(tgUserId, { settlementPush }, nowSec = Math.floor(Date.now() / 1000)) {
     const uid = String(tgUserId || '').trim();
     if (!uid) throw new SocialError('BAD_REQUEST', 'tgUserId required');
-    const next = Boolean(settlementPush);
     this.notificationPrefs.set(uid, {
       tgUserId: uid,
-      settlementPush: next,
+      settlementPush: Boolean(settlementPush),
       updatedAt: Number(nowSec),
     });
-    return {
-      tgUserId: uid,
-      settlementPush: next,
-      hourlyCandlePush: false,
-      subscribedExplicitly: true,
-      updatedAt: Number(nowSec),
-    };
+    return this.getNotificationPrefs(uid);
   }
 
   ensureDefaultNotificationPrefs(tgUserId, nowSec = Math.floor(Date.now() / 1000)) {
     const uid = String(tgUserId || '').trim();
-    if (!uid) throw new SocialError('BAD_REQUEST', 'tgUserId required');
-    if (!this.notificationPrefs.has(uid)) {
-      this.notificationPrefs.set(uid, {
-        tgUserId: uid,
-        settlementPush: true,
-        updatedAt: Number(nowSec),
-      });
-    }
-    return this.getNotificationPrefs(uid);
+    return this.notificationPrefs.has(uid)
+      ? this.getNotificationPrefs(uid)
+      : this.setNotificationPrefs(uid, { settlementPush: true }, nowSec);
   }
 
   disableSettlementPush(tgUserId, nowSec = Math.floor(Date.now() / 1000)) {
@@ -926,10 +890,9 @@ export class SocialStore {
     const cutoff = maxUpdatedAt !== null && maxUpdatedAt !== undefined && Number(maxUpdatedAt) > 0
       ? Number(maxUpdatedAt)
       : null;
-    return Array.from(this.notificationPrefs.values())
-      .filter((r) => Boolean(r.settlementPush) && (cutoff === null || Number(r.updatedAt || 0) <= cutoff))
-      .sort((a, b) => (a.updatedAt - b.updatedAt) || String(a.tgUserId).localeCompare(String(b.tgUserId)))
-      .slice(0, lim)
+    return rankedPage(this.notificationPrefs.values(), lim,
+      (a, b) => (a.updatedAt - b.updatedAt) || String(a.tgUserId).localeCompare(String(b.tgUserId)),
+      r => r.settlementPush && (cutoff === null || Number(r.updatedAt || 0) <= cutoff))
       .map((r) => String(r.tgUserId));
   }
 

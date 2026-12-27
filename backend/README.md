@@ -3,7 +3,7 @@
 本目录由 A9mini 的 `worker/` 迁移而来，可脱离 A9mini 独立运行测试与初始化数据库。
 
 - **测试**：`cd backend && NODE_PATH=<A9>/.github/ci-tools/node_modules node --test --test-concurrency=1 tests/*.test.mjs`（或回退使用 `A9mini/.github/ci-tools/node_modules`；不在仓库提交 `node_modules`）。默认套件包含资金/安全/路由/会话/租约/订单/库存/审计/管理端/Cron/限流/备份恢复及 v17.5 适配测试；仅依赖旧测试网/bronze-lab/旧 a9-mini-app 前端/旧 v17.4 实验模块的用例归档在 `tests/legacy/`（见其 README）。
-- **全新 D1 基线**：新库直接执行 `db/baseline.sql`（由 `node db/build-baseline.mjs` 从 `migrations/0001..0046` 生成，78 表/115 索引/14 触发器，全部 `IF NOT EXISTS` 幂等，不含种子数据）；`migrations/` 保留为历史升级审计，未来变更新增 `migrations/0047_*.sql` 等。校验/演练：`node db/check-schema.mjs --drill`；详见 `db/README.md`。
+- **全新 D1 基线**由 `node db/build-baseline.mjs` 从冻结的 `migrations/0001..0049` 按需导出。结构含 212 个对象，支持重复执行，不含种子数据。v17.5 使用单独审核的正式迁移，参见 [数据库说明](db/README.md)。
 - **v17.5 合约适配层**：`src/v175/`（零第三方依赖 ESM）：ABI 对照常量、消息编解码、getter 只读模型解析、`depositId`、运维重试参数校验、StateInit 地址派生；接入点清单见 `src/v175/README.md`，测试 `tests/v175-contract.test.mjs`。
 - **部署配置占位**：`wrangler.toml` 生产段 Worker 名为 `a9-unconfigured`，D1 名称/ID 为 `REPLACE_NEW_A9_D1`/`REPLACE_NEW_A9_D1_ID`，合约地址为空占位；业务开关保持关闭且无真实凭据。`A9_PROTOCOL_VERSION` 默认已是 `v17.5`。上线前复制模板为私有 `backend/wrangler.production.toml` 并替换 Worker/D1/地址（预检会逐行比对模板与私有文件）。
 - **旧路径说明**：`src/vendor/` 保存从旧 `a9-mini-app/js` 复制并被 `src/` 实际引用的 `v15-tx.js` / `v15-constants.js` / `ton-address.js`；`tests/helpers/ops/` 保存默认测试仍需要的旧 ops 本地 fixture 工具（已改写为新仓库路径）。
@@ -12,7 +12,7 @@
 
 # A9 Worker、冲关卡与宝箱商城出账
 
-> **独立 A9 仓库说明**：本目录已从 A9mini 的 `worker/` 迁入并改为 `A9/backend/`。路径中的旧 `../../ops/`、`../../a9-mini-app/` 依赖已改为本地副本或移入 `tests/legacy/`（不参与默认测试）。新库基线见 `db/baseline.sql` + `db/seed.sql`；v17.5 消息/getter/运维适配见 `src/v175/README.md`。`A9_PROTOCOL_VERSION` 默认 `v17.5`，业务开关默认全关；旧 A9mini 路径与地址不可用于本仓库。
+> **独立 A9 仓库说明**：本目录已从 A9mini 的 `worker/` 迁入并改为 `A9/backend/`。路径中的旧 `../../ops/`、`../../a9-mini-app/` 依赖已改为本地副本或移入 `tests/legacy/`（不参与默认测试）。新库基线见 `db/build-baseline.mjs` + `db/seed.sql`；v17.5 消息/getter/运维适配见 `src/v175/README.md`。`A9_PROTOCOL_VERSION` 默认 `v17.5`，业务开关默认全关；旧 A9mini 路径与地址不可用于本仓库。
 
 Cloudflare Worker 与 D1 在本地集成线提供 v17.3 兼容轮次读取、`ton_proof` 钱包会话、宝箱商城、冲关卡、市场和推广发卡接口。Telegram 提供可选入口与通知。生产入口为 [cf-worker.mjs](src/cf-worker.mjs)，[api.mjs](src/api.mjs) 与 [routes](src/routes/) 负责分发请求，[d1-presale-repo.mjs](src/d1-presale-repo.mjs) 负责商城账本。Pulse 公开包通过 [public-data.js](../a9-pulse/js/public-data.js) 读取公开配置和轮次。兼容版小程序通过 `a9-mini-app/js/data.js` 读取 JSON 接口的 `{ ok, data, ts }` 或 `{ ok: false, error }` 响应。
 

@@ -6,11 +6,12 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { reviewedBaseline } from './build-baseline.mjs';
 import { BASELINE_MIGRATION, STANDALONE_RELEASE_MIGRATIONS, ORACLE_MIGRATION, RELEASE_HASHES } from '../src/v175/database.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 export function bootstrapSql() {
-  return ['baseline.sql', 'seed.sql'].map(f => readFileSync(join(root, f), 'utf8')).join('\n');
+  return reviewedBaseline() + '\n' + readFileSync(join(root, 'seed.sql'), 'utf8');
 }
 
 export function initLocal(file) {

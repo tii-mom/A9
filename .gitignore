@@ -50,5 +50,12 @@ Thumbs.db
 /operations/config/mainnet.json
 /backend/wrangler.production.toml
 /backend/db/release/
+/backend/db/baseline.sql
 /backend/wrangler.public.toml
 /operations/config/mainnet.public.json
+
+# Optional local export from backend/db/build-fresh.mjs
+/backend/schema.sql
+
+# Reproducible Pulse demo chunks.
+/packages/pulse/bundle/

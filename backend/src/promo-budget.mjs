@@ -207,37 +207,17 @@ export class D1PromoBudgetLedger {
         `推广子池 ${bucketKey} 预算已耗尽，已触发熔断保护`,
       );
     }
-    const curSpentStr = curSpent.toString();
-    const nextSpentStr = nextSpent.toString();
-    const key = String(bucketKey);
-    return {
-      bucketKey: key,
-      curSpentStr,
-      nextSpentStr,
-      guardSql: ' AND EXISTS (SELECT 1 FROM promo_budget_ledger WHERE bucket_key = ? AND spent_raw = ?)',
-      guardArgs: [key, curSpentStr],
-      buildUpdateStmt: (extraCondSql = '', extraArgs = []) =>
-        this.db
-          .prepare(
-            `UPDATE promo_budget_ledger
-             SET spent_raw = ?, updated_at = ?
-             WHERE bucket_key = ? AND spent_raw = ?${extraCondSql}`,
-          )
-          .bind(nextSpentStr, nowSec, key, curSpentStr, ...extraArgs),
-      /** Strict NOT NULL CAS update that forces a full db.batch() rollback on 0-row/concurrent mismatch. */
-      buildStrictUpdateStmt: (extraCondSql = '', extraArgs = []) =>
-        this.db
-          .prepare(
-            `UPDATE promo_budget_ledger
-             SET spent_raw = CASE
-                   WHEN spent_raw = ?${extraCondSql} THEN ?
-                   ELSE NULL
-                 END,
-                 updated_at = ?
-             WHERE bucket_key = ?`,
-          )
-          .bind(curSpentStr, ...extraArgs, nextSpentStr, nowSec, key),
-    };
+    const prep = this.#budgetTransition(bucketKey, curSpent, nextSpent, nowSec);
+    const { bucketKey: key, curSpentStr, nextSpentStr } = prep;
+    prep.buildUpdateStmt = (extraCondSql = '', extraArgs = []) =>
+      this.db
+        .prepare(
+          `UPDATE promo_budget_ledger
+           SET spent_raw = ?, updated_at = ?
+           WHERE bucket_key = ? AND spent_raw = ?${extraCondSql}`,
+        )
+        .bind(nextSpentStr, nowSec, key, curSpentStr, ...extraArgs);
+    return prep;
   }
 
   /**
@@ -252,6 +232,10 @@ export class D1PromoBudgetLedger {
     const curSpent = BigInt(String(row.spent_raw || '0'));
     const released = curSpent >= delta ? delta : curSpent;
     const nextSpent = curSpent - released;
+    return this.#budgetTransition(bucketKey, curSpent, nextSpent, nowSec, released);
+  }
+
+  #budgetTransition(bucketKey, curSpent, nextSpent, nowSec, released = null) {
     const curSpentStr = curSpent.toString();
     const nextSpentStr = nextSpent.toString();
     const key = String(bucketKey);
@@ -259,9 +243,10 @@ export class D1PromoBudgetLedger {
       bucketKey: key,
       curSpentStr,
       nextSpentStr,
-      releasedRaw: released.toString(),
+      ...(released === null ? {} : { releasedRaw: released.toString() }),
       guardSql: ' AND EXISTS (SELECT 1 FROM promo_budget_ledger WHERE bucket_key = ? AND spent_raw = ?)',
       guardArgs: [key, curSpentStr],
+      /** Strict NOT NULL CAS update that forces a full db.batch() rollback on 0-row/concurrent mismatch. */
       buildStrictUpdateStmt: (extraCondSql = '', extraArgs = []) =>
         this.db
           .prepare(

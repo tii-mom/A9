@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  readTelegramInitData, readTelegramStartParam, readLaunchReferral, parseInviteParam, buildInviteLinks, chestLink, readChestLaunch,
+  readLaunch, readTelegramInitData, readTelegramStartParam, readLaunchReferral, parseInviteParam, buildInviteLinks, chestLink, readChestLaunch,
 } from './launch.js';
 import {privateClient, reviewAndSend} from './client.js';
 import {referralDrops,newbieOffer} from './panels.js';
@@ -80,6 +80,18 @@ test('D-14 start parameters: tgWebAppStartParam/startapp/start, initData start_p
   assert.equal(readLaunchReferral({hash:'#/round', search:'?start=round_2', webApp:null}), null);
   assert.equal(readLaunchReferral({hash:'', search:'?ref=A9DEMO', webApp:null})?.code, 'A9DEMO');
   assert.equal(readLaunchReferral({hash:'', search:'?startapp=invite_%3Cscript%3E', webApp:null}), null);
+});
+
+test('one launch resolves both routes and referrals with key priority before URL priority', () => {
+  const hash = '#/market?sku=chest_gold&ref=ABC123';
+  assert.deepEqual(readLaunch({hash, search:'?ref=ZZZZZZ'}), {
+    target:{skuId:'chest_gold',ref:'ABC123'},
+    pendingReferral:{code:'ABC123',ref:'ABC123',raw:'ABC123',source:'ref',startapp:null},
+  });
+  const override = {hash:hash+'&start=ZZZZZZ', search:'?tgWebAppStartParam=shop_chest_bronze_123ABC'};
+  assert.deepEqual(readLaunch(override).target, {skuId:'chest_bronze',ref:'123ABC'});
+  assert.equal(readLaunch(override).pendingReferral.code,'123ABC');
+  assert.deepEqual(readLaunch({hash:hash+'&ref=B22222', search:'?ref=C33333'}), {target:null,pendingReferral:null});
 });
 
 test('D-14 parseInviteParam/buildInviteLinks: only existing server attribution shapes; safe bot-handle fallback', () => {

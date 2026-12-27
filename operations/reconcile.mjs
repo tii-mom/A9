@@ -61,7 +61,38 @@ function latestHotGramFromHeartbeat(db, network, nowSec) {
   return null;
 }
 
-export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'mainnet' } = {}) {
+// Keep counts, job links and ledger evidence on one read snapshot, including
+// when called inside an operator's existing transaction.
+export function reconcile(db, options) {
+  db.exec('SAVEPOINT a9_read_ledger');
+  try { return readLedger(db, options); }
+  finally { db.exec('RELEASE a9_read_ledger'); }
+}
+
+// A terminal order may skip the JS trust checks only if SQLite can prove
+// all three amounts contain ASCII digits alone. Unusual types take the old
+// path, including values whose conversion to a JS number would throw.
+function relevantOrders(db) {
+  const fields = all(db, 'PRAGMA table_info(presale_orders)');
+  const amounts = ['a9_amount_raw', 'ton_nano', 'refund_ton_nano'];
+  const columns = new Set(fields.map(f => f.name));
+  if (![...amounts, 'inbound_tx_hash', 'payout_tx_hash'].every(k => columns.has(k))) {
+    return all(db, 'SELECT * FROM presale_orders');
+  }
+  const safe = [
+    "status COLLATE BINARY IN ('EXPIRED','CANCELLED')",
+    "inbound_tx_hash IS NULL AND payout_tx_hash IS NULL",
+    ...amounts.map(k => `typeof(${k})='text' AND ${k} != '' AND ${k} NOT GLOB '*[^0-9]*' AND instr(${k},char(0))=0`),
+  ];
+  for (const { name, type } of fields) {
+    if (type.toUpperCase() === 'TEXT') continue;
+    const column = '"' + name.replaceAll('"','""') + '"';
+    safe.push(`${column} BETWEEN -9007199254740991 AND 9007199254740991`);
+  }
+  return all(db, `SELECT * FROM presale_orders WHERE (${safe.join(' AND ')}) IS NOT TRUE`);
+}
+
+function readLedger(db, { nowMs = Date.now(), stuckSec = 900, network = 'mainnet' } = {}) {
   const anomalies = [];
   const add = (code, detail, key = '') => anomalies.push({ code, detail, key });
   const missing = REQUIRED_TABLES.filter(t => !hasTable(db, t));
@@ -69,38 +100,35 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
     return { ok: false, schemaIncomplete: missing, anomalies: [{ code: 'SCHEMA_INCOMPLETE', detail: `missing tables: ${missing.join(',')}`, key: '' }], summary: {} };
   }
 
-  const orders = all(db, 'SELECT * FROM presale_orders');
-  const inbound = new Map(all(db, 'SELECT * FROM presale_inbound_txs').map(i => [i.tx_hash, i]));
+  const counts = all(db, 'SELECT status, COUNT(*) AS n FROM presale_orders GROUP BY status ORDER BY MIN(rowid)');
+  const ordersByStatus = Object.fromEntries(counts.map(r => [r.status, r.n]));
+  const orderCount = counts.reduce((total, row) => total + row.n, 0);
+  const orders = relevantOrders(db);
+  const inbound = new Map();
+  for (const i of db.prepare('SELECT * FROM presale_inbound_txs').iterate()) inbound.set(i.tx_hash, i);
   const payouts = all(db, 'SELECT payout_id, order_id, inbound_tx_hash, recipient, kind, amount, status, attempts, ambiguous, tx_hash, updated_at FROM presale_payouts ORDER BY payout_id');
-  const debits = db.prepare('SELECT tx_hash FROM hot_wallet_payout_debits WHERE network = ?').all(network);
-  const debitSet = new Set(debits.map(d => d.tx_hash));
-  const payoutByOrder = new Map();
-  const refundByInbound = new Map();
-  const payoutIdsByOrder = new Map();
-  const refundIdsByInbound = new Map();
-  const tracked = new Set();
+  const debitSet = new Set();
+  for (const row of db.prepare('SELECT tx_hash FROM hot_wallet_payout_debits WHERE network = ?').iterate(network)) {
+    debitSet.add(row.tx_hash);
+  }
+  const payoutByOrder = new Map(), refundByInbound = new Map(), tracked = new Set();
+  // Payouts are sorted by ID. Keep the first for binding checks and every
+  // linked ID for duplicate reporting and obligation accounting.
   for (const p of payouts) {
-    if (p.kind === 'A9' && p.order_id) {
-      if (!payoutByOrder.has(p.order_id)) payoutByOrder.set(p.order_id, p);
-      const ids = payoutIdsByOrder.get(p.order_id) || [];
-      ids.push(p.payout_id);
-      payoutIdsByOrder.set(p.order_id, ids);
-    }
-    if (p.kind === 'REFUND' && p.inbound_tx_hash) {
-      if (!refundByInbound.has(p.inbound_tx_hash)) refundByInbound.set(p.inbound_tx_hash, p);
-      const ids = refundIdsByInbound.get(p.inbound_tx_hash) || [];
-      ids.push(p.payout_id);
-      refundIdsByInbound.set(p.inbound_tx_hash, ids);
-    }
+    if (p.kind !== 'A9' && p.kind !== 'REFUND') continue;
+    const index = p.kind === 'A9' ? payoutByOrder : refundByInbound;
+    const key = p.kind === 'A9' ? p.order_id : p.inbound_tx_hash;
+    if (!key) continue;
+    if (!index.has(key)) index.set(key, []);
+    index.get(key).push(p);
   }
-  for (const [orderId, ids] of payoutIdsByOrder) {
-    if (ids.length > 1) add('PAYOUT_DUPLICATE_ORDER', `multiple A9 payout rows reference the same order: ${ids.join(',')}`, orderId);
+  for (const [orderId, linked] of payoutByOrder) {
+    if (linked.length > 1) add('PAYOUT_DUPLICATE_ORDER', `multiple A9 payout rows reference the same order: ${linked.map(p => p.payout_id).join(',')}`, orderId);
   }
-  for (const [inboundTxHash, ids] of refundIdsByInbound) {
-    if (ids.length > 1) add('REFUND_DUPLICATE_INBOUND', `multiple refund rows reference the same inbound: ${ids.join(',')}`, inboundTxHash);
+  for (const [hash, linked] of refundByInbound) {
+    if (linked.length > 1) add('REFUND_DUPLICATE_INBOUND', `multiple refund rows reference the same inbound: ${linked.map(p => p.payout_id).join(',')}`, hash);
   }
 
-  const ordersByStatus = {};
   const payoutsByStatus = {};
   const quotePayToCounts = {};
   const hasTo = all(db, 'PRAGMA table_info(presale_inbound_txs)').some(c=>c.name === 'to_address');
@@ -120,11 +148,10 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
   const allowedPayTo = [process.env.A9_PRESALE_HOT_WALLET_ADDRESS, process.env.A9_PRESALE_SALE_WALLET_ADDRESS, process.env.A9_TEAM_WALLET_ADDRESS]
     .filter(Boolean).map(v => { try { return addressKey(v); } catch { return null; } }).filter(Boolean);
   const allowedPayToSet = new Set(allowedPayTo);
-  const obligations = ledgerObligations(orders, inbound.values(), payouts, add, network);
+  const obligations = ledgerObligations(orders, inbound, payouts, add, network);
   const nowSec = Math.floor(nowMs / 1000);
 
   for (const o of orders) {
-    ordersByStatus[o.status] = (ordersByStatus[o.status] || 0) + 1;
     if (!ORDER_STATUSES.has(o.status)) add('ORDER_UNKNOWN_STATUS', `unknown order status ${o.status}`, o.order_id);
     const a9 = n(o.a9_amount_raw);
     const ton = n(o.ton_nano);
@@ -165,15 +192,13 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
       }
       const final = o.status === 'COMPLETED' || (returning && o.status !== 'REFUND_PENDING' && o.status !== 'REFUND_SENT');
       const sent = ['PAYOUT_SENT', 'REFUND_SENT'].includes(o.status);
-      const p = delivery ? payoutByOrder.get(o.order_id) : refundByInbound.get(o.inbound_tx_hash);
-      const duplicateIds = delivery
-        ? (payoutIdsByOrder.get(o.order_id) || [])
-        : (refundIdsByInbound.get(o.inbound_tx_hash) || []);
+      const linked = delivery ? payoutByOrder.get(o.order_id) : refundByInbound.get(o.inbound_tx_hash);
+      const p = linked?.[0];
       const amount = delivery ? a9 : refund;
       if (p) {
         // Every payout row linked to this obligation is marked tracked so the
         // obligation is counted exactly once, never once per order and again per payout.
-        for (const id of duplicateIds) tracked.add(id);
+        for (const row of linked) tracked.add(row.payout_id);
         if (p.order_id !== o.order_id || !o.inbound_tx_hash || o.inbound_tx_hash !== p.inbound_tx_hash ||
             (delivery && addressKey(p.recipient) !== addressKey(o.wallet_address))) {
           add('PAYOUT_BINDING_MISMATCH', 'payout belongs to a different order, inbound or recipient', o.order_id);
@@ -236,16 +261,19 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
   }
 
   // Orders paid but whose chest job never materialised are reported (card delivery tracked separately).
-  const jobRows = all(db, 'SELECT order_id, status, last_error FROM quest_card_chest_jobs ORDER BY order_id');
-  const jobsByOrder = new Map(jobRows.map(j => [j.order_id, j]));
-  const ordersById = new Map(orders.map(o => [o.order_id, o]));
-  for (const job of jobRows) {
+  const jobsByOrder = new Map();
+  const jobs = db.prepare(`SELECT j.order_id, j.status, j.last_error,
+      EXISTS (SELECT 1 FROM presale_orders o WHERE o.order_id IS j.order_id
+        AND typeof(j.order_id) != 'blob') AS linked
+    FROM quest_card_chest_jobs j ORDER BY j.order_id`);
+  for (const job of jobs.iterate()) {
+    jobsByOrder.set(job.order_id, job);
     if (job.status === 'DEAD_LETTER') {
       add('CHEST_JOB_DEAD_LETTER', `card job dead-lettered${job.last_error ? ': ' + job.last_error : ''}`, job.order_id);
     } else if (job.status === 'NEEDS_REVIEW') {
       add('CHEST_JOB_NEEDS_REVIEW', `card job needs review${job.last_error ? ': ' + job.last_error : ''}`, job.order_id);
     }
-    if (!ordersById.has(job.order_id)) add('CHEST_JOB_ORPHAN', 'card job has no matching order', job.order_id);
+    if (!job.linked) add('CHEST_JOB_ORPHAN', 'card job has no matching order', job.order_id);
   }
   for (const o of orders) {
     const job = jobsByOrder.get(o.order_id);
@@ -258,7 +286,7 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
   }
 
   const summary = {
-    orders: orders.length,
+    orders: orderCount,
     ordersByStatus,
     payouts: payouts.length,
     payoutsByStatus,
@@ -318,6 +346,9 @@ export function reconcile(db, { nowMs = Date.now(), stuckSec = 900, network = 'm
     reservePolicy: cardLiability.reservePolicy,
     missingTables: cardLiability.missingTables || [],
   };
+  for (const issue of cardLiability.anomalies) {
+    if (issue.code === 'CARD_MARKET_ORPHAN_EVENT') add(issue.code, issue.detail, issue.key);
+  }
   if (cardLiability.status === 'ACTION_REQUIRED') {
     const c = cardLiability.counts;
     if (c.marketOpen > 0) add('CARD_MARKET_LIABILITY_OPEN', `card market open/refund items: ${c.marketOpen} (partial=${c.marketPartialPayment}, refundReview=${c.marketRefundReview}, refundQueue=${c.marketRefundQueueUnresolved})`, 'card-liability');

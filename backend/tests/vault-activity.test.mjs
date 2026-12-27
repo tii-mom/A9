@@ -98,3 +98,81 @@ test('other activity keeps warm-up reservations, valid invites, assists, and rew
   assert.deepEqual(rows.items.map(row => row.type).sort(), ['assist', 'warmup_invite', 'warmup_reservation', 'warmup_reward'].sort());
   assert.equal(rows.items.find(row => row.type === 'warmup_reward').detail.tier, 'T2');
 });
+
+test('a D1 activity page batches independent branches, preserves tied roles and rejects partial snapshots', async () => {
+  const db = await fixture();
+  for (const [id, seller] of [['listing2', other], ['listing3', wallet]]) {
+    await db.prepare(`INSERT INTO quest_card_listings
+      (listing_id,card_id,seller_user_id,buyer_user_id,seller_wallet_key,seller_wallet_address,
+       tier,face_value_raw,ask_a9_raw,status,created_at,updated_at)
+      VALUES (?,?,?,?,?,?,'T1','100','500','FILLED',108,108)`).bind(id,id,seller,wallet,seller,seller).run();
+  }
+  const before = db.dump();
+  const batch = db.batch;
+  let calls = 0;
+  db.batch = async stmts => {
+    calls++;
+    const results = await batch(stmts);
+    assert.ok(results.every(r => r.results.length <= 2));
+    return results;
+  };
+  const args = { accountId: wallet, walletKey: wallet, limit: 1, cursor: '109:event:event1' };
+  const rows = [];
+  for (let i = 0; i < 3; i++) {
+    const page = await readVaultActivity(db, args);
+    assert.deepEqual(page, await readVaultActivity({ prepare: db.prepare }, args));
+    rows.push([page.items[0].id, page.items[0].detail.role]);
+    args.cursor = page.nextCursor;
+  }
+  assert.equal(calls, 3);
+  assert.deepEqual(rows, [['market:listing3','seller'], ['market:listing2','buyer'], ['market:listing1','seller']]);
+  for (const bad of [null, { success: false, results: [] }, { results: null }]) {
+    db.batch = async stmts => [bad, ...(await batch(stmts)).slice(1)];
+    await assert.rejects(readVaultActivity(db, args), /Incomplete activity records/);
+  }
+  db.batch = async () => [];
+  await assert.rejects(readVaultActivity(db, args), /Incomplete activity records/);
+  assert.equal(db.dump(), before);
+});
+
+test('order pages keep all eleven receipt fields, ignore unrelated refunds and reject truncated data', async () => {
+  const db = await fixture();
+  const args = { accountId: wallet, walletKey: wallet, category: 'chest', limit: 1 };
+  await db.prepare(`UPDATE presale_orders SET sku_id='chest_bronze', payout_tx_hash='delivery',
+    bonus_a9_raw='9007199254740993', refund_ton_nano='500' WHERE order_id='order1'`).run();
+  await db.prepare(`INSERT INTO quest_card_chest_drop_plans
+    (order_id,slot_index,user_id,sku_id,tier,status,created_at,updated_at)
+    VALUES ('order1',1,?,'chest_bronze','T1','MINTED',1,1),
+           ('order1',2,?,'chest_bronze','T2','PLANNED',1,1)`).bind(wallet,wallet).run();
+  await db.prepare("INSERT INTO quest_card_chest_jobs(order_id,completed_at,next_attempt_at,status) VALUES ('order1',1,1,'PENDING')").run();
+  for (const [i, [order, kind, status]] of [
+    ['order1','REFUND','CONFIRMED'], ['order1','REFUND','CONFIRMED'], ['order1','REFUND','SENT'],
+    ['order1','A9','CONFIRMED'], ['legacy','REFUND','CONFIRMED'], ['unrelated','REFUND','CONFIRMED'],
+  ].entries()) {
+    await db.prepare(`INSERT INTO presale_payouts(payout_id,order_id,kind,recipient,amount,query_id,status,tx_hash,created_at,updated_at)
+      VALUES (?,?,?,'recipient','500','query',?,?,1,?)`).bind('p'+i,order,kind,status,'tx'+i,i).run();
+  }
+  const before = db.dump();
+  const first = await readVaultActivity(db,args);
+  assert.equal(first.items[0].id, 'chest:chest1');
+  const second = await readVaultActivity(db,{...args,cursor:first.nextCursor});
+  assert.deepEqual(second.items, [{
+    id:'order:order1', time:100, category:'chest', type:'purchase',
+    detail:{status:'COMPLETED',sku:'chest_bronze',inboundHash:hash,payoutHash:'delivery',
+      paidNano:'1050000000',baseRaw:'1500000000000',bonusRaw:'9007199254740993',
+      refundNano:'500',refundHash:'tx1',deliveredCards:1,deliveryStatus:'PENDING'},
+  }]);
+  const last = await readVaultActivity(db,{...args,cursor:second.nextCursor});
+  assert.equal(last.items[0].id, 'order:legacy');
+  assert.equal(last.items[0].detail.refundHash, 'tx4');
+  assert.equal(last.items[0].detail.paidNano, null);
+  assert.equal(last.nextCursor, null);
+  const batch = db.batch;
+  db.batch = async statements => {
+    const values = await batch(statements);
+    values[0].results[0].purchase = '["COMPLETED"]';
+    return values;
+  };
+  await assert.rejects(readVaultActivity(db,{...args,cursor:first.nextCursor}), /Incomplete order activity/);
+  assert.equal(db.dump(), before);
+});

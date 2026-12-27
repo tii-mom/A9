@@ -113,3 +113,50 @@ test('admin overview validates runner source and never subtracts its reserved in
     assert.equal(blocked.risk.pauseNewRisk, true);
   }
 });
+
+test('daily order counts and completed revenue use independent cutoffs and exact integer amounts',async()=>{
+  const db = createSqliteD1(MIGRATIONS);
+  const nowSec = 1800000000, since = nowSec - 86400;
+  const insert = db.prepare(`INSERT INTO presale_orders
+    (order_id,wallet_address,wallet_key,ton_nano,a9_amount_raw,memo,status,created_at,updated_at)
+    VALUES (?, ?, ?, '9007199254740993','1', ?, ?, ?, ?)`);
+  for (const [id,status,start,end] of [
+    ['a','COMPLETED',since-99,since], ['b','COMPLETED',since,nowSec],
+    ['old','COMPLETED',since-8,since-1], ['recent','CANCELLED',since,since],
+    ['past','EXPIRED',since-5,nowSec], ['named','__proto__',since,since],
+  ]) await insert.bind(id,USER,USER,'memo:'+id,status,start,end).run();
+  const report=await buildOperatorOverview({db,nowSec});
+  assert.equal(report.today.ordersCreated,3);
+  assert.deepEqual(report.today.ordersByStatus,{CANCELLED:1,COMPLETED:1,['__proto__']:1});
+  assert.equal(report.today.completedOrders,2);
+  assert.equal(report.today.completedRevenueNano,'18014398509481986');
+  assert.equal(report.today.unquotedCompletedOrders,2);
+  assert.equal(report.obligations.ordersByStatus.COMPLETED,3);
+  await db.prepare("UPDATE presale_orders SET created_at='bad' WHERE order_id='past'").run();
+  const invalid=await buildOperatorOverview({db,nowSec});
+  assert.equal(invalid.today.ordersCreated,null);
+  assert.equal(invalid.risk.pauseNewRisk,true);
+  assert.ok(invalid.errors.includes('INVALID_ORDER_FIELDS'));
+  assert.deepEqual(invalid.today.ordersByStatus,{});
+  assert.equal(invalid.today.unquotedCompletedOrders,null);
+  assert.deepEqual(invalid.obligations.ordersByStatus,report.obligations.ordersByStatus);
+  await db.prepare("UPDATE presale_orders SET created_at=? WHERE order_id='past'").bind(since-5).run();
+  await db.prepare('ALTER TABLE presale_orders RENAME COLUMN bonus_rolled TO legacy_bonus').run();
+  const legacy=await buildOperatorOverview({db,nowSec,reconcileReport:{summary:{obligations:report.obligations}}});
+  assert.deepEqual(legacy.today,report.today);
+});
+
+test('an unavailable order rollup cannot silently publish zero unquoted completions', async () => {
+  const db = createSqliteD1(MIGRATIONS);
+  for (const failure of [null, new Error('database busy'), new Error('no such column: amount')]) {
+    const unavailable={prepare(sql){
+      if (sql.includes('WITH totals')) throw failure;
+      return db.prepare(sql);
+    }};
+    const report=await buildOperatorOverview({db:unavailable});
+    assert.equal(report.today.ordersCreated,null);
+    assert.equal(report.today.unquotedCompletedOrders,null);
+    assert.ok(report.errors.includes('QUERY_FAILED: presale_orders'));
+    assert.ok(report.risk.pauseNewRisk);
+  }
+});

@@ -205,9 +205,14 @@ export async function handleQuestCardsRoutes(ctx) {
 
   if (method === 'GET' && pathname === '/api/market/listings') {
     if (!questCardEngine) return err('QUEST_CARDS_DISABLED', 'quest card engine not configured', 503);
+    const { view } = query;
+    if (view !== undefined && view !== 'page' && view !== 'floors') {
+      return err('BAD_REQUEST', 'unsupported market view', 400);
+    }
     const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
     const curRoundId = serverRoundId > 0 ? serverRoundId : (query.roundId ? Number(query.roundId) : 0);
     return ok(await questCardEngine.listMarketListings({
+      view,
       tier: query.tier || null,
       limit: query.limit ? Number(query.limit) : 50,
       offset: query.offset ? Number(query.offset) : 0,

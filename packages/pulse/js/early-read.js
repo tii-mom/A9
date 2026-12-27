@@ -34,5 +34,7 @@
   }
   // Keep both outcomes so a fast 503 cannot hide a concurrent Retry-After.
   const result = Promise.allSettled([read('/api/config'), read('/api/rounds')]);
-  document[key] = { controller, started, result };
+  const pair = document[key] = { controller, started, result };
+  // Only a rendering hint. All outcomes must still pass public-data checks.
+  result.then(()=>{ pair.settled = true; });
 })();

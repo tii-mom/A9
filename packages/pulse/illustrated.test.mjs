@@ -91,6 +91,14 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
       assert.equal(await page.locator('head link[rel="icon"][href^="/mark.svg?v="]').count(),1);
       assert.equal(await page.locator('head link[rel="icon"][href^="/favicon.ico?v="]').count(),1);
       assert.match(await page.locator('.hero small').first().textContent(),/v17\.5/);
+      // Check the parsed rows, including hidden examples, after HTML omits
+      // optional end tags. No column can merge with the next cell or row.
+      const tables = await page.locator('table').evaluateAll(tables=>tables.map(table=>[
+        table.tHead.rows.length, table.tBodies.length, table.rows.length,
+        [...new Set([...table.rows].map(row=>row.cells.length))]
+      ]));
+      assert.deepEqual(tables,[[1,1,4,[4]],[1,1,4,[4]],[1,1,10,[2]],[1,1,4,[4]],
+        [1,1,4,[3]],[1,1,27,[4]],[1,1,6,[3]]]);
       const riskText = (await page.innerText('body')).replace(/\s+/g,' ');
       if(en){
         assert.match(riskText,/Each stake is tiered by when it was credited after the round opened: credited less than 6 hours after opening is early; credited at hour 6 or later \(including exactly at hour 6\) is late\./);
