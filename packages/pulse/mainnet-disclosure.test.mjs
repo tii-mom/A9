@@ -49,67 +49,72 @@ const FORBIDDEN_MAINNET_TEXT = [
 
 const REQUIRED_MAINNET_DOC_PHRASES = {
   zh: [
-    '2,435 个名额',
-    '2,435 个基础预算名额',
+    '基础预算共 2,435 份',
     '实际结算轮数可能超过 2,435 轮',
-    '空轮和中止不占名额',
-    '无论通关与否',
-    '未划拨余额除以剩余名额',
-    '按当轮用户可分配额占当轮用户奖金预算的比例计提团队份额',
-    '本轮用户可分配额 ÷ 本轮用户奖金预算',
-    '未释放的团队余额自动结转至后续轮次',
-    '合约计提额不代表团队钱包已实际到账',
-    '名额用完后只分滚存',
-    '用户池未划拨余额和用户滚存同时归零',
-    '终局后旧票仍可按原规则领取',
-    '若本轮进入终局则全部销毁',
-    '仅作为满池示例',
+    '正常结算就用一份，过不过关都算',
+    '无人锁仓或中止不占份数',
+    '预留的预算和以前留下的钱各回原处，不再销毁',
+    '还没安排到各轮的余额 ÷ 剩余份数',
+    '用户本轮基础金额加上以前留下的奖励，就是本轮奖金预算',
+    '团队份额 =（本轮团队基础金额 + 团队以前留下的钱）× 大家能分的奖金 ÷ 本轮奖金预算',
+    '舍去不足 0.000000001 A9 的零头，没分的留给以后',
+    '算出份额不代表已经到账，要另查团队钱包',
+    '份数用完后，只能分以前留下的奖励',
+    '还没安排到各轮的钱和历轮留下的钱都为零，才结束',
+    '旧凭证仍可按原规则领取',
+    '用户奖金预算销毁一半，其余留给下轮',
+    '团队本轮基础金额全部销毁',
+    '团队以前留下的钱通常销毁一半，若这次结算后整个计划结束，则全部销毁',
+    '按 0.000000001 A9 向上取整',
+    '假设两边都存到上限，各除以 2,435 并舍去零头',
     FIRST_USER_BASE,
     FIRST_TEAM_BASE,
-    '低参与示例',
+    '若大家只锁了 100 A9 并过关，按 5 倍上限共分 500 A9',
     '85.714285714 A9',
     '492,727.427398064 A9',
-    '不代表注资已批准或已发生',
-    '不构成收益承诺',
-    '未解锁奖金不能折价急提',
-    '锁仓期内仍可提前解押',
+    '不代表资金已获批或已存入，也不保证收益',
+    '个人按本金占比分，舍去零头后可能为零',
+    '未解锁的奖金即使少拿一些也不能提前领',
+    '锁仓期内仍可提前退出',
     '锁仓另附 0.30 GRAM',
-    '附款下限为 0.22 GRAM',
-    '提前解押为 0.34 GRAM',
-    '有存储欠费时，两项下限都可能提高',
-    '从附款中扣除退回款，钱包发起费另计',
+    '领取或退本至少附 0.22 GRAM',
+    '提前退出至少附 0.34 GRAM',
+    '欠存储费时，这两项最低金额都可能提高',
+    '实付要减去退回款，再加钱包发起费',
   ],
   en: [
-    '2,435 slots',
-    '2,435 base budget slots',
+    '2,435 base budgets',
     'actual settled rounds may exceed 2,435',
-    'Empty and aborted rounds use no slot',
-    'pass or fail',
-    'divides its unallocated balance by the remaining slots',
-    'accrues a proportional team share rounded down to the smallest A9 unit',
-    'round user distributable amount ÷ round user reward budget',
-    'unreleased team balance carries forward to later rounds',
-    'Accrued contract shares are not proof of wallet receipt',
-    'only carryover funds further rounds',
-    'both the unallocated user balance and user carryover are zero after settlement',
+    'Empty or stopped rounds use none',
+    'Both the reserved budget and prior savings go back where they came from. Nothing extra burns',
+    'with A9 still locked uses one, pass or fail',
+    'divide funds not yet assigned to rounds by the remaining count',
+    'Add saved user rewards to the user base to get this round’s bonus budget',
+    'Team share = (team base + prior team savings) × bonus available to users ÷ bonus budget',
+    'Round down to 0.000000001 A9. Save the rest for later rounds',
+    'Check the team wallet separately to confirm receipt',
+    'rounds use only saved rewards',
+    'both unused user funds and savings from earlier rounds are zero after settlement',
     'Earlier tickets remain claimable under their original rules',
-    'all team carryover burns',
-    'Illustrative full-pool example only',
+    'half the user budget burns. Save the rest for the next round',
+    'The full team base burns, plus half of prior team savings',
+    'If this settlement ends the program, all prior team savings burn',
+    'Round each half burned up to 0.000000001 A9',
+    'If both sides are fully funded, divide each by 2,435 and round down',
     FIRST_USER_BASE,
     FIRST_TEAM_BASE,
-    'Low-participation example',
+    'suppose users lock just 100 A9 and pass. The 5× cap limits the total bonus to 500 A9',
     '85.714285714 A9',
     '492,727.427398064 A9',
-    'does not imply funding is approved or completed',
-    'nor does it promise any return',
-    'cannot be withdrawn early at a discount',
+    'does not imply funding is approved or completed, nor does it promise any return',
+    'Your share depends on your stake and may round down to zero',
+    'cannot take locked rewards early, even for a smaller amount',
     'still exit during the staking window',
-    'Attach 0.30 GRAM to stake',
-    '0.22 GRAM for a standard claim or refund',
-    '0.34 GRAM for early exit',
-    'Outstanding storage fees can raise either minimum',
-    'Subtract returned funds',
-    'Wallet sending fees apply separately',
+    'Attach 0.30 GRAM to lock A9',
+    'at least 0.22 GRAM to claim or get a refund',
+    'at least 0.34 GRAM to exit early',
+    'Unpaid storage fees can raise either minimum',
+    'Subtract returned funds and add wallet sending fees',
   ],
 };
 
@@ -131,6 +136,7 @@ test('mainnet mini and web publish v17.4 C rules without legacy v17.3 budgets or
 
     for (const [doc, html] of [
       ['greenpaper', mainPaper],
+      ['greenpaper/en', mainPaperEn],
       ['terms', mainTerms],
       ['privacy', mainPrivacy],
       ['index', mainIndex],
@@ -141,9 +147,12 @@ test('mainnet mini and web publish v17.4 C rules without legacy v17.3 budgets or
     }
 
     // Mainnet greenpaper & terms must include all verified C disclosures and retain legitimate constants.
-    for (const [doc, html] of [['greenpaper', mainPaper], ['terms', mainTerms]]) {
+    const {zh, en} = REQUIRED_MAINNET_DOC_PHRASES;
+    for (const [doc, html, required] of [['greenpaper', mainPaper, zh], ['greenpaper/en', mainPaperEn, en], ['terms', mainTerms, [...zh, ...en]]]) {
       const stripped = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
-      for (const phrase of [...REQUIRED_MAINNET_DOC_PHRASES.zh, ...REQUIRED_MAINNET_DOC_PHRASES.en]) {
+      assert.doesNotMatch(stripped, /划拨|结转|指纹|滚存|计提|fingerprint|unallocated|carryover/i);
+      if (doc !== 'terms') assert.ok(!stripped.includes(doc === 'greenpaper' ? en[0] : zh[0]), 'Ship only this edition’s disclosures');
+      for (const phrase of required) {
         assert.ok(stripped.includes(phrase), `${surface}/${doc} missing "${phrase}"`);
       }
       assert.ok(stripped.includes('7,000,000,000 A9'), `${surface}/${doc} keeps user pool cap`);
@@ -153,16 +162,19 @@ test('mainnet mini and web publish v17.4 C rules without legacy v17.3 budgets or
     // the tier, exactly 6h is late, and early/late portions on one ticket split.
     const paperText = mainPaper.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
     const paperEnText = mainPaperEn.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    for (const text of [paperText, paperEnText]) {
+      assert.doesNotMatch(text, /v\d+\.\d+|主网|mainnet|A9_CARD_V\d+|batch_\d+/i, `${surface}/no developer labels in the greenpaper`);
+    }
     const termsText = mainTerms.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
     assert.match(termsText, /按每笔本金在开轮后的入账时间分档：\s*不足\s*6\s*小时\s*入账的部分损失本金的\s*5%\s*，\s*刚好满\s*6\s*小时\s*及之后入账的部分损失\s*10%\s*。\s*同一凭证跨两段入账的，按各段金额分别计算。/, `${surface}/terms tier wording`);
     assert.match(termsText, /each deposit is tiered by when it was credited after the round opened: a deposit credited less than\s*6\s*hours\s*after opening loses\s*5%\s*of principal, and a deposit credited at hour\s*6\s*or later \(including exactly at hour 6\) loses\s*10%\s*\. If one ticket has deposits in both tiers, each portion is calculated separately\./i, `${surface}/terms tier wording (en)`);
     assert.match(termsText, /Failed · Credited before hour 6 5% 未通关 · 开轮满 6 小时 起入账 Failed · Credited at hour 6 or later 10%/, `${surface}/terms summary labels`);
-    assert.match(paperText, /每笔本金按开轮后的入账时间分档：不足 6 小时入账按早段，刚好满 6 小时及之后入账按晚段。/, `${surface}/greenpaper tier wording`);
-    assert.match(paperText, /失败 · 开轮后不足 6 小时入账 95 5 失败 · 开轮满 6 小时起入账（含 6 小时整） 90 10 失败 · 早 40 \+ 晚 60（混合分段） 92 8/, `${surface}/greenpaper tier table`);
+    assert.match(paperText, /从开轮开始算，看每笔本金何时入账。不到 6 小时算早段，刚好满 6 小时及以后算晚段。/, `${surface}/greenpaper tier wording`);
+    assert.match(paperText, /没过关 · 早段 95 5 没过关 · 晚段 90 10 没过关 · 早 40 \+ 晚 60 92 8 锁仓期提前退出 85 15 技术中止 · 未退出有效本金 100 0/, `${surface}/greenpaper tier table`);
     assert.match(paperText, /40×95% \+ 60×90% = 38 \+ 54 = 92/, `${surface}/greenpaper mixed example`);
-    assert.match(paperEnText, /Each stake is tiered by when it was credited after the round opened: credited less than 6 hours after opening is early; credited at hour 6 or later \(including exactly at hour 6\) is late\./, `${surface}/greenpaper tier wording (en)`);
-    assert.match(paperEnText, /Miss · credited less than 6 hours after opening 95 5 Miss · credited at hour 6 or later 90 10 Miss · 40 early \+ 60 late \(mixed tiers\) 92 8/, `${surface}/greenpaper tier table (en)`);
-    assert.match(paperEnText, /40 early \+ 60 late: 40×95% \+ 60×90% = 38 \+ 54 = 92/, `${surface}/greenpaper mixed example (en)`);
+    assert.match(paperEnText, /Count from the start of the round\. A deposit credited before hour 6 is early\. Exactly 6 hours or later is late\./, `${surface}/greenpaper tier wording (en)`);
+    assert.match(paperEnText, /Miss · early 95 5 Miss · late 90 10 Miss · 40 early \+ 60 late 92 8 Exit during staking 85 15 Abort · active eligible stake 100 0/, `${surface}/greenpaper tier table (en)`);
+    assert.match(paperEnText, /40 early \+ 60 late gives 40×95% \+ 60×90% = 38 \+ 54 = 92/, `${surface}/greenpaper mixed example (en)`);
     assert.doesNotMatch(mainPaper + mainTerms, /锁仓后 6 小时内入账|开轮不足 6 小时|前 6 小时锁仓损失|Credited in the first 6 hours|stakes credited in the first 6 hours lose|stakes credited at or after hour/, `${surface}/old tier wording removed`);
     assert.ok(mainPaper.includes('10,000,000,000 A9'), `${surface}/greenpaper keeps initial supply`);
     assert.ok(mainPaper.includes('1,000 A9') && mainPaper.includes('5,000 A9'), `${surface}/greenpaper keeps example numbers`);

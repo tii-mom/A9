@@ -598,7 +598,7 @@ export function demoConsumeStakeCards(cardIds = [], roundId = 3, state = null, e
       type: en ? `Round ${rId} demo entry × ${targets.length}` : `第 ${rId} 轮冲关卡参赛（${targets.length} 张）`,
       source: targets.map((c) => c.tier).join(' + '),
       amount: `${raw(totalFaceRaw)} A9`,
-      status: en ? 'Demo cards used' : '模拟已核销',
+      status: en ? 'Demo cards used' : '模拟已用卡',
       time: en ? 'Just now' : '刚刚',
       cat: 'user',
     });

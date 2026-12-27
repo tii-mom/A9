@@ -146,7 +146,7 @@ test('interactive demo', async t => {
     await click('[data-action=review]');
     await click('[data-action=stake]');
     await click('dialog [data-action=details]');
-    assert.match(await find('dialog').textContent(),/买卡实付.*待核验/s);
+    assert.match(await find('dialog').textContent(),/买卡实付.*待确认/s);
   });
 
   await t.test('approximate percentages never round a still-locked reward to 100%',async t=>{
@@ -210,7 +210,7 @@ test('interactive demo', async t => {
     await click('[data-action=claim-now]');
     await find('[data-mode=receipt]').waitFor();
     assert.equal(await find('.figure').textContent(),'+110 A9');
-    assert.match(await find('dialog').textContent(),/R01-000001.*钱包实收.*待核验/s);
+    assert.match(await find('dialog').textContent(),/R01-000001.*钱包实收.*待确认/s);
     await back();
     assert.equal(await find('.balance-number').textContent(),'48,310.00');
     assert.equal(await find('.reward-number').textContent(),'3,200.00');
@@ -223,9 +223,9 @@ test('interactive demo', async t => {
     const {page,find,click,back}=await setup(t,'?scene=pending#/rewards');
     await find('.vault-message').waitFor();
     await click('.vault-passes [data-id="1"]');
-    assert.match(await find('dialog[open]').textContent(),/领取在途.*110 A9.*钱包实收.*待核验/s);
+    assert.match(await find('dialog[open]').textContent(),/领取处理中.*110 A9.*钱包实收.*待确认/s);
     assert.equal(await find('[data-action=claim],[data-action=claim-now]').count(),0);
-    for(const [scene,refund,net] of [['failed-early','950','−95'],['failed-late','900','−145'],['aborted','1,000','待核验'],['zero-reward','100','待核验']]){
+    for(const [scene,refund,net] of [['failed-early','950','−95'],['failed-late','900','−145'],['aborted','1,000','待确认'],['zero-reward','100','待确认']]){
       await page.goto(origin+'/?scene='+scene+'#/rewards');
       await click('.vault-passes [data-id="1"]');
       const content=await find('dialog[open]').textContent();
@@ -422,9 +422,10 @@ test('interactive demo', async t => {
       : /all your principal plus 20%.*14 days.*wallet/s);
     await click('dialog details summary');
     const rules=await find('dialog .rule .report-list').innerText();
+    assert.doesNotMatch(rules,/v17\.\d/);
     assert.match(rules,lang==='zh'
-      ?/v17.4 C 演示.*2,435.*通关与否.*空轮和中止不占名额.*5 倍.*向上取整销毁.*只分滚存.*终局后旧票.*未上线/s
-      :/v17.4 C demo.*2,435.*pass or fail.*Empty and aborted.*no slot.*5×.*rounded up.*only carryover.*remain claimable.*offline/s);
+      ?/本地演示.*2,435.*通关与否.*空轮和中止不占名额.*还没分配的 A9 除以剩余名额，舍去零头.*加上轮留下的 A9.*5 倍.*向上取整销毁.*只分以前留下的 A9.*用户奖励全部用完.*结束后仍能按原规则领取往期奖励和本金.*未上线/s
+      :/Local demo.*2,435.*pass or fail.*Empty and aborted.*no slot.*remaining funds by the slots left and round down.*5×.*rounded up.*only funds saved from earlier rounds.*user pool runs out.*remain claimable.*offline/s);
     await back();
     assert.equal(await find('dialog .switcher [aria-pressed=true]').getAttribute('data-key'),'trophy');
     assert.equal(await find('dialog [data-action=rules]:focus').count(),1);

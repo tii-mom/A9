@@ -19,7 +19,10 @@ async function build(t, network = 'mainnet', surface = 'web') {
 test('official web tree carries canonical, share and crawler metadata without demo or testnet strings', async t => {
   const dir = await build(t);
   const index = String(await readFile(join(dir, 'index.html')));
-  assert.match(index, /<title>A9 · 涨价解锁协议 · Price-Unlock on TON<\/title>/);
+  const title = '价格解锁\u00a0\u00a0冲关A9';
+  assert.ok(index.includes('<title>' + title + '</title>'));
+  assert.ok(index.includes('<meta property="og:title" content="' + title + '">'));
+  assert.ok(index.includes('<meta name="twitter:title" content="' + title + '">'));
   assert.match(index, /<meta name="robots" content="index,follow">/);
   assert.match(index, /<link rel="canonical" href="https:\/\/a9\.lat\/">/);
   assert.match(index, /hreflang="en" href="https:\/\/a9\.lat\/\?lang=en"/);
@@ -46,8 +49,8 @@ test('official web tree carries canonical, share and crawler metadata without de
   assert.match(live, /SERVICE_NOT_READY/);
   assert.match(live, /开轮后不足 6 小时入账损失 5%/);
   assert.match(live, /刚好满 6 小时及之后入账损失 10%/);
-  assert.match(live, /开轮后每笔本金的入账时间分档/);
-  assert.match(live, /同一凭证跨两段入账的，各段分别计算/);
+  assert.match(live, /从开轮算起，看每笔本金何时到账。不到 6 小时损失 5%，刚好满 6 小时及之后损失 10%/);
+  assert.match(live, /同一笔锁仓分两段到账，各段分别计算/);
   assert.doesNotMatch(live, /锁仓后 6 小时内入账|First 6 hours after opening|6 hours or more after opening/);
 });
 

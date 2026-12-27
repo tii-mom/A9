@@ -65,8 +65,13 @@ a:focus-visible{outline:2px solid currentColor;outline-offset:-5px}
 }
 </style></head><body><main><img src="/mark.svg" alt="A9"><h1>4<span>0</span>4</h1>
 <p>页面不存在 · <span lang="en">Page not found</span></p><a href="/">A9 首页 · <span lang="en">Home</span></a></main></body></html>\n`;
-const early = readFileSync(new URL('./js/early-read.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
-if (/<\/script/i.test(early)) throw Error('Review public read script');
+// Hash the exact classic script shipped in the document. The inline
+// policy and the response header must always describe the same bytes.
+const {code:early,warnings:earlyWarnings} = await transform(
+  readFileSync(new URL('./js/early-read.js',import.meta.url),'utf8'),
+  {minify:true,charset:'utf8',target:'es2022'},
+);
+if (!early || earlyWarnings.length || /<\/script/i.test(early)) throw Error('Review public read script');
 const hash = createHash('sha256').update(early).digest('base64');
 const policy = "default-src 'none'; script-src 'self' 'sha256-"+hash+"'; connect-src 'self'; manifest-src 'self'; worker-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
@@ -123,9 +128,9 @@ async function bundle(network, surface) {
   return code;
 }
 
-const officialTitle = 'A9 · 涨价解锁协议 · Price-Unlock on TON';
-const officialDescription = 'A9 是基于 TON 的涨价解锁挑战：锁仓 24 小时，冲价 12 小时，12 段中至少 8 段均价达到目标价即可通关。查看玩法规则、本金损失风险、70 亿 A9 奖励池的达标释放条件与 14 天逐秒解锁机制。';
-const officialDescriptionEn = 'A9 is a price-unlock challenge on TON: stake for 24 hours, then a 12-hour price challenge where at least 8 of 12 intervals must reach the target price. Read the rules, principal-loss risks, and how the 7B A9 reward pool is released and unlocked over 14 days.';
+const officialTitle = '价格解锁\u00a0\u00a0冲关A9';
+const officialDescription = '前 24 小时可以锁入 A9。接下来 12 小时，每小时看一次均价。至少 8 个小时的均价达到目标才算通关。未通关或提前退出会损失部分本金。';
+const officialDescriptionEn = 'You have 24 hours to lock A9. We then check the average price each hour for 12 hours. Reach the target in at least 8 hours to pass. If you miss or leave early, you lose part of your A9.';
 const officialUrl = 'https://a9.lat/';
 // Crawler, canonical and share metadata for the official site only. The testnet
 // and mini trees stay byte-identical to the read-only packages.
@@ -138,18 +143,18 @@ function officialHead() {
 <link rel="alternate" hreflang="x-default" href="${officialUrl}">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="A9">
-<meta property="og:title" content="A9 · 涨价解锁协议">
+<meta property="og:title" content="${officialTitle}">
 <meta property="og:description" content="${officialDescription}">
 <meta property="og:url" content="${officialUrl}">
 <meta property="og:image" content="${officialUrl}share/a9-mainnet-1200x630.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="A9 · Price-Unlock on TON">
+<meta property="og:image:alt" content="${officialTitle}">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:locale:alternate" content="en_US">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:site" content="@A9_Ton">
-<meta name="twitter:title" content="A9 · 涨价解锁协议">
+<meta name="twitter:title" content="${officialTitle}">
 <meta name="twitter:description" content="${officialDescriptionEn}">
 <meta name="twitter:image" content="${officialUrl}share/a9-mainnet-1200x630.png">
 <script type="application/ld+json">${JSON.stringify({
@@ -179,7 +184,7 @@ function page(html,network,surface='mini') {
 <meta name="theme-color" content="#03090c"><meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="${policy}">
 <script>${early}</script>
-<title>${official ? officialTitle : 'A9 · Pulse'}</title>
+<title>${network === 'mainnet' ? officialTitle : 'A9 · Testnet'}</title>
 ${iconLinks}
 ${official ? officialHead() + '\n' : ''}${installHead(network)}
 <link rel="preload" href="./fonts/rubik-ui.woff2" as="font" type="font/woff2" crossorigin>
@@ -474,7 +479,7 @@ export async function versionAssets(files) {
     versions['/'+name] = createHash('sha256').update(files.get(name)).digest('hex').slice(0,16);
   };
   for (const name of files.keys()) {
-    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|wallet\.js)$/.test(name)) record(name);
+    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|wallet\.js|greenpaper\/reader\.js)$/.test(name)) record(name);
   }
   // Keep external metadata and URLs with their own query strings untouched.
   const stamp = text => text.replace(/(url\(["']?|(?:src|srcset|href|data-art)=["']|import\(["'])(\.\/|\/)?([\w./-]+)(?=["')])/g,
@@ -521,11 +526,12 @@ export async function versionAssets(files) {
     let html = String(bytes);
     if (name === 'index.html') {
       if (!html.includes(shellLinks)) throw Error('Review shell stylesheets');
-      // Start CSS transfer without blocking the inline public reads. Apply
-      // the same URL immediately after them, before the font and metadata.
+      // Let the early public requests start before the larger JS transfer.
+      // The async controller sits below all the nodes it needs.
       html = html.replace('<script>', '<link rel="preload" href="./live.css" as="style">\n<script data-art="./foil/round.avif">')
         .replace(shellLinks, '')
-        .replace('</script>', '</script>\n'+stylesheet('./live.css')+'\n<link rel="modulepreload" href="./live.js">');
+        .replace('</script>', '</script>\n'+stylesheet('./live.css')+'\n<link rel="modulepreload" href="./live.js">')
+        .replace('<script type="module" src="./live.js"', '<script async type="module" src="./live.js"');
     } else if (name === 'terms.html' || name === 'privacy.html') {
       html = html.replace(legal[0], stylesheet('/' + policySheet));
     } else if (name.startsWith('greenpaper/')) {

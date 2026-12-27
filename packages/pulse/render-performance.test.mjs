@@ -25,7 +25,7 @@ for (const surface of ['web','mini']) {
       await pending.waitFor();
       assert.ok(await pending.evaluate(node=>node===window.initialQuest));
       await page.locator('#header [data-action=language]').click();
-      assert.match(await page.title(),/^A9 · Quest · /);
+      assert.match(await page.title(),/^Price Unlock · A9 Quest$/);
       assert.equal(await pending.getAttribute('aria-label'),'Loading quest');
       assert.ok(await pending.evaluate(node=>node===window.initialQuest));
       assert.equal(await page.locator('#app [data-action=guide]').count(),0);
@@ -56,13 +56,13 @@ for (const surface of ['web','mini']) {
     await page.locator('.m-subtabs a[href$=sell]').focus();
     await page.keyboard.press('Enter');
     await page.locator('.m-subtabs [aria-current][href$=sell]:focus').waitFor();
-    assert.match(await page.title(),/^A9 · Market · /);
+    assert.match(await page.title(),/^Market · Price Unlock · A9 Quest$/);
     assert.ok(await guest.evaluate(el=>el.isConnected));
     assert.ok(await tabs.evaluate(el=>el.isConnected));
     assert.ok(await oldOutlet.evaluate(el=>el.isConnected));
     assert.equal(await oldAction.evaluate(el=>el.isConnected),false);
     await page.locator('#header [data-action=language]').click();
-    assert.match(await page.title(),/^A9 · 市场 · /);
+    assert.match(await page.title(),/^市场 · 价格解锁\u00a0\u00a0冲关A9$/);
     assert.equal(await page.locator('.m-subtabs [aria-current]').innerText(),'卖卡');
     assert.equal(await page.locator('.tx-list button').innerText(),'连接钱包');
     assert.equal(await oldOutlet.evaluate(el=>el.isConnected),false);

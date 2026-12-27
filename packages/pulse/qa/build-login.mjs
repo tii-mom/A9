@@ -56,7 +56,7 @@ async function compile(surface,entry) {
           contents=swap(contents,"'-239'","'-3'",6);
           contents=swap(contents,'const canPay = config => (mini || window.top === window) && checkoutAvailable(config, channel);','const canPay = () => false;');
         }
-        if(path.endsWith('/notices-mini.js')) contents=contents.replaceAll('TON 主网','TON 测试网').replaceAll('TON mainnet','TON testnet');
+        if(path.endsWith('/notices-mini.js')) contents=swap(swap(contents,'TON 正式网络','TON 测试网'),'live TON network','TON testnet');
         if(path.endsWith('/return-policy.js')) contents=swap(contents,'https://t.me/A9_TonBot',hosts.mini);
         if(!/\/(notices-mini|wallet)\.js$/.test(path)){
           contents=swap(swap(contents,'https://app.a9.lat',hosts.mini),'https://a9.lat',hosts.web);

@@ -46,7 +46,7 @@ for(const surface of ['mini','web'])test(surface+' exports v17.4 C rules only fo
   await release({surface,out,network:'testnet'});
   const book=await read(demo,'greenpaper/index.html'),terms=await read(demo,'terms.html');
   for(const [doc,html] of [['greenpaper',book],['terms',terms]]){
-    for(const text of ['v17.4 C 本地演示','v17.4 C local demo','2,435 个名额','2,435 slots',
+    for(const text of ['本地演示','Local demo','2,435 个名额','2,435 slots',
       '空轮和中止不占名额','Empty and aborted rounds use no slot','终局后旧票仍可','Earlier tickets remain claimable',
       '用户池未划拨余额和用户滚存同时归零','both the unallocated user balance and user carryover are zero',
       '若本轮进入终局则全部销毁','all team carryover burns','不能折价急提','cannot be withdrawn early at a discount',

@@ -84,7 +84,7 @@ function businessKey(wallet, orderId, match) {
   return [wallet || '', orderId || match || ''].join('|');
 }
 
-export function deliveryObserver({read, owner, session, active, changed, invalid, paint, clear}) {
+export function deliveryObserver({read, owner, session, active, changed, invalid, paint, clear, refreshCountdown}) {
   // 业务状态与 UI version 严格分离：
   // 1) uiVersion 仅用于丢弃过期视图渲染结果，绝不决定 retryAt / failures / inFlight / marker 是否有效。
   // 2) business 保存独立业务重试状态与 wallet+order 归属，仅在显式取消、切单、登出或终态时清理。
@@ -195,7 +195,13 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
     // 同一个 wallet + order 已有飞行中请求：严禁并发重复请求，只挂接最新前台版本续接。
     if (b.inFlight) {
       if (b.inFlight.uiVersion !== v) {
-        b.inFlight.resume = () => { if (renderValid(b, v)) void wake(); };
+        b.inFlight.resume = () => {
+          if (!renderValid(b, v)) return;
+          // A rate limit can arrive after the new view has restored its panel.
+          // Refresh the countdown without replaying the stale delivery result.
+          if (Date.now() < b.retryAt) refreshCountdown?.();
+          void wake();
+        };
       }
       return;
     }
@@ -396,9 +402,9 @@ export function expandDelivery(panel) {
 export function renderDelivery(panel,p,t,close,animate,offline) {
   const {sku,state,item:o}=p;
   const labels={
-    checking:t('付款核验中','Verifying payment'),paid:t('付款已确认','Payment confirmed'),
-    sending:t('A9 发放中','Sending A9'),credit:t('A9 已实收','A9 received'),
-    done:t('冲关卡已入库','Cards in Vault'),review:t('等待核验','Under review'),
+    checking:t('正在确认付款','Verifying payment'),paid:t('付款已确认','Payment confirmed'),
+    sending:t('A9 发放中','Sending A9'),credit:t('A9 已到账','A9 received'),
+    done:t('冲关卡已入库','Cards in Vault'),review:t('等待确认','Under review'),
   };
   const label=labels[state]||orderState(o,t);
   const done=state==='done', credit=done||state==='credit';
@@ -406,9 +412,9 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
   const remainSec = p?.retryAt > Date.now() ? Math.ceil((p.retryAt - Date.now()) / 1000) : 0;
   const note=(offline || remainSec > 0)
     ? (remainSec > 0
-        ? t('请求受限，约 '+remainSec+' 秒后自动重查原单。','Rate limited. Rechecking this order in '+remainSec+'s.')
-        : t('连接暂缓，将自动重查原单。','Reconnecting to this order.')) :
-    state==='credit' ? t('正在核对赠卡入库记录。','Verifying your card deposit.') :
+        ? t('查询太频繁，约 '+remainSec+' 秒后自动查询原订单。请勿重复付款。','Too many requests. Rechecking this order in '+remainSec+'s. Do not pay again.')
+        : t('正在重新连接，稍后自动查询原订单。请勿重复付款。','Reconnecting to this order. Do not pay again.')) :
+    state==='credit' ? t('正在确认赠卡是否已放入金库。','Checking for your cards in the Vault.') :
     done ? '' : t('请勿重复付款。','Do not pay again.');
   const signature=[state,!!(offline || remainSec > 0),remainSec > 0 ? 'wait:'+remainSec : '',t('zh','en'),o?.status,o?.inboundTxHash,o?.payoutTxHash].join('/');
   if (panel.dataset.state===state && panel.signature===signature) return;
@@ -437,7 +443,7 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
   function asset(label,value,ok){
     assets.append(make('dt','',label),make('dd',ok?'received':'',value));
   }
-  const waiting=t('待核验','Pending');
+  const waiting=t('待确认','Pending');
   asset(t('A9 实收','A9 received'),credit ? a9Display(o.totalA9Raw).text+' A9' : waiting,credit);
   const counts=new Map();
   if(done) for(const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
@@ -445,8 +451,8 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
   panel.append(assets);
   if (note) panel.append(make('p','instant-note',note));
   if (o?.inboundTxHash && ['paid','sending','credit','done'].includes(state))
-    panel.insertAdjacentHTML('beforeend',reference(t,t('付款回执','Payment'),'tx',o.inboundTxHash));
-  if (credit) panel.insertAdjacentHTML('beforeend',reference(t,t('实收回执','A9 receipt'),'tx',o.payoutTxHash));
+    panel.insertAdjacentHTML('beforeend',reference(t,t('付款记录','Payment'),'tx',o.inboundTxHash));
+  if (credit) panel.insertAdjacentHTML('beforeend',reference(t,t('到账记录','A9 receipt'),'tx',o.payoutTxHash));
   const vault=make('a','btn '+(done?'primary':''),t('查看金库','View Vault'));
   vault.href='#/rewards?view=orders';
   panel.append(vault);

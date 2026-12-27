@@ -71,7 +71,10 @@ test('only a unique, registered batch_1 genesis execution is shown',async()=>{
   const {payloadSha256,destination}=await encodeAnchor(payload);
   const row={...payload,payloadSha256,anchorAddress:destination,anchoredAt:100,chainTxHash:'a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f'};
   const render=(anchors,extra)=>genesisReference({batch:{batchId:'batch_1'},anchors,...extra},(_,en)=>en);
-  assert.match(render([row]),/Genesis issuance cap/);
+  const proof=render([row]);
+  assert.match(proof,/First batch card limits.*360,880.*1,000,000/);
+  assert.doesNotMatch(proof,/A9_CARD_V1|batch_1|SHA-256/);
+  assert.ok(proof.includes(payloadSha256) && proof.includes(row.chainTxHash));
   for(const anchors of [[],null,[row,row],[null]]) assert.equal(render(anchors),'');
   for(const patch of [{batchId:'batch_2'},{anchorKind:'SUPPLY_SNAPSHOT'},{chainTxHash:'javascript:bad'},{chainTxHash:'ab'.repeat(32)},
     {snapshotSeq:1},{anchorAddress:'other'},{payloadSha256:'b'.repeat(64)},{anchoredAt:0},{roundId:1}])

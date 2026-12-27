@@ -17,7 +17,7 @@ const notice=txt=>`<p class="footnote">${icon('shieldAlert',17)}<span>${txt}</sp
 const button=(key,title,primary=false)=>`<button class="btn wide ${primary?'primary':''}" data-action="${key}">${title}${icon('arrowRight',18)}</button>`;
 function ticketFee(value){
   const label = t('最低附款','Minimum attached');
-  const hint = t('存储欠费可能提高附款。实付需扣除退回款。演示不扣费。',
+  const hint = t('如果欠了存储费，可能要多附一些 GRAM。算实付时要减去退回的金额。演示不扣费。',
     'Storage debt may raise this minimum. Deduct refunds for actual cost. No fee in this demo.');
   return `<aside class="gas">${line('bolt',label,raw(value)+' GRAM')}<small>${hint}</small></aside>`;
 }
@@ -39,9 +39,9 @@ export function metrics(key='target',back=''){
     </div>`+
     line('trend',t('距离目标价','Gap to target'),usd(target-price))+
     notice(t('开轮后第 2 小时的演示价格。冲价期共 12 段，每段 1 小时。至少 8 段均价达到目标价，冲价结束后才通关。','Sample price from hour two. At least 8 of 12 hourly averages must reach the target. The result is settled after the challenge.')):
-    key==='trophy'?heading(t('本轮奖金预算','Round reward budget'),token(budget),key,t('v17.4 C · 本地演示','v17.4 C · Local demo'))+
+    key==='trophy'?heading(t('本轮奖金预算','Round reward budget'),token(budget),key,t('本地演示','Local demo'))+
       line('coins',t('基础额','Base amount'),token(stats.baseRaw))+
-      line('history',t('上轮滚存','Carried over'),token(stats.budgetCarryRaw))+
+      line('history',t('上轮留下','Carried over'),token(stats.budgetCarryRaw))+
       line('flag',t('已结算有效轮','Qualifying rounds settled'),num(stats.scheduledSettled)+' / '+num(fixture.config.scheduledRounds))+
       line('clock',t('剩余名额（含本轮）','Slots left incl. this round'),num(stats.remainingSlots))+
       `<div class="progress-box"><div class="between"><span>${t('通关奖金解锁','Reward release on success')}</span></div>
@@ -82,7 +82,7 @@ export function claimSplit(b,paid=false){
     line('trophy',paid?t('本次奖金','Rewards'):t('可领奖金','Claimable rewards'),paid?token(b.claimableRewardRaw):rewardValue(b,'claimableRewardRaw'));
 }
 
-const checkedAmount=n=>n==null?t('待核验','Unverified'):token(n);
+const checkedAmount=n=>n==null?t('待确认','Unverified'):token(n);
 const aborted=b=>b.roundState==='TECHNICAL_ABORTED';
 const failed=b=>b.roundState==='FAILED_PERMANENT';
 const hasRewards=b=>b.totalRewardRaw!=='0';
@@ -97,7 +97,7 @@ export function cardExpense(c,amount) {
   return line('cards',t('买卡实付（含手续费）','Card paid incl. fee'),checkedAmount(paid))+
     (pass && hasRewards(c)?line('clock',t('即时奖金减卡价','Initial reward less cost'),checkedAmount(netChange(c.immediateRewardRaw,paid))):'')+
     (amount===undefined?'':line('chart',netLabel,checkedAmount(total)))+
-    (aborted(c)?notice(t('本金全额退回。卡片和费用是否退回待核验。','Full principal refund. Card and fee refunds are unverified.')):
+    (aborted(c)?notice(t('本金全额退回。卡片和费用是否退回待确认。','Full principal refund. Card and fee refunds are unverified.')):
     amount===undefined?'':`<p class="fine">${t('净额扣除买卡实付，返还本金不计收益。GRAM 另计。','Net excludes returned principal and deducts card cost. GRAM is separate.')}</p>`);
 }
 
@@ -112,7 +112,7 @@ function rewardHistory(b) {
       line('clock',t('待解锁奖金','Locked rewards'),rewardValue(b,'lockedRemainingRaw')):'')+
     line('check',t('已领本金','Principal claimed'),token(b.claimedPrincipalRaw))+
     line('check',t('已领奖金','Rewards claimed'),token(b.claimedRewardRaw))+
-    line('timer',t('领取在途','Claim in flight'),b.pending?checkedAmount(b.pendingRaw):t('无','None'))+
+    line('timer',t('领取处理中','Claim in flight'),b.pending?checkedAmount(b.pendingRaw):t('无','None'))+
     line('wallet',t('钱包实收','Wallet received'),checkedAmount(b.receivedRaw));
 }
 
@@ -125,7 +125,7 @@ function claimButtons(b) {
 export function settlement(b) {
   const change=BigInt(b.refundRaw)-BigInt(b.amountRaw)+BigInt(b.totalRewardRaw);
   const claimable=b.pending ?
-    notice(t('申请处理中，可领金额和钱包实收待核验，请勿重复申请。','Claim pending. Claimable amount and wallet receipt unverified. Do not resubmit.')):
+    notice(t('申请处理中，可领金额和钱包实收待确认，请勿重复申请。','Claim pending. Claimable amount and wallet receipt unverified. Do not resubmit.')):
     line('coins',t('本次可领','Claimable now'),rewardValue(b))+claimSplit(b);
   return `<div class="pass-ledger"><div class="progress-box">${claimable}${principalLoss(b)}</div>`+
     cardExpense(b,change)+
@@ -199,7 +199,7 @@ export function claim(b,back){
     (hasRewards(b)?`<div class="progress-box claim-progress"><div class="between"><span>${t('奖金已解锁','Rewards unlocked')}</span><b>${text}</b></div>
       ${meter(pct,t('奖金解锁进度','Reward unlock progress'))}
       <div class="between"><span>${t('待解锁奖金','Locked rewards')}</span><b>${rewardValue(b,'lockedRemainingRaw')}</b></div>
-    </div>`:notice(aborted(b)?t('技术中止。退回本金，无奖金。卡片和费用是否退回待核验。','Technical abort. Principal only. Card and fee refunds unverified.'):
+    </div>`:notice(aborted(b)?t('技术中止。退回本金，无奖金。卡片和费用是否退回待确认。','Technical abort. Principal only. Card and fee refunds unverified.'):
       failed(b)?t('本轮未通关，仅退回部分本金。','Round failed. Partial principal refund only.'):t('本轮无奖金，仅退回本金。','No reward. Principal refund only.')))+
     `${line('wallet',t('领取后模拟余额','New demo balance'),state.masked?'••••••':'<span data-reward="balance">'+token(available()+BigInt(b.claimableTotalRaw))+'</span>')}
     ${ticketFee(DEMO_GAS.CLAIM_NANO)}
@@ -216,7 +216,7 @@ export function claimReceipt(b){
     line('wallet',t('当前模拟余额','Demo balance'),state.masked?'••••••':token(available()))+
     (hasRewards(b)?line('clock',t('待解锁奖金','Locked rewards'),token(b.lockedRemainingRaw)):'')+
     line('wallet',t('钱包实收','Wallet received'),checkedAmount(b.receivedRaw))+
-    `<p class="fine">${t('演示不转账，不能作为钱包到账凭证。','No real transfer. This demo is not a wallet receipt.')}</p>`+
+    `<p class="fine">${t('演示不转账，不代表钱包真的收到钱。','No real transfer. This demo is not a wallet receipt.')}</p>`+
     button('close',t('返回金库','Back to vault'),true));
   modal.querySelector('.sheet').dataset.ticket=b.ticketAddress;
 }
@@ -252,12 +252,12 @@ export function records(b,back){
   }).join('');
 
   const summary=b?.canClaim?line('trophy',roundName(b.roundId)+' · '+t('待领取','Claimable'),mask(rewardValue(b))):
-    b?.pending?line('clock',roundName(b.roundId)+' · '+t('领取在途','Pending'),mask(checkedAmount(b.pendingRaw))):
+    b?.pending?line('clock',roundName(b.roundId)+' · '+t('领取处理中','Pending'),mask(checkedAmount(b.pendingRaw))):
     t('本次演示暂无余额变动','No balance changes in this demo session');
   openModal(t('资产记录','Records'),
     `<div class="ledger">${items||summary}</div>
       ${items?'<p class="fine">'+t('仅显示本次演示的余额变动。','Changes in this demo session only.')+'</p>':''}
-      <h3>${t('冲关凭证 · 锁仓本金','Quest passes · Original stake')}</h3>${certificates(true)}
+      <h3>${t('冲关记录 · 锁仓本金','Quest passes · Original stake')}</h3>${certificates(true)}
       <a class="btn wide" href="#/market?tab=trade&view=orders">${t('市场订单','Market orders')}${icon('arrowRight',17)}</a>`,back);
 }
 

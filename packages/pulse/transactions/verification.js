@@ -70,21 +70,21 @@ export function about(t,config={},sheet=false) {
   const periods = [[t('锁仓','Stake'),stakeDurationSeconds,86400],
     [t('冲价','Observation'),observationSeconds,43200],[t('解锁','Unlock'),vestingSeconds,1209600]];
   const facts = [[t('总量','Supply'),t('100 亿','10B')],[t('初始奖励池','Initial rewards'),t('70 亿','7B')],
-    [t('团队释放池','Team allocation'),t('12 亿','1.2B')]];
+    [t('团队份额','Team share'),t('12 亿','1.2B')]];
   return `<section class="verify-project${sheet?'':' panel'}">
     <div class="verify-caption">
-      ${sheet?'':`<h2>${t('关于 A9 · 公开核验','About A9 · Verify')}</h2>`}
-      <span>${t('主网合约规则 · 非实时余额','Mainnet rules · Not live balances')}</span></div>
+      ${sheet?'':`<h2>${t('核对 A9 信息','Check A9 details')}</h2>`}
+      <span>${t('初始分配 · 非实时余额','Initial amounts · Not live balances')}</span></div>
     <div class="verify-body"><div>
       <div class="verify-stats">${facts.map(([label,n])=>`<div>${label}<strong>${n} <small>A9</small></strong></div>`).join('')}</div>
       <div class="verify-periods">${periods.map(([label,n,f])=>`<span>${label} ${duration(t,conflict?null:n,f)}</span>`).join('')}</div>
     </div><div>
-      ${reference(t,'JettonMaster','address',master,true)}
-      ${reference(t,'RoundController','address',controller,true)}
+      ${reference(t,t('A9 发行合约','A9 token contract'),'address',master,true)}
+      ${reference(t,t('冲关合约','Quest contract'),'address',controller,true)}
     </div></div>
     <div class="verify-bottom">
-      ${conflict ? `<span class="verify-warning">${t('当前配置与主网记录不一致，请先核验合约。','Mainnet configuration mismatch. Verify contracts first.')}</span>` :
-        `<span>${icon('check',15)}${t('已永久放弃铸币权','Minting permanently disabled')}</span>`}
+      ${conflict ? `<span class="verify-warning">${t('页面信息与合约记录不一致。请先核对合约，不要付款。','These details do not match the contract records. Check the contracts before paying.')}</span>` :
+        `<span>${icon('check',15)}${t('A9 已永久关闭增发','No more A9 can be created')}</span>`}
       <a ${external} href="https://t.me/a9lat">Telegram ${icon('upRight',14)}</a>
       <a ${external} href="https://x.com/A9_Ton">X ${icon('upRight',14)}</a>
     </div>

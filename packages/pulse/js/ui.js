@@ -96,7 +96,7 @@ export function card(tier) {
   return cardFace(tier, demo.DEMO_QC_TIERS[tier]?.faceValueRaw);
 }
 function passStatus(cert) {
-  if(cert.pending===true)return t('领取在途','Pending');
+  if(cert.pending===true)return t('领取处理中','Pending');
   switch(cert.status) {
     case 'observation': return t('已锁仓','Staked');
     case 'exited': return t('已解押','Exited');
@@ -104,7 +104,7 @@ function passStatus(cert) {
     case 'aborted': return t('技术中止','Aborted');
     case 'passed':
     case 'settled': return t('已结算','Settled');
-    default: return t('待核验','Unverified');
+    default: return t('待确认','Unverified');
   }
 }
 export function passStub(cert,hide=false) {
@@ -174,7 +174,7 @@ export const countdown = (end=state.round.stakeCloseAt) => {
 export const candleStrip = report => `<span class="strip">${report.candles.map(c =>
   `<i data-hour="${c.candleIndex}" class="${!c.qualified?'miss':BigInt(c.twapPriceUsdE8)*1000n >= BigInt(report.targetPriceUsdE8)*1065n?'high':'pass-hour'}" data-detail="${t('第 '+(c.candleIndex+1)+' 小时均价','Hour '+(c.candleIndex+1)+' avg')}　${usd(c.twapPriceUsdE8)}　${c.qualified?t('达标','Passed'):t('未达标','Missed')}"></i>`).join('')}</span>`;
 export function certificates(inSheet=false) {
-  if(!state.certificates.length)return `<p class="fine empty-passes">${t('暂无冲关凭证','No quest passes yet')}</p>`;
+  if(!state.certificates.length)return `<p class="fine empty-passes">${t('暂无冲关记录','No quest passes yet')}</p>`;
   return state.certificates.map(c=>`<button class="record" data-action="details" data-id="${c.round}" data-ticket="${c.id}">${icon('receipt')}<b>${roundName(c.round)}</b>
     <span>${passStatus(c)}</span>
     <strong><span data-private>${inSheet&&state.masked?'••••••':raw(c.amountRaw)}</span> A9</strong>${icon('chevronRight',16)}</button>`).join('');

@@ -1,7 +1,7 @@
 // Only the offline exporter imports this overlay. Keep the public reader and its sources intact.
 import {pair} from './reader.mjs';
 
-const scope=pair('v17.4 C 本地演示 · 仅供模拟，尚未上线。','v17.4 C local demo · Simulation only. These rules are not live.');
+const scope=pair('本地演示 · 仅供模拟，尚未上线。','Local demo · Simulation only. These rules are not live.');
 const schedule=pair(
   '计划共 2,435 个名额。仍有本金锁仓的轮次正常结算时，无论通关与否，都占一个名额。空轮和中止不占名额，预留的基础预算和滚存原路退回，不新增销毁。',
   'The schedule has 2,435 slots. Each round that settles normally with a positive stake uses one slot, pass or fail. Empty and aborted rounds use no slot and return the reserved base budget and carryover without further burns.');

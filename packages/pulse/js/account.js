@@ -13,14 +13,14 @@ const claimAction=b=>b.canClaim?t('核对领取','Review claim'):
 
 function vaultMessage(bill) {
   const hasPass=state.certificates.length>0;
-  const title=bill?roundName(bill.roundId)+' · '+t('领取在途','Claim pending'):t('暂无可领取的凭证','No claim available');
-  const hint=bill?t('钱包实收待核验，请勿重复申请。','Wallet receipt unverified. Do not submit again.'):
-    hasPass?(phoneLayout()?t('点金库详情查看每轮凭证。','See each pass in Vault details.'):
-      t('查看下方凭证，了解每轮的状态。','Check your passes below for each round’s status.')):
+  const title=bill?roundName(bill.roundId)+' · '+t('领取处理中','Claim pending'):t('暂无可领金额','No claim available');
+  const hint=bill?t('钱包到账情况待确认，请勿重复申请。','Wallet receipt unverified. Do not submit again.'):
+    hasPass?(phoneLayout()?t('点金库详情查看每轮记录。','See each pass in Vault details.'):
+      t('在下方记录中查看每轮的状态。','Check your passes below for each round’s status.')):
       t('参与冲关后，在这里查看本金和奖金。','Track your stake and rewards here after joining a quest.');
   return `<section class="panel vault-message">${icon(bill?'clock':'receipt',28)}
     <h2>${title}</h2><p>${hint}</p>
-    ${bill?`<button class="btn" data-action="details" data-ticket="${bill.ticketAddress}">${t('查看凭证','View pass')}${icon('chevronRight',16)}</button>`:
+    ${bill?`<button class="btn" data-action="details" data-ticket="${bill.ticketAddress}">${t('查看记录','View pass')}${icon('chevronRight',16)}</button>`:
     `<a class="btn" href="#/round">${t('查看冲关','View quest')}${icon('chevronRight',16)}</a>`}</section>`;
 }
 
@@ -54,7 +54,7 @@ export function vault() {
       </section>
       ${!bill || bill.pending ? vaultMessage(bill) : `<section class="panel claim vesting" data-ticket="${bill.ticketAddress}">
         <div class="vesting-top">
-          <div><h2>${state.certificates.length>1?t('本凭证可领','Claimable on this pass'):t('当前可领','Claimable now')}</h2>
+          <div><h2>${state.certificates.length>1?t('本笔可领','Claimable on this pass'):t('当前可领','Claimable now')}</h2>
           <button class="amount inspect-amount reward-amount" data-action="precision" data-key="rewards" aria-live="off" aria-haspopup="dialog"><span class="reward-number" data-private></span> <em>A9</em>${icon('chevronRight',16)}</button>
           <span class="claim-caption">${roundName(bill.roundId)} · ${caption}</span></div>
           ${vesting?`<button class="dial" data-action="vesting" aria-haspopup="dialog" aria-label="${t('奖金解锁进度','Rewards unlocked')} · ${progress.text}">
@@ -66,12 +66,12 @@ export function vault() {
           ${vesting?`<button class="agenda" data-action="vesting" aria-haspopup="dialog">
             <strong>${t('解锁计划','Release schedule')}${icon('chevronRight',15)}</strong>
             <span>${t('待解锁','Locked')} <span data-private></span> A9</span>
-          </button>`:`<button class="agenda" data-action="details" aria-haspopup="dialog"><strong>${t('查看凭证','View pass')}${icon('chevronRight',15)}</strong></button>`}
+          </button>`:`<button class="agenda" data-action="details" aria-haspopup="dialog"><strong>${t('查看记录','View pass')}${icon('chevronRight',15)}</strong></button>`}
           <button data-action="claim" aria-haspopup="dialog" class="btn primary" ${bill.canClaim?'':'disabled'}><span>${claimAction(bill)}</span> ${icon('upRight',17)}</button></div>
       </section>`}
     </div>
     ${phoneLayout()?infoButton('vault-info','cards',t('金库详情','Vault details'),
-      t(`冲关卡 ${count} 张 · 凭证 ${state.certificates.length} 份`,`Cards · ${count}    Passes · ${state.certificates.length}`)):inventory(cards,count,false)}`;
+      t(`冲关卡 ${count} 张 · 冲关记录 ${state.certificates.length} 条`,`Cards · ${count}    Passes · ${state.certificates.length}`)):inventory(cards,count,false)}`;
 }
 
 export function openVaultInfo() {
@@ -89,7 +89,7 @@ function inventory(cards,count,inSheet){
         <span class="preview-card ${n.owned>1?'stacked':n.owned?'':'dim'}">${card(tier)}</span>
         <span class="between"><b>${n.owned?t('持有 × ','Owned × ')+n.owned:t('未持有','Unowned')}</b>${icon('upRight',16)}</span></button>`;
     }).join('')}</div>
-    <div class="section-head"><h2>${t('冲关凭证','Quest passes')}</h2><span>${t('锁仓本金','Original stake')}</span></div>
+    <div class="section-head"><h2>${t('冲关记录','Quest passes')}</h2><span>${t('锁仓本金','Original stake')}</span></div>
     <div class="panel vault-passes">${certificates(inSheet)}</div>`;
 }
 function guestInvitation(invite){

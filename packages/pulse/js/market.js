@@ -49,7 +49,7 @@ function payment(label, amount, isGram = false) {
   const caption = remaining < 0n ? t('还差', 'Short by') : t('付款后模拟余额', 'Demo balance left');
   return `<div class="m-payment">
     <div class="price-total">${label}<strong>${money(amount,unit)}</strong></div>
-    ${state.masked ? '' : remaining === null ? notice(t('余额待核验','Balance unverified')) :
+    ${state.masked ? '' : remaining === null ? notice(t('余额待确认','Balance unverified')) :
       `<div class="m-remainder"><span>${caption}</span><b>${money(remaining < 0n ? -remaining : remaining,unit)}</b></div>`}
     <p class="m-network">${networkFee()}</p>
   </div>`;
@@ -364,7 +364,7 @@ function orders() {
   const cardOrders = snapshot.items.map(item => {
     const bought = item.role === 'buy';
     const gross = item.askA9Raw === null ? null : BigInt(item.askA9Raw);
-    const amount = gross === null ? t('待核验', 'Unverified') : money(gross);
+    const amount = gross === null ? t('待确认', 'Unverified') : money(gross);
     const live = item.status === 'OPEN';
     return orderSummary(miniCard(item.tier),
       (bought ? t('买入', 'Buy') : t('寄售', 'List')) + ' · ' + cardName(item),
@@ -386,7 +386,7 @@ function orders() {
     const paid = matches && record.statusCode === 'COMPLETED' && receipt.received != null && receipt.received === record.a9;
     const delivered = matches && record.cardDeliveryStatus === 'DONE' && !!receipt.cards && receipt.quota>0n;
     return orderSummary(chestArt(sku), name(sku),
-      `<em class="${paid ? 'm-green' : ''}">${paid ? t('模拟已入账','Demo credited') : t('到账待核验','Credit unverified')}</em> · ${delivered ? t('卡已入库','Cards received') : t('发卡待核验','Cards unverified')}`,
+      `<em class="${paid ? 'm-green' : ''}">${paid ? t('模拟已入账','Demo credited') : t('到账待确认','Credit unverified')}</em> · ${delivered ? t('卡已入库','Cards received') : t('发卡待确认','Cards unverified')}`,
       cost,
       row(t('演示订单','Demo order'),record.id) +
       (matches ? row(t('箱价','Chest'), receipt.price + ' GRAM') + row(t('配送费','Delivery'), receipt.delivery + ' GRAM') : '') +
@@ -406,7 +406,7 @@ function orders() {
 
 function split(ask, feeBps, feeRaw = d.marketFee(ask, feeBps), filled = false) {
   if (ask === null || feeRaw == null || feeBps == null)
-    return row(t('手续费', 'Fee'),t('待核验', 'Unverified'));
+    return row(t('手续费', 'Fee'),t('待确认', 'Unverified'));
   const fee = BigInt(feeRaw);
   return row(t(`手续费 ${feeBps / 100}%`, `Fee ${feeBps / 100}%`), money(fee)) +
     row(filled ? t('卖家净收', 'Seller proceeds') : t('卖家预计净收', 'Est. seller proceeds'), money(ask - fee));

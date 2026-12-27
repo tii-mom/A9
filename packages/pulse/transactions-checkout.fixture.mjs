@@ -153,7 +153,7 @@ export function registerCheckoutSuite({checkout, directSuite}) {
           await reconnect.click();
           await page.locator('.instant-panel[data-state=checking]').waitFor();
           assert.match(await page.locator('.instant-panel').innerText(),/请勿重复付款/);
-          await page.getByRole('button',{name:'正在核验原订单'}).waitFor();
+          await page.getByRole('button',{name:'正在核对原订单'}).waitFor();
           const attempt=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('a9.direct.v1') || 'null'));
           assert.equal(attempt?.phase,'sending','wallet return must not discard an unconfirmed attempt');
           assert.match(attempt?.key || '',/^a9-direct-[a-f0-9]{32}$/);
@@ -201,7 +201,7 @@ export function registerCheckoutSuite({checkout, directSuite}) {
           await page.keyboard.press('Escape');
         }
         await page.locator('header a[href="#/rewards"]').click();
-        await page.getByText(web?'已实收并发卡':'Received · Cards issued').waitFor();
+        await page.getByText(web?'已收到 A9 和冲关卡':'Received · Cards issued').waitFor();
         await page.locator('[title="1,000.000000001 A9"]').filter({hasText:'≈1,000 A9'}).first().waitFor();
         await snap('vault');
         const visible=hidden=>page.evaluate(value=>{

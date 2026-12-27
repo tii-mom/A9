@@ -15,20 +15,20 @@ export function failureNotice(error, t) {
     case 'LIVE_FUNDS_DISABLED':
       return t('暂不接受新支付，已有订单可在金库查看。','Payments are paused. Find your existing orders in Vault.');
     case 'TELEGRAM_CHANNEL_REQUIRES_INIT_DATA':
-      return t('请从 Telegram 重新进入并登录，或使用网页渠道支付。','Reopen from Telegram and sign in, or pay on the website.');
+      return t('请从 Telegram 重新打开并登录，或改用网页版支付。','Reopen from Telegram and sign in, or pay on the website.');
     case 'TELEGRAM_INIT_DATA_INVALID':
-      return t('Telegram 启动身份无效或已过期。请关闭后从 Telegram 重新打开并登录，或改用网页渠道。',
-        'Telegram launch identity is invalid or expired. Reopen from Telegram and sign in again, or use the web channel.');
+      return t('Telegram 登录信息无效或已过期。请从 Telegram 重新打开并登录，或改用网页版。',
+        'Your Telegram sign-in is invalid or expired. Reopen A9 in Telegram and sign in again, or use the website.');
     case 'TELEGRAM_LINK_CONFLICT':
-      return t('该钱包已绑定其他 Telegram 账号，无法改绑。请使用原账号，或改用网页渠道。',
-        'This wallet is linked to another Telegram account and cannot be re-linked. Use the original account or the web channel.');
+      return t('钱包和账号不匹配，不能改绑其他 Telegram 账号。请用原钱包和账号登录，或使用网页版。',
+        'This wallet and Telegram account do not match. You cannot change the link here. Use the original wallet and account or sign in on the website.');
     case 'AUTH_REQUIRED':
     case 'SESSION_CHANGED':
       return t('登录已过期或钱包已切换，请重新连接钱包。','Your session expired or the wallet changed. Reconnect to continue.');
     case 'PROOF_INVALID':
-      return t('登录确认已失效，请重新连接钱包。','Sign-in could not be verified. Reconnect your wallet.');
+      return t('无法确认登录信息，请重新连接钱包。','Sign-in could not be verified. Reconnect your wallet.');
     case 'NETWORK_MISMATCH':
-      return t('请将钱包切换到 TON 主网后重试。','Switch your wallet to TON mainnet and retry.');
+      return t('钱包网络不对。请切换到 TON 正式网络后重试。','Wrong wallet network. Switch to the live TON network and try again.');
     case 'TIMEOUT':
       return t('连接超时，请稍后重试。','Connection timed out. Please try again.');
     case 'API_UNAVAILABLE':

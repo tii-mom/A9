@@ -128,16 +128,16 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   const retry = t('请先查看原订单的到账情况。','Check the original order for payment updates.');
   const login = t('请先登录钱包查看自己的卡片和订单。','Sign in to view your cards and orders.');
   const allowance = t('卡面额度仅用于冲关，不能当作余额提取。','Card limits apply to rounds only and cannot be withdrawn.');
-  const networkFee = t('随交易附带，网络费另计','Attached, plus network fees');
+  const networkFee = t('随交易附带，另付网络费','Attached, plus network fees');
   // Config and listings still carry legacy colour names. Tier is the stable identifier.
   const tierName = item => tiers.includes(item.tier) ? item.tier + t(' 冲关卡',' Pass Card') : t('冲关卡','Pass Card');
   function failure(error) {
     const shared = failureNotice(error, t);
     if (shared) return shared;
     switch (error?.code) {
-      case 'CARD_ORDER_MISMATCH': return t('订单信息有变，已停止操作。请刷新后核对原单。','Order details changed. Refresh and check the original order.');
-      case 'SIGNING_INTENT_EXPIRED': return t('付款时间已过，请核对原单。','Payment window closed. Check the original order.');
-      case 'PARTIAL_PAYMENT_DETECTED': return t('仅核实到部分款项。请保留订单，等待处理，勿补付。','Partial payment found. Keep the order and wait for review. Do not pay again.');
+      case 'CARD_ORDER_MISMATCH': return t('订单信息有变，已停止操作。请刷新后核对原订单。','Order details changed. Refresh and check the original order.');
+      case 'SIGNING_INTENT_EXPIRED': return t('付款时间已过，请核对原订单。','Payment window closed. Check the original order.');
+      case 'PARTIAL_PAYMENT_DETECTED': return t('只确认收到部分款项。请保留订单等待处理，不要补付。','Partial payment found. Keep the order and wait for review. Do not pay again.');
       case 'WALLET_CHANGED': return login;
       case 'CARD_PAYMENT_DISABLED': return readOnly;
       case 'LISTING_UNAVAILABLE': return t('这张卡已被锁定或下架，请刷新列表。','Listing unavailable. Refresh the list.');
@@ -152,6 +152,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     el.addEventListener('click', async () => {
       if (!active() || el.disabled || !root.contains(el)) return;
       el.disabled = true;
+      if (primary) el.setAttribute('aria-busy','true');
       status?.remove();
       try {
         await action(el);
@@ -159,7 +160,10 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         status = note(failure(error));
         status.setAttribute('role','status');
         el.after(status);
-      } finally { el.disabled = false; }
+      } finally {
+        if (primary) el.removeAttribute('aria-busy');
+        el.disabled = false;
+      }
     });
     return el;
   }
@@ -181,12 +185,12 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   }
 
   // Preparing a payment is single-use. A wallet return only starts a server-side check.
-  function review({ title, rows, gate, total, prepare, confirm }) {
+  function review({ title, rows, gate, total, prepare, confirm, orderMemo }) {
     allowed(gate);
     let used = false;
     let refId;
     return present({
-      title, rows,
+      title, rows, orderMemo,
       async prepare() {
         allowed(gate);
         check(!used,'PAYMENT_NOT_PREPARABLE');
@@ -211,14 +215,19 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     });
   }
 
-  async function confirmMarket(id, memo, paymentSubmitted) {
+  async function confirmMarket(id, memo, paymentSubmitted, original) {
     connected();
     check(validMemo(id,memo));
     const res = await client.post(market + '/' + id + '/confirm', { walletAddress:wallet, memo, paymentSubmitted });
     const matched = res?.listing;
     check(matched?.status === 'FILLED' && matched.listingId === id && matched.orderMemo === memo &&
       address(matched.buyerWalletAddress) === wallet, 'ONCHAIN_TX_PENDING');
-    onChange?.();
+    connected();
+    if (original) {
+      Object.assign(original,{status:'FILLED',buyTxHash:matched.buyTxHash,feeTxHash:matched.feeTxHash});
+      original.updatedAt=matched.updatedAt;
+    }
+    onChange?.(memo);
     return t('两笔收款已核实，卡片已成交。','Both payments verified. Trade completed.');
   }
 
@@ -231,7 +240,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       'ONCHAIN_TX_PENDING');
     onChange?.();
     if (kind==='FUSE' && active() && card.ownerWalletKey===wallet && card.status==='OWNED') onFusion?.(card);
-    return t('已核验并发卡 ','Verified and issued ') + card.tier;
+    return t('已确认并发卡 ','Verified and issued ') + card.tier;
   }
 
   function cardReview({ title, tier, total, ids, bound }) {
@@ -277,7 +286,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const tick=()=>{
       const diff=Math.max(0,end-now());
       remaining.textContent=diff?t('剩余 ','Time left ')+Math.floor(diff/60)+':'+String(diff%60).padStart(2,'0'):
-        t('已到期 · 核验原单','Expired · Verify original order');
+        t('已到期 · 核对原订单','Expired · Check original order');
       if (!diff) remaining.classList.add('expired');
       if(diff>0) setTimeout(()=>{if(active() && block.isConnected)tick();},1000);
     };
@@ -399,6 +408,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
               ...shared,sellerAddress,sellerA9Raw,teamWallet,teamFeeA9Raw,memo,expiresAt:lockUntil,
             }) };
           },
+          orderMemo:memo,
           confirm:id => confirmMarket(id,memo,true),
         });
         },true));
@@ -489,6 +499,10 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     block.append(form);
   }
 
+  // Filter changes rebuild rows while a receipt check can still be in flight.
+  // Keep the check attached to its order, never to the old DOM button.
+  const checks = new WeakMap();
+  let showReceipt;
   function order(item) {
     const id = item.listingId;
     const seller = item.role === 'seller';
@@ -503,22 +517,43 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const refs=details(block,t('订单明细','Order details'),'order',id,foldedReference);
     if (!listingId.test(id)) return block;
     if (item.status === 'FILLED') {
-      if (item.buyTxHash) refs.insertAdjacentHTML('beforeend',foldedReference(t,t('交易回执','Trade receipt'),'tx',item.buyTxHash));
-      if (item.feeTxHash) refs.insertAdjacentHTML('beforeend',foldedReference(t,t('手续费回执','Fee receipt'),'tx',item.feeTxHash));
+      if (item.buyTxHash) refs.insertAdjacentHTML('beforeend',foldedReference(t,t('交易记录','Trade receipt'),'tx',item.buyTxHash));
+      if (item.feeTxHash) refs.insertAdjacentHTML('beforeend',foldedReference(t,t('手续费记录','Fee receipt'),'tx',item.feeTxHash));
     } else if (item.status==='OPEN' && seller && item.sellerWalletKey===wallet) {
       manage(block,item,()=>block.replaceWith(order(item)));
     } else if (item.status === 'LOCKED') {
       block.classList.add('reservation');
       countdown(block.firstElementChild,item.lockUntil);
       if (item.lockUntil) block.append(row(t('锁单截止','Lock expires'),time(item.lockUntil,t)));
+      // Keep payment warnings first. The generic reminder follows the check
+      // button so a wrapped notice cannot push the action behind mobile nav.
+      let reminder;
       if (item.reconcileStatus === 'PARTIAL_PAYMENT') block.append(node('p','payment-warning',failure({code:'PARTIAL_PAYMENT_DETECTED'})));
       else if (item.reconcileStatus === 'REFUND_REVIEW') block.append(node('p','payment-warning',t('退款审核中，请勿重复付款。','Refund under review. Do not pay again.')));
-      else if (!seller) block.append(note(retry));
+      else if (!seller) reminder=note(retry);
       if (item.role === 'buyer' && item.buyerWalletKey === wallet && validMemo(id,item.orderMemo)) {
-        block.append(button(t('核验原单','Check original order'),async el=>{
-          el.replaceWith(note(await confirmMarket(id,item.orderMemo,false)));
-        }));
+        const view=checks.get(item) || {};
+        view.block=block;
+        view.check=button(t('核对原订单','Check original order'),async ()=>{
+          if (checks.has(item)) return;
+          checks.set(item,view);
+          try {
+            const result=await confirmMarket(id,item.orderMemo,false,item);
+            const filled=order(item);
+            const receipt=note(result);
+            receipt.setAttribute('role','status');
+            filled.append(receipt);
+            if (view.block.isConnected) view.block.replaceWith(filled);
+            else showReceipt?.(filled);
+          } finally {
+            checks.delete(item);
+            view.check.disabled=false;
+          }
+        });
+        view.check.disabled=checks.has(item);
+        block.append(view.check);
       }
+      if (reminder) block.append(reminder);
       block.append(refs);
     }
     if (Number.isSafeInteger(item.updatedAt) && item.updatedAt>0)
@@ -536,7 +571,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     if (item.status === 'REVIEW') block.append(note(t('等待人工审核。','Awaiting manual review.')));
     block.append(note(retry));
     if (intentId.test(id) && tiers.includes(tier) && ['FUSE','OFFICIAL_CAP'].includes(kind)) {
-      block.append(button(t('核验原单','Check original order'),async el=>{
+      block.append(button(t('核对原订单','Check original order'),async el=>{
         el.replaceWith(note(await confirmCard(id,kind,tier)));
       }));
     }
@@ -701,6 +736,11 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     tabs.setAttribute('aria-label',t('订单筛选','Filter orders'));
     root.append(tabs);
     await collection(root,['/api/market/orders/mine',intents],(content,[sales,paid],paint)=>{
+      showReceipt=filled=>{
+        if (mode!==2) return;
+        empty.remove();
+        content.prepend(filled);
+      };
       // Keep the focused button in place while orders and cursors update.
       if (!tabs.childElementCount) [t('进行中','Active'),t('我的挂单','My listings'),t('历史成交','History')].forEach((label,i)=>{
         const tab=node('button','',label);

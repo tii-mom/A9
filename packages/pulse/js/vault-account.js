@@ -54,18 +54,18 @@ export function accountSection(model, t) {
   if (splitReceipt && signedIn) {
     if (hasOlder && hasRange) {
       scopeNote = `<p class="va-note" data-ticket-scope="truncated">${t(
-        `可领金额仅统计第 ${scan.roundStart}–${scan.roundEnd} 轮已核验票据小计（最近最多 ${maxRounds} 轮），未包含更早轮次，不代表全部历史可领总额。钱包实收须单独核验，当前保持“待核实”。`,
-        `Claimable A9 reflects only verified tickets in rounds ${scan.roundStart}–${scan.roundEnd} (up to the latest ${maxRounds} rounds), excluding older rounds and not representing all historical rounds. Wallet receipt is tracked separately as Unverified.`,
+        `只算第 ${scan.roundStart}–${scan.roundEnd} 轮已核实的金额（最近最多 ${maxRounds} 轮）。更早的轮次不计入，这不是历史总额。钱包实收需另查，目前待核实。`,
+        `Only verified amounts for rounds ${scan.roundStart}–${scan.roundEnd} count (up to the last ${maxRounds} rounds). Older rounds are excluded, so this is not a lifetime total. Wallet receipts are checked separately and remain unverified.`,
       )}</p>`;
     } else if (scan && Number.isSafeInteger(scan.scannedRounds) && scan.scannedRounds > 0 && hasRange) {
       scopeNote = `<p class="va-note" data-ticket-scope="scanned">${t(
-        `已按轮次核对第 ${scan.roundStart}–${scan.roundEnd} 轮（最近最多 ${maxRounds} 轮范围）的派生票据；无票据时小计为 0，任一票据读取失败或待处理时保持“待核实”。钱包实收独立列示，不以可领额代替。`,
-        `Checked derived tickets for rounds ${scan.roundStart}–${scan.roundEnd} (within the latest ${maxRounds} rounds cap); zero tickets subtotal to 0, while failed or pending ticket checks stay Unverified. Wallet receipt is shown separately and never inferred from claimable amounts.`,
+        `已查第 ${scan.roundStart}–${scan.roundEnd} 轮（最近最多 ${maxRounds} 轮）。没有锁仓记录时显示 0。只要一笔查不到或还在处理，就显示“待核实”。可领金额不代表钱包已收到。`,
+        `Checked rounds ${scan.roundStart}–${scan.roundEnd} (up to the last ${maxRounds} rounds). No stakes means 0. A missing or pending result shows as Unverified. Check your wallet separately to see what arrived.`,
       )}</p>`;
     } else {
       scopeNote = `<p class="va-note" data-ticket-scope="cap">${t(
-        `开启余额查询且合约存在已开轮次时，仅核对最近最多 ${maxRounds} 轮的派生票据小计，不等同于全部历史轮次；钱包实收独立列示并保持“待核实”。`,
-        `When balance checks are enabled and rounds exist, only derived tickets from up to the latest ${maxRounds} rounds are subtotaled, never all historical rounds. Wallet receipt is shown separately as Unverified.`,
+        `有轮次开始且能查询余额时，只查最近最多 ${maxRounds} 轮。可领金额不含更早的轮次。钱包实收需另查，目前待核实。`,
+        `Once rounds start and balance checks are on, we check up to the last ${maxRounds} rounds. Older rounds do not count. Wallet receipts are checked separately and remain unverified.`,
       )}</p>`;
     }
   }

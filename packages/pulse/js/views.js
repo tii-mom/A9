@@ -43,7 +43,7 @@ function stakePanel(participation,closed,mini) {
       <small>${risk}</small>${icon('chevronRight',16)}
     </button>`;
   const primary=`<button class="btn primary" aria-haspopup="dialog" data-action="${action}"${mini?' aria-describedby="entry-terms"':''}>
-      ${participation ? t('查看凭证','View pass') : closed ? t('锁仓已结束','Staking ended') : t('选择冲关卡','Choose cards')}
+      ${participation ? t('查看记录','View pass') : closed ? t('锁仓已结束','Staking ended') : t('选择冲关卡','Choose cards')}
       ${icon('arrowRight',20)}
     </button>`;
   // Choosing opens the picker. Keep the cost and current loss rates attached to this step.
@@ -72,7 +72,7 @@ function miniTiming(name,closed) {
   return `<div class="round-timing">
     <button class="ticket-info status" data-action="timeline" aria-haspopup="dialog">
       <strong>${name}</strong>
-      <span class="ticket-phase"><i></i>${closed?t('待核验','Pending'):t('锁仓剩余','Stake within')}
+      <span class="ticket-phase"><i></i>${closed?t('待确认','Pending'):t('锁仓剩余','Stake within')}
         <b id="timer">${countdown()}</b>${icon('chevronRight',15)}
       </span>
     </button>
@@ -112,7 +112,7 @@ export function dashboard() {
   </div>`;
   return `${heading}
     <div class="quest-grid">
-      ${ticketArt(name,closed?t('待核验','Pending'):t('锁仓期','Staking'),
+      ${ticketArt(name,closed?t('待确认','Pending'):t('锁仓期','Staking'),
         t('锁仓剩余','Staking ends in'),countdown(),'data-action="timeline"',art)}
       ${chart()}${stakePanel(current,closed,false)}
       ${historyPanel()}${facts(false)}

@@ -150,7 +150,7 @@ function risk(){
 
 function settlement(){
   const steps=[['chart','链下计算均价','Off-chain averages'],['signatures','多签提交结果','Multisig submission'],['block','合约结算','Contract settlement']];
-  return `<figure class="settlement"><figcaption>${pair('主网结算设计','Mainnet settlement design')}</figcaption>
+  return `<figure class="settlement"><figcaption>${pair('结算方式','How settlement works')}</figcaption>
     <ol>${steps.map(([key,zh,en])=>`<li>${icon(key)}${pair(zh,en)}</li>`).join('')}</ol>
     <p>${pair('合约按提交的达标次数结算。要核对均价，请用原始成交记录复算。','The contract settles using the submitted hit count. To check the averages, recalculate them from the original trades.')}</p>
   </figure>`;

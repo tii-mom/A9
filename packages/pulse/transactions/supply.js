@@ -24,10 +24,10 @@ export function verifiedPools(data) {
 const digest='8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05';
 const execution='a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f';
 function certificate(t) {
-  return '<section class="genesis"><strong>'+t('创世发行上限','Genesis issuance cap')+' · batch_1</strong>'+
-    '<small>A9_CARD_V1 · '+t('可交易 360,880 张 · 新人 T1 1,000,000 张','360,880 tradable · 1,000,000 starter T1')+'</small>'+
-    reference(t,t('上限摘要','Cap digest')+' · SHA-256','digest',digest)+
-    reference(t,t('执行交易','Execution'),'tx',execution,true)+'</section>';
+  return '<section class="genesis"><strong>'+t('首批冲关卡上限','First batch card limits')+'</strong>'+
+    '<small>'+t('可交易 360,880 张 · 新人 T1 1,000,000 张','360,880 tradable · 1,000,000 starter T1')+'</small>'+
+    reference(t,t('上限核对码','Card limit code'),'digest',digest)+
+    reference(t,t('登记交易','Registration'),'tx',execution,true)+'</section>';
 }
 
 // The public ledger includes registered executions only. Pin the original
@@ -87,9 +87,9 @@ function proofPanel(host,t) {
     if (!current()) return;
     const verified=Boolean(data && genesisReference(data.ledger,t));
     status.dataset.match=String(verified);
-    status.textContent=verified ? t('与公开登记一致','Matches the public register') :
-      data ? t('与公开登记未能匹配，请核对链上交易。','Register mismatch. Check the transaction.') :
-        t('暂时无法联网核对，以上为绿皮书第 07 章凭证。','Live check unavailable. Reference from Greenpaper 07.');
+    status.textContent=verified ? t('与公开记录一致','Matches the public record') :
+      data ? t('未能匹配公开记录，请核对登记交易。','Could not match the public record. Check the registration.') :
+        t('暂时无法联网核对。以上记录来自绿皮书第 07 章。','Could not check online. The record above is from chapter 07 of the Greenpaper.');
     if (!verified) {
       const retry=document.createElement('button');
       retry.textContent=t('重新核对','Retry');

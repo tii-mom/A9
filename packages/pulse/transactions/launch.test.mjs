@@ -295,9 +295,9 @@ test('D-09/D-13 failureNotice maps channel/quote/auth errors to actionable Chine
   }
   const requires = failureNotice({code:'TELEGRAM_CHANNEL_REQUIRES_INIT_DATA'}, t);
   assert.match(requires, /Telegram/);
-  assert.match(requires, /网页渠道/);
+  assert.match(requires, /重新打开并登录，或改用网页版支付/);
   assert.match(failureNotice({code:'TELEGRAM_INIT_DATA_INVALID'}, t), /Telegram.*过期|Telegram 启动身份/);
-  assert.match(failureNotice({code:'TELEGRAM_LINK_CONFLICT'}, t), /其他 Telegram 账号/);
+  assert.match(failureNotice({code:'TELEGRAM_LINK_CONFLICT'}, t), /钱包和账号不匹配.*原钱包和账号登录/);
   assert.match(failureNotice({code:'QUOTE_CHANGED'}, t), /重新查看订单/);
   assert.match(failureNotice({code:'AUTH_REQUIRED'}, t), /重新连接钱包/);
   assert.match(failureNotice({code:'SESSION_CHANGED'}, t), /重新连接钱包/);

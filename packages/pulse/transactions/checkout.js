@@ -130,8 +130,8 @@ export function orderState(o,t) {
     PENDING_PAYMENT:t('等待确认付款','Awaiting payment confirmation'),
     PAYMENT_CONFIRMED:t('已收款，等待发货','Paid · Awaiting dispatch'),
     PAYOUT_PENDING:t('等待发货','Delivery queued'),
-    PAYOUT_SENT:t('已发货，待确认实收','Sent · Receipt pending'),
-    COMPLETED:confirmed ? t('已实收并发卡','Received · Cards issued') : t('待核对实收或发卡','Receipt or cards pending'),
+    PAYOUT_SENT:t('已发货，等待确认到账','Sent · Receipt pending'),
+    COMPLETED:confirmed ? t('已收到 A9 和冲关卡','Received · Cards issued') : t('等待确认 A9 和卡片到账','Receipt or cards pending'),
     REFUND_PENDING:t('退款排队中','Refund queued'),REFUND_SENT:t('退款已发出，待核实','Refund sent · Verifying'),
     REFUNDED:t('系统已登记退款，请核对钱包','Refund recorded · Check your wallet'),
     CANCELLED:t('已撤单','Cancelled'),EXPIRED:t('已关闭','Closed'),
@@ -151,10 +151,10 @@ export function reviewOrder({order,sku,client,config,wallet,t,channel = 'web'}) 
     purchase:{sku,order:o,total:o.payTonNano,received:o.totalA9Raw},
     rows:[[t('订单','Order'),o.orderId],[t('收款地址','Recipient'),o.payTo,null,'wallet'],
       [t('箱价','Chest'),gram(o.tonNano)],[t('配送费','Delivery'),gram(o.deliveryFeeNano)],
-      [t('被动退款扣费','Return fee'),gram(o.refundFeeNano)],
+      [t('退款扣费','Refund fee'),gram(o.refundFeeNano)],
       ...(o.userFaultFeeNano === null ? [] : [[t('用户原因扣费','User error fee'),gram(o.userFaultFeeNano)]]),
       [t('付款时限','Expires'),new Date(o.expiresAt*1000).toISOString()],
-      [t('风险','Risk'),t('付款后自动开箱，链上转账不可撤销。','Opens after payment. Transfers are final.')]],
+      [t('风险','Risk'),t('付款后自动开箱，转账一旦记入区块链就不能撤回。','Opens after payment. Transfers are final.')]],
     async prepare() {
       const checked = checkSnapshot(await find(),sku,config,wallet,channel,o.checkoutQuoteVersion===3);
       requireThat(checked.checkoutQuoteVersion===o.checkoutQuoteVersion,'QUOTE_CHANGED');

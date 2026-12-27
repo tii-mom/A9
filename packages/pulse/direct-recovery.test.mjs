@@ -256,7 +256,7 @@ for (const promo of [false,true]) test('first card shortage allows tier change, 
   assert.equal(cap.meta.changes,1);
   await f.purchase();
   assert.deepEqual(f.intents.map(e=>[e.status,e.code]),[promo ? [400,promoLow] : [503,cardsLow]]);
-  assert.match(await f.notice.textContent(),/赠卡不足/);
+  assert.match(await f.notice.textContent(),/这一档的赠卡不够，未创建订单。请换一档或稍后再试。/);
   assert.equal(await f.orders(),0);
   assert.equal(await f.saved(),null);
   assert.equal((await f.api.DB.prepare('SELECT COUNT(*) AS n FROM quest_card_supply_reservations').first()).n,0);
@@ -663,7 +663,7 @@ test('30s delivery 429 before the tracking fingerprint survives refresh, then ex
     },
   });
   await f.purchase();
-  await f.page.locator('.instant-panel').filter({hasText:'请求受限'}).waitFor({state:'attached'});
+  await f.page.locator('.instant-panel').filter({hasText:'查询太频繁，约 30 秒后自动查询原订单。请勿重复付款。'}).waitFor({state:'visible'});
   assert.equal(limited, true);
   assert.equal(await f.page.evaluate(() => window.fingerprintHeld && !sessionStorage.getItem('a9.pending.v1')),true);
   const reads = () => f.events.filter(e => e.path.startsWith(deliveryPath)).length;

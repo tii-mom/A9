@@ -20,6 +20,24 @@
   .tx-status:not(:empty):not(.safari-return){bottom:calc(76px + env(safe-area-inset-bottom))}
 }
 
+#app>.tx-status:not(:empty){
+  position:relative;inset:auto;transform:none;z-index:auto;width:auto;max-width:none;margin:0 auto 12px;animation:none
+}
+@media(max-width:420px){
+  #app>.tx-status:not(:empty){
+    font-size:13px;line-height:1.35;padding:5px 9px;border-radius:12px;margin:0 auto 4px;box-shadow:none
+  }
+}
+.exchange .btn[aria-busy=true]{cursor:progress}
+@media(prefers-reduced-motion:no-preference){
+  .exchange .btn[aria-busy=true]{position:relative;overflow:hidden}
+  .exchange .btn[aria-busy=true]::after,.tx-status[data-signing]:not(.safari-return)::after{
+    content:"";position:absolute;bottom:2px;left:10%;width:22%;height:2px;
+    background:currentColor;border-radius:2px;animation:checking-order .82s ease-in-out 3 alternate both
+  }
+  @keyframes checking-order{from{opacity:.28}50%{opacity:1}to{transform:translateX(260%);opacity:.28}}
+}
+
 /* Keep the handle, close button and title together on long order forms. */
 dialog.workbench .sheet-head,.wallet-menu .sheet-head{
   position:sticky;top:0;align-items:center;gap:12px;z-index:5;background:var(--panel);
