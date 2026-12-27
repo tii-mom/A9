@@ -126,10 +126,10 @@ function apiResponse(route,data,status=200) {
 async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},embedded=false,deferNavigation=false,supply,source,motion='reduce',density=1,engine=chromium}={}) {
   const dir=await mkdtemp(join(tmpdir(),'a9-candidate-ui-'));
   const out=join(dir,surface);
-  const browser=await engine.launch({
+  const browser=await engine.launch(engine.name()==='chromium'?{
     executablePath:process.env.A9_CHROMIUM_EXECUTABLE,
     args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND'],
-  });
+  }:{});
   t.after(async()=>{await browser.close();await rm(dir,{recursive:true,force:true});});
   if(!source) await transactions({out,surface});
   const origin=surface==='web'?'https://a9.lat':'https://app.a9.lat';
