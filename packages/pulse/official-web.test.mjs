@@ -19,7 +19,10 @@ async function build(t, network = 'mainnet', surface = 'web') {
 test('official web tree carries canonical, share and crawler metadata without demo or testnet strings', async t => {
   const dir = await build(t);
   const index = String(await readFile(join(dir, 'index.html')));
-  assert.match(index, /<title>A9 · 涨价解锁协议 · Price-Unlock on TON<\/title>/);
+  const title = '价格解锁\u00a0\u00a0冲关A9';
+  assert.ok(index.includes('<title>' + title + '</title>'));
+  assert.ok(index.includes('<meta property="og:title" content="' + title + '">'));
+  assert.ok(index.includes('<meta name="twitter:title" content="' + title + '">'));
   assert.match(index, /<meta name="robots" content="index,follow">/);
   assert.match(index, /<link rel="canonical" href="https:\/\/a9\.lat\/">/);
   assert.match(index, /hreflang="en" href="https:\/\/a9\.lat\/\?lang=en"/);

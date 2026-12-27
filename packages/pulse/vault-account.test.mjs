@@ -83,7 +83,7 @@ test('C account splitReceipt separates unknown, latest-8-round claimable subtota
   assert.deepEqual(values(noTicketZh), ['789.000000001', '932.000000007', '5,678', '0', '待核实']);
   assert.match(noTicketZh, /最近最多 8 轮小计/);
   assert.match(noTicketZh, /钱包实收 A9/);
-  assert.match(noTicketZh, /第 1–2 轮/);
+  assert.match(noTicketZh, /第 1–2 轮.*没有锁仓记录时显示 0.*一笔查不到或还在处理.*待核实.*可领金额不代表钱包已收到/);
 
   // 2) 超出 8 轮：明确标注第 3–10 轮范围，绝不将 8 轮小计说成全部历史
   const over8Zh = render({
@@ -94,7 +94,7 @@ test('C account splitReceipt separates unknown, latest-8-round claimable subtota
   }, zh);
   assert.deepEqual(values(over8Zh), ['789.000000001', '932.000000007', '5,678', '200', '待核实']);
   assert.match(over8Zh, /data-ticket-scope="truncated"/);
-  assert.match(over8Zh, /仅统计第 3–10 轮已核验票据小计（最近最多 8 轮），未包含更早轮次，不代表全部历史可领总额/);
+  assert.match(over8Zh, /只算第 3–10 轮已核实的金额（最近最多 8 轮）。更早的轮次不计入，这不是历史总额。钱包实收需另查，目前待核实/);
 
   const over8En = render({
     splitReceipt: true,
@@ -103,7 +103,7 @@ test('C account splitReceipt separates unknown, latest-8-round claimable subtota
     ticketScan: { maxRounds: 8, currentRoundId: 10, roundStart: 3, roundEnd: 10, scannedRounds: 8, ticketCount: 1, hasOlderRoundsNotScanned: true },
   }, en);
   assert.deepEqual(values(over8En), ['789.000000001', '932.000000007', '5,678', '200', 'Unverified']);
-  assert.match(over8En, /rounds 3–10 \(up to the latest 8 rounds\), excluding older rounds and not representing all historical rounds/);
+  assert.match(over8En, /Only verified amounts for rounds 3–10 count \(up to the last 8 rounds\).*Older rounds are excluded.*not a lifetime total.*Wallet receipts are checked separately and remain unverified/);
 
   // 3) 节点失败 / 未知：可领与实收均显示待核实并带告警提示
   const failedZh = render({
@@ -114,5 +114,6 @@ test('C account splitReceipt separates unknown, latest-8-round claimable subtota
     error: 'partial',
   }, zh);
   assert.deepEqual(values(failedZh), ['789.000000001', '932.000000007', '5,678', '待核实', '待核实']);
+  assert.match(failedZh, /只查最近最多 8 轮。可领金额不含更早的轮次。钱包实收需另查，目前待核实/);
   assert.match(failedZh, /部分数据未能更新/);
 });

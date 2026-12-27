@@ -98,9 +98,9 @@ export function market(data, t, query = {}, experience = null) {
 export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.baseA9Raw) {
   const beforeLaunch = config.network==='mainnet' && config.poolState?.currentRoundId===0;
   const notice = beforeLaunch
-    ? t('尚未建池，A9 暂缺公开流动性。Round 1 未开启。',
-        'No pool yet. A9 lacks public liquidity. Round 1 has not started.')
-    : t('A9 的价格和流动性存在风险。','A9 price and liquidity can change.');
+    ? t('第 1 轮尚未开始。A9 还没有公开交易池，可能卖不出去。',
+        'Round 1 has not started. No public trading pool yet, so A9 may be hard to sell.')
+    : t('A9 价格会波动，也可能卖不出去。','The price of A9 can change, and you may have trouble selling it.');
   return `<section class="buy-summary" aria-label="${t('购买说明','Purchase summary')}" data-metal="${html(sku.tier)}">
     <div class="buy-total">${chestArt(sku)}<div>
       <span>${t('实付（含配送费）','Total incl. delivery')}</span>

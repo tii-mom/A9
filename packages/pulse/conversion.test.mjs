@@ -79,12 +79,16 @@ test('six public offers keep exact fees, compact A9 amounts and escaped cards in
     const whole=Number(sku.baseA9).toLocaleString('en-US');
     assert.ok(detail.includes(`title="${whole}.000000000 A9">${whole} A9</strong>`));
     assert.ok(detail.includes(en?sku.guaranteedCardsEn:sku.guaranteedCardsZh));
-    assert.ok(detail.includes(en?'No pool':'尚未建池'));
+    assert.ok(detail.includes(en?'No public trading pool':'还没有公开交易池'));
+    assert.ok(detail.includes(en?'hard to sell':'卖不出去'));
     const altered=buySummary({...sku,guaranteedCardsZh:'<i>',guaranteedCardsEn:'<b>'},t,config);
     assert.ok(altered.includes(en?'&lt;b&gt;':'&lt;i&gt;'));
   }
   config.poolState.currentRoundId=1;
-  assert.doesNotMatch(buySummary(bronze,z=>z,config),/Round 1 未开启/);
+  const trading=buySummary(bronze,z=>z,config);
+  assert.doesNotMatch(trading,/第 1 轮尚未开始|还没有公开交易池/);
+  assert.match(trading,/价格会波动.*卖不出去/);
+  assert.match(buySummary(bronze,(_,en)=>en,config),/price of A9 can change.*trouble selling/);
   assert.equal(readChestLaunch({search:'?sku=chest_gold'})?.skuId,'chest_gold');
   for (const search of ['?sku=chest_gold&sku=chest_gold','?sku=other','?sku=chest_bronze%20'])
     assert.equal(readChestLaunch({search}),null);
@@ -224,8 +228,9 @@ async function scenario(browser,out,surface,width,lang,theme) {
       const summary=loc('dialog[open] .buy-summary');
       const text=await summary.innerText();
       assert.doesNotMatch(text,/1,500\.00 A9/);
-      for (const part of ['1.05 GRAM','1,500 A9',bronze.guaranteedCardsZh,'Round 1',
-        ...(lang==='en'?['incl. delivery','No pool','public liquidity']:['含配送费','尚未建池','公开流动性'])]) {
+      for (const part of ['1.05 GRAM','1,500 A9',bronze.guaranteedCardsZh,
+        ...(lang==='en'?['incl. delivery','Round 1 has not started','No public trading pool','hard to sell']:
+          ['含配送费','第 1 轮尚未开始','还没有公开交易池','卖不出去'])]) {
         assert.ok(text.includes(part),name);
       }
       assert.ok(await summary.evaluate(n=>n.getBoundingClientRect().top>=0));

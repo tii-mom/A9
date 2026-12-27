@@ -11,6 +11,7 @@ test('quest reports cumulative hits without inventing a result for a pending or 
     const track=html.match(/class="hour-track"[^>]*>(.*?)<\/div>/)[1];
     assert.equal(track.match(/<\/i>/g).length,12);
     assert.ok(html.includes('累计达标 '+n));
+    assert.match(html,/A9 开轮价/);
     assert.match(html,/通关线 8\/12/);
     assert.doesNotMatch(html,/已通关/);
   }
@@ -38,7 +39,7 @@ test('small screens keep the full opening price and aggregate score in both ques
     await page.evaluate(()=>document.fonts.ready);
     assert.equal(await card.locator('.hour-track i').count(),12);
     assert.equal(await card.locator('.hit').count(),3);
-    assert.match(await card.innerText(),/Hits 3[\s\S]*Goal 8\/12/);
+    assert.match(await card.innerText(),/A9 opening price[\s\S]*Hits 3[\s\S]*Goal 8\/12/);
     const lines=await card.locator('.scale-values :is(strong,b)').evaluateAll(nodes=>nodes.map(el=>{
       const range=document.createRange();
       range.selectNodeContents(el);

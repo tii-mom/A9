@@ -13,7 +13,7 @@ const CLOSURE = pair(
 );
 
 const POOL_FORMULA = pair(
-  '协议上限预留用户池 7,000,000,000 A9、团队池 1,200,000,000 A9。国库可在首轮前和计划期内两轮之间分批注资，实际注资进度与池余额请以主网合约为准。用户池和团队池共用 2,435 个名额，各自按未划拨余额除以剩余名额、按 A9 最小单位向下取整，得到本轮基础额度；用户基础额度加上滚存，就是本轮用户奖金预算。',
+  '协议上限预留用户池 7,000,000,000 A9、团队池 1,200,000,000 A9。国库可在首轮前和计划期内两轮之间分批注资，实际放入多少、还剩多少，请查看合约记录。用户池和团队池共用 2,435 个名额，各自按未划拨余额除以剩余名额、按 A9 最小单位向下取整，得到本轮基础额度；用户基础额度加上滚存，就是本轮用户奖金预算。',
   'Protocol pool caps reserve up to 7,000,000,000 A9 for the user pool and 1,200,000,000 A9 for the team pool. The treasury may fund the pools in batches before the first round and between rounds while slots remain; verify actual funded balances on-chain. Both pools share 2,435 slots. Each divides its unallocated balance by the remaining slots and rounds down to the smallest A9 unit to derive the round base allocation; user base allocation plus carryover forms the round reward budget.',
 );
 

@@ -69,7 +69,7 @@ function head(tab) {
     return name;
   }
   document.querySelector('meta[name="theme-color"]').content = theme === 'sun' ? '#03090c' : '#f4f7f4';
-  const net = network === 'testnet' ? t('测试网','Testnet') : t('主网','Mainnet');
+  const net = network === 'testnet' ? t('测试网 · ','Testnet · ') : '';
   header.innerHTML = `<div class="top container">
     <div class="brand-row"><a class="brand" href="#/round" aria-label="A9"><img crossorigin src="mark.svg" alt="A9" width="44" height="44"></a>${paperLink(t)}</div>
     <nav style="--active:${index}" aria-label="${t('主导航','Main')}">${navItems.map(([id,key,title],i)=>
@@ -77,7 +77,7 @@ function head(tab) {
     <div class="tools">
       <button data-action="language" class="locale" aria-label="${t('Switch to English','切换中文')} ${t('EN','中')}">${icon('globe',18)}${t('EN','中')}</button>
       <button data-action="theme" class="circle" aria-label="${t('切换主题','Change theme')}">${icon(theme,19)}</button>
-      ${experience ? account : `<button data-action="network" class="account">${net} · ${t('只读','Read only')}</button>`}
+      ${experience ? account : `<button data-action="network" class="account">${net}${t('只读','Read only')}</button>`}
     </div></div>`;
   headerStyle = style;
   guestButton = header.querySelector('[data-wallet]:not([data-linked],[aria-busy])') ? account : undefined;
@@ -221,7 +221,7 @@ function rules() {
   return `<div class="public-copy">${periods()}
     ${roundGuide(t,row)}
     <details><summary>${t('奖金怎么算？谁来结算？','How are rewards and results determined?')}</summary>
-    <p>${t('奖金按锁仓份额分配，受本轮预算限制。均价在链下计算，合约依据治理方提交的达标次数结算。','Rewards depend on your share of the total stake and the round budget. Prices are calculated off-chain. The contract settles using the count submitted by governance.')}</p></details>
+    <p>${t('你能分到多少，取决于你锁入的比例和本轮奖金上限。系统在区块链外计算每小时均价。治理方提交达标次数后，合约按规则结算。','Rewards depend on your share of the total stake and the round budget. Prices are calculated off-chain. The contract settles using the count submitted by governance.')}</p></details>
     <a class="btn wide" href="${paperPath(t)}">${t('阅读绿皮书','Read the Greenpaper')} ${icon('upRight',16)}</a></div>`;
 }
 
@@ -348,7 +348,8 @@ function render(repaint = false, match = route()) {
   const focused = document.activeElement?.closest('nav a');
   const name = head(match.route.tab);
   const netSuffix = network === 'testnet' ? t(' · 测试网',' · Testnet') : '';
-  const title = `A9 · ${name} · ${t('涨价解锁协议','Price-Unlock on TON')}${netSuffix}`;
+  const site = t('价格解锁\u00a0\u00a0冲关A9','Price Unlock · A9 Quest');
+  const title = (match.route.tab === 'round' ? site : name+' · '+site) + netSuffix;
   if (document.title !== title) document.title = title;
   // Retain the already decoded art and the focused rules button during the first public read.
   const pendingRules = !experience && data?.roundId && app.querySelector('[data-pending] .public-rules');
@@ -512,7 +513,7 @@ document.addEventListener('click',e=>{
   }
   if (action === 'rules') return show(t('玩法规则','Rules'),rules(),'',button);
   if (action === 'network') show(t('数据来源','Data source'),
-    (experience?'':policyLinks(t)) + row(t('网络','Network'), 'TON · '+network) + row(t('最近读链','Chain read'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
+    (experience?'':policyLinks(t)) + row(t('网络','Network'), network === 'testnet' ? 'TON · Testnet' : 'TON') + row(t('上次更新','Last updated'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
     `<p class="live-note">${experience ? t('数据来自 A9 服务与链上回执。钱包提交后请查单确认。','Check your order for the final receipt after submission.') : t('本页仅展示已核验的公开数据，不连接钱包或提交交易。','Public data only. Wallet connection and transactions are disabled.')}</p>
       <button class="btn wide" data-action="refresh">${t('刷新','Refresh')}</button>${installGuide(t)}`);
   if (onTeam && (action === 'refresh' || (action === 'network' && !data))) {

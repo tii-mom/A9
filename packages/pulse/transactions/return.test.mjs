@@ -104,11 +104,14 @@ test('public facts pin contracts and official channels, distinguish rules from b
     assert.ok(html.includes('href="https://tonviewer.com/'+address+'"'));
   }
   assert.equal(html.match(/target="_blank" rel="noopener noreferrer"/g).length,4);
-  assert.match(html,/非实时余额[\s\S]+100 亿[\s\S]+70 亿[\s\S]+12 亿[\s\S]+锁仓 24 小时[\s\S]+冲价 12 小时[\s\S]+解锁 14 天[\s\S]+已永久放弃铸币权/);
+  assert.match(html,/非实时余额[\s\S]+100 亿[\s\S]+70 亿[\s\S]+12 亿[\s\S]+锁仓 24 小时[\s\S]+冲价 12 小时[\s\S]+解锁 14 天[\s\S]+A9 已永久关闭增发/);
+  assert.match(html,/A9 发行合约[\s\S]+冲关合约/);
+  assert.match(about(en),/A9 token contract[\s\S]+Quest contract[\s\S]+No more A9 can be created/);
+  assert.doesNotMatch(html+about(en),/主网|mainnet|JettonMaster|RoundController|v17\.\d/i);
   assert.match(about(en,{stakeDurationSeconds:3600,observationSeconds:7200,vestingSeconds:259200}),/Stake 1h.*Observation 2h.*Unlock 3d/);
   const mismatch = about(en,{contracts:{jettonMaster:'javascript:bad',adminRenounced:false}});
-  assert.match(mismatch,/configuration mismatch/);
-  assert.doesNotMatch(mismatch,/javascript:|permanently disabled/);
+  assert.match(mismatch,/do not match.*before paying/);
+  assert.doesNotMatch(mismatch,/javascript:|No more A9 can be created/);
 });
 
 test('catalog detail escapes both languages, names and attributes, with localized fallback',()=>{

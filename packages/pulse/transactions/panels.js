@@ -92,15 +92,15 @@ function vaultGuide(t) {
   <section class="guide-tiers"><div class="between"><h2>${t('冲关卡图鉴','Card guide')}</h2>
     <a class="inline" href="#/market">${t('宝箱商城','Chests')} ${icon('chevronRight',16)}</a></div>
     <div class="tier-gallery">${faces.map((value,i)=>`<div class="panel">${face('T'+(i+1))}</div>`).join('')}</div>
-    <p>${t('卡面代表锁仓额度。每轮最多使用 3 张卡，需自备等额 A9。','A card sets your stake limit. Use up to 3 per round with matching A9.')}</p>
+    <p>${t('卡面数字是需要锁住的 A9 数量。每轮最多用 3 张卡，A9 要自己准备。','Each card shows how much A9 to lock. Use up to 3 per round and supply the A9 yourself.')}</p>
   </section>`;
 }
 
 function teamGuide(t) {
   const steps = [
     ['link',t('分享邀请链接','Share your invite'),t('连接钱包后可复制专属链接或邀请码。','Connect to copy your link or invite code.')],
-    ['timer',t('先绑定，再锁仓','Link before staking'),t('以合约确认锁仓的时间为准。最迟在到账同一秒完成绑定，之后绑定不补发历史奖励。','Link by the second the stake arrives on-chain. Later links only count towards future stakes.')],
-    ['cards',t('通关后查看奖励','Check rewards after a pass'),t('符合条件的邀请奖励以冲关卡发到金库，受发卡额度限制。','Eligible rewards arrive in your vault as cards, subject to issuance limits.')]
+    ['timer',t('先绑定，再锁仓','Link before staking'),t('好友最迟要在锁仓到账的那一秒绑定邀请，以合约时间为准。晚了就不补发这笔奖励。','Your friend must link the invite by the second their stake reaches the contract. Later links only count for future stakes.')],
+    ['cards',t('通关后查看奖励','Check rewards after a pass'),t('满足条件后，奖励的冲关卡会发到金库。卡片数量有限。','If you qualify, cards go to your Vault. The number of cards is limited.')]
   ];
   return `<section class="panel guide-invite"><h2>${t('邀请规则','How invites work')}</h2>
     ${steps.map(([key,title,copy])=>`<div>${icon(key)}<div><strong>${title}</strong><p>${copy}</p></div></div>`).join('')}</section>`;

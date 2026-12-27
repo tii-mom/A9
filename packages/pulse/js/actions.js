@@ -395,12 +395,12 @@ function rules(back) {
   openModal(t('规则与风险','Rules and risks'),`
     ${roundGuide(t,row)}
     <article class="rule pool-guide">
-      <details class="report-list"><summary>${t('奖池与结算 · v17.4 C 演示','Reward pool · v17.4 C demo')}${icon('chevronRight',17)}</summary>
+      <details class="report-list"><summary>${t('奖池与结算 · 本地演示','Reward pool · Local demo')}${icon('chevronRight',17)}</summary>
         ${note(t(`本地演示共 ${num(fixture.config.scheduledRounds)} 个基础预算名额。还有本金锁仓且正常结算的轮次，无论通关与否都占一个名额。空轮和中止不占名额，预留预算原路退回。`,`This local demo has ${num(fixture.config.scheduledRounds)} base allocations. A round counts when it settles with a positive stake, pass or fail. Empty and aborted rounds return the reserved budget and use no slot.`))}
         ${note(t('用户池和团队池分别用各自未划拨的余额除以剩余名额，向下取整。用户基础额加上轮滚存，就是本轮奖金预算。','Each pool divides its unallocated balance by the remaining slots and rounds down. The user pool’s base amount plus carryover is the round reward budget.'))}
         ${note(t('通关后按锁仓占比分配，个人奖金向下取整。可分总额最多为总锁仓的 5 倍，超出部分滚存。未通关没有奖金，预算的一半向上取整销毁，其余滚存。','On a pass, rewards are proportional to stake and each share rounds down. The total is capped at 5× the stake. Any excess carries over. On a miss, no rewards are allocated. Half the budget is burned, rounded up, and the rest carries over.'))}
         ${note(t('名额用完后只分滚存，用户池耗尽才终局。终局后旧票仍可按原规则领取。','After the last slot, rounds use only carryover until the user pool runs out. Past tickets remain claimable under their original rules after closure.'))}
-        ${note(t('均价由链下计算，合约按治理方提交的达标段数结算。绿皮书和使用条款说明 v17.4 C 本地演示规则，尚未上线。','Averages are computed off-chain. The contract settles on the count submitted by governance. The Greenpaper and Terms cover this offline demo. These rules are not live.'))}
+        ${note(t('均价在区块链外计算。治理方提交达标次数后，合约据此结算。绿皮书和使用条款说明的是本地演示规则，尚未上线。','Averages are computed off-chain. The contract settles on the count submitted by governance. The Greenpaper and Terms cover this offline demo. These rules are not live.'))}
       </details>
     </article>
     <div class="pair"><a class="btn" href="${paperPath(t)}">${icon('book',17)}${t('绿皮书','Greenpaper')}</a>

@@ -201,7 +201,7 @@ export function registerCheckoutSuite({checkout, directSuite}) {
           await page.keyboard.press('Escape');
         }
         await page.locator('header a[href="#/rewards"]').click();
-        await page.getByText(web?'已实收并发卡':'Received · Cards issued').waitFor();
+        await page.getByText(web?'已收到 A9 和冲关卡':'Received · Cards issued').waitFor();
         await page.locator('[title="1,000.000000001 A9"]').filter({hasText:'≈1,000 A9'}).first().waitFor();
         await snap('vault');
         const visible=hidden=>page.evaluate(value=>{

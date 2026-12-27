@@ -422,9 +422,10 @@ test('interactive demo', async t => {
       : /all your principal plus 20%.*14 days.*wallet/s);
     await click('dialog details summary');
     const rules=await find('dialog .rule .report-list').innerText();
+    assert.doesNotMatch(rules,/v17\.\d/);
     assert.match(rules,lang==='zh'
-      ?/v17.4 C 演示.*2,435.*通关与否.*空轮和中止不占名额.*5 倍.*向上取整销毁.*只分滚存.*终局后旧票.*未上线/s
-      :/v17.4 C demo.*2,435.*pass or fail.*Empty and aborted.*no slot.*5×.*rounded up.*only carryover.*remain claimable.*offline/s);
+      ?/本地演示.*2,435.*通关与否.*空轮和中止不占名额.*5 倍.*向上取整销毁.*只分滚存.*终局后旧票.*未上线/s
+      :/Local demo.*2,435.*pass or fail.*Empty and aborted.*no slot.*5×.*rounded up.*only carryover.*remain claimable.*offline/s);
     await back();
     assert.equal(await find('dialog .switcher [aria-pressed=true]').getAttribute('data-key'),'trophy');
     assert.equal(await find('dialog [data-action=rules]:focus').count(),1);

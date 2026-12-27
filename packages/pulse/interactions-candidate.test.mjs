@@ -250,12 +250,12 @@ test('candidate mini keeps new payments read-only when the mini channel is close
   await button('普通领取').click();
   await page.locator('.tx-dialog').getByRole('button',{name:'复核并打开钱包',exact:true}).click();
   await waitUntil(()=>state.signingActions.includes('claim'),'mini ordinary claim signing review');
-  await page.locator('.tx-status').filter({hasText:'已向钱包提交'}).waitFor();
+  await page.locator('.tx-status').filter({hasText:'已提交到钱包。请核对锁仓凭证和钱包收款记录。'}).waitFor();
 
   await button('提前解押').click();
   await page.locator('.tx-dialog').getByRole('button',{name:'复核并打开钱包',exact:true}).click();
   await waitUntil(()=>state.signingActions.includes('early_exit'),'mini early exit signing review');
-  await page.locator('.tx-status').filter({hasText:'已向钱包提交'}).waitFor();
+  await page.locator('.tx-status').filter({hasText:'已提交到钱包。请核对锁仓凭证和钱包收款记录。'}).waitFor();
 
   assert.equal(state.submissions.length,2);
   assert.deepEqual(state.signingActions,['claim','early_exit']);
@@ -463,7 +463,7 @@ test('guest and signed-in links · safe copy fallback, inactive wallet, first re
   });
   await page.locator('.tx-vault [data-connect]').click();
   await page.locator('.gift-banner.assist button').click();
-  await page.locator('.tx-status').filter({hasText:'激活 TON 主网钱包'}).waitFor();
+  await page.locator('.tx-status').filter({hasText:'激活 TON 钱包'}).waitFor();
   await page.locator('.tx-item .share-action').click();
   assert.equal(await page.evaluate(()=>window.copied),'https://a9.lat/#/rewards?chestId=ch_abcdef123456&ref=CAND01');
   await page.evaluate(()=>location.hash='/rewards?chestId=ch_abcdef123456&ref=CAND01');
@@ -620,13 +620,15 @@ for (const surface of ['web','mini']) test(surface+' · genesis proof reuses the
   await page.goto(origin+'/?lang=en&theme=dark#/round');
   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:text=>window.copied=text}}));
   const proof=page.locator('dialog .verify-project .genesis');
-  for (const label of ['Genesis issuance cap','创世发行上限']) {
+  for (const label of ['First batch card limits','首批冲关卡上限']) {
     assert.equal(await page.locator('main .verify-project').count(),0);
     await page.locator('[data-action=guide]').click();
     await page.locator('.start-guide [data-action=about]').click();
     await proof.locator('[data-match=true]').waitFor();
     await proof.waitFor();
-    assert.ok((await proof.innerText()).includes(label+' · batch_1'));
+    assert.equal(await proof.locator('strong').first().textContent(),label);
+    assert.match(await proof.locator('small').textContent(),/360,880.*1,000,000/);
+    assert.doesNotMatch(await proof.innerText(),/A9_CARD_V1|batch_1|SHA-256/);
     assert.equal(await proof.locator('a').getAttribute('href'),'https://tonviewer.com/transaction/'+anchor.chainTxHash);
     for (const id of [anchor.payloadSha256,anchor.chainTxHash]) {
       await proof.locator('[data-copy-ref="'+id+'"]').click();
@@ -634,7 +636,7 @@ for (const surface of ['web','mini']) test(surface+' · genesis proof reuses the
     }
     await expectNoOverflow('genesis');
     await page.keyboard.press('Escape');
-    if (label.startsWith('Genesis')) {
+    if (label.startsWith('First')) {
       await page.locator('header [data-action=theme]').first().click();
       await page.locator('[data-action=language]').first().click();
     }

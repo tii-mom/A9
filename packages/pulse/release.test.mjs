@@ -452,7 +452,7 @@ test('transaction assets · exact content hashes only, with lazy wallet and unch
     assert.ok(!files.has('foil/greenpaper.webp'));
     for (const [name,bytes] of files) if (/\.(?:js|html|css)$/.test(name))
       assert.ok(!String(bytes).includes('foil/greenpaper.webp'),name);
-    for (const path of ['live.js','wallet.js','live.css','greenpaper/reader.css','legal.css',
+    for (const path of ['live.js','wallet.js','live.css','greenpaper/reader.css','greenpaper/reader.js','legal.css',
       'fonts/rubik-ui.woff2',...['foil/round','foil/levels','foil/crest','foil/mint','chests/cases'].flatMap(p=>[p+'.avif',p+'.webp'])]) {
       const query='?v='+version(path);
       assert.ok(bundle.includes(path+query),path);
@@ -584,6 +584,7 @@ async function checkTransactionStyles(files, html, surface, version) {
   for (const view of ['','en/','light/','en-light/']) {
     const page = String(files.get('greenpaper/'+view+'index.html'));
     assert.deepEqual(links(page), ['/greenpaper/reader.css?v='+version('greenpaper/reader.css')]);
+    assert.ok(page.includes('src="/greenpaper/reader.js?v='+version('greenpaper/reader.js')+'"'));
     assert.ok(page.includes('integrity="sha256-'+createHash('sha256').update(files.get('greenpaper/reader.js')).digest('base64')+'"'));
   }
 }

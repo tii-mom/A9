@@ -153,16 +153,19 @@ test('mainnet mini and web publish v17.4 C rules without legacy v17.3 budgets or
     // the tier, exactly 6h is late, and early/late portions on one ticket split.
     const paperText = mainPaper.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
     const paperEnText = mainPaperEn.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+    for (const text of [paperText, paperEnText]) {
+      assert.doesNotMatch(text, /v\d+\.\d+|主网|mainnet|A9_CARD_V\d+|batch_\d+/i, `${surface}/no developer labels in the greenpaper`);
+    }
     const termsText = mainTerms.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
     assert.match(termsText, /按每笔本金在开轮后的入账时间分档：\s*不足\s*6\s*小时\s*入账的部分损失本金的\s*5%\s*，\s*刚好满\s*6\s*小时\s*及之后入账的部分损失\s*10%\s*。\s*同一凭证跨两段入账的，按各段金额分别计算。/, `${surface}/terms tier wording`);
     assert.match(termsText, /each deposit is tiered by when it was credited after the round opened: a deposit credited less than\s*6\s*hours\s*after opening loses\s*5%\s*of principal, and a deposit credited at hour\s*6\s*or later \(including exactly at hour 6\) loses\s*10%\s*\. If one ticket has deposits in both tiers, each portion is calculated separately\./i, `${surface}/terms tier wording (en)`);
     assert.match(termsText, /Failed · Credited before hour 6 5% 未通关 · 开轮满 6 小时 起入账 Failed · Credited at hour 6 or later 10%/, `${surface}/terms summary labels`);
-    assert.match(paperText, /每笔本金按开轮后的入账时间分档：不足 6 小时入账按早段，刚好满 6 小时及之后入账按晚段。/, `${surface}/greenpaper tier wording`);
-    assert.match(paperText, /失败 · 开轮后不足 6 小时入账 95 5 失败 · 开轮满 6 小时起入账（含 6 小时整） 90 10 失败 · 早 40 \+ 晚 60（混合分段） 92 8/, `${surface}/greenpaper tier table`);
+    assert.match(paperText, /从开轮开始算，看每笔本金何时入账。不到 6 小时算早段，刚好满 6 小时及以后算晚段。/, `${surface}/greenpaper tier wording`);
+    assert.match(paperText, /没过关 · 早段 95 5 没过关 · 晚段 90 10 没过关 · 早 40 \+ 晚 60 92 8 锁仓期提前退出 85 15 技术中止 · 未退出有效本金 100 0/, `${surface}/greenpaper tier table`);
     assert.match(paperText, /40×95% \+ 60×90% = 38 \+ 54 = 92/, `${surface}/greenpaper mixed example`);
-    assert.match(paperEnText, /Each stake is tiered by when it was credited after the round opened: credited less than 6 hours after opening is early; credited at hour 6 or later \(including exactly at hour 6\) is late\./, `${surface}/greenpaper tier wording (en)`);
-    assert.match(paperEnText, /Miss · credited less than 6 hours after opening 95 5 Miss · credited at hour 6 or later 90 10 Miss · 40 early \+ 60 late \(mixed tiers\) 92 8/, `${surface}/greenpaper tier table (en)`);
-    assert.match(paperEnText, /40 early \+ 60 late: 40×95% \+ 60×90% = 38 \+ 54 = 92/, `${surface}/greenpaper mixed example (en)`);
+    assert.match(paperEnText, /Count from the start of the round\. A deposit credited before hour 6 is early\. Exactly 6 hours or later is late\./, `${surface}/greenpaper tier wording (en)`);
+    assert.match(paperEnText, /Miss · early 95 5 Miss · late 90 10 Miss · 40 early \+ 60 late 92 8 Exit during staking 85 15 Abort · active eligible stake 100 0/, `${surface}/greenpaper tier table (en)`);
+    assert.match(paperEnText, /40 early \+ 60 late gives 40×95% \+ 60×90% = 38 \+ 54 = 92/, `${surface}/greenpaper mixed example (en)`);
     assert.doesNotMatch(mainPaper + mainTerms, /锁仓后 6 小时内入账|开轮不足 6 小时|前 6 小时锁仓损失|Credited in the first 6 hours|stakes credited in the first 6 hours lose|stakes credited at or after hour/, `${surface}/old tier wording removed`);
     assert.ok(mainPaper.includes('10,000,000,000 A9'), `${surface}/greenpaper keeps initial supply`);
     assert.ok(mainPaper.includes('1,000 A9') && mainPaper.includes('5,000 A9'), `${surface}/greenpaper keeps example numbers`);

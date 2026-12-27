@@ -127,7 +127,7 @@ for (const surface of ['web', 'mini']) {
     assert.equal(await find('html').getAttribute('data-surface'), surface);
     assert.match(await find('h1').textContent(), /第 2 轮/);
     assert.match(await find('#header [data-action=network]').textContent(), /测试网.*只读/);
-    assert.match(await page.title(), /^A9 · (冲关|Quest) · (涨价解锁协议|Price-Unlock on TON) · (测试网|Testnet)$/);
+    assert.match(await page.title(), /^(价格解锁\u00a0\u00a0冲关A9 · 测试网|Price Unlock · A9 Quest · Testnet)$/);
     assert.ok((await find('.locale').getAttribute('aria-label')).includes((await find('.locale').innerText()).trim()));
     assert.equal(await find('#timer').textContent(), '00:01:00');
     await page.clock.fastForward(1000);
@@ -317,7 +317,7 @@ test('automatic round change and transient failure keep verified prices only to 
   await visible('.status[data-round="4"]');
   await click('#header [data-action=network]');
   await visible('#modal[open]');
-  assert.match(await find('#modal').textContent(), /TON · testnet.*UTC\+8/s);
+  assert.match(await find('#modal').textContent(), /TON · Testnet.*UTC\+8/s);
   state.responses = snapshot(initial + 16000, 'testnet', 0);
   await click('#modal [data-action=refresh]');
   await visible('#app [data-action=refresh]');
@@ -330,15 +330,16 @@ test('URL overrides cannot activate a demo or switch a mainnet release to testne
   state.responses = snapshot(initial, 'testnet');
   await open('?mode=live&mode=demo&surface=mini&network=testnet#/round?mode=demo');
   await visible('#app [data-action=refresh]');
-  assert.match(await find('#header [data-action=network]').textContent(), /主网.*只读/);
+  assert.match(await find('#header [data-action=network]').textContent(), /^\s*只读\s*$/);
   assert.equal(await find('html').getAttribute('data-surface'), 'web');
   assert.equal(await find('#timer, .tile').count(), 0);
   state.responses = snapshot(initial, 'mainnet');
   await click('#app [data-action=refresh]');
   await visible('.status[data-round="2"]');
-  assert.equal(await page.title(), 'A9 · 冲关 · 涨价解锁协议');
+  assert.equal(await page.title(), '价格解锁\u00a0\u00a0冲关A9');
   await click('#header [data-action=network]');
-  assert.match(await find('#modal').textContent(), /TON · mainnet/);
+  assert.match(await find('#modal').textContent(), /TON/);
+  assert.doesNotMatch(await find('#modal').textContent(), /主网|mainnet/i);
   assert.deepEqual(state.reads.slice().sort(), [...endpoints, ...endpoints].sort());
 });
 

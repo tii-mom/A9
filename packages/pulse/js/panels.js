@@ -39,7 +39,7 @@ export function metrics(key='target',back=''){
     </div>`+
     line('trend',t('距离目标价','Gap to target'),usd(target-price))+
     notice(t('开轮后第 2 小时的演示价格。冲价期共 12 段，每段 1 小时。至少 8 段均价达到目标价，冲价结束后才通关。','Sample price from hour two. At least 8 of 12 hourly averages must reach the target. The result is settled after the challenge.')):
-    key==='trophy'?heading(t('本轮奖金预算','Round reward budget'),token(budget),key,t('v17.4 C · 本地演示','v17.4 C · Local demo'))+
+    key==='trophy'?heading(t('本轮奖金预算','Round reward budget'),token(budget),key,t('本地演示','Local demo'))+
       line('coins',t('基础额','Base amount'),token(stats.baseRaw))+
       line('history',t('上轮滚存','Carried over'),token(stats.budgetCarryRaw))+
       line('flag',t('已结算有效轮','Qualifying rounds settled'),num(stats.scheduledSettled)+' / '+num(fixture.config.scheduledRounds))+

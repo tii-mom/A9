@@ -947,7 +947,7 @@ async function resume() {
   }
   if (checkingSession) return;
   const checkingPayment=suspended && delivery.current() && !delivery.current().finished;
-  if (checkingPayment) say(t('正在核验原单，请勿重复付款。','Verifying your order. Do not pay again.'));
+  if (checkingPayment) say(t('正在核对原订单，请不要重复付款。','Verifying your order. Do not pay again.'));
   const version = ++resumeVersion;
   const flight = { target: targetKey, pending: false };
   resumeFlight = flight;
@@ -1219,7 +1219,7 @@ function assistMessage(code) {
   switch (code) {
     case 'SELF_ASSIST_FORBIDDEN': return t('不能给自己的宝箱助力。','You cannot assist your own chest.');
     case 'ALREADY_ASSISTED': case 'OWNER_PAIR_LIMIT': return t('已为这位好友助力过，无需重复操作。','You have already helped this friend.');
-    case 'WALLET_NOT_ACTIVE': return t('请先激活 TON 主网钱包，再回来助力。','Activate your TON mainnet wallet before helping.');
+    case 'WALLET_NOT_ACTIVE': return t('请先激活 TON 钱包，再回来助力。','Activate your TON wallet before helping.');
     case 'DAILY_ASSIST_LIMIT': return t('今日助力已达上限。','Daily assist limit reached.');
     case 'ASSIST_FULL': case 'CHEST_CLOSED': return t('好友的宝箱已结束助力。','This chest no longer needs help.');
     case 'CHEST_LOCKED': case 'CHEST_NOT_FOUND': case 'ASSIST_NOT_ALLOWED':
@@ -1254,7 +1254,7 @@ function personal(host,wallet,query,team,config) {
   if (team) {
   const header = box(t('账户信息','Account details'),host);
   header.classList.add('member-id');
-  header.insertAdjacentHTML('beforeend',reference(t,t('主网钱包','Mainnet wallet'),'address',wallet));
+  header.insertAdjacentHTML('beforeend',reference(t,t('钱包地址','Wallet address'),'address',wallet));
   row(header,t('邀请码','Invite code'),me.referralCode);
   const actions = el('div','tx-actions');
   actions.append(btn(t('刷新记录','Refresh records'),()=>render()),btn(t('断开连接','Disconnect'),logout,'disconnect'));

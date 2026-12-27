@@ -72,7 +72,7 @@ export async function invitePoster(t,code,link,sku) {
   }
   ctx.drawImage(mark,64,54,102,102);
   text('A9',183,130,65);
-  text('TON   /   MAINNET',695,116,31,lime,650,308);
+  text('a9.lat',900,116,31,lime,650,132);
   ctx.textAlign='center';
   if (offer) {
     // Canvas text is literal (including any HTML metacharacters). Never parse SKU markup.

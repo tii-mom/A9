@@ -86,11 +86,26 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
       assert.match(policy,/connect-src 'self';/);
       assert.equal(await page.locator('html').getAttribute('lang'),en?'en':'zh-CN');
       assert.equal(await page.locator('html').getAttribute('class'),light?'light':'');
+      assert.match(await page.innerText('main'),en?/at most one free starter card/:/最多 1 张新人免费卡/);
+      assert.match(await page.innerText('.calculator'),en?/example excludes fees/:/试算不含网络费/);
       assert.match(await page.locator('meta[name="description"]').getAttribute('content'),en?/Greenpaper/:/绿皮书/);
-      assert.equal(await page.title(),en?'A9 · Greenpaper · v17.5':'A9 · 绿皮书 · v17.5');
+      assert.equal(await page.title(),en?'A9 · Greenpaper':'A9 · 绿皮书');
       assert.equal(await page.locator('head link[rel="icon"][href^="/mark.svg?v="]').count(),1);
       assert.equal(await page.locator('head link[rel="icon"][href^="/favicon.ico?v="]').count(),1);
-      assert.match(await page.locator('.hero small').first().textContent(),/v17\.5/);
+      assert.equal(await page.locator('.hero small').first().textContent(),en?'A9 / GREENPAPER':'A9 / 图解绿皮书');
+      const exampleLabel=await page.locator('.hour-example[role="img"]').getAttribute('aria-label');
+      assert.match(exampleLabel,en?/30 minutes at 8¢ and 30 at 10¢ average 9¢, below the 10¢ target/:/前 30 分钟 8 美分，后 30 分钟 10 美分。整小时平均 9 美分，低于 10 美分的目标/);
+      assert.deepEqual(await page.locator('.legend').evaluateAll(nodes=>nodes.map(node=>[
+        node.dataset.pct,node.querySelector('span').textContent
+      ])),[['70','7,000,000,000 A9'],['12','1,200,000,000 A9'],['18','1,800,000,000 A9']]);
+      // Compare bar widths with the actual scenarios. Labels alone cannot catch a broken bar.
+      const shares=await page.locator('.budget-bar,.refund-bar').evaluateAll(bars=>bars.map(bar=>{
+        const [first,second]=bar.querySelectorAll('rect');
+        const width=bar.viewBox.baseVal.width;
+        const fraction=node=>Math.round(10000*(node?.width.baseVal.value||0)/width);
+        return [fraction(first),fraction(second)];
+      }));
+      assert.deepEqual(shares,[[8333,1667],[5000,5000],[9500,500],[9000,1000],[9200,800],[8500,1500],[10000,0]]);
       // Check the parsed rows, including hidden examples, after HTML omits
       // optional end tags. No column can merge with the next cell or row.
       const tables = await page.locator('table').evaluateAll(tables=>tables.map(table=>[
@@ -101,12 +116,12 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
         [1,1,4,[3]],[1,1,27,[4]],[1,1,6,[3]]]);
       const riskText = (await page.innerText('body')).replace(/\s+/g,' ');
       if(en){
-        assert.match(riskText,/Each stake is tiered by when it was credited after the round opened: credited less than 6 hours after opening is early; credited at hour 6 or later \(including exactly at hour 6\) is late\./);
-        assert.match(riskText,/Miss · credited less than 6 hours after opening 95 5 Miss · credited at hour 6 or later 90 10 Miss · 40 early \+ 60 late \(mixed tiers\) 92 8/);
-        assert.match(riskText,/40 early \+ 60 late: 40×95% \+ 60×90% = 38 \+ 54 = 92/);
+        assert.match(riskText,/Count from the start of the round\. A deposit credited before hour 6 is early\. Exactly 6 hours or later is late\./);
+        assert.match(riskText,/Miss · early 95 5 Miss · late 90 10 Miss · 40 early \+ 60 late 92 8 Exit during staking 85 15 Abort · active eligible stake 100 0/);
+        assert.match(riskText,/40 early \+ 60 late gives 40×95% \+ 60×90% = 38 \+ 54 = 92/);
       } else {
-        assert.match(riskText,/每笔本金按开轮后的入账时间分档：不足 6 小时入账按早段，刚好满 6 小时及之后入账按晚段。/);
-        assert.match(riskText,/失败 · 开轮后不足 6 小时入账 95 5 失败 · 开轮满 6 小时起入账（含 6 小时整） 90 10 失败 · 早 40 \+ 晚 60（混合分段） 92 8/);
+        assert.match(riskText,/从开轮开始算，看每笔本金何时入账。不到 6 小时算早段，刚好满 6 小时及以后算晚段。/);
+        assert.match(riskText,/没过关 · 早段 95 5 没过关 · 晚段 90 10 没过关 · 早 40 \+ 晚 60 92 8 锁仓期提前退出 85 15 技术中止 · 未退出有效本金 100 0/);
         assert.match(riskText,/40×95% \+ 60×90% = 38 \+ 54 = 92/);
       }
       for(const n of [7,8]){
@@ -128,7 +143,7 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
       const digest='8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05';
       const tx='a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f';
       const proof=page.locator('#verification .genesis-proof');
-      assert.match(await proof.innerText(),/A9_CARD_V1 · batch_1/);
+      assert.equal(await proof.locator(':scope > strong').textContent(),en?'First card issue':'首批冲关卡');
       assert.deepEqual(await proof.locator('dd').allTextContents(),['360,880','1,000,000']);
       assert.equal(await proof.locator('a').getAttribute('href'),'https://tonviewer.com/transaction/'+tx);
       assert.deepEqual(await page.locator('.contract code').allTextContents(),[...deployed,digest,tx]);
@@ -182,9 +197,18 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
       await page.setViewportSize({width:320,height:800});
       await page.click('[data-pct="12"]');
       assert.equal(await page.innerText('#pct'),'12%');
+      assert.equal(await page.innerText('#pool'),en?'Team':'团队');
+      assert.equal(await page.locator('.legend[aria-pressed="true"]').getAttribute('data-pct'),'12');
       await page.click('#cap');
       assert.match(await page.innerText('#flow'),/1,000/);
+      // The calculator uses the same colour for next round's balance as both static outcomes.
+      const matchesKey=()=>page.evaluate(()=>{
+        const carry=getComputedStyle(document.querySelector('#flow .bar i:last-child')).backgroundColor;
+        return [...document.querySelectorAll('.budget-bar rect:last-child')].every(bar=>getComputedStyle(bar).fill===carry);
+      });
+      assert.ok(await matchesKey());
       await page.selectOption('#hits','7');
+      assert.ok(await matchesKey());
       assert.match(await page.innerText('#amount'),en?/Credited less than 6 hours after opening, get back 95 A9\. Credited at hour 6 or later, get back 90 A9/:/开轮后不足 6 小时入账，退 95 枚。刚好满 6 小时及之后入账，退 90 A9/);
       assert(await page.isDisabled('#time'));
       assert.equal(await page.locator('[data-day]:disabled').count(),4);
@@ -252,6 +276,7 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
     assert.match(await staticPage.innerText('body'),/0\.81853941/);
     assert.match(await staticPage.innerText('body'),/2,435/);
     assert.equal(await staticPage.locator('table:visible').count(),6);
+    assert.equal(await staticPage.locator('.story-graphic:visible').count(),8);
     await staticPage.close();
   }
 });

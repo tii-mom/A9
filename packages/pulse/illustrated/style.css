@@ -3,13 +3,13 @@
 .a9-icon{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
 html{
  --bg:#04090C;--fg:#f6faf9;--ink:#b2bfbd;--lime:#31F92E;--neon:#31F92E;--line:#232f32;
- --pad:#0d1519;--well:#131f22;--risk:#ffb68a;--sky:#94ccff;--shade:#030708;
- --inset:calc(74px + env(safe-area-inset-top));
+ --pad:#0d1519;--well:#131f22;--risk:#ffb68a;--sky:#94ccff;--violet:#c3b4ff;--shade:#030708;
+ --inset:calc(74px + env(safe-area-inset-top));--ease:cubic-bezier(.19,.82,.24,1);
  color-scheme:dark;scroll-padding-top:var(--inset);accent-color:var(--lime);
 }
 html.light{
  --bg:#f8faf9;--fg:#0a1614;--ink:#405652;--lime:#08762d;--line:#d7e0dc;
- --pad:#fff;--well:#edf2ef;--risk:#ac380f;--sky:#125895;--shade:#f5f9f6;color-scheme:light;
+ --pad:#fff;--well:#edf2ef;--risk:#ac380f;--sky:#125895;--violet:#6747ac;--shade:#f5f9f6;color-scheme:light;
 }
 body{margin:0;color:var(--fg);font:16px/1.7 Rubik,system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom);
  padding-inline:max(env(safe-area-inset-left),env(safe-area-inset-right));
@@ -49,7 +49,7 @@ header{position:sticky;top:0;z-index:5;border-bottom:1px solid var(--line);paddi
 nav{height:64px;flex-wrap:nowrap;font-size:14px;gap:22px}
 nav a{min-height:44px;min-width:44px;justify-content:center;flex:none}
 nav a:first-child{font-size:23px;font-weight:650;letter-spacing:-.05em;gap:10px}
-#chapter{margin-right:auto;color:var(--ink);border-left:1px solid var(--line);padding-left:22px;white-space:pre}
+#chapter{min-width:0;overflow:hidden;text-overflow:ellipsis;margin-right:auto;color:var(--ink);border-left:1px solid var(--line);padding-left:22px;white-space:pre}
 nav .switch:last-child{padding:0 14px;border-radius:24px;background:var(--well)}
 .book{display:grid;grid-template-columns:21% minmax(0,1fr);gap:7%;align-items:start}
 /* Keep the Index anchor in the document flow even while the links follow the reader. */
@@ -87,19 +87,21 @@ h1:lang(en){font-size:clamp(45px,5.7vw,75px);line-height:1.03}
 .cta{min-height:48px;justify-content:center;padding-inline:20px}
 #model{min-width:0;--pool:var(--lime);--angle:10deg}
 #model:has([data-pct="12"][aria-pressed=true]){--pool:var(--sky);--angle:158deg}
-#model:has([data-pct="18"][aria-pressed=true]){--pool:#c3b4ff;--angle:212deg}
+#model:has([data-pct="18"][aria-pressed=true]){--pool:var(--violet);--angle:212deg}
 .light #model:has([data-pct="18"][aria-pressed=true]){--pool:#6850a9}
 .orbit{position:relative;aspect-ratio:1;width:min(72%,324px);margin:16px auto 42px;border-radius:50%;
  background:conic-gradient(from -115deg,#31F92E 0 69.5%,transparent 69.5% 70%,#87bcff 70% 81.5%,transparent 81.5% 82%,#b5a0ff 82% 99.5%,transparent 99.5%)}
 .orbit:after,.orbit:before{content:"";position:absolute;border-radius:50%;z-index:0}
-.orbit:before{inset:5px;background:radial-gradient(circle,color-mix(in srgb,var(--neon) 19%,var(--bg)),var(--bg) 69%);box-shadow:0 0 80px #31f92e21}
-.orbit:after{inset:-12px;border:1px dashed color-mix(in srgb,var(--ink) 30%,transparent)}
+.orbit:before{inset:8px;background:radial-gradient(circle,color-mix(in srgb,var(--pool) 23%,var(--bg)),var(--bg) 69%);box-shadow:0 0 64px color-mix(in srgb,var(--pool) 14%,transparent)}
+.orbit:after{inset:-14px;background:repeating-conic-gradient(var(--ink) 0 .45deg,transparent .45deg 3.6deg);opacity:.5;
+ mask:radial-gradient(closest-side,transparent calc(100% - 6px),black calc(100% - 5px))}
+.orbit picture:before{content:"";position:absolute;inset:5%;border-radius:50%;border:1px solid color-mix(in srgb,var(--pool) 28%,transparent)}
 /* Move the indicator around the dashed rim, leaving the allocation itself fixed. */
 .orbit picture:after{content:"";position:absolute;inset:-14px;pointer-events:none;border-radius:50%;z-index:1;
  background:conic-gradient(from -8deg,var(--pool) 16deg,transparent 16deg);
- mask:radial-gradient(closest-side,transparent calc(100% - 5px),black calc(100% - 4px));transform:rotate(var(--angle))}
+ mask:radial-gradient(closest-side,transparent calc(100% - 6px),black calc(100% - 5px));transform:rotate(var(--angle))}
 .orbit img{width:79%;height:89%;position:absolute;inset:5% auto auto 10%;z-index:1;object-fit:contain;filter:drop-shadow(0 15px 10px #0003)}
-.allocation{position:absolute;right:-17%;bottom:2%;z-index:2;display:grid;background:color-mix(in srgb,var(--pad) 94%,transparent);border:1px solid var(--line);box-shadow:0 16px 33px #0002;border-radius:17px;padding:12px 18px;font-size:13px;line-height:1.45}
+.allocation{position:absolute;right:-17%;bottom:2%;z-index:2;display:grid;background:color-mix(in srgb,var(--pad) 94%,transparent);border:1px solid color-mix(in srgb,var(--pool) 28%,var(--line));box-shadow:0 16px 33px #0002;border-radius:17px;padding:12px 18px;font-size:13px;line-height:1.45}
 .allocation b{font-size:34px;font-weight:580;letter-spacing:-.05em;color:var(--pool);line-height:1.22;font-variant-numeric:tabular-nums}
 .legend-list{max-width:420px;margin:auto}
 .legend{width:100%;display:flex;align-items:center;text-align:left;gap:9px;font-size:14px;padding:10px 12px;background:none;border-color:transparent}
@@ -107,7 +109,8 @@ h1:lang(en){font-size:clamp(45px,5.7vw,75px);line-height:1.03}
 .legend[aria-pressed=true] i{box-shadow:0 0 0 4px color-mix(in srgb,var(--pool) 14%,transparent)}
 .legend span{margin-left:auto;font-weight:500;font-variant-numeric:tabular-nums}
 .legend i{display:block;width:9px;height:9px;border-radius:50%;flex:none}
-.legend-list p{margin:8px 12px 0;font-size:12px}
+.legend-list p{margin:8px 12px 0;font-size:13px}
+.legend:focus-visible{outline-color:var(--pool)}
 
 /* Protocol examples */
 .box,details,.track div,.fork div,.compare,.sum,.split,.contracts,.proof{background:var(--pad);border:1px solid var(--line);border-radius:20px;padding:clamp(14px,2.4vw,28px);margin:20px 0}
@@ -133,6 +136,10 @@ details p:last-child{margin-bottom:6px}
 .compare>div+div{padding-top:20px;margin-top:20px;border-top:1px solid var(--line)}
 .compare{font-size:15px;color:var(--ink)}
 .compare strong{font-size:20px}
+.story-graphic{display:block;width:100%;height:auto}
+.hour-example{max-width:520px;margin:18px auto}
+.budget-bar,.refund-bar{margin-top:8px;max-width:210px}
+.refund-bar{max-width:160px}
 .cells,.bar{display:flex;gap:5px;margin:12px 0}
 .cells i,.bar i{display:grid;place-content:center;flex:1;height:42px;border-radius:7px;background:var(--line);font-style:normal}
 .cells i:before{content:"–"}
@@ -161,7 +168,14 @@ td:not(:first-child){white-space:nowrap}
 .calculator .box+.box{border-radius:0 0 20px 20px;border-top:0}
 .calculator .grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
 input{width:100%;min-width:0;margin-top:6px;font-size:16px;color:var(--fg);background:var(--bg)}
-input[type=range]{padding:0;margin:0;cursor:pointer}
+input[aria-invalid=true]{border-color:var(--risk)}
+/* Keep the native range input, including its keyboard and touch handling. */
+input[type=range]{padding:0;margin:0;cursor:pointer;height:44px;appearance:none;border:none;
+ background:linear-gradient(to right,var(--lime) var(--fill,0%),var(--line) var(--fill,0%)) center / 100% 6px no-repeat}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:21px;height:21px;border:3px solid var(--pad);
+ border-radius:50%;background:var(--lime);box-shadow:0 0 0 1px var(--lime)}
+input[type=range]::-moz-range-thumb{width:15px;height:15px;border:3px solid var(--pad);
+ border-radius:50%;background:var(--lime);box-shadow:0 0 0 1px var(--lime)}
 label{display:block;font-size:14px;color:var(--ink)}
 .bar i{height:10px}
 .bar i[style*="flex:0;"]{display:none}
@@ -169,7 +183,8 @@ output{display:block;font-size:18px;font-weight:500;margin-top:10px;color:var(--
 .ticks{display:flex;gap:8px}
 .ticks button{border-radius:30px;font-size:14px;background:var(--well)}
 #flow output{color:var(--lime)}
-#amount{margin-top:20px}
+#amount{margin-top:20px;font-size:16px}
+#amount strong{display:inline-block;color:var(--lime);font-size:1.2em}
 #chart .row button{flex:1}
 .assumption{display:flex;align-items:center;gap:12px;justify-content:space-between}
 .select{position:relative}
@@ -177,8 +192,8 @@ output{display:block;font-size:18px;font-weight:500;margin-top:10px;color:var(--
 #mode{display:block;appearance:none;-webkit-appearance:none;white-space:nowrap;text-overflow:ellipsis;height:44px;width:100%;padding:0 38px 0 14px;background:var(--well);color:var(--fg);font-size:16px}
 #axis{color:var(--ink);font-size:13px}
 #point{margin:6px 0 12px;letter-spacing:-.03em;font-size:clamp(18px,2.6vw,28px);color:var(--lime)}
-#plot{width:100%;cursor:crosshair;display:block;touch-action:pan-y}
-#plot text{font-size:11px;fill:var(--ink);font-variant-numeric:tabular-nums}
+#plot{width:100%;height:212px;cursor:crosshair;display:block;touch-action:pan-y pinch-zoom}
+#plot text{font-size:13px;fill:var(--ink);font-variant-numeric:tabular-nums}
 #plot g path{stroke:var(--line)}
 #plot .threshold path{stroke:var(--sky);stroke-dasharray:5 4}
 #plot .threshold text{fill:var(--sky)}
@@ -290,7 +305,7 @@ html[lang="en"] .paper-details [lang="zh-CN"],html[lang="zh-CN"] .paper-details 
  .select{margin-top:6px}
  #chart .row{gap:8px}
  #chart .row button{padding-inline:4px}
- #plot text{font-size:15px}
+ #plot text{font-size:12px}
  .start .cta{padding-inline:12px}
  .start .row{gap:8px}
  .start .row a{flex:auto}
@@ -306,7 +321,7 @@ html[lang="en"] .paper-details [lang="zh-CN"],html[lang="zh-CN"] .paper-details 
  .contract code{font-size:13px}
 }
 @media(max-width:520px){
- #chapter{font-size:0}
+ #chapter{font-size:0;overflow:visible}
  #chapter[data-number]::before{content:attr(data-number) " / 07";color:var(--lime);font:550 12px Rubik,system-ui;
   font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--lime) 9%,var(--bg));border-radius:16px;padding:5px 9px}
  nav{gap:clamp(5px,2.4vw,12px)}
@@ -350,12 +365,42 @@ html[lang="en"] .paper-details [lang="zh-CN"],html[lang="zh-CN"] .paper-details 
 .genesis-proof .contract:not([data-manual]) code{display:none}
 .genesis-proof .contract:not([data-manual]) .compact-address{display:block;grid-column:1;white-space:nowrap;font:14px/1.6 ui-monospace,monospace;color:var(--ink)}
 
-/* The numbers and the chart change immediately. Only the surrounding controls move. */
+@media(scripting:none){
+ .interactive,button[data-copy]{display:none}
+ .legend{cursor:default;pointer-events:none}
+ .contract.contract code[title]{display:block;grid-column:1/-1}
+ .contract.contract span.compact-address{display:none}
+}
+@media(forced-colors:active){
+ input[type=range]{appearance:auto}
+ .cells .on{outline:1px solid CanvasText}
+ .legend[aria-pressed=true]{outline:2px solid Highlight}
+}
+
+/* Labels, proportions and totals are always final. Each drawing is accented once. */
 @media screen and (prefers-reduced-motion:no-preference){
- .orbit img{animation:mint-in .56s cubic-bezier(.18,.74,.22,1)}
- @keyframes mint-in{from{transform:perspective(640px) rotateY(-16deg) translateY(9px) scale(.94)}}
- .orbit picture:after{transition:transform .46s cubic-bezier(.22,.8,.23,1)}
+ .orbit img{animation:mint-in .76s var(--ease)}
+ @keyframes mint-in{
+  from{transform:perspective(640px) rotateY(-34deg) rotateZ(-8deg) translateY(12px) scale(.9)}
+  65%{transform:perspective(640px) rotateY(5deg) scale(1.01)}
+ }
+ .orbit:after{animation:dial-in .84s var(--ease)}
+ @keyframes dial-in{from{transform:rotate(-32deg) scale(.94);opacity:0}}
+ .orbit picture:after{transition:transform .58s var(--ease)}
+ .allocation{animation:chapter-mark .44s .12s var(--ease) backwards;transition:border-color .2s}
  .allocation b{transition:color .22s}
+ .seen .trace{stroke-dasharray:1;animation:draw-path .78s var(--ease)}
+ @keyframes draw-path{from{stroke-dashoffset:1}}
+ .seen .pulse-dot{transform-box:fill-box;transform-origin:center;animation:ink-dot .55s .44s var(--ease)}
+ @keyframes ink-dot{50%{transform:scale(1.65)}}
+ .story-graphic.seen .segment,.days.seen i,.split.seen span{animation:ink-in .54s calc(80ms * var(--i,0)) var(--ease) backwards}
+ .days div:nth-child(2),.split span+span{--i:1}
+ .days div:nth-child(3){--i:2}
+ @keyframes ink-in{from{opacity:.05;transform:translateY(3px)}}
+ .compare.seen .cells .on{animation:check-settle .44s calc(44ms * var(--i,0)) var(--ease) backwards}
+ @keyframes check-settle{from{transform:scale(.8);opacity:.4}60%{transform:scale(1.04)}}
+ #plot #marker circle:first-of-type{transition:r .2s}
+ #chart:focus-within #marker circle:first-of-type,#plot:hover #marker circle:first-of-type{r:13px}
  .legend i{transition:box-shadow .2s}
  .cta,button,nav a{transition:transform .22s cubic-bezier(.18,.82,.28,1.35),background-color .15s,border-color .15s}
  :is(.cta,button:enabled,nav a):active{transform:scale(.97);transition-duration:80ms}
@@ -381,6 +426,6 @@ html[lang="en"] .paper-details [lang="zh-CN"],html[lang="zh-CN"] .paper-details 
  .start,.start p{background:white;color:black}
  .book,.hero{display:block}
  h2,h3{break-after:avoid}
- .compare,.split,.track,.fork,.levels,.contract,.days{break-inside:avoid}
+ .compare,.split,.track,.fork,.levels,.contract,.days,.story-graphic{break-inside:avoid}
  .cells i.on:before{color:black}
 }
