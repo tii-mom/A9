@@ -505,25 +505,31 @@ button.btn.disconnect{color:#ff8383}
 .wallet-line .address svg{color:currentColor}
 .url-copy,.ledger-status button{color:var(--accent);font-weight:600;padding:6px 0;white-space:nowrap}
 .tx-status .url-copy{display:block;pointer-events:auto}
+/* Chinese labels use one typeface rather than switching fonts for every digit.
+   Keep price and balance typography independent of the reading text. */
+:is(.start-guide,.start-guide :is(a,button),#modal:has(.start-guide) .sheet-head,.quest-tools>*,.quest-entry>.btn,.quest-status button,header nav a):lang(zh){
+ font-family:"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:normal
+}
 .start-guide{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
-.start-guide article{display:flex;flex-direction:column;background:transparent;box-shadow:none;padding:0}
-.start-guide ol{list-style:none;margin:10px 0 20px;padding:0;display:grid;gap:18px;flex:1}
+.start-guide article{display:block;background:transparent;box-shadow:none;padding:0}
+.start-guide ol{list-style:none;margin:10px 0 20px;padding:0}
+.start-guide li+li{margin-top:18px}
 .start-guide li>div{flex:1;min-width:0}
 .start-guide li{display:flex;gap:12px;line-height:1.4;position:relative}
 .start-guide li:not(:last-child)::before{content:"";position:absolute;top:32px;bottom:-14px;left:14px;width:1px;background:var(--line)}
 .start-guide li>span{flex:none;border-radius:50%;background:var(--limebg);color:var(--accent);font-weight:650;width:29px;height:29px;display:grid;place-items:center;font-size:14px}
 .start-guide strong{display:block;font-size:16px;padding-top:2px;letter-spacing:-.02em;font-weight:600}
-.start-guide small{display:block;color:var(--muted);font-size:14px;margin-top:3px;line-height:1.5;text-wrap:pretty}
+.start-guide small{display:block;color:var(--muted);font-size:14px;margin-top:3px;line-height:1.5}
 .guide-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .guide-actions .btn{padding-inline:8px;white-space:nowrap}
-.guide-risk{grid-column:1/-1;justify-content:center;color:var(--muted);min-height:36px;font-size:14px;text-align:left}
+.guide-risk{grid-column:1/-1;justify-content:center;color:var(--muted);min-height:44px;font-size:14px;text-align:left}
 .guide-risk svg{flex:none}
 .ledger-status{font-size:13px;color:var(--muted);margin-top:8px}
 .ledger-status[data-match=true]{color:var(--accent)}
 .ledger-status button{margin-left:8px}
 .genesis>small{color:var(--muted);font-size:12px;line-height:1.5}
 @media(max-width:800px){
- .start-guide ol{gap:15px}
+ .start-guide li+li{margin-top:15px}
  .start-guide small{font-size:13px}
  .start-guide strong{font-size:15px}
  .guide-risk{font-size:12px;gap:6px}

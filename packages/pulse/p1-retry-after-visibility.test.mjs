@@ -233,6 +233,34 @@ const waitDeliveryCalls = async (ctx, n) => {
   }
 };
 
+// The browser clock is paused. Poll on the test runner's clock so a slow
+// response cannot change which side of a visibility transition gets the 429.
+async function waitForRetryMarker(ctx, failures) {
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline) {
+    const value = await ctx.readMarker();
+    const [token, until, count] = (value || '').split('|');
+    if (token && Number(until) > 0 && Number(count) === failures) return value;
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+  throw new Error('Timed out waiting for delivery retry marker #' + failures);
+}
+
+// The previous panel is hidden until the wallet session has been checked.
+async function waitForResumedPanel(ctx, surface, seconds) {
+  const panel = ctx.page.locator('.instant-panel[data-state=checking]');
+  await panel.waitFor({ state: 'visible', timeout: 5000 });
+  if (seconds == null) return;
+  const expected = surface === 'web'
+    ? `查询太频繁，约 ${seconds} 秒后自动查询原订单。请勿重复付款。`
+    : `Too many requests. Rechecking this order in ${seconds}s. Do not pay again.`;
+  const note = panel.locator('.instant-note');
+  await note.filter({ hasText: expected }).waitFor({ state: 'visible', timeout: 5000 });
+  const text = await note.innerText();
+  assert.equal(text, expected);
+  return text;
+}
+
 const make429 = (origin, retryAfterSec) => ({
   status: 429,
   headers: {
@@ -299,22 +327,22 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
       await ctx.page.clock.runFor(800);
       const t429 = await ctx.nowMs();
       first429Gate.resolve();
-      await new Promise(r => setTimeout(r, 60));
+      const markerWhileHidden = await waitForRetryMarker(ctx, 1);
 
       // 2 秒后回到前台
       await ctx.page.clock.runFor(2000);
       await ctx.setHidden(false);
-      await new Promise(r => setTimeout(r, 80));
+      const expectedNote = await waitForResumedPanel(ctx, surface, 58);
 
       const markerAfterResume = await ctx.readMarker();
       const panelTextAfterResume = await ctx.readPanelText();
-      assert.ok(markerAfterResume, surface + ' Scenario A: marker must remain after resume');
+      assert.equal(markerAfterResume, markerWhileHidden, surface + ' Scenario A: marker must remain after resume');
       const [, retryAtStr, failStr] = markerAfterResume.split('|');
       const retryAt = Number(retryAtStr);
       assert.equal(Number(failStr), 1, surface + ' Scenario A: failure count must be 1');
       assert.ok(retryAt >= t429 + 59000, surface + ' Scenario A: retryAt must preserve 60s window');
       assert.equal(ctx.counts.deliveryReads.length, 1, surface + ' Scenario A: must not retry immediately on foreground resume');
-      assert.match(panelTextAfterResume, /秒后自动重查原单|Rechecking this order in \d+s|暂缓|Reconnecting/);
+      assert.ok(panelTextAfterResume.includes(expectedNote), surface + ' Scenario A: visible countdown and payment warning');
 
       // 推进到 retryAt 前 1000ms，期间反复前后台切换，验证零提前重试
       const remainBeforeExpiry = Math.max(0, retryAt - (await ctx.nowMs()) - 1000);
@@ -322,7 +350,7 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
       await ctx.setHidden(true);
       await ctx.page.clock.runFor(500);
       await ctx.setHidden(false);
-      await new Promise(r => setTimeout(r, 60));
+      await waitForResumedPanel(ctx, surface, 1);
       assert.equal(ctx.counts.deliveryReads.length, 1, surface + ' Scenario A: must not retry before retryAt');
 
       // 结算订单并推进到 retryAt 之后，验证只发起一次重试并完成
@@ -394,7 +422,7 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
           await ctx.page.clock.runFor(900);
           t429 = await ctx.nowMs();
           gate.resolve();
-          await new Promise(r => setTimeout(r, 60));
+          await waitForRetryMarker(ctx, 1);
           await ctx.setHidden(true);
           await ctx.page.clock.runFor(1000);
           await ctx.setHidden(false);
@@ -404,7 +432,7 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
           await ctx.page.clock.runFor(800);
           t429 = await ctx.nowMs();
           gate.resolve();
-          await new Promise(r => setTimeout(r, 60));
+          await waitForRetryMarker(ctx, 1);
           await ctx.page.clock.runFor(1000);
           await ctx.setHidden(false);
         } else {
@@ -413,12 +441,13 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
           await ctx.setHidden(true);
           await ctx.page.clock.runFor(300);
           await ctx.setHidden(false);
+          await waitForResumedPanel(ctx);
           await ctx.page.clock.runFor(500);
           t429 = await ctx.nowMs();
           gate.resolve();
+          await waitForRetryMarker(ctx, 1);
         }
-        await new Promise(r => setTimeout(r, 80));
-
+        const noteAfterResume = await waitForResumedPanel(ctx, surface, orderMode === 'bg-fg-before-429' ? 60 : 59);
         const markerVal = await ctx.readMarker();
         assert.ok(markerVal, surface + ' ' + orderMode + ': marker must exist');
         const [, retryAtStr, failStr] = markerVal.split('|');
@@ -438,6 +467,7 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
 
         subResults[orderMode] = {
           pass: true,
+          noteAfterResume,
           failures: Number(failStr),
           retryWindowMs: retryAt - t429,
           actualRetryDeltaMs: ctx.counts.deliveryReads[1] - t429,
@@ -539,10 +569,10 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
       await ctx.page.clock.runFor(800);
       const t429_1 = await ctx.nowMs();
       gate1.resolve();
-      await new Promise(r => setTimeout(r, 60));
+      await waitForRetryMarker(ctx, 1);
       await ctx.page.clock.runFor(1000);
       await ctx.setHidden(false);
-      await new Promise(r => setTimeout(r, 60));
+      await waitForResumedPanel(ctx, surface, 59);
 
       const marker1 = await ctx.readMarker();
       const [, r1Str, f1Str] = marker1.split('|');
@@ -561,10 +591,10 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
       await ctx.page.clock.runFor(800);
       const t429_2 = await ctx.nowMs();
       gate2.resolve();
-      await new Promise(r => setTimeout(r, 60));
+      await waitForRetryMarker(ctx, 2);
       await ctx.page.clock.runFor(1000);
       await ctx.setHidden(false);
-      await new Promise(r => setTimeout(r, 60));
+      await waitForResumedPanel(ctx, surface, 89);
 
       const marker2 = await ctx.readMarker();
       const [, r2Str, f2Str] = marker2.split('|');
@@ -578,7 +608,7 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
         await ctx.setHidden(true);
         await ctx.page.clock.runFor(500);
         await ctx.setHidden(false);
-        await new Promise(r => setTimeout(r, 25));
+        await waitForResumedPanel(ctx);
       }
       const waitSecond = Math.max(0, r2 - (await ctx.nowMs()) - 300);
       await ctx.page.clock.runFor(waitSecond);

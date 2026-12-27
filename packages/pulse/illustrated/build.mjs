@@ -7,8 +7,14 @@ import {a9Display,a9Markup} from '../js/money.js'
 import {model} from './math.mjs'
 import {illustratedDisclosures} from '../c-docs.mjs'
 
-// The reader sheet supplies the shared stroke. Keep each icon's own weight.
-const icon=(key,size)=>inlineIcon(key,size).replace(' fill="none" stroke="currentColor"','').replace(' stroke-linecap="round" stroke-linejoin="round"','')
+// Keep the shared icon geometry and stroke weights, storing each only once.
+const symbols=['copy','upRight'].map(key=>{
+ const svg=inlineIcon(key,16)
+ const shape=svg.match(/^<svg [^>]*viewBox="([^"]+)"[^>]*stroke-width="([^"]+)"[^>]*>(.+)<\/svg>$/)
+ if(!shape)throw Error('Review illustrated icon: '+key)
+ return `<symbol id="${key}" viewBox="${shape[1]}" stroke-width="${shape[2]}">${shape[3]}</symbol>`
+}).join('')
+const icon=key=>`<svg aria-hidden="true"><use href="#${key}"/></svg>`
 const {passes,path,fmt,unit,budget}=model()
 const read=name=>readFileSync(new URL(name,import.meta.url),'utf8').replaceAll('\r\n','\n')
 const variants=['','en','light','en-light']
@@ -42,7 +48,7 @@ function hourExample(t){
    <text x="73" y="81" fill="var(--sky)">${t('8 美分','8¢')}</text>
  </g>
  <path d="M16 28 H244 M130 16 V96" fill="none" stroke="var(--ink)" opacity=".6" stroke-dasharray="2 4"/>
- <path class="segment" style="--i:0" d="M16 90 H130 V28 H244 V96 H16Z" fill="var(--sky)" opacity=".1"/>
+ <path class="segment" d="M16 90 H130 V28 H244 V96 H16Z" fill="var(--sky)" opacity=".1"/>
  <path class="trace" pathLength="1" d="M16 90 H130 V28 H244" stroke="var(--sky)" stroke-linejoin="round" stroke-linecap="round" stroke-width="2.5" fill="none"/>
  <path d="M16 59 H244" stroke="var(--risk)" stroke-width="1.5" stroke-dasharray="4 4"/>
  <circle class="pulse-dot" cx="244" cy="59" r="4" fill="var(--risk)"/>
@@ -50,15 +56,10 @@ function hourExample(t){
 }
 
 // Numeric labels next to the bars remain readable without colour or SVG.
-function shareBar(value,total,kind){
- const refund=kind==='refund'
+function shareBar(value,total,refund=false){
  const height=refund?6:10
  const x=+(144*value/total).toFixed(2)
- const left=kind==='burn'?'var(--risk)':'var(--lime)'
- const right=refund?'var(--risk)':'var(--sky)'
- return `<svg aria-hidden="true" class="story-graphic ${refund?'refund':'budget'}-bar" viewBox="0 0 144 ${height}">
- <rect class="segment" style="--i:0" width="${x}" height="${height}" rx="2" fill="${left}"/>
- ${x<144?`<rect class="segment" style="--i:1" x="${x}" width="${+(144-x).toFixed(2)}" height="${height}" rx="2" fill="${right}"/>`:''}</svg>`
+ return `<svg aria-hidden="true" class="story-graphic ${refund?'refund':'budget'}-bar" viewBox="0 0 144 ${height}"><rect width="${x}" height="${height}" rx="2"/>${x<144?`<rect x="${x}" width="${+(144-x).toFixed(2)}" height="${height}" rx="2"/>`:''}</svg>`
 }
 
 function render(view,integrity){
@@ -81,7 +82,7 @@ function render(view,integrity){
  ]
  const digest='8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05'
  const execution='a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f'
- const external=(url,label)=>'<a target="_blank" rel="noopener noreferrer" href="'+url+'">'+label+' '+icon('upRight',15)+'</a>'
+ const external=(url,label)=>'<a target="_blank" rel="noopener noreferrer" href="'+url+'">'+label+' '+icon('upRight')+'</a>'
  const cards=[1,2,3,4,5].map(n=>cardFace('T'+n,10n**BigInt(n+1)*unit))
  const chapters=t(['A9 怎么分','怎样算过关','奖金怎么算','什么时候能领','试算目标价','本金会少多少','查公开记录'],['A9 allocation','How to pass','Your share','When to claim','Test a target','What you can lose','Public records'])
  const ids=['token-data','bp-gates','rules','claim-guide','price','entry-guide','verification']
@@ -90,6 +91,7 @@ function render(view,integrity){
  const num=k=>(k/100).toFixed(2)+'×'
  const userBase=budget(7000000000n*unit,0,0n), teamBase=budget(1200000000n*unit,0,0n)
  const fields=t(['本轮奖金预算','大家锁的 A9','其中我锁的 A9'],['Bonus budget','Total A9 locked','My A9 in that total'])
+ const {fees,rules}=illustratedDisclosures(en)
  const description=t('A9 绿皮书。图解 12 小时里至少 8 小时达标的规则，试算奖金、14 天解锁和可能损失的本金。','A9 Greenpaper. See how 8 of 12 hours qualify, try the 14-day reward calculator and check what you could lose.')
  const html=`<!doctype html><html lang="${t('zh-CN','en')}" class="${light?'light':''}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>A9 · ${t('绿皮书','Greenpaper')}</title><meta name="description" content="${description}">${iconLinks}<style>${illustratedStyle}</style><noscript><style>.interactive{display:none}</style></noscript></head><body>
 <header><nav><a href="${home}"><img src="/mark.svg" width="34" height="34" alt="A9">A9</a>
@@ -100,7 +102,7 @@ function render(view,integrity){
 <main id="paper-main"><section class="hero" id="token-data">
 <div class="intro"><small>A9 / ${t('图解绿皮书','GREENPAPER')}</small>
 <h1 id="token-data-title"><span id="english-title"></span>${t('<b>70 亿 A9</b><br>怎么分？','<b>7 billion A9</b><br>How it works')}</h1>
-<p>${t('<strong>A9 共发行 100 亿枚，不再增发。</strong>其中 70 亿枚分多轮发放。过关后，按各自锁住的 A9 占比分奖金。','<strong>10 billion A9 issued. No more can be made.</strong> 7 billion are set aside for rewards. Pass a round to share its bonus in proportion to your stake.')}</p>
+<p>${t('<strong>12 小时里至少有 8 个小时的均价达到目标就过关。</strong>每轮奖金按各自锁住的 A9 占比分。A9 共发行 100 亿枚，不再增发。','<strong>Pass if the hourly average meets the target in at least 8 of 12 hours.</strong> Your share depends on how much A9 you lock. 10 billion issued. No more can be made.')}</p>
 <div class="story">${[[24,t('小时','h'),t('锁仓期','Lock window')],[12,t('小时','h'),t('看均价','Price check')],[14,t('天','d'),t('奖金解锁','Unlock')]].map(([v,u,label])=>'<div><b>'+v+'<em>'+u+'</em></b>'+label+'</div>').join('')}</div>
 <p class="risk">${t('没过关没奖金，每笔本金按入账时间扣 5% 或 10%。提前退出扣 15%。','A miss pays no bonus. Each deposit loses 5% or 10% based on when it arrived. Early exit costs 15%.')}</p>
 <div class="row"><a class="cta" href="#bp-gates">${t('怎样过关','How to pass')} ↓</a><a class="cta" href="#price">${t('试算目标价','Try a target')}</a></div></div>
@@ -109,14 +111,14 @@ function render(view,integrity){
 <div class="allocation" aria-live="polite"><b id="pct">70%</b><span id="pool">${names[0]}</span></div></div>
 <div class="legend-list">
 ${[70,12,18].map((n,i)=>`<button class="legend" data-pct="${n}" data-name="${names[i]}"><i style="background:${colors[i]}"></i>${names[i]} · ${n}%<span>${(n*100000000).toLocaleString('en-US')} A9</span></button>`).join('')}
-<p>${t('初始分配，余额会变。','Initial shares. Balances change.')}</p>
+<p>${t('70 亿枚分多轮发放。图中是初始分配。','Initial shares. The 7 billion in rewards span many rounds.')}</p>
 </div></div></section>
 <div class="book"><aside id="paper-toc"><small>${t('章节目录','CONTENTS')}</small><div class="grid">${chapters.map((x,i)=>'<a href="#'+ids[i]+'"><b>0'+(i+1)+'</b><span>'+x+'</span></a>').join('')}</div></aside>
 <article><section id="bp-gates"><a class="back" href="#paper-toc">↑ ${t('目录','Index')}</a><small>02 / 07</small><h2 id="bp-gates-title">${chapters[1]}</h2>
 <div id="gate-guide"><p>${t('你锁住的 A9 叫本金，锁住后不能自由转出。','The A9 you lock is your stake. You cannot move it freely while locked.')}</p>
 <div class="track"><div><b>24 ${t('小时','hours')}</b>${t('开放锁仓','Open for stakes')}</div><div><b>12 ${t('小时','hours')}</b>${t('接着看每小时均价','Then check hourly')}</div></div></div>
 <p>${t('每格 1 小时，均价达标就打勾。<b>至少 8 个勾就过关，不用连续。</b>','Each check means an hour met the target on average. <b>Any 8 of 12 hours pass.</b>')}</p>
-<div class="compare">${[8,7].map(n=>'<div data-hours="'+n+'"><strong>'+n+' / 12 · '+(passes(n)?t('过关','Pass'):t('没过关','Miss'))+'</strong><div class="cells" aria-hidden="true">'+Array.from({length:12},(_,i)=>'<i style="--i:'+i+'" class="'+([0,1,3,4,6,9,10,11].slice(0,n).includes(i)?'on':'')+'"></i>').join('')+'</div>'+(passes(n)?t('按本金占比分奖金。','Share the bonus by stake.'):t('没奖金。单笔 100 枚少 5 或 10 枚。','No bonus. Lose 5 or 10 A9 on a single deposit of 100.'))+'</div>').join('')}</div>
+<div class="compare">${[8,7].map(n=>'<div data-hours="'+n+'"><strong>'+n+' / 12 · '+(passes(n)?t('过关','Pass'):t('没过关','Miss'))+'</strong><div class="cells" aria-hidden="true">'+Array.from({length:12},(_,i)=>[0,1,3,4,6,9,10,11].slice(0,n).includes(i)?'<i style="--i:'+i+'" class="on"></i>':'<i></i>').join('')+'</div>'+(passes(n)?t('按本金占比分奖金。','Share the bonus by stake.'):t('没奖金。单笔 100 枚少 5 或 10 枚。','No bonus. Lose 5 or 10 A9 on a single deposit of 100.'))+'</div>').join('')}</div>
 <h3>${t('碰到目标价就算吗？','Is one touch enough?')}</h3>
 ${hourExample(t)}
 <p>${t('看整小时均价。这里 (8 + 10) ÷ 2 = 9 美分，没达标。','Average both half hours. (8 + 10) ÷ 2 = 9¢, short of 10¢.')}</p>
@@ -128,8 +130,8 @@ ${section(2)}
 <h3>${t('最多分总本金的 5 倍','The limit is 5 times the total stake')}</h3>
 <p>${t('假设大家锁了 200 A9，本轮预算 1,200 A9。','Here the stake is 200 A9 and the budget is 1,200 A9.')}</p>
 <div class="fork">
- <div><strong>${t('通关','Pass')}</strong>${t('分掉 1,000','Pay 1,000')}<br>${t('下轮留 200','Save 200')}${shareBar(1000,1200,'payout')}</div>
- <div><strong>${t('没过关','Miss')}</strong>${t('销毁 600','Burn 600')}<br>${t('下轮留 600','Save 600')}${shareBar(600,1200,'burn')}</div>
+ <div><strong>${t('通关','Pass')}</strong>${t('分掉 1,000','Pay 1,000')}<br>${t('下轮留 200','Save 200')}${shareBar(1000,1200)}</div>
+ <div><strong>${t('没过关','Miss')}</strong>${t('销毁 600','Burn 600')}<br>${t('下轮留 600','Save 600')}${shareBar(600,1200)}</div>
 </div>
 <p>${t('蓝色留给下轮。销毁的 A9 永久消失。','Blue goes to the next round. Burned A9 is gone forever.')}</p>
 ${table([t('预算','Budget'),t('分掉','Paid'),t('销毁','Burned'),t('留给下轮','Saved')],[['400 · 8/12',400,0,0],['1,200 · 8/12','1,000',0,200],['1,200 · 7/12',0,600,600]])}
@@ -177,18 +179,18 @@ ${section(4)}
 <svg id="plot" viewBox="0 0 480 212" aria-hidden="true"></svg>
 <label>${t('拖动看每一步','Choose a step')}<input id="step" type="range" min="0" max="26" value="26"></label></div>
 <p>${t('每次把上个目标翻倍，第 10 步才过 $1。若一直用同一个起点，翻倍后每次都是 $0.00232。达到 $1 也不会一次发完奖励。','Double the last target and step 10 crosses $1. Double the same base and each target stays at $0.00232. Reaching $1 does not release the entire pool.')}</p>
-<h3>${t('从上个目标起算，需要几步？','Steps from each previous target')}</h3>
+<h3>${t('沿用上个目标，需要几步？','Steps from the previous target')}</h3>
 ${table([t('倍数','Multiplier'),'≥ $0.01','≥ $0.10','≥ $1'],paths.map((r,i)=>[num(ks[i]),...[1000000n,10000000n,100000000n].map(m=>r.find(x=>x[2]>=m)[0])]))}
-<h3>${t('跨过 $1 前后','Crossing $1')}</h3>
-${table(['USD/A9',t('前一轮','Previous'),t('首次 ≥ $1','First ≥ $1')],paths.map((r,i)=>[num(ks[i]),usd(r.at(-2)[2]),usd(r.at(-1)[2])]))}
-<details><summary>${t('查看全部步骤','All steps')} · USD/A9</summary><p>${t('从 $0.00116 开始，每步乘所选倍数。保留 8 位小数，后面的数字直接舍去。','Start at $0.00116. Multiply by the selected factor and drop digits after the eighth decimal place at each step.')}</p>${table(['#',...ks.map(num)],Array.from({length:26},(_,i)=>[i+1,...paths.map(r=>r[i]?fmt(r[i][2],8):'—')]))}
+<h3>${t('沿用上个目标，跨过 $1 前后','Crossing $1 from the previous target')}</h3>
+${table([t('倍数','Multiplier'),t('上一步','Previous step'),t('首次 ≥ $1','First ≥ $1')],paths.map((r,i)=>[num(ks[i]),usd(r.at(-2)[2]),usd(r.at(-1)[2])]))}
+<details><summary>${t('沿用上个目标的每一步','All steps from previous targets')} · USD/A9</summary><p>${t('从 $0.00116 开始。每列用上一步的目标价乘该列倍数，保留 8 位小数，后面直接舍去。','Start each column at $0.00116. Multiply the previous target by that column’s factor. Drop digits after the eighth decimal place at each step.')}</p>${table(['#',...ks.map(num)],Array.from({length:26},(_,i)=>[i+1,...paths.map(r=>r[i]?fmt(r[i][2],8):'—')]))}
 <a href="/greenpaper/steps.csv" download>↓ ${t('下载数据表','Download spreadsheet')} (.csv)</a></details>
 ${section(5)}<span id="bp-principal-risk"></span><div id="principal-risk">
 <div class="levels">${cards.join('')}</div>
 <p>${t('每轮限参加一次，选 1–3 张卡。其中最多 1 张新人免费卡。按卡面自备 A9（至少 100 枚），另备 GRAM 付网络费。','Choose 1–3 cards once per round, including at most one free starter card. Bring the amount shown on the cards, at least 100 A9, plus GRAM for fees.')}</p>
 <p class="risk">${t('锁仓后不退卡。提前退出扣 15%，本轮不能再参加。中止时另查卡和费用。','Used cards are not returned. Early exit costs 15% and ends your turn. Check cards and fees separately after an abort.')}</p>
 <h3 class="risk">${t('100 A9 本金，能退多少？','How much of 100 A9 comes back?')}</h3><p>${t('从开轮开始算，看每笔本金何时入账。不到 6 小时算早段，刚好满 6 小时及以后算晚段。','Count from the start of the round. A deposit credited before hour 6 is early. Exactly 6 hours or later is late.')}</p>
-${table([t('情形','Case'),t('退回','Refund'),t('损失','Loss')],[[t('没过关 · 早段','Miss · early'),95,5],[t('没过关 · 晚段','Miss · late'),90,10],[t('没过关 · 早 40 + 晚 60','Miss · 40 early + 60 late'),92,8],[t('锁仓期提前退出','Exit during staking'),85,15],[t('技术中止 · 未退出有效本金','Abort · active eligible stake'),100,0]].map(([label,refund,loss])=>[label+shareBar(refund,100,'refund'),refund,loss]))}
+${table([t('情形','Case'),t('退回','Refund'),t('损失','Loss')],[[t('没过关 · 早段','Miss · early'),95,5],[t('没过关 · 晚段','Miss · late'),90,10],[t('没过关 · 早 40 + 晚 60','Miss · 40 early + 60 late'),92,8],[t('锁仓期提前退出','Exit during staking'),85,15],[t('技术中止 · 未退出有效本金','Abort · active eligible stake'),100,0]].map(([label,refund,loss])=>[label+shareBar(refund,100,true),refund,loss]))}
 <p>${t('同一凭证跨两段入账，各段先去掉零头再相加。早 40 枚、晚 60 枚，能退 <b>40×95% + 60×90% = 38 + 54 = 92</b> 枚。','Round down each part of a mixed ticket before adding. 40 early + 60 late gives 40×95% + 60×90% = 38 + 54 = 92 A9.')}</p>
 <p class="risk">${t('扣掉的本金会销毁。提前退出或中止都没奖金。即使本金全退，币价下跌也可能亏钱。','Deducted A9 is burned. Exit and abort pay no bonus. Even a full refund can lose value if prices fall.')}</p>
 </div>
@@ -196,7 +198,7 @@ ${section(6)}
 <p>${t('发行时的记录如下。销毁会减少总量。','Figures at launch. Burning A9 reduces supply.')}</p>
 <dl class="proof"><div><dt>${t('发行总量','Issued')}</dt><dd>10,000,000,000 A9</dd></div><div><dt>${t('发行管理员','Token admin')}</dt><dd>${t('无','None')}</dd></div><div><dt>${t('还能增发吗？','More tokens?')}</dt><dd>${t('不能','No')}</dd></div></dl>
 <div class="contracts">${contracts.map(([name,address])=>`<div class="contract"><strong>${name}</strong><code title="${address}" aria-label="${address}">${address}</code><span class="compact-address" title="${address}" aria-label="${address}">${address.slice(0,8)}…${address.slice(-8)}</span>
-<div><button data-copy aria-label="${t('复制','Copy')} ${name}">${icon('copy',16)}<span aria-live="polite">${t('复制','Copy')}</span></button>
+<div><button data-copy aria-label="${t('复制','Copy')} ${name}">${icon('copy')}<span aria-live="polite">${t('复制','Copy')}</span></button>
 ${external('https://tonviewer.com/'+address,'Tonviewer')}</div></div>`).join('')}</div>
 <h3>${t('首批冲关卡上限','First batch card limits')}</h3>
 <div class="contracts genesis-proof">
@@ -205,24 +207,21 @@ ${external('https://tonviewer.com/'+address,'Tonviewer')}</div></div>`).join('')
 <div><dt>${t('可交易冲关卡','Tradable cards')}</dt><dd>360,880</dd></div>
 <div><dt>${t('新人绑定 T1','Bound T1 for newcomers')}</dt><dd>1,000,000</dd></div>
 </dl>
-${[[t('上限指纹','Record fingerprint'),digest],[t('发行记录','Issue record'),execution]].map(([label,value])=>`<div class="contract">
+${[[t('上限核对码','Card limit code'),digest],[t('发行记录','Issue record'),execution]].map(([label,value])=>`<div class="contract">
 <strong>${label}</strong><code title="${value}" aria-label="${value}">${value}</code>
 <span class="compact-address" title="${value}" aria-label="${value}">${value.slice(0,8)}…${value.slice(-8)}</span>
-<div><button data-copy aria-label="${t('复制','Copy')} ${label}">${icon('copy',16)}<span aria-live="polite">${t('复制','Copy')}</span></button>
+<div><button data-copy aria-label="${t('复制','Copy')} ${label}">${icon('copy')}<span aria-live="polite">${t('复制','Copy')}</span></button>
 ${value===execution?external('https://tonviewer.com/transaction/'+execution,'Tonviewer'):''}</div></div>`).join('')}
 </div>
 <p class="social">${t('官方社群','Official channels')} ${external('https://t.me/a9lat','Telegram')} ${external('https://x.com/A9_Ton','X')}</p>
 
 ${[
 ['谁来判断是否过关？','Who checks the result?',
- '按规则，开轮和结算用同一钱包，3 人中至少 2 人同意，变更职责通常要等 48 小时。地址本身不能证明人数。管理人根据指定交易池的公开记录，在链下计算每小时均价，再提交达标小时数和记录指纹。程序只按小时数判定，需另查交易池、时段、成交记录和指纹。观察结束满 7 天仍未结算，任何人都能发起中止。',
- 'Opening and settlement use one wallet under a 2-of-3 rule. Role changes normally take 48 hours. Check the voting rule separately from the address. Managers use public trades in the designated pool to calculate hourly averages off-chain. They submit a count and record fingerprint. The contract checks only the count. Verify the pool, times, trades and fingerprint. Anyone may request an abort if results are still pending 7 days after observation.'],
+ '开轮和结算用同一个钱包。按规则，3 人中至少 2 人同意才能操作，换人通常要等 48 小时。只看地址不能确认人数。管理人根据指定交易池的公开成交记录，在链下计算每小时均价，也就是自己算好再提交达标小时数和核对码。程序只看小时数。要复查，需对照交易池、时间、原始成交记录和核对码。观察结束满 7 天仍未结算，任何人都能发起中止。',
+ 'Opening and settlement use one wallet. At least 2 of 3 people must agree. Role changes normally take 48 hours. The address alone cannot prove that rule. Managers calculate hourly averages from public trades in the chosen pool. They submit the count of qualifying hours and a code for checking the records. The contract uses only the count. Check the pool, times, trades and code separately. Anyone may request an abort if results are still pending 7 days after observation.'],
 ['零头与剩余奖金怎么算？','How are fractions handled?',
- '按 0.000000001 A9 计，除特别说明外舍去零头，个人奖金可能为零。当天先算 20%，余下部分乘已过秒数，再除以 1,209,600，到期补齐。未解锁的不能提前拿。没过关时，团队本轮基础份额全部销毁，上轮留下的部分销毁一半，零头向上取整。若这轮是最后一轮，留下的部分也全部销毁。',
- 'Round down to 0.000000001 A9 unless stated otherwise. Your bonus can round to zero. Take 20% first, then multiply the rest by seconds elapsed and divide by 1,209,600. Any remainder unlocks on day 14. Only unlocked rewards can be claimed. A miss burns the team’s full base and half its prior savings, rounded up. A final miss burns all those savings.'],
-['要准备多少 GRAM？','How much GRAM do I need?',
- '锁仓另附 0.30 GRAM。领取或退本至少附 0.22 GRAM，提前退出至少附 0.34 GRAM。欠存储费时下限可能更高。实付要减退回款，再加钱包发起费。',
- 'Attach 0.30 GRAM to lock A9, at least 0.22 GRAM to claim or get a refund and at least 0.34 GRAM to exit early. Storage debt can raise these minimums. Subtract returned amounts and add wallet fees.'],
+ '按 0.000000001 A9 计，除特别说明外舍去零头，个人奖金可能为零。当天先算 20%，余下部分乘已过秒数，再除以 1,209,600，到期补齐。未解锁的不能提前拿。',
+ 'Round down to 0.000000001 A9 unless stated otherwise. Your bonus can round to zero. Take 20% first, then multiply the rest by seconds elapsed and divide by 1,209,600. Any remainder unlocks on day 14. Only unlocked rewards can be claimed.'],
 ['没收到退款怎么办？','Missing a refund?',
  '先查钱包是否正常、有无冻结，再查退款进度和收款记录。误转没带通知不保证自动退。转账少于 1 A9 且通知附款少于 0.06 GRAM 时，不会自动排队退款。',
  'Check for an inactive or frozen wallet, then check refund progress and receipts. Mistaken transfers without a notification may not be refunded automatically. Transfers below 1 A9 with under 0.06 GRAM attached to the notification do not enter the automatic refund queue.'],
@@ -230,7 +229,8 @@ ${[
  '从上面的链接查发行量、销毁和增发权限，核对每轮目标价与结算结果。再查自己的锁仓凭证、已处理金额和钱包实际余额，以 TON 最新记录为准。',
  'Use the links above to check supply, burns, issuing rights, targets and results. Check your stake receipt, processed amounts and wallet balance against the latest TON records.']
 ].map(x=>'<details><summary>'+t(x[0],x[1])+'</summary>'+t(x[2],x[3])+'</details>').join('')}
-<details class="paper-details"><summary>${t('完整预算、费用与算例','Full budget rules, fees and examples')}</summary>${illustratedDisclosures()}</details>
+<details class="paper-details"><summary>${t('要准备多少 GRAM？','How much GRAM do I need?')}</summary><p>${fees}</p></details>
+<details class="paper-details"><summary>${t('完整预算规则与算例','Full budget rules and examples')}</summary>${rules}</details>
 <div class="start">
 <h3>${t('从一张冲关卡开始','Start with a Quest Card')}</h3>
 <p>${t('新人礼数量有限，去金库查领取资格。','Welcome gifts are limited. Check the vault to see if you qualify.')}</p>
@@ -240,6 +240,7 @@ ${[
 <a class="cta" href="${home}#/market">${t('宝箱商城','Chest shop')}</a>
 </div></div>
 </section></article></div><footer><a href="#paper-main">↑ A9</a><a href="${home}#/rules">${t('帮助','Help')}</a><a href="${link('terms')}">${t('条款','Terms')}</a><a href="${link('privacy')}">${t('隐私','Privacy')}</a></footer></main>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">${symbols}</svg>
 <script defer src="/${script}" integrity="${integrity}"></script></body></html>`
  if(/<(?:iframe|form|object|embed|base)\b|\bon\w+\s*=|javascript:|本地演示|local demo/i.test(html)
    ||html.match(/<script\b/gi)?.length!==1) throw Error('Unexpected illustrated document markup')

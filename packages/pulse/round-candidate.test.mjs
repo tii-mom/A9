@@ -156,7 +156,7 @@ test('candidate stake flow in Chromium, no network and no connected wallet', asy
     assert.equal(await button('Cancel unsigned order').count(),0);
     await page.evaluate(() => { data.error = null; data.user.tickets = [data.exit]; });
     await button('Check original order').click();
-    assert.match(await body(),/Deposit and ticket confirmed/);
+    assert.match(await body(),/Deposit and stake confirmed/);
     const checks = await page.evaluate(() => posts.slice(2));
     assert.equal(checks.length,3);
     for (const [path,body] of checks) {
@@ -274,7 +274,7 @@ test('candidate stake flow in Chromium, no network and no connected wallet', asy
       await mount(page,data);
       assert.match(await body(),/可领本金/);
       assert.equal(await button('普通领取').count(),0);
-      assert.equal(await button('核验原单').count(),1);
+      assert.equal(await button('核对原订单').count(),1);
       assert.equal(await page.locator('select').count(),0);
       assert.equal(await page.evaluate(() => posts.length),0);
     }

@@ -289,7 +289,11 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       await page.locator('[data-chest="chest_bronze"]').click();
       const buyBtn = page.locator('dialog[open] button[data-direct="1"]');
       await buyBtn.click();
-      await page.waitForFunction(() => document.querySelector('.direct-detail .m-final')?.textContent.includes('重试'));
+      await page.locator('.direct-detail .m-final').filter({
+        hasText:'订单是否创建成功还未确认。请只查询原订单，勿重复付款',
+      }).waitFor();
+      assert.equal(await buyBtn.isDisabled(),true);
+      await page.locator('dialog[open] [data-direct-progress]:enabled').waitFor();
       const keyAfterOffline = await page.evaluate(() => JSON.parse(sessionStorage.getItem('a9.direct.v1') || 'null')?.key || '');
       assert.match(keyAfterOffline, /^a9-direct-[a-f0-9]{32}$/);
       assert.equal(counts.signingReview, 0);

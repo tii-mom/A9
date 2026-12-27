@@ -65,8 +65,13 @@ a:focus-visible{outline:2px solid currentColor;outline-offset:-5px}
 }
 </style></head><body><main><img src="/mark.svg" alt="A9"><h1>4<span>0</span>4</h1>
 <p>页面不存在 · <span lang="en">Page not found</span></p><a href="/">A9 首页 · <span lang="en">Home</span></a></main></body></html>\n`;
-const early = readFileSync(new URL('./js/early-read.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
-if (/<\/script/i.test(early)) throw Error('Review public read script');
+// Hash the exact classic script shipped in the document. The inline
+// policy and the response header must always describe the same bytes.
+const {code:early,warnings:earlyWarnings} = await transform(
+  readFileSync(new URL('./js/early-read.js',import.meta.url),'utf8'),
+  {minify:true,charset:'utf8',target:'es2022'},
+);
+if (!early || earlyWarnings.length || /<\/script/i.test(early)) throw Error('Review public read script');
 const hash = createHash('sha256').update(early).digest('base64');
 const policy = "default-src 'none'; script-src 'self' 'sha256-"+hash+"'; connect-src 'self'; manifest-src 'self'; worker-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
@@ -521,11 +526,12 @@ export async function versionAssets(files) {
     let html = String(bytes);
     if (name === 'index.html') {
       if (!html.includes(shellLinks)) throw Error('Review shell stylesheets');
-      // Start CSS transfer without blocking the inline public reads. Apply
-      // the same URL immediately after them, before the font and metadata.
+      // Let the early public requests start before the larger JS transfer.
+      // The async controller sits below all the nodes it needs.
       html = html.replace('<script>', '<link rel="preload" href="./live.css" as="style">\n<script data-art="./foil/round.avif">')
         .replace(shellLinks, '')
-        .replace('</script>', '</script>\n'+stylesheet('./live.css')+'\n<link rel="modulepreload" href="./live.js">');
+        .replace('</script>', '</script>\n'+stylesheet('./live.css')+'\n<link rel="modulepreload" href="./live.js">')
+        .replace('<script type="module" src="./live.js"', '<script async type="module" src="./live.js"');
     } else if (name === 'terms.html' || name === 'privacy.html') {
       html = html.replace(legal[0], stylesheet('/' + policySheet));
     } else if (name.startsWith('greenpaper/')) {

@@ -31,11 +31,11 @@ export function pricePanel(t, r) {
     ['OBSERVING','SUCCEEDED','FAILED_PERMANENT'].includes(r.state) ? n : null;
   const filled=hits??0;
   const total=hits!=null ? `<b class="score">${t('累计达标','Hits')} ${hits}</b>`
-    : r.state==='OBSERVING' ? `<span>${t('待核验','Pending')}</span>` : '';
+    : r.state==='OBSERVING' ? `<span>${t('待确认','Pending')}</span>` : '';
   const caption=total ? t('A9 开轮价','A9 opening price') : 'A9';
-  const text=r.roundId ? t('开轮基准 · 非实时成交价','Opening reference · No live quote')
-    : preset ? t('首轮参考基准 · 待建池后接入实时价','Round 1 reference · Live prices after pool launch')
-    : t('首轮参考基准待核验','Round 1 reference pending');
+  const text=r.roundId ? t('开轮价 · 暂无实时价格','Opening price · No live price')
+    : preset ? t('首轮参考价 · 暂无实时价格','Round 1 reference · No live price')
+    : t('首轮参考价待确认','Round 1 reference pending');
   return `<section class="target-scale${r.roundId?'':' price-wait'}">
     <div class="scale-caption"><b>${caption} <span>/ USD</span></b><span>${t('目标价','Target')}${preset?' <em>+50%</em>':''}</span></div>
     <div class="scale-values${digits>14?' long':''}" style="--digits:${digits}"><strong title="${openPrice}">${start}</strong><i${base==null || target==null?' hidden':''}></i>
@@ -54,7 +54,7 @@ function entry(t,r,signedIn) {
     ? `<a class="btn primary" href="#/market">${t('前往宝箱商城','Browse chests')}${icon('arrowRight')}</a>`
     : !r.roundId ? go(t('查看规则与风险','Rules and risks'),'data-action="rules"')
     : !signedIn ? go(t('连接钱包','Connect wallet'),'data-connect')
-    : go(open?t('查看冲关卡与锁仓','View cards & stakes'):t('查看锁仓票据','View stakes'),'data-action="my-stakes"');
+    : go(open?t('查看冲关卡与锁仓','View cards & stakes'):t('查看锁仓记录','View stakes'),'data-action="my-stakes"');
 }
 
 export function questFrame(t,content) {
@@ -99,14 +99,14 @@ export function dashboard({t,data:r,fan,roundName,label,clock,historyRows},signe
   const past = `<section class="panel past"><div class="between"><h2>${t('往期战报','Past rounds')}</h2>
     ${previous.length ? `<button class="all-rounds" data-action="history">${t('全部','All')} ${icon('chevronRight',16)}</button>` : icon('history',19)}</div>
     ${previous.length ? historyRows(previous) : `<div class="empty-reports">${icon('flag',22)}
-      <div>${t('暂无已核验的往期战报','No verified reports yet')}<small>${t('轮次结算后可查看达标次数和锁仓量','Qualifying intervals and stakes appear after settlement')}</small></div></div>`}</section>`;
+      <div>${t('还没有已确认的往期战报','No verified reports yet')}<small>${t('轮次结算后可查看达标次数和锁仓量','Qualifying intervals and stakes appear after settlement')}</small></div></div>`}</section>`;
   return `<div class="quest-grid mini-round round-info">${questHeading(t,name,'',true)}${stats}${past}
-    <a class="inline" href="#/round?view=stakes">${t('我的锁仓与待核验订单','Stakes & pending orders')}</a></div>`;
+    <a class="inline" href="#/round?view=stakes">${t('我的锁仓与待确认订单','Stakes & pending orders')}</a></div>`;
 }
 
 export function resources(t) {
   return `<div class="resource-links">${policyLinks(t)}
-    <button data-action="about">${t('链上核验','Verify on chain')}</button>
+    <button data-action="about">${t('核对地址','Check addresses')}</button>
     <button data-action="network">${t('数据来源','Data source')}</button></div>`;
 }
 
@@ -124,8 +124,8 @@ export function guide(t) {
     <article class="panel" aria-labelledby="guide-cards">
       ${steps([
         [t('新人免费领 20 张 T1','Claim 20 free T1 cards'),t('限量，每人一次。开宝箱也能拿 A9 和卡。','One pack per person, while available. Chests also include A9 and cards.')],
-        [t('同级卡 10 合 1','Fuse 10 cards into 1'),t('用可合成的同级卡升级，单张额度变为 10 倍。','Fuse eligible cards of one tier for 10× the limit per card.')],
-        [t('邀请好友开宝箱','Invite friends to open chests'),t('好友绑定邀请后购箱，你按宝箱档位获赠卡。','Earn cards from linked friends’ chest purchases. Gifts vary by tier.')],
+        [t('同级卡 10 合 1','Fuse 10 cards into 1'),t('用 10 张可合成的同级卡，换 1 张高一级的卡。','Fuse eligible cards of one tier for 10× the limit per card.')],
+        [t('邀请好友开宝箱','Invite friends to open chests'),t('好友绑定邀请并完成订单，你可得卡，送完为止。','Your friend must link your invite first. You can get cards after their order completes, while supplies last.')],
       ])}
       <div class="guide-actions"><a class="btn primary" href="#/rewards?view=benefits">${t('领新人卡','Starter cards')}</a>
         <a class="btn" href="#/market">${t('开宝箱','Get chests')}</a></div>
@@ -140,8 +140,8 @@ export function guidePool(t) {
   return `<article class="panel" aria-labelledby="guide-pool">
       ${steps([
         [t('开轮后，24 小时内锁仓','Stake during the 24h window'),t('选卡，按卡面额度锁入自己的 A9。','Choose cards and stake the matching A9 from your wallet.')],
-        [t('冲价 12 小时，点亮至少 8 格','Light up 8 of 12 hours'),t('每小时均价达标亮一格，满 8 格就通关。','Each hour at or above the target average counts. Eight pass the round.')],
-        [t('通关后，奖励 20% 可立领','Claim 20% of rewards on a pass'),t('本金可领，剩余 80% 奖励在 14 天内逐步解锁。','Claim your stake. The remaining 80% unlocks over 14 days.')],
+        [t('12 小时里至少 8 小时达标','Meet the target in 8 of 12 hours'),t('每小时均价达到目标就亮一格。满 8 格通关，不用连续。','Each hourly average that reaches the target earns a mark. Any 8 marks pass.')],
+        [t('过关结算后可领 20% 奖金','After a pass, claim 20% of the bonus at settlement'),t('本金也可领。余下 80% 奖金分 14 天逐秒解锁。','Claim your stake too. The other 80% unlocks every second over 14 days.')],
       ])}
       <div class="guide-actions"><a class="btn primary" href="#/market">${t('开宝箱','Get chests')}</a>
         <a class="btn" href="#/team">${t('邀好友赚卡','Invite friends')}</a></div>

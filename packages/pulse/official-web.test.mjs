@@ -49,8 +49,8 @@ test('official web tree carries canonical, share and crawler metadata without de
   assert.match(live, /SERVICE_NOT_READY/);
   assert.match(live, /开轮后不足 6 小时入账损失 5%/);
   assert.match(live, /刚好满 6 小时及之后入账损失 10%/);
-  assert.match(live, /开轮后每笔本金的入账时间分档/);
-  assert.match(live, /同一凭证跨两段入账的，各段分别计算/);
+  assert.match(live, /从开轮算起，看每笔本金何时到账。不到 6 小时损失 5%，刚好满 6 小时及之后损失 10%/);
+  assert.match(live, /同一笔锁仓分两段到账，各段分别计算/);
   assert.doesNotMatch(live, /锁仓后 6 小时内入账|First 6 hours after opening|6 hours or more after opening/);
 });
 

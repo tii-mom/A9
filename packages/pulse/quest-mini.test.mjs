@@ -171,9 +171,9 @@ test('private tickets stay masked, preserve the original rate, and only active s
   const page=dashboard();
   assert.match(page,/data-action="details"/);
   assert.doesNotMatch(page,/123\.456789001 A9|TEST-PASS|data-action="choose"/);
-  assert.match(plain(page),/查看凭证.*未通关扣 5%.*本轮锁仓 386,200,123\.456789001 A9/);
+  assert.match(plain(page),/查看记录.*未通关扣 5%.*本轮锁仓 386,200,123\.456789001 A9/);
   pass.status='exited';
-  assert.match(plain(dashboard()),/查看凭证.*无法再次参与.*本轮锁仓 386,200,000 A9/);
+  assert.match(plain(dashboard()),/查看记录.*无法再次参与.*本轮锁仓 386,200,000 A9/);
 });
 
 test('standalone web demo retains its earlier structure and controls',()=>{

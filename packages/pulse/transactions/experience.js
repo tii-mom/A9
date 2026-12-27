@@ -89,12 +89,18 @@ const row = (host,name,text,exact) => host.append(billRow(name,text ?? '—',exa
 const message = el('div','tx-status');
 message.setAttribute('role','status');
 document.body.append(message);
-let noticeTimer;
-function say(text='') {
+let noticeTimer, noticeOrder;
+function say(text='',order) {
+  noticeOrder = order;
   clearTimeout(noticeTimer);
+  delete message.dataset.signing;
   message.classList.toggle('safari-return',safari && text === safariHint());
   message.textContent = text;
   if (safari && text === safariHint()) message.append(urlButton());
+  const trade = text && !message.classList.contains('safari-return') &&
+    document.querySelector('#app > .m-live > .m-subtabs')?.parentNode;
+  if (trade) trade.after(message);
+  else if (message.parentNode !== document.body) document.body.append(message);
   if (text) noticeTimer = setTimeout(()=>say(),text.includes(returnNote()) ? 16000 : 8000);
 }
 function failure(e) {
@@ -111,7 +117,7 @@ async function run(fn) {
   say();
   try {
     const result = await fn();
-    if (busy === action) say(typeof result === 'string' ? result : '');
+    if (busy === action) say(typeof result === 'string' ? result : '',action.uncertainOrder);
   } catch(e) { if (busy === action) say(failure(e)); }
   finally { if (busy === action) busy = false; }
 }
@@ -348,6 +354,7 @@ async function readDirectReceipt(path,wallet) {
   }
 }
 const delivery=deliveryObserver({
+  refreshCountdown:syncDeliveryCountdown,
   session:()=>me,
   owner:()=>me?.walletKey,
   active:()=>!suspended && !leaving && !document.hidden,
@@ -568,6 +575,7 @@ if (official && !navigator.connection?.saveData) {
       return;
     }
     link.rel='modulepreload';
+    link.fetchPriority='high';
     link.href='./wallet.js';
     link.onload=link.onerror=()=>link.remove();
     document.head.append(link);
@@ -744,7 +752,7 @@ async function ensureSigner(wallet) {
   verifySession(wallet);
   requireThat(sdk.current()?.address === wallet,'SESSION_CHANGED');
 }
-function present({title,rows,prepare,after,existing=false,config,purchase}) {
+function present({title,rows,prepare,after,existing=false,config,purchase,orderMemo}) {
   const wallet = me?.walletKey;
   verifySession(wallet);
   requireThat((existing || canPay(config)) && !dialog?.open,'CHECKOUT_CHANNEL_CLOSED');
@@ -777,6 +785,7 @@ function present({title,rows,prepare,after,existing=false,config,purchase}) {
   if (safari) body.append(urlButton());
   const close = btn(t('返回','Back'),closeReview);
   const submit = btn(t('复核并打开钱包','Verify and open wallet'),async ()=>{
+    const action = busy;
     submit.disabled = true;
     review.close();
     await ensureSigner(wallet);
@@ -789,9 +798,12 @@ function present({title,rows,prepare,after,existing=false,config,purchase}) {
       await reviewAndSend({client,wallet,current:sdk.current,intent,strictReview:__A9_DIRECT_CHECKOUT_V1__,send:tx=>{
         if (purchase) returned=delivery.arm({wallet,config,...purchase});
         attempted = true;
+        if (orderMemo) action.market={wallet,orderMemo};
         say(returnNote());
+        message.dataset.signing='';
         return sdk.send(tx);
       }});
+      if (action.market?.confirmed) return;
       say(t('已提交，正在更新记录…','Submitted. Updating records…'));
       verifySession(wallet);
       if (returned) {
@@ -802,10 +814,15 @@ function present({title,rows,prepare,after,existing=false,config,purchase}) {
     } catch (error) {
       if (!attempted) throw error;
       returned?.();
+      if (orderMemo) {
+        if (action.market?.confirmed) return;
+        action.uncertainOrder = orderMemo;
+        return t('交易结果待确认。请核对原订单，不要重复签名。','Status is unknown. Check the original order. Do not sign again.');
+      }
       return t('暂时无法确认交易结果。','Transaction status is unknown. ')+
-        (intent.action === 'presale' ? paymentNote() : t('请先查看原记录，勿重复签名。','Check your records before signing again.'));
+        (intent.action === 'presale' ? paymentNote() : t('请查看原交易记录，不要重复签名。','Check the original transaction. Do not sign again.'));
     }
-    return t('钱包已提交。','Submitted to your wallet. ')+(state || t('请查看链上回执。','Check chain receipts.'));
+    return t('已提交到钱包。','Submitted to wallet. ')+(state || t('请核对钱包交易记录，确认是否到账。','Check your wallet history to confirm receipt.'));
   },'primary wide');
   body.append(submit,close);
   review.append(body);
@@ -1027,7 +1044,7 @@ const historyActions=new WeakMap();
 function orderActions(host,o,wallet,shared) {
   const item = el('article','tx-item');
   const verified=o.status!=='COMPLETED' || shareableSku(o,wallet,{config:settings,skus:settings?.chestMall?.skus});
-  const heading = el('h3','order-status',verified ? orderState(o,t) : t('实收或赠卡待核验','Receipt or cards pending'));
+  const heading = el('h3','order-status',verified ? orderState(o,t) : t('到账或发卡待确认','Receipt or cards pending'));
   item.append(heading);
   const step = verified ? deliveryStep(o) : 0;
   if (step && shared?.progress[step]) item.append(shared.progress[step].cloneNode(true));
@@ -1056,13 +1073,13 @@ function orderActions(host,o,wallet,shared) {
     if (o.payTo) refs.insertAdjacentHTML('beforeend',foldedReference(t,t('收款地址','Recipient'),'address',o.payTo));
     const amounts=step===3?refs:item;
     row(amounts,t('应付','Amount due'),raw(o.payTonNano)+' GRAM');
-    row(amounts,t('预期实收','Expected'),...a9Line(o.totalA9Raw));
+    row(amounts,t('预计收到','Expected'),...a9Line(o.totalA9Raw));
     if (step===3) shared?.details.set(verified,{payTo:o.payTo,pay:o.payTonNano,total:o.totalA9Raw,refs:refs.cloneNode(true)});
   }
   refs.firstElementChild.insertAdjacentHTML('afterend',foldedReference(t,t('订单号','Order ID'),'order',o.orderId));
   if (o.inboundTxHash || o.payoutTxHash) refs.insertAdjacentHTML('beforeend',
-    (o.inboundTxHash ? foldedReference(t,t('付款回执','Payment receipt'),'tx',o.inboundTxHash) : '')+
-    (o.payoutTxHash ? foldedReference(t,t('发货回执','Payout receipt'),'tx',o.payoutTxHash) : ''));
+    (o.inboundTxHash ? foldedReference(t,t('付款记录','Payment receipt'),'tx',o.inboundTxHash) : '')+
+    (o.payoutTxHash ? foldedReference(t,t('发货记录','Payout receipt'),'tx',o.payoutTxHash) : ''));
   if (o.refundTonNano !== '0') row(item,t('退回金额','Refund amount'),raw(o.refundTonNano)+' GRAM');
   if (o.status === 'PENDING_PAYMENT' && !o.inboundTxHash) {
     item.append(btn(t('确认未付款并撤单','I have not paid · Cancel'),async ()=>{
@@ -1344,7 +1361,7 @@ function personal(host,wallet,query,team,config) {
   help.onclick=()=>{
     const sheet=workbench(host,t,help.getAttribute('aria-label'));
     sheet.append(el('p','',t('通关后本金和 20% 奖金可领，其余 80% 奖金在 14 天内逐秒解锁。','Claim principal and 20% of rewards on a pass. The other 80% unlocks continuously over 14 days.')),
-      link(t('查看锁仓票据','View tickets'),'#/round?view=stakes','btn primary'));
+      link(t('查看锁仓记录','View stakes'),'#/round?view=stakes','btn primary'));
   };
   locked.append(values);
   locked.insertAdjacentHTML('beforeend',rewardDial(t,null));
@@ -1413,7 +1430,7 @@ function personal(host,wallet,query,team,config) {
       showAmount(host,t,amount,text,exact);
       amount.append(el('small','',' A9'));
       const nano=u?.gramBalanceAvailable===true && typeof u.gramNano==='string' && /^(0|[1-9]\d*)$/.test(u.gramNano)?u.gramNano:null;
-      showAmount(host,t,gram,hidden?'•••• GRAM':nano===null?t('GRAM 待核验','GRAM pending'):overview(nano).text+' GRAM',
+      showAmount(host,t,gram,hidden?'•••• GRAM':nano===null?t('GRAM 待确认','GRAM pending'):overview(nano).text+' GRAM',
         hidden||nano===null?'':fullAmount(nano)+' GRAM');
       gram.insertAdjacentHTML('afterbegin','<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h16L10 18Z M10 4v14"/></svg>');
     }
@@ -1465,7 +1482,7 @@ function personal(host,wallet,query,team,config) {
     chest.dataset.metal=c.tier;
     chest.innerHTML='<i class="m-chest-art"></i>';
     art.append(chest);
-    animation.append(art,el('strong','',t('正在核验奖励','Verifying rewards')));
+    animation.append(art,el('strong','',t('正在确认奖励','Verifying rewards')));
     animation.showModal();
     try {
       const result=await verifiedPost(wallet,'/api/chests/'+c.chestId+'/open',{walletAddress:wallet});
@@ -1485,7 +1502,7 @@ function personal(host,wallet,query,team,config) {
       gifts();
       if (animation.open) showFreeChest(t,receipt,c,share);
     } catch(error) {
-      if(current()) return failureNotice(error,t) || t('未能核验开箱结果，请查看金库后重试。','Opening unverified. Check the Vault before retrying.');
+      if(current()) return failureNotice(error,t) || t('还不能确认开箱结果，请先查看金库再重试。','Opening not yet confirmed. Check the Vault before retrying.');
     } finally {
       animation.close();
       if(current()) void refreshHoldings(true);
@@ -1500,7 +1517,7 @@ function personal(host,wallet,query,team,config) {
       if(cards) {
         if(result?.alreadyClaimed===true) return t('已领取，请在金库查看冲关卡。','Already claimed. Check your Vault cards.');
         const receipt=newbieReceipt(result,wallet);
-        if(!receipt) return t('发卡数量待核验，请查看金库。','Card count pending. Check your Vault.');
+        if(!receipt) return t('还不能确认发了几张卡，请查看金库。','Card count pending. Check your Vault.');
         showNewbie(t,receipt);
       } else {
         requireThat(Array.isArray(result?.chests) && result.chests.every(validChest));
@@ -1533,7 +1550,7 @@ function personal(host,wallet,query,team,config) {
     else if(saved.mine?.newbieClaimed) slot.append(el('small','muted',t('新人冲关卡已领取','Starter cards claimed')));
     else if(saved.mine?.newbieQuota?.claimable===false) slot.append(el('small','muted',t('新人冲关卡已领完','Starter cards unavailable')));
     if (!saved.chests) {
-      if(saved.chests===null) chain.append(el('p','',t('宝箱待核验','Chests unavailable')));
+      if(saved.chests===null) chain.append(el('p','',t('宝箱待确认','Chests unavailable')));
       return;
     }
     if (!saved.chests.length && config?.chestMall?.enabled) slot.append(giftBanner(t('免费新手箱','Free starter chest'),
@@ -1570,7 +1587,7 @@ function personal(host,wallet,query,team,config) {
       } catch (error) {
         if(!valid())return;
         if(!saved[key])saved[key]=null;
-        say(failureNotice(error,t) || t('同步失败，请刷新核验。','Sync failed. Refresh to verify.'));
+        say(failureNotice(error,t) || t('更新失败，请刷新后再查看。','Sync failed. Refresh to verify.'));
       }
       paint();
     };
@@ -1662,9 +1679,15 @@ function captureDraft(app) {
 const tradePrompts = new WeakMap();
 const connectButton = () => btn(t('连接钱包','Connect wallet'),signIn,'primary');
 function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
+  // Move a pending notice back out before the next view replaces its list.
+  if (message.parentNode !== document.body) document.body.append(message);
   if (__A9_DIRECT_CHECKOUT_V1__) {
     const recovery = document.getElementById('direct-recovery');
-    if (recovery && !savedDirectSku()) recovery.remove();
+    // A visitor with no verified purchase must never see a recovery notice.
+    if (recovery && savedDirectSku()) {
+      recovery.textContent=t('正在恢复购买进度','Restoring purchase progress');
+      recovery.hidden=false;
+    } else recovery?.remove();
   }
   render = paint;
   refreshWelcome = null;
@@ -1726,6 +1749,9 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
   const tab = r.path === '/market/history' ? 'trade' : query.tab === 'fuse' ? 'fusion' : query.tab;
   if (market && !['fusion','trade'].includes(tab)) return;
   const host = el('div','tx-list');
+  // On narrow phones a floating warning can obscure the order it asks
+  // users to check. Keep that same live region above the order list.
+  if (tab==='trade' && message.textContent && !message.classList.contains('safari-return')) app.append(message);
   app.append(host);
   if (!market) host.tabIndex = -1;
   if (!wallet) {
@@ -1737,7 +1763,16 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
   const presentFor = config => options => present({...options,config});
   const ctx = {host,t,client,config:data.config,rounds:data.rawRounds,tab,wallet,present:presentFor(data.config),
     tier:query.tier,
-    onChange() {
+    onChange(confirmedOrder) {
+      if (confirmedOrder && me?.walletKey===wallet) {
+        // Checking the original order can finish before the wallet returns.
+        // A delayed wallet reply must not override the verified receipt.
+        const pending=busy?.market;
+        if (pending?.wallet===wallet && pending.orderMemo===confirmedOrder) {
+          pending.confirmed=true;
+          say();
+        } else if (confirmedOrder===noticeOrder) say();
+      }
       if(me?.walletKey===wallet && !suspended) void readBalance(wallet).catch(()=>{});
     },
     onFusion(output){
@@ -1846,7 +1881,7 @@ function checkDirectOrder(order,saved) {
 // An unknown id can only be looked up by the original key, never by latest SKU.
 const progressAttempt=new WeakMap();
 function progressButton(modal,sku,config,status) {
-  const button=btn(t('查看原单进度','View original order progress'),async()=>{
+  const button=btn(t('查看原订单进度','View original order progress'),async()=>{
     let saved;
     try {
       saved=readAttempt();
@@ -1887,7 +1922,7 @@ function progressButton(modal,sku,config,status) {
       if (order.directClosed===true && ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status)) {
         updateAttempt(saved,null);
         modal.close();
-        return t('已核查原单关闭。如需购买，请重新确认。','Order closed. Confirm again to make a new purchase.');
+        return t('已确认原订单关闭。如需购买，请重新确认。','Order closed. Confirm again to make a new purchase.');
       }
       modal.close();
       const wake=delivery.arm({wallet,config,order,sku,live:false});
@@ -1911,16 +1946,16 @@ function progressButton(modal,sku,config,status) {
 function directLabel(phase) {
   return ({
     preparing:t('正在准备购买','Preparing purchase'), creating:t('正在创建或恢复订单','Creating or restoring order'),
-    checking:t('正在核验订单与价格','Verifying order and price'), wallet:t('请在钱包确认付款','Confirm payment in your wallet'),
-    submitted:t('付款已提交，正在核验','Payment submitted · Verifying'),
-    unknown:t('付款结果待核验，请勿重复付款','Payment result is unknown · Do not pay again'),
-    retry:t('建单结果未知，请重试查询原单，勿重复付款','Order result unknown · Retry lookup only. Do not pay again.'),
-    ready:t('付款前请核对金额和收款条件','Check amount and recipient before payment'),
+    checking:t('正在核对订单和价格','Verifying order and price'), wallet:t('请在钱包确认付款','Confirm payment in your wallet'),
+    submitted:t('付款已提交，正在确认','Payment submitted · Verifying'),
+    unknown:t('付款结果还未确认，请勿重复付款','Payment result is unknown · Do not pay again'),
+    retry:t('订单是否创建成功还未确认。请只查询原订单，勿重复付款','Order result unknown · Retry lookup only. Do not pay again.'),
+    ready:t('付款前请核对金额和收款方','Check amount and recipient before payment'),
   })[phase] || phase;
 }
 function directDetail(sku, config, pricing, t) {
   const recipient = config?.presaleSaleWallet?.address || config?.presaleHotWallet?.address;
-  let recipientText = t('订单锁定后再次核验','Verified again after order lock');
+  let recipientText = t('订单锁定后再次核对','Verified again after order lock');
   if (recipient) { try { recipientText = shortWallet(recipient); } catch {} }
   const detailRow = (label,value) => `<div class="buy-line"><span>${label}</span><strong>${value}</strong></div>`;
   return `<div class="m-live-detail direct-detail">
@@ -1931,10 +1966,10 @@ function directDetail(sku, config, pricing, t) {
       ${detailRow(t('付款钱包','Payment wallet'),me?.walletKey ? shortWallet(me.walletKey) : t('连接后由本人确认','Confirmed by you after connection'))}
       ${detailRow(t('收款方','Recipient'),recipientText)}
       ${detailRow(t('冲关所需 A9','A9 needed for entry'),a9Display(sku.cardQuotaA9Raw).text+' A9')}
-      ${detailRow(t('退款适用费','Refund fee'),raw(pricing.refundFeeNano)+' GRAM')}
-      ${pricing.userFaultFeeNano === null || pricing.userFaultFeeNano === undefined ? '' : detailRow(t('用户原因扣费','User-cause fee'),raw(pricing.userFaultFeeNano)+' GRAM')}
+      ${detailRow(t('退款扣费','Refund fee'),raw(pricing.refundFeeNano)+' GRAM')}
+      ${pricing.userFaultFeeNano === null || pricing.userFaultFeeNano === undefined ? '' : detailRow(t('用户原因扣费','User error fee'),raw(pricing.userFaultFeeNano)+' GRAM')}
     </div>
-    <p class="m-note">${t('付款前会再次核对钱包、网络、金额、收款方、备注和有效期。系统或未知异常按适用退款费处理，用户原因按用户原因扣费。结果未知时保留原单，不自动取消、释放或重付。','Before payment we recheck wallet, network, amount, recipient, memo and expiry. System or unknown faults use the applicable refund fee, while user-cause faults use the user-cause fee. An unknown result keeps the original order and never auto-cancels, releases or retries.')}</p>
+    <p class="m-note">${t('付款前会再次核对钱包、网络、金额、收款方、备注和有效期。退款只扣一项，通常扣退款费。只有因你的操作退款，且上面列出的用户原因扣费更高时，才扣较高的那一项。结果未确认时保留原订单，不会自动取消、解除锁定或再次付款。','We recheck the wallet, network, amount, recipient, memo and expiry before payment. Only one refund fee applies. You pay the standard fee unless a buyer mistake caused the refund and the listed user error fee is higher. Until confirmed, your order stays locked. No automatic cancellation or repeat payment.')}</p>
     <p class="m-final" role="status"></p>
   </div>`;
 }
@@ -2024,7 +2059,7 @@ function directChest({sku,modal,data,render}) {
     locked=true;
     button.disabled=true;
     button.setAttribute('aria-busy','false');
-    button.textContent=phase==='submitted' ? t('正在核验原订单','Verifying original order') : t('已暂停付款','Payment paused');
+    button.textContent=phase==='submitted' ? t('正在核对原订单','Verifying original order') : t('已暂停付款','Payment paused');
     const own=savedDirectSku()===sku.skuId;
     status.textContent=own ? directLabel(phase) : failure({code:'ATTEMPT_CONFLICT'});
     if (own && !modal.querySelector('[data-direct-progress]')) progressButton(modal,sku,config,status);

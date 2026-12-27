@@ -86,6 +86,9 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
       assert.match(policy,/connect-src 'self';/);
       assert.equal(await page.locator('html').getAttribute('lang'),en?'en':'zh-CN');
       assert.equal(await page.locator('html').getAttribute('class'),light?'light':'');
+      const hero=await page.locator('.intro > p').first().innerText();
+      assert.match(hero,en?/hourly average meets the target in at least 8 of 12 hours/:/12 小时里至少有 8 个小时的均价达到目标就过关/);
+      assert.match(hero,en?/10 billion issued. No more can be made/:/A9 共发行 100 亿枚，不再增发/);
       assert.match(await page.innerText('main'),en?/at most one free starter card/:/最多 1 张新人免费卡/);
       assert.match(await page.innerText('.calculator'),en?/example excludes fees/:/试算不含网络费/);
       assert.match(await page.locator('meta[name="description"]').getAttribute('content'),en?/Greenpaper/:/绿皮书/);
@@ -142,7 +145,14 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
       ];
       const digest='8576f3b4376a84db92508581bd9c93f355ddc8e9fbfca629332d0e597ce22d05';
       const tx='a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261f';
+      // An empty or blocked SVG reference must not leave the action icons blank.
+      const visibleIcons=await page.locator('#verification use').evaluateAll(nodes=>nodes.filter(node=>{
+        const box=node.getBBox();
+        return box.width>0 && box.height>0;
+      }).length);
+      assert.equal(visibleIcons,11);
       const proof=page.locator('#verification .genesis-proof');
+      assert.equal(await proof.locator('.contract strong').first().textContent(),en?'Card limit code':'上限核对码');
       assert.equal(await proof.locator(':scope > strong').textContent(),en?'First card issue':'首批冲关卡');
       assert.deepEqual(await proof.locator('dd').allTextContents(),['360,880','1,000,000']);
       assert.equal(await proof.locator('a').getAttribute('href'),'https://tonviewer.com/transaction/'+tx);
@@ -236,6 +246,11 @@ test('illustrated mainnet exports under Pages CSP, including reader links and V4
       assert.match(await page.innerText('#point'),/0\.00116000/);
       await page.selectOption('#mode','1');
       assert.match(await page.innerText('#point'),/0\.00232000/);
+      // The comparison tables keep the previous-target assumption, even in fixed mode.
+      const crossing=page.locator('#price table').nth(1);
+      assert.equal(await crossing.locator('th').first().textContent(),en?'Multiplier':'倍数');
+      assert.match(await page.locator('#price h3').last().textContent(),en?/from the previous target/:/沿用上个目标/);
+      assert.match(await page.locator('#price details summary').textContent(),en?/previous targets/:/沿用上个目标/);
       await page.locator('#price details summary').click();
       const [download]=await Promise.all([page.waitForEvent('download'),page.click('a[download]')]);
       assert.equal(download.suggestedFilename(),'steps.csv');

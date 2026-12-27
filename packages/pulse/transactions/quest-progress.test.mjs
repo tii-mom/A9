@@ -16,7 +16,7 @@ test('quest reports cumulative hits without inventing a result for a pending or 
     assert.doesNotMatch(html,/已通关/);
   }
   for(const n of [null,undefined,-1,13,1.5,'3']){
-    assert.match(panel('OBSERVING',n),/待核验/);
+    assert.match(panel('OBSERVING',n),/待确认/);
     assert.doesNotMatch(panel('OBSERVING',n),/累计达标|class="hit"/);
   }
   for(const state of ['UNOPENED','STAKING_OPEN','TECHNICAL_ABORTED']){

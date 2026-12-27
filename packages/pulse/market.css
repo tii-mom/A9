@@ -640,7 +640,7 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
  .exchange .forge-preview :is(.recipe-arrow,.small-face){transition:opacity .16s}
  .exchange .workbench[open] .small-face{animation:show-foil .38s cubic-bezier(.19,.8,.26,1.18) backwards}
  .exchange .workbench[open] .forge-preview .small-face:last-child{animation-delay:.05s}
- .exchange .workbench[open] :is(.small-face:last-child,.sheet>.small-face) .pass::before{animation:polish .52s .13s ease backwards}
+ .exchange .workbench[open] :is(.small-face:last-child,.sheet>.small-face,.purchase-summary>.small-face) .pass::before{animation:polish .52s .13s ease backwards}
  .exchange .workbench[open] .recipe-arrow{animation:show-recipe .39s .09s ease-out backwards}
  .exchange .card-stack::before,.exchange .card-stack::after{transition:transform .28s var(--ease)}
  .exchange :is(.listing,.sale-card,.forge-row):has(.btn:enabled:active) .pass{scale:.94}

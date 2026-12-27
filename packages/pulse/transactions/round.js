@@ -100,7 +100,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
 
   function feedback(error) {
     const proof = error?.proofStatus || error?.details?.proofStatus;
-    if (proof === 'ACK_PENDING') return t('已受理这笔锁仓，还在等凭证确认。卡片仍锁定，请稍后再查。','Deposit accepted. Your cards stay locked until your stake ticket is confirmed. Check again later.');
+    if (proof === 'ACK_PENDING') return t('已收到锁仓请求，正在确认锁仓记录。卡片仍锁定，请稍后再查。','Stake request received. Your cards stay locked until your stake is confirmed. Check again later.');
     if (proof === 'REJECTED') return t('转入的 A9 已退回或未成功到账。卡片还没用掉，请保留原订单等待处理。','Deposit returned or unsuccessful. Your cards have not been used. Keep the order for review.');
     const shared = failureNotice(error, t);
     if (shared) return shared;
@@ -130,7 +130,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const seq = ++revision;
     const validId = Number.isInteger(to) && to > 0 && to <= 0xffffffff;
     const from = validId ? Math.max(1, to - 7) : 0;
-    root.replaceChildren(notice, element('p','muted loading-sheen',t('正在核对卡片和锁仓记录…','Checking cards and tickets…')));
+    root.replaceChildren(notice, element('p','muted loading-sheen',t('正在核对卡片和锁仓记录…','Checking cards and stakes…')));
     // No historical range can be displayed before Round 1. Keep inventory
     // and pending-order recovery, including their explicit refresh controls.
     const unopened = id === 0 && to === 0 && config.poolState.dataAvailable === true &&
@@ -153,7 +153,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     if (!validId || !validUser(portfolio) || portfolio.ticketRange.fromRound !== from || portfolio.ticketRange.toRound !== to) {
       // No ticket range exists before Round 1. Preserve recovery and any read errors.
       if (id === 0 && orders?.length === 0 && Array.isArray(data.cards)) root.replaceChildren();
-      else root.append(note(t('暂时查不到锁仓状态，请稍后刷新。','Tickets are unavailable. Refresh later.')));
+      else root.append(note(t('暂时查不到锁仓状态，请稍后刷新。','Stake records are unavailable. Refresh later.')));
       return;
     }
     const tickets = portfolio.tickets;
@@ -165,7 +165,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
         root.append(note(t('暂时不能锁仓。你仍可查看以前的锁仓记录。','New stakes are paused. You can still see previous stakes.')));
       }
     }
-    if (!tickets.length) root.append(note(t('第 ' + from + '–' + to + ' 轮没有锁仓记录。','No stake tickets in rounds ' + from + '–' + to + '.')));
+    if (!tickets.length) root.append(note(t('第 ' + from + '–' + to + ' 轮没有锁仓记录。','No stakes in rounds ' + from + '–' + to + '.')));
     for (const ticket of [...tickets].sort((a,b) => b?.roundId - a?.roundId)) {
       if (!active() || seq !== revision) return;
       const n = ticket?.roundId;
@@ -184,7 +184,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     connected();
     requireState(result?.intentId === order.intentId && result.walletKey === wallet && result.roundId === order.roundId &&
       result.totalFaceRaw === order.totalFaceRaw && result.status === 'VERIFIED' && result.cardVerified === true && result.stakeTxHash);
-    return t('A9 已锁仓，凭证已确认，冲关卡已用掉。','Deposit and ticket confirmed. Your cards have been used.');
+    return t('A9 已锁仓，记录已确认，冲关卡已用掉。','Deposit and stake confirmed. Your cards have been used.');
   }
 
   function recovery(order) {
@@ -192,9 +192,9 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const status = note(order.reconciliationStatus === 'REVIEW'
       ? t('正在核对，卡片仍锁定。','Under review. Cards stay locked.')
       : retry);
-    block.insertAdjacentHTML('beforeend',reference(t,t('原单','Order'),'intent',order.intentId));
+    block.insertAdjacentHTML('beforeend',reference(t,t('原订单','Order'),'intent',order.intentId));
     block.append(line(t('锁仓额度','Stake'), ...amount(order.totalFaceRaw)),status);
-    block.append(button(t('核验原单','Check original order'), async () => {
+    block.append(button(t('核对原订单','Check original order'), async () => {
       try {
         notice.textContent = await verify(order);
         await refresh();
@@ -383,13 +383,13 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
 
   function ticketPanel(ticket, unresolved, seq) {
     const n = ticket.roundId;
-    const block = panel(roundName(n) + t(' · 锁仓凭证',' · Stake ticket'));
+    const block = panel(roundName(n) + t(' · 锁仓记录',' · Stake record'));
     block.append(line(t('原锁仓','Original stake'),...amount(ticket.amountRaw)));
     if (ticket.exited === true) return block.append(note(t('已提前解押，本轮不能重复参加。','Exited early. Re-entry is unavailable.')));
-    if (ticket.pending !== false || unresolved) return block.append(note(t('等待链上确认，请勿重复操作。','Waiting for confirmation. Do not repeat the transaction.')));
+    if (ticket.pending !== false || unresolved) return block.append(note(t('正在等网络确认，请勿重复操作。','Waiting for confirmation. Do not repeat the transaction.')));
     if (ticket.exited !== false || ticket.owner !== wallet || ticket.rc !== rc || ticket.protocolVersion !== 'v17.5' ||
         !address(ticket.ticketAddress) || address(ticket.ticketAddress) !== ticket.ticketAddressRaw || ticket.roundState === 'UNKNOWN') {
-      return block.append(note(t('锁仓凭证还没有确认。','Ticket data is unverified.')));
+      return block.append(note(t('锁仓记录还没有确认。','Stake record not yet confirmed.')));
     }
     const exit = n === id && windowOpen(current) && validRound(current,n) && exitQuote(ticket);
     const claim = claimQuote(ticket);
@@ -408,7 +408,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       let used = false;
       return present({
         title, rows:[[t('轮次','Round'),String(n)], ...rows, [attached,exit ? '0.34 GRAM' : '0.22 GRAM'],
-          [t('凭证合约','Ticket contract'),ticket.ticketAddress],[t('须知','Note'),warning]],
+          [t('锁仓记录合约','Stake record contract'),ticket.ticketAddress],[t('须知','Note'),warning]],
         existing:true,
         async prepare() {
           requireState(!used && seq === revision, 'SIGNING_INTENT_INVALID');
@@ -432,8 +432,8 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
         },
         async after() {
           connected();
-          const status = t('已提交到钱包。请核对锁仓凭证和钱包收款记录。','Submitted to wallet. Check your ticket and wallet receipt.');
-          notice.textContent = status;
+          const status = t('请核对锁仓记录和钱包收款记录。','Check your stake record and wallet receipt.');
+          notice.textContent = t('已提交到钱包。','Submitted to wallet. ')+status;
           await refresh(Math.min(id,n + 7));
           return status;
         },

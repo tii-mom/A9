@@ -152,7 +152,7 @@ for (const surface of ['web', 'mini']) {
     assert.equal(await find('header .book-link[href="/greenpaper/light/"]').count(), 1);
     assert.equal(await find('header nav a').count(),3);
     await click('.public-figure');
-    assert.match(await find('#modal').textContent(), /达标次数待核验/);
+    assert.match(await find('#modal').textContent(), /达标次数待确认/);
     await close();
     await click('[data-action=history]');
     await click('#modal [data-round="1"]');
@@ -172,7 +172,7 @@ for (const surface of ['web', 'mini']) {
     assert.deepEqual(await find('#modal .bill-row strong').allTextContents(), ['5%','10%','15%']);
     assert.equal(await find('#modal .loss-guide [aria-current]').count(),0,'public data cannot choose a personal risk rate');
     assert.match(await find('#modal').textContent(), /不足 6 小时入账5%.*满 6 小时起入账10%.*提前解押.*15%/s);
-    assert.match(await find('#modal').textContent(), /按开轮后每笔本金的入账时间分档.*刚好满 6 小时及之后入账按 10%.*同一凭证跨两段入账的，各段分别计算/s);
+    assert.match(await find('#modal').textContent(), /从开轮算起，看每笔本金何时到账。不到 6 小时损失 5%，刚好满 6 小时及之后损失 10%。同一笔锁仓分两段到账，各段分别计算/s);
     await close();
     await click('a[href="#/team"]');
     await visible('#app .public-info');
@@ -787,7 +787,7 @@ test('verified fast timings stay distinct from standard rules and never follow a
   state.responses['/api/rounds'].at(-1).unlock.vestingSeconds = 601;
   await page.clock.fastForward(8000);
   await visible('.status[data-round="3"]');
-  assert.match(await find('#modal .test-periods').innerText(),/待核验/);
+  assert.match(await find('#modal .test-periods').innerText(),/待确认/);
   assert.doesNotMatch(await find('#modal .test-periods').innerText(),/第 2 轮|10 分钟/);
   await close();
   await click('[data-action=language]');
@@ -856,7 +856,7 @@ test('squad cancels a slow round and manual source checks neither replace the pa
   assert.equal(state.reads.length,2);
   state.fail = '/api/rounds';
   await click('header [data-action=network]');
-  await find('#modal [data-read]').filter({hasText:'待核验'}).waitFor();
+  await find('#modal [data-read]').filter({hasText:'待确认'}).waitFor();
   delete state.fail;
   state.responses = snapshot(initial+16000,'testnet',3);
   await click('#modal [data-action=refresh]');
@@ -911,7 +911,7 @@ for (const surface of ['mini','web']) {
       if(en) await click('[data-action=language]');
       const figure=await find('.public-figure').innerText();
       assert.match(figure,en ? /Aborted[\s\S]*full refund/ : /技术中止[\s\S]*有效本金可申请全额退回/);
-      assert.doesNotMatch(figure,/12|待核验|pending/i);
+      assert.doesNotMatch(figure,/12|待确认|pending/i);
       assert.equal(await find('.public-bars button:last-child b').innerText(),'—');
       await click('.public-figure');
       const report=await find('#modal').innerText();
@@ -941,14 +941,14 @@ test('mainnet preparation and rules state the round-open six-hour boundary and m
   await click('#app .public-info [data-action=rules]');
   await visible('#modal .public-copy');
   const rules = await find('#modal').innerText();
-  assert.match(rules, /each deposit is tiered by when it was credited after the round opened: less than 6 hours loses 5%, and at hour 6 or later \(including exactly at hour 6\) loses 10%\. Deposits in both tiers on one ticket are calculated separately\./i);
+  assert.match(rules, /If the round fails, count from the moment it opened\. Deposits credited before hour 6 lose 5%\. At exactly hour 6 or later, they lose 10%\. If a stake spans both periods, each part is calculated separately\./i);
   assert.match(rules, /Credited before hour 6[\s\S]*Credited at hour 6 or later/);
   await click('#modal [data-action=close]');
   await click('.locale');
   await click('#app .public-info [data-action=rules]');
   await visible('#modal .public-copy');
   const zh = await find('#modal').innerText();
-  assert.match(zh, /按开轮后每笔本金的入账时间分档：不足 6 小时入账按 5%，刚好满 6 小时及之后入账按 10%；同一凭证跨两段入账的，各段分别计算。/);
+  assert.match(zh, /从开轮算起，看每笔本金何时到账。不到 6 小时损失 5%，刚好满 6 小时及之后损失 10%。同一笔锁仓分两段到账，各段分别计算。/);
   assert.match(zh, /开轮后不足 6 小时入账[\s\S]*开轮满 6 小时起入账/);
 });
 

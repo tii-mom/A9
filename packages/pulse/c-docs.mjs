@@ -2,74 +2,83 @@
 // Keeps testnet v17.3 compatibility, demo-docs local simulation overlays, and v174-docs offline review copies untouched.
 import { pair } from './reader.mjs';
 
-const SCHEDULE = pair(
-  '计划共 2,435 个基础预算名额（2,435 个名额并非实际总轮数上限）。仍有本金锁仓的轮次正常结算时，无论通关与否，都占一个名额。空轮和中止不占名额，预留的基础预算和滚存原路退回，不新增销毁。',
-  'The schedule has 2,435 base budget slots (2,435 slots are not a fixed cap on total rounds). Each round that settles normally with a positive stake uses one slot, pass or fail. Empty and aborted rounds use no slot and return the reserved base budget and carryover without further burns.',
-);
+// The terms page switches languages in place. Each illustrated edition
+// ships just its own language, using these same reviewed amounts and rules.
+const SCHEDULE = [
+  '基础预算共 2,435 份。只要还有人锁着 A9，正常结算就用一份，过不过关都算。无人锁仓或中止不占份数。这两种情况下，预留的预算和以前留下的钱各回原处，不再销毁。',
+  'There are 2,435 base budgets. Each normal settlement with A9 still locked uses one, pass or fail. Empty or stopped rounds use none. Both the reserved budget and prior savings go back where they came from. Nothing extra burns.',
+];
 
-const CLOSURE = pair(
-  '名额用完后只分滚存；叠加空轮、中止与纯滚存轮后，实际结算轮数可能超过 2,435 轮。无论通关与否，只有结算后用户池未划拨余额和用户滚存同时归零，才进入终局。终局后旧票仍可按原规则领取。',
-  'Once all slots are used, only carryover funds further rounds, so actual settled rounds may exceed 2,435 after empty, aborted, and carryover-only rounds. Pass or fail, the protocol ends only when both the unallocated user balance and user carryover are zero after settlement. Earlier tickets remain claimable under their original rules.',
-);
+const CLOSURE = [
+  '份数用完后，只能分以前留下的奖励，所以实际结算轮数可能超过 2,435 轮。过不过关都一样，结算后，用户奖励中还没安排到各轮的钱和历轮留下的钱都为零，才结束。旧凭证仍可按原规则领取。',
+  'After that, rounds use only saved rewards, so actual settled rounds may exceed 2,435. Pass or fail, the program ends only when both unused user funds and savings from earlier rounds are zero after settlement. Earlier tickets remain claimable under their original rules.',
+];
 
-const POOL_FORMULA = pair(
-  '协议上限预留用户池 7,000,000,000 A9、团队池 1,200,000,000 A9。国库可在首轮前和计划期内两轮之间分批注资，实际放入多少、还剩多少，请查看合约记录。用户池和团队池共用 2,435 个名额，各自按未划拨余额除以剩余名额、按 A9 最小单位向下取整，得到本轮基础额度；用户基础额度加上滚存，就是本轮用户奖金预算。',
-  'Protocol pool caps reserve up to 7,000,000,000 A9 for the user pool and 1,200,000,000 A9 for the team pool. The treasury may fund the pools in batches before the first round and between rounds while slots remain; verify actual funded balances on-chain. Both pools share 2,435 slots. Each divides its unallocated balance by the remaining slots and rounds down to the smallest A9 unit to derive the round base allocation; user base allocation plus carryover forms the round reward budget.',
-);
+const POOL_FORMULA = [
+  '用户奖励上限 7,000,000,000 A9，团队上限 1,200,000,000 A9。国库可在首轮前或还有份数时的两轮之间分批存入。存了多少、还剩多少，可查合约记录。双方共用这 2,435 份。各自用还没安排到各轮的余额 ÷ 剩余份数，舍去不足 0.000000001 A9 的零头，得到本轮基础金额。用户本轮基础金额加上以前留下的奖励，就是本轮奖金预算。',
+  'The limits are 7,000,000,000 A9 for users and 1,200,000,000 A9 for the team. The treasury can add funds in batches before the first round or between rounds while budgets remain. Check deposits and balances in the contract. Both sides share the 2,435 budgets. For each side, divide funds not yet assigned to rounds by the remaining count. Round down to 0.000000001 A9. Add saved user rewards to the user base to get this round’s bonus budget.',
+];
 
-const TEAM_PASS_RELEASE = pair(
-  '通关时，团队不按基础额度固定到账，而是按当轮用户可分配额占当轮用户奖金预算的比例计提团队份额：floor((本轮团队基础额度 + 既有团队结转) × 本轮用户可分配额 ÷ 本轮用户奖金预算)，按 A9 最小单位向下取整；未释放的团队余额自动结转至后续轮次。合约计提额不代表团队钱包已实际到账，实收须单独核对收款钱包记录。',
-  'When a round passes, the team does not receive its base allocation automatically. Instead, the contract accrues a proportional team share rounded down to the smallest A9 unit: floor((round team base allocation + prior team carryover) × round user distributable amount ÷ round user reward budget). Any unreleased team balance carries forward to later rounds. Accrued contract shares are not proof of wallet receipt; verify actual transfers on the recipient wallet separately.',
-);
+const TEAM_PASS_RELEASE = [
+  '过关时，大家能分到奖金预算的几成，团队也按这个比例算。团队份额 =（本轮团队基础金额 + 团队以前留下的钱）× 大家能分的奖金 ÷ 本轮奖金预算。舍去不足 0.000000001 A9 的零头，没分的留给以后。算出份额不代表已经到账，要另查团队钱包。',
+  'On a pass, the team gets the same fraction of its budget as users do of theirs. Team share = (team base + prior team savings) × bonus available to users ÷ bonus budget. Round down to 0.000000001 A9. Save the rest for later rounds. Check the team wallet separately to confirm receipt.',
+];
 
-const FULL_POOL_EXAMPLE = pair(
-  '仅作为满池示例：若用户池 7,000,000,000 A9 与团队池 1,200,000,000 A9 均已足额注资，按 2,435 个名额向下取整，首轮用户基础额度为 2,874,743.326488706 A9，团队基础额度为 492,813.141683778 A9。该示例不代表注资已批准或已发生，也不构成收益承诺；实际个人奖金按锁仓占比向下取整，可能为零。',
-  'Illustrative full-pool example only: if the 7,000,000,000 A9 user pool and 1,200,000,000 A9 team pool are both fully funded, dividing by 2,435 slots and rounding down yields first-round base allocations of 2,874,743.326488706 A9 for users and 492,813.141683778 A9 for the team. This example does not imply funding is approved or completed, nor does it promise any return. Each reward is proportional to the stake, rounded down, and may be zero.',
-);
+const FULL_POOL_EXAMPLE = [
+  '假设两边都存到上限，各除以 2,435 并舍去零头。首轮用户基础金额为 2,874,743.326488706 A9，团队为 492,813.141683778 A9。仅为算例，不代表资金已获批或已存入，也不保证收益。个人按本金占比分，舍去零头后可能为零。',
+  'Example only. If both sides are fully funded, divide each by 2,435 and round down. The first base amounts are 2,874,743.326488706 A9 for users and 492,813.141683778 A9 for the team. This does not imply funding is approved or completed, nor does it promise any return. Your share depends on your stake and may round down to zero.',
+];
 
-const LOW_PARTICIPATION_EXAMPLE = pair(
-  '低参与示例：沿用上述满池首轮参数且无历史结转，若全轮总锁仓仅 100 A9 并通关，当轮用户可分配额受 5 倍上限约束为 500 A9；团队当轮按比例计提 85.714285714 A9，其余 492,727.427398064 A9 结转至后续轮次。',
-  'Low-participation example: using the same full-pool first round with zero carryover, if total staking is 100 A9 and the round passes, the 5x cap limits round user distributable rewards to 500 A9; the contract accrues 85.714285714 A9 for the team and carries 492,727.427398064 A9 forward to later rounds.',
-);
+const LOW_PARTICIPATION_EXAMPLE = [
+  '沿用上例，首轮没有以前留下的钱。若大家只锁了 100 A9 并过关，按 5 倍上限共分 500 A9。团队按比例算出 85.714285714 A9，余下 492,727.427398064 A9 留给以后。',
+  'In that first round, with no prior savings, suppose users lock just 100 A9 and pass. The 5× cap limits the total bonus to 500 A9. The team share is 85.714285714 A9, leaving 492,727.427398064 A9 for later rounds.',
+];
 
-const NETWORK_FEES = pair(
-  '锁仓另附 0.30 GRAM。常规领取或退本的附款下限为 0.22 GRAM，提前解押为 0.34 GRAM。有存储欠费时，两项下限都可能提高。核对实付时，请从附款中扣除退回款，钱包发起费另计。',
-  'Attach 0.30 GRAM to stake. The minimum attachment is 0.22 GRAM for a standard claim or refund and 0.34 GRAM for early exit. Outstanding storage fees can raise either minimum. Subtract returned funds from the attachment to calculate net cost. Wallet sending fees apply separately.',
-);
+const NETWORK_FEES = [
+  '锁仓另附 0.30 GRAM。领取或退本至少附 0.22 GRAM，提前退出至少附 0.34 GRAM。欠存储费时，这两项最低金额都可能提高。实付要减去退回款，再加钱包发起费。',
+  'Attach 0.30 GRAM to lock A9, at least 0.22 GRAM to claim or get a refund and at least 0.34 GRAM to exit early. Unpaid storage fees can raise either minimum. Subtract returned funds and add wallet sending fees.',
+];
 
-// Both editions use the reviewed bilingual clauses. Keep their passive markup checks.
-export function illustratedDisclosures() {
-  const html = [SCHEDULE, CLOSURE, POOL_FORMULA, TEAM_PASS_RELEASE, FULL_POOL_EXAMPLE,
-    LOW_PARTICIPATION_EXAMPLE, NETWORK_FEES, pair(
-      '未解锁奖金不能折价急提。锁仓期内仍可提前解押。未通关时，团队历史结转通常销毁一半，若本轮进入终局则全部销毁。',
-      'Locked rewards cannot be withdrawn early at a discount. You can still exit during the staking window. On a miss, half of prior team carryover burns unless the protocol ends, when all team carryover burns.',
-    )].map(text => '<p>' + text + '</p>').join('');
-  assertCleanMainnetOutput('greenpaper', html);
-  return html;
+const CLAIM_LIMITS = [
+  '只能正常领取。未解锁的奖金即使少拿一些也不能提前领。锁仓期内仍可提前退出。',
+  'Only standard claims are available. You cannot take locked rewards early, even for a smaller amount. You can still exit during the staking window.',
+];
+
+const MISSED_ROUND = [
+  '有人锁仓但没过关，用户奖金预算销毁一半，其余留给下轮。团队本轮基础金额全部销毁。团队以前留下的钱通常销毁一半，若这次结算后整个计划结束，则全部销毁。折半销毁时，按 0.000000001 A9 向上取整。',
+  'On a miss with active stakes, half the user budget burns. Save the rest for the next round. The full team base burns, plus half of prior team savings. If this settlement ends the program, all prior team savings burn. Round each half burned up to 0.000000001 A9.',
+];
+
+const budgetRules = [POOL_FORMULA, TEAM_PASS_RELEASE, FULL_POOL_EXAMPLE, LOW_PARTICIPATION_EXAMPLE];
+const bilingual = clauses => clauses.map(text => pair(...text)).join('</p><p>');
+
+export function illustratedDisclosures(en) {
+  const fees = NETWORK_FEES[en ? 1 : 0];
+  const rules = [SCHEDULE, CLOSURE, ...budgetRules, CLAIM_LIMITS, MISSED_ROUND]
+    .map(text => '<p>' + text[en ? 1 : 0] + '</p>').join('');
+  assertCleanMainnetOutput('greenpaper', rules + fees, en ? 'en' : 'zh');
+  return { fees, rules };
 }
 
 const COMMON_REPLACES = [
-  ['应用仅提供常规领取。', '仅支持常规领取，未解锁奖金不能折价急提。锁仓期内仍可提前解押。'],
+  ['应用仅提供常规领取。', CLAIM_LIMITS[0]],
   [
     'The app supports standard claims only.',
-    'Only standard claims are available. Locked rewards cannot be withdrawn early at a discount. You can still exit during the staking window.',
+    CLAIM_LIMITS[1],
   ],
   [
     pair(
       '有锁仓且未通关时，本轮用户奖金预算销毁一半，余下滚存。常规轮全额销毁本轮团队基础额度，另销毁历史团队结转的一半。两处折半销毁均按 A9 最小单位向上取整。',
       'When a round with active locks fails, half the user reward budget for that round burns and the rest rolls over. In a regular round, the entire team base allocation for that round burns, along with half the previous team carryover. Each half burned is rounded up to the smallest A9 unit.',
     ),
-    pair(
-      '有锁仓且未通关时，本轮用户奖金预算销毁一半，余下滚存。本轮团队基础额度全部销毁。历史团队结转通常销毁一半，若本轮进入终局则全部销毁。折半销毁按 A9 最小单位向上取整。',
-      'If a round with active stakes fails, half the user reward budget burns and the rest rolls over. The entire team base allocation burns, along with half the previous team carryover. If this failure ends the protocol, all team carryover burns. Each half burned rounds up to the smallest A9 unit.',
-    ),
+    pair(...MISSED_ROUND),
   ],
   [
     pair(
       '若未通关后剩余用户奖池低于最低开轮额度，且用户滚存为零，本轮即为最终轮，剩余团队池与全部团队结转一并销毁。空轮结算或轮次中止时，用户基础预算与滚存分别退回原池，不新增销毁。',
       'If the remaining user pool falls below the minimum round budget and no user carryover remains after a miss, this is the final round. The remaining team pool and all team carryover burn. Empty rounds and aborted rounds restore the user base budget and carryover to their respective pools without any additional burn.',
     ),
-    SCHEDULE + '</p><p>' + CLOSURE,
+    bilingual([SCHEDULE, CLOSURE]),
   ],
 ];
 
@@ -80,18 +89,19 @@ const GREENPAPER_REPLACES = [
   ],
   [
     " Under the design, the treasury funds the round contract once with 8,200,000,000 A9. The first round's base budgets are 700,000,000 A9 for rewards and 120,000,000 A9 for the team; later budgets use the respective remaining pools, carry-over and actual distribution.</span>",
-    '</span></p><p>' + POOL_FORMULA + '</p><p>' + TEAM_PASS_RELEASE + '</p><p>' + FULL_POOL_EXAMPLE + '</p><p>' + LOW_PARTICIPATION_EXAMPLE,
+    '</span></p><p>' + bilingual(budgetRules),
   ],
   [
     pair(
       '需另附网络费。锁仓 0.30 GRAM，常规领取或退本 0.22 GRAM，提前解押 0.34 GRAM。扣除费用和必要留存后退回可退余量。',
       'Attach GRAM separately. Lock 0.30 GRAM, claim or refund 0.22 GRAM, early exit 0.34 GRAM. Refundable excess returns after fees and required reserves.',
     ),
-    NETWORK_FEES,
+    pair(...NETWORK_FEES),
   ],
 ];
 
 const TERMS_REPLACES = [
+  [pair('销毁与滚存', 'Burns and carryover'), pair('销毁和留给下轮的钱', 'What burns and what stays')],
   [
     '未通关时，前 <span class="unit">6 小时</span>锁仓损失本金的 <span class="unit">5%</span>，之后锁仓损失 <span class="unit">10%</span>。',
     '未通关时，按每笔本金在开轮后的入账时间分档：不足 <span class="unit">6 小时</span>入账的部分损失本金的 <span class="unit">5%</span>，刚好满 <span class="unit">6 小时</span>及之后入账的部分损失 <span class="unit">10%</span>。同一凭证跨两段入账的，按各段金额分别计算。',
@@ -125,7 +135,7 @@ function appendToClause(html, heading, extraHtml) {
   return html.slice(0, end) + extraHtml + html.slice(end);
 }
 
-function assertCleanMainnetOutput(name, html) {
+function assertCleanMainnetOutput(name, html, language) {
   if (/700,000,000|120,000,000|700000000|120000000|最低开轮额度|minimum round budget|一次性向轮次合约|funds the round contract once|本地演示|local demo|待验收|pending review|拟定规则|proposed rules|C 版待验收|C · Pending/i.test(html)) {
     throw new Error(`Forbidden legacy or review text in mainnet C ${name}`);
   }
@@ -139,8 +149,8 @@ function assertCleanMainnetOutput(name, html) {
       '492,813.141683778 A9',
       '85.714285714 A9',
       '492,727.427398064 A9',
-      '实际结算轮数可能超过 2,435',
-      'actual settled rounds may exceed 2,435',
+      ...(language === 'en' ? [] : ['实际结算轮数可能超过 2,435']),
+      ...(language === 'zh' ? [] : ['actual settled rounds may exceed 2,435']),
       '0.30 GRAM',
       '0.22 GRAM',
       '0.34 GRAM',
@@ -173,9 +183,9 @@ export function mainnetDocument(name, html) {
     out = appendToClause(
       out,
       pair('奖金与领取', 'Rewards and claims'),
-      `<p>${POOL_FORMULA}</p><p>${TEAM_PASS_RELEASE}</p><p>${FULL_POOL_EXAMPLE}</p><p>${LOW_PARTICIPATION_EXAMPLE}</p>`,
+      `<p>${bilingual(budgetRules)}</p>`,
     );
-    out = appendToClause(out, pair('转账与退款', 'Transfers and refunds'), `<p>${NETWORK_FEES}</p>`);
+    out = appendToClause(out, pair('转账与退款', 'Transfers and refunds'), `<p>${pair(...NETWORK_FEES)}</p>`);
   }
   assertCleanMainnetOutput(name, out);
   return out;

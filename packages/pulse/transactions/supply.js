@@ -26,7 +26,7 @@ const execution='a724d51698cb9b6832797ae250e7b4b6c5c7e3f7625340ab17c14c26da17261
 function certificate(t) {
   return '<section class="genesis"><strong>'+t('首批冲关卡上限','First batch card limits')+'</strong>'+
     '<small>'+t('可交易 360,880 张 · 新人 T1 1,000,000 张','360,880 tradable · 1,000,000 starter T1')+'</small>'+
-    reference(t,t('上限指纹','Record fingerprint'),'digest',digest)+
+    reference(t,t('上限核对码','Card limit code'),'digest',digest)+
     reference(t,t('登记交易','Registration'),'tx',execution,true)+'</section>';
 }
 

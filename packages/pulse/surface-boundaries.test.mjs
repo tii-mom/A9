@@ -16,6 +16,12 @@ for (const [surface, direct] of [['web',true],['web',false],['mini',true]]) {
     const build = await transactions({surface,direct,out:source});
     const js = await readFile(join(source,'live.js'),'utf8');
     const enabled = surface==='web' && direct;
+    // Inspect the HTML before the controller runs, even on a cold, slow load.
+    const html = await readFile(join(source,'index.html'),'utf8');
+    const shell = html.match(/<p id="direct-recovery"[^>]*>[^<]*<\/p>/)?.[0];
+    if (enabled) assert.match(shell,/ hidden><\/p>$/);
+    else assert.equal(shell,undefined);
+    assert.ok(html.indexOf('<script async type="module"') > html.indexOf('id="notice"'));
     for (const marker of ['a9.direct.v1','/api/presale/direct-intent','directCheck=','direct-recovery','bridgechange']) {
       assert.equal(js.includes(marker),enabled,marker);
     }

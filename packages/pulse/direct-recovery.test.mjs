@@ -663,7 +663,7 @@ test('30s delivery 429 before the tracking fingerprint survives refresh, then ex
     },
   });
   await f.purchase();
-  await f.page.locator('.instant-panel').filter({hasText:'请求受限'}).waitFor({state:'attached'});
+  await f.page.locator('.instant-panel').filter({hasText:'查询太频繁，约 30 秒后自动查询原订单。请勿重复付款。'}).waitFor({state:'visible'});
   assert.equal(limited, true);
   assert.equal(await f.page.evaluate(() => window.fingerprintHeld && !sessionStorage.getItem('a9.pending.v1')),true);
   const reads = () => f.events.filter(e => e.path.startsWith(deliveryPath)).length;

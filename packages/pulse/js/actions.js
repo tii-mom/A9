@@ -36,7 +36,7 @@ function cardOrigin(c,withPrice=false) {
   const label=({
     MARKET:t('买入','Bought'), CHEST:t('随箱','Chest'),
     FUSION:t('合成','Fused'), NEWBIE_FREE:t('新人','Starter')
-  })[c.sourceKind] || t('来源待核验','Unknown source');
+  })[c.sourceKind] || t('来源待确认','Unknown source');
   const paid=withPrice && c.sourceKind==='MARKET' ? cardCost([c]) : null;
   return label+(c.serialNo?' #'+c.serialNo:'')+(paid==null?'':' · '+token(paid));
 }
@@ -185,14 +185,14 @@ function refreshChoice(animate=true){
   if(a9Gap>0n)shortfalls.push(token(a9Gap));
   if(gram!==null && gram<fee)shortfalls.push(raw(fee-gram)+' GRAM');
   const gap=document.querySelector('.choice-gap');
-  gap.textContent=gram===null ? t('网络费余额待核验','Fee balance unverified') :
+  gap.textContent=gram===null ? t('网络费余额待确认','Fee balance unverified') :
     shortfalls.length && !state.masked ? t('还差 ','Short by ')+shortfalls.join(' + '):'';
   review.textContent=a9Gap>0n?t('可用 A9 不足','Insufficient A9'):gram===null || gram<fee?t('GRAM 余额不足','Insufficient GRAM'):t('核对锁仓','Review stake');
   review.disabled=!mayStake(active);
 }
 function entryReceipt(cards,first,late){
   const cost=cardCost(cards);
-  if(cost===null) return `<p class="cost-missing">${t('购卡成本与净变化待核验。通关奖金未扣卡价。','Card cost and net change unverified. Reward excludes card cost.')}</p>`;
+  if(cost===null) return `<p class="cost-missing">${t('卡价和扣除卡价后的金额待确认。通关奖金未扣卡价。','Card cost and net change unverified. Reward excludes card cost.')}</p>`;
   const net=amount=>token(netChange(amount,cost));
   return `<section class="stake-net" data-loss="${BigInt(first.prize)<cost}">
     ${row(t('已付卡价 · 含手续费','Cards paid · incl. fee'),token(cost))}
@@ -235,7 +235,7 @@ function review(recheck=false){
     </section>
     <aside class="stake-fee">
       ${row(t('预留网络费','Network fee allowance'),stakeFee)}
-      <p>${t('演示不扣费，实际费用看回执。','No demo fee. Actual fee shown on receipt.')}</p>
+      <p>${t('演示不扣费，实际费用看钱包记录。','No demo fee. Actual fee shown on receipt.')}</p>
     </aside>
     <details class="estimate">
       <summary>${row(t('通关奖金试算','Est. pass reward'),token(first.prize))}${icon('chevronRight',16)}</summary>
@@ -253,7 +253,7 @@ function review(recheck=false){
 }
 function details(address,b,back='') {
   const c = state.certificates.find(x=>x.id===address);
-  if (!c) return toast(t('没有匹配的凭证','No matching pass'));
+  if (!c) return toast(t('没找到对应的冲关记录','No matching pass'));
   let body;
   if (b) body=panels.settlement(b);
   else if(c.status==='observation') {
@@ -264,8 +264,8 @@ function details(address,b,back='') {
     const refund=BigInt(c.amountRaw)*85n/100n;
     body=row(t('已解押退回','Returned'),token(refund))+panels.cardExpense(c,refund-BigInt(c.amountRaw))+
       note(t('仅计入模拟余额，无真实转账。','Demo balance only. No real transfer.'));
-  } else body=note(t('凭证待核验，暂不能领取。','Pass unverified. Claim unavailable.'));
-  openModal(roundName(c.round)+' · '+t('冲关凭证','Quest pass'),passStub(c)+body,back);
+  } else body=note(t('冲关记录待确认，暂不能领取。','Pass unverified. Claim unavailable.'));
+  openModal(roundName(c.round)+' · '+t('冲关记录','Quest pass'),passStub(c)+body,back);
 }
 function report(id,back,hour=11) {
   const item = reports.find(x=>x.roundId===Number(id));
@@ -290,7 +290,7 @@ function report(id,back,hour=11) {
       }).join('')}</div>
       <div class="replay-status between"><span></span><b></b></div>
     </section>`+
-    note(t('点选或拖动查看每小时均价。均价由链下计算，达到虚线目标价即达标。12 小时内至少 8 小时达标才通关。','Tap or drag for hourly averages, calculated off-chain. Reach the dashed target line in at least 8 of 12 hours to pass.'))+
+    note(t('点选或拖动查看每小时均价。在区块链外算出的均价达到虚线目标价，就算达标。12 小时内至少 8 小时达标才通关。','Tap or drag to see hourly averages, calculated outside the blockchain. At least 8 of 12 must reach the dashed target line.'))+
     `<details class="report-list"><summary>${t('全部 12 小时均价','All 12 hourly averages')}${icon('chevronRight',17)}</summary>
       <div class="hours">${item.candles.map(c=>`<div class="${c.qualified?'qualified':''}"><small>${t(`第 ${pad(c.candleIndex+1)} 小时`,`Hour ${pad(c.candleIndex+1)}`)} ${c.qualified?'✓':'–'}</small><b>${usd(c.twapPriceUsdE8)}</b></div>`).join('')}</div></details>
     <details class="report-list"><summary>${t('奖金分配 · 演示','Reward allocation · Demo')}${icon('chevronRight',17)}</summary>
@@ -397,10 +397,10 @@ function rules(back) {
     <article class="rule pool-guide">
       <details class="report-list"><summary>${t('奖池与结算 · 本地演示','Reward pool · Local demo')}${icon('chevronRight',17)}</summary>
         ${note(t(`本地演示共 ${num(fixture.config.scheduledRounds)} 个基础预算名额。还有本金锁仓且正常结算的轮次，无论通关与否都占一个名额。空轮和中止不占名额，预留预算原路退回。`,`This local demo has ${num(fixture.config.scheduledRounds)} base allocations. A round counts when it settles with a positive stake, pass or fail. Empty and aborted rounds return the reserved budget and use no slot.`))}
-        ${note(t('用户池和团队池分别用各自未划拨的余额除以剩余名额，向下取整。用户基础额加上轮滚存，就是本轮奖金预算。','Each pool divides its unallocated balance by the remaining slots and rounds down. The user pool’s base amount plus carryover is the round reward budget.'))}
-        ${note(t('通关后按锁仓占比分配，个人奖金向下取整。可分总额最多为总锁仓的 5 倍，超出部分滚存。未通关没有奖金，预算的一半向上取整销毁，其余滚存。','On a pass, rewards are proportional to stake and each share rounds down. The total is capped at 5× the stake. Any excess carries over. On a miss, no rewards are allocated. Half the budget is burned, rounded up, and the rest carries over.'))}
-        ${note(t('名额用完后只分滚存，用户池耗尽才终局。终局后旧票仍可按原规则领取。','After the last slot, rounds use only carryover until the user pool runs out. Past tickets remain claimable under their original rules after closure.'))}
-        ${note(t('均价在区块链外计算。治理方提交达标次数后，合约据此结算。绿皮书和使用条款说明的是本地演示规则，尚未上线。','Averages are computed off-chain. The contract settles on the count submitted by governance. The Greenpaper and Terms cover this offline demo. These rules are not live.'))}
+        ${note(t('用户和团队的奖池分别计算。用还没分配的 A9 除以剩余名额，舍去零头。用户这份加上轮留下的 A9，就是本轮奖金预算。','Divide each pool’s remaining funds by the slots left and round down. Add the previous round’s savings to the user share to get this round’s bonus budget.'))}
+        ${note(t('通关后按每人锁入的比例分奖金，舍去零头。大家最多分到总本金的 5 倍，多出的留给下轮。未通关没有奖金，预算的一半向上取整销毁，其余留给下轮。','On a pass, rewards are proportional to stake and each share rounds down. The total is capped at 5× the stake. Any excess carries over. On a miss, no rewards are allocated. Half the budget is burned, rounded up, and the rest carries over.'))}
+        ${note(t('名额用完后只分以前留下的 A9。用户奖励全部用完，冲关才结束。结束后仍能按原规则领取往期奖励和本金。','After the last slot, only funds saved from earlier rounds remain. Once the user pool runs out, rounds end. Earlier stakes and rewards remain claimable under the original rules.'))}
+        ${note(t('均价在区块链外计算。管理方提交达标次数后，合约按这个数字结算。绿皮书和使用条款说明的是本地演示规则，尚未上线。','Managers calculate the average outside the blockchain and submit the number of hours that met the target. The contract uses this count. The Greenpaper and Terms cover this offline demo. These rules are not live.'))}
       </details>
     </article>
     <div class="pair"><a class="btn" href="${paperPath(t)}">${icon('book',17)}${t('绿皮书','Greenpaper')}</a>
@@ -431,7 +431,7 @@ function timeline(back){
 function markTimelineStage() {
   const current=now()>=state.round.stakeCloseAt?-1:isEarly()?0:1;
   const sheet=document.querySelector('dialog[open] .sheet');
-  sheet.querySelector('.time-hero b').textContent=current<0?t('等待核验','Pending'):t('锁仓剩余','Staking ends in');
+  sheet.querySelector('.time-hero b').textContent=current<0?t('等待确认','Pending'):t('锁仓剩余','Staking ends in');
   sheet.querySelector('.phase[aria-current]')?.removeAttribute('aria-current');
   sheet.querySelectorAll('.phase')[current]?.setAttribute('aria-current','step');
 }
@@ -568,7 +568,7 @@ function vaultPage(key,el,from) {
     return toast(t('当前没有可核对的奖金','No reward to review'));
   }
   if(state.masked && (key==='details'||key==='claim') && !reveal && !view.reviewed){
-    const title=key==='claim'?t('核对领取','Review claim'):t('冲关凭证','Quest pass');
+    const title=key==='claim'?t('核对领取','Review claim'):t('冲关记录','Quest pass');
     openModal(title,`<div class="reveal-note">${icon('concealed',28)}
       <h3>${t('金额已隐藏','Amounts hidden')}</h3>
       <p class="hint">${t('仅在本次核对时显示金额，金库仍保持隐藏。','Show amounts for this review only. Your vault will stay hidden.')}</p></div>
@@ -656,7 +656,7 @@ export function action(key, el, hour) {
       chosen=[]; render();
       return openModal(t('模拟锁仓成功','Demo stake complete'),passStub(cert)+
         note(t('本轮已参与，等待冲价和结算。','Entry recorded. Waiting for observation and settlement.'))+
-        submit('details',t('查看凭证','View pass')));
+        submit('details',t('查看记录','View pass')));
     }
     case 'exit-now':
       if(!from?.isConnected || from.dataset.ticket!==entry()?.id ||
@@ -670,7 +670,7 @@ export function action(key, el, hour) {
           !Number.isSafeInteger(cutoff) || cutoff>now())return;
       const b=ticket(cutoff,address);
       if(!b?.canClaim || el.dataset.total!==b.claimableTotalRaw) {
-        closeModal(); render(); return toast(t('凭证已变化，请重新核对','Pass changed. Review again.'));
+        closeModal(); render(); return toast(t('冲关记录有变化，请重新核对','Pass changed. Review again.'));
       }
       if(!demo.demoFundsClaim(state,b.ticketAddress,b.asOf))return;
       render();

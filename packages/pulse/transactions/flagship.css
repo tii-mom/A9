@@ -362,7 +362,7 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
 .trade-state.positive{color:var(--accent);background:var(--limebg)}
 .trade-order>.bill-row{padding:0;min-height:0;border:0;font-size:13px}
 .trade-order>.bill-row strong{font-size:17px}
-.trade-order>:is(details,.manage){grid-column:1/-1}
+.trade-order>:is(details,.manage,[role=status]){grid-column:1/-1}
 .trade-order>.manage{margin-bottom:6px}
 .trade-order .refs{border-top:1px solid var(--line);margin-top:8px}
 .refs summary{display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;min-height:40px}

@@ -251,7 +251,7 @@ async function buildSurface(surface,out,direct,shared) {
   const policy = s=>s.replace("connect-src 'self'",connect).replace("img-src 'self' data:", "img-src 'self' data: https:");
   // Render the transaction shell before the first module, using the same geometry as the live view.
   const {questFrame}=await import('./transactions/dashboard.js');
-  const recoveryFrame = web && direct ? '<p id="direct-recovery" class="direct-recovery" role="status">正在恢复购买进度 · Restoring purchase progress</p>' : '';
+  const recoveryFrame = web && direct ? '<p id="direct-recovery" class="direct-recovery" role="status" hidden></p>' : '';
   files.set('index.html',policy(files.get('index.html')).replace('<html ',web?'<html ':'<html data-mini ').replace('<head>', '<head><style>html{background:#03090c}</style>')
     .replace(/<main id="app"[^>]*>.*?<\/main>/,'<main id="app" tabindex="-1">'+questFrame(zh=>zh)+recoveryFrame+'</main>'));
 

@@ -1,6 +1,7 @@
 @font-face{font-family:Rubik;font-weight:300 900;font-display:swap;src:url(/fonts/rubik-ui.woff2)}
 *{box-sizing:border-box}
-.a9-icon{fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
+#verification svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
+#verification button svg{width:16px;height:16px}
 html{
  --bg:#04090C;--fg:#f6faf9;--ink:#b2bfbd;--lime:#31F92E;--neon:#31F92E;--line:#232f32;
  --pad:#0d1519;--well:#131f22;--risk:#ffb68a;--sky:#94ccff;--violet:#c3b4ff;--shade:#030708;
@@ -138,7 +139,9 @@ details p:last-child{margin-bottom:6px}
 .compare strong{font-size:20px}
 .story-graphic{display:block;width:100%;height:auto}
 .hour-example{max-width:520px;margin:18px auto}
-.budget-bar,.refund-bar{margin-top:8px;max-width:210px}
+.budget-bar,.refund-bar{margin-top:8px;max-width:210px;fill:var(--lime)}
+.fork div+div .budget-bar,.refund-bar rect+rect{fill:var(--risk)}
+.budget-bar rect+rect{fill:var(--sky)}
 .refund-bar{max-width:160px}
 .cells,.bar{display:flex;gap:5px;margin:12px 0}
 .cells i,.bar i{display:grid;place-content:center;flex:1;height:42px;border-radius:7px;background:var(--line);font-style:normal}
@@ -239,7 +242,6 @@ a[download]{padding:12px 0;color:var(--lime);font-weight:550}
 .start h3{font-size:clamp(22px,3vw,34px);margin:0;max-width:72%}
 .start p{font-size:15px;color:#c0ceca;max-width:72%;margin-bottom:24px}
 .start .cta:not(:first-child){color:white;background:#14231c;border-color:#34513d}
-html[lang="en"] .paper-details [lang="zh-CN"],html[lang="zh-CN"] .paper-details [lang="en"]{display:none}
 @media(max-width:960px){
  main,nav{width:92%}
  .book{gap:4%;grid-template-columns:23% minmax(0,1fr)}
@@ -393,8 +395,8 @@ html[lang="en"] .paper-details [lang="zh-CN"],html[lang="zh-CN"] .paper-details 
  @keyframes draw-path{from{stroke-dashoffset:1}}
  .seen .pulse-dot{transform-box:fill-box;transform-origin:center;animation:ink-dot .55s .44s var(--ease)}
  @keyframes ink-dot{50%{transform:scale(1.65)}}
- .story-graphic.seen .segment,.days.seen i,.split.seen span{animation:ink-in .54s calc(80ms * var(--i,0)) var(--ease) backwards}
- .days div:nth-child(2),.split span+span{--i:1}
+ .seen:is(.budget-bar,.refund-bar) rect,.seen .segment,.days.seen i,.split.seen span{animation:ink-in .54s calc(80ms * var(--i,0)) var(--ease) backwards}
+ .days div:nth-child(2),.split span+span,.story-graphic rect+rect{--i:1}
  .days div:nth-child(3){--i:2}
  @keyframes ink-in{from{opacity:.05;transform:translateY(3px)}}
  .compare.seen .cells .on{animation:check-settle .44s calc(44ms * var(--i,0)) var(--ease) backwards}

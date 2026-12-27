@@ -46,7 +46,7 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await button('Review stake').click();
   assert.match(await page.locator('.tx-dialog').innerText(),/1,000 A9/);
   await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
-  try {await page.locator('.tx-status').filter({hasText:'Deposit and ticket confirmed'}).waitFor();}
+  try {await page.locator('.tx-status').filter({hasText:'Deposit and stake confirmed'}).waitFor();}
   catch (error) {
     throw new Error('Stake submit did not confirm: '+JSON.stringify({
       status:await page.locator('.tx-status').innerText(),
@@ -156,7 +156,7 @@ test('candidate mini enables GRAM checkout with in-memory bearer and keeps safe 
   await view.locator('select').first().selectOption('qc_000000000101');
   await button('Review stake').click();
   await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
-  await view.locator('.tx-status').filter({hasText:'Deposit and ticket confirmed'}).waitFor();
+  await view.locator('.tx-status').filter({hasText:'Deposit and stake confirmed'}).waitFor();
 
   for (const name of ['Claim unlocked A9','Exit early']) {
     await button(name).click();
@@ -250,12 +250,12 @@ test('candidate mini keeps new payments read-only when the mini channel is close
   await button('普通领取').click();
   await page.locator('.tx-dialog').getByRole('button',{name:'复核并打开钱包',exact:true}).click();
   await waitUntil(()=>state.signingActions.includes('claim'),'mini ordinary claim signing review');
-  await page.locator('.tx-status').filter({hasText:'已提交到钱包。请核对锁仓凭证和钱包收款记录。'}).waitFor();
+  await page.locator('.tx-status').filter({hasText:'已提交到钱包。请核对锁仓记录和钱包收款记录。'}).waitFor();
 
   await button('提前解押').click();
   await page.locator('.tx-dialog').getByRole('button',{name:'复核并打开钱包',exact:true}).click();
   await waitUntil(()=>state.signingActions.includes('early_exit'),'mini early exit signing review');
-  await page.locator('.tx-status').filter({hasText:'已提交到钱包。请核对锁仓凭证和钱包收款记录。'}).waitFor();
+  await page.locator('.tx-status').filter({hasText:'已提交到钱包。请核对锁仓记录和钱包收款记录。'}).waitFor();
 
   assert.equal(state.submissions.length,2);
   assert.deepEqual(state.signingActions,['claim','early_exit']);
@@ -822,7 +822,7 @@ for(const enabled of [false,true])test('starter chest stays in Vault when openin
   await page.locator('.starter button').click();
   const open=page.locator('.free-chain button.primary');
   await open.waitFor();
-  if(enabled)await page.locator('.tx-status').filter({hasText:'Opening unverified'}).waitFor();
+  if(enabled)await page.locator('.tx-status').filter({hasText:'Opening not yet confirmed'}).waitFor();
   assert.equal(await open.isEnabled(),enabled);
   assert.match(await open.innerText(),/In Vault/);
   assert.equal(state.requests.filter(r=>r.path.endsWith('/open')).length,Number(enabled));
