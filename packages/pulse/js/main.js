@@ -1,5 +1,5 @@
 import { t, state, face, icon, toggleLanguage, modal, closeModal, toast, isEarly, now, countdown, ticket, reports } from './ui.js';
-import {captureNavigation,paperLink,paperPath,reduce as reduced} from './primitives.js';
+import {captureNavigation,enterView,paperLink,paperPath,reduce as reduced} from './primitives.js';
 import {dashboard,draw,switchChart,openRoundInfo} from './views.js';
 function head() {
   return `<div class="top container">
@@ -137,7 +137,6 @@ function identifyEntry(){
 function paint(navigate=false,keepView=false) {
   const version=++revision;
   const {view,query,param,path,tab}=route();
-  const subsequent=app.querySelector('h1');
   const withinMarket=tab==='market' && app.querySelector('.m-page');
   const glide=navigate ? captureNavigation() : null;
   updateHeader(tab);
@@ -168,11 +167,7 @@ function paint(navigate=false,keepView=false) {
     return;
   }
   glide?.();
-  if (subsequent && !reduced.matches && !document.hidden) {
-    app.getAnimations().forEach(a=>a.cancel());
-    if(!withinMarket) app.animate([{transform:'translateY(6px)',opacity:.72},{transform:'none',opacity:1}],
-      {duration:180,easing:'cubic-bezier(.2,.7,.2,1)'});
-  }
+  if(!withinMarket) enterView(app);
   window.scrollTo(0,offsets.get(viewId)||0);
   if(focused) {
     const active=[...app.querySelectorAll('nav a[aria-current]')].find(a=>a.hash===location.hash);

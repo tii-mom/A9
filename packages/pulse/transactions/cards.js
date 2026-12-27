@@ -298,6 +298,10 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     image.innerHTML=cardFace(item.tier,item.faceValueRaw);
     return image;
   };
+  function stack(face,count) {
+    face.classList.toggle('card-stack',count>1);
+    face.classList.toggle('third-layer',count>2);
+  }
   function manage(block,item,changed) {
     const controls=node('div','manage');
     if(enabled('marketEnabled')) controls.append(button(t('改价','Edit price'),()=>{
@@ -588,7 +592,9 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         const sub=node('small','',group.length+'/10 · '+t('费 ','Fee ')+cost);
         sub.title=exact;
         desc.append(name,track,sub);
-        block.append(art(settings.tiers[tier]),desc);
+        const face=art(settings.tiers[tier]);
+        stack(face,group.length);
+        block.append(face,desc);
         blocks.push(block);
         if(!ready){
           const missing=requiredCount-group.length;
@@ -602,7 +608,15 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         if(!enabled('fuseEnabled')){block.append(note(t('未开放','Paused')));continue;}
         block.append(button(t('立即合成','Fuse now'),()=>{
         const sheet=workbench(root,t,title);
-        sheet.append(art(settings.tiers[toTier]),row(t('合成费','Fusion fee'),...a9(total)),
+        const preview=node('div','forge-preview');
+        const source=art(settings.tiers[tier]);
+        source.setAttribute('aria-hidden','true');
+        const quantity=node('b','stack-quantity');
+        source.append(quantity);
+        const arrow=node('span','recipe-arrow');
+        arrow.innerHTML=icon('arrowRight',22);
+        preview.append(source,arrow,art(settings.tiers[toTier]));
+        sheet.append(preview,row(t('合成费','Fusion fee'),...a9(total)),
           note(bound?t('新人绑定卡合成后仍为绑定卡。','Fused starter cards stay bound.'):t('消耗 10 张可交易卡。','Consumes 10 tradable cards.')));
         const details = node('details');
         const summary = node('summary');
@@ -616,6 +630,9 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         },true);
         function update() {
           const count = selected().length;
+          quantity.textContent='×'+count;
+          stack(source,count);
+          preview.classList.toggle('incomplete',count!==requiredCount);
           summary.textContent = t('选择卡片','Select cards') + ' · ' + count + ' / ' + requiredCount;
           submit.disabled = count !== requiredCount;
           for (const box of boxes) box.disabled = !box.checked && count === requiredCount;
@@ -645,15 +662,16 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   if(tab==='trade' && view==='orders'){
     let mode=0;
     const tabs=node('nav','segments');
+    tabs.setAttribute('aria-label',t('订单筛选','Filter orders'));
     root.append(tabs);
     await collection(root,['/api/market/orders/mine',intents],(content,[sales,paid],paint)=>{
-      tabs.replaceChildren();
-      [t('进行中','Active'),t('我的挂单','My listings'),t('历史成交','History')].forEach((label,i)=>{
+      // Keep the focused button in place while orders and cursors update.
+      if (!tabs.childElementCount) [t('进行中','Active'),t('我的挂单','My listings'),t('历史成交','History')].forEach((label,i)=>{
         const tab=node('button','',label);
-        tab.setAttribute('aria-pressed',String(i===mode));
-        tab.onclick=()=>{mode=i;paint();};
+        tab.onclick=()=>{if(mode!==i){mode=i;paint();}};
         tabs.append(tab);
       });
+      [...tabs.children].forEach((tab,i)=>tab.setAttribute('aria-pressed',String(i===mode)));
       const rows=mode===0 ? [...sales.filter(o=>o.status==='LOCKED').map(order),...paid.map(pending)]:
         sales.filter(o=>mode===1 ? o.status==='OPEN':!['OPEN','LOCKED'].includes(o.status)).map(order);
       content.replaceChildren(...(rows.length?rows:[note(t('暂无订单','No orders yet'))]));
@@ -664,6 +682,8 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     if(!enabled('marketEnabled'))root.append(note(readOnly));
     const controls=node('div','buy-controls');
     const choices=node('div','tier-filter');
+    choices.setAttribute('role','group');
+    choices.setAttribute('aria-label',t('按等级筛选','Filter by tier'));
     const sort=node('select');
     sort.setAttribute('aria-label',t('排序','Sort'));
     for(const label of [t('最低价','Lowest price'),t('最低面额折扣','Lowest ratio'),t('最新','Newest')])sort.append(node('option','',label));
@@ -688,6 +708,8 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       repaint=()=>{};
       const page=node('div','tx-list');
       const loading=note(t('读取中…','Loading…'));
+      loading.classList.add('loading-sheen');
+      loading.setAttribute('role','status');
       page.append(loading);
       results.replaceChildren(page);
       const path=market+(tier?'?tier='+encodeURIComponent(tier):'');

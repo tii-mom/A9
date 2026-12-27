@@ -142,6 +142,7 @@ function moveCard(picked,previous,active,removed,cards) {
     return;
   }
   const face=previous[index].querySelector('.pass');
+  slot.classList.add('released');
   face.classList.add('departing');
   face.setAttribute('aria-hidden','true');
   slot.append(face);

@@ -1,0 +1,80 @@
+/* Slot illustrations are mirrors of the native selects. The controls, totals
+   and fee disclosures don't move when a card arrives or leaves. */
+#app>.tx-list:has(.stake-slot),.tx-list:has(>.tx-block>.stake-slot){margin-block-start:0}
+.tx-list:has(>.tx-block>.stake-slot)>[role=status]:empty{position:absolute}
+.tx-list>.tx-block:has(.stake-slot){gap:9px}
+.tx-block:has(.stake-slot)>.stake-gap:empty{display:none}
+.tx-block:has(.stake-slot)>.bill-row:not(.stake-slot){padding-block:8px;min-height:42px}
+.tx-list .bill-row.stake-slot{position:relative;gap:8px;padding-block:6px}
+.stake-slot .slot-label{display:flex;gap:10px;align-items:center;white-space:nowrap;font-variant-numeric:tabular-nums}
+.slot-face{display:block;position:relative;width:29px;aspect-ratio:.72;flex:none;pointer-events:none}
+.slot-face:empty::before{
+ content:"";position:absolute;inset:0;border-radius:5px;border:1px dashed var(--edge);
+ background:linear-gradient(140deg,var(--tile),transparent)
+}
+.tx-list .slot-face .pass,.tx-list .slot-face .pass-tier{color:var(--print)}
+.slot-face .pass{box-shadow:0 3px 8px #0002,inset 0 1px #fff7}
+.slot-face .pass :is(b,.stamp,.emblem){display:none}
+.slot-face .pass-tier{font-size:36cqw;left:50%;top:50%;transform:translate(-50%,-50%) skewX(-10deg)}
+.slot-face .pass-tier::after{margin:8cqw auto 0;height:6cqw}
+.tx-list .stake-slot select{
+ appearance:none;flex:auto;max-width:362px;min-height:46px;padding-inline:7px 22px;
+ font-size:15px;font-weight:500;text-align:center;text-align-last:center
+}
+.stake-slot::after,.buy-controls::after{
+ content:"";position:absolute;right:13px;top:50%;width:7px;height:7px;
+ border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:translateY(-70%) rotate(45deg);pointer-events:none
+}
+.tx-list .stake-slot:has(.pass) select{border-color:color-mix(in srgb,var(--accent) 48%,var(--line))}
+.tx-list .stake-slot:focus-within select{outline:2px solid var(--accent);outline-offset:2px}
+@media(max-width:399px){
+ .stake-slot .slot-label{flex:0 0 38px;flex-direction:column;gap:2px;font-size:12px}
+ .slot-face{width:24px}
+ .tx-list .stake-slot select{font-size:14px;letter-spacing:-.02em}
+}
+@media(max-width:349px){
+ .tx-list .stake-slot select{font-size:13px}
+}
+@media(prefers-reduced-motion:no-preference){
+ .slot-face .pass{animation:slot-in .33s cubic-bezier(.2,.8,.26,1.18)}
+ .slot-face .pass::before{animation:polish .38s .06s ease both}
+ .tx-list .stake-slot select{transition:border-color .2s}
+ /* A single layer of dust dissolves around the vacated slot. */
+ :is(.slot-face,.slot).released::after{
+  content:"";position:absolute;inset:0;margin:auto;width:3px;height:3px;pointer-events:none;
+  border-radius:1px;color:var(--accent);opacity:0;
+  box-shadow:-12px 9px,-6px 15px 0 -1px,8px 13px 0 -1px,13px 3px,
+   -17px -4px 0 -1px,-11px -13px,2px -22px 0 -1px,12px -14px,7px -7px 0 -1px;
+  animation:slot-dust .36s ease-out
+ }
+}
+@keyframes slot-in{
+ from{transform:perspective(160px) translateY(7px) rotateY(-51deg) rotate(-9deg) scale(.68)}
+ 70%{transform:translateY(-2px) rotate(3deg) scale(1.04)}
+}
+@keyframes slot-dust{
+ from{opacity:.35;transform:scale(.4)}
+ 26%{opacity:1}
+ to{opacity:0;transform:translateY(-5px) rotate(19deg) scale(1.5)}
+}
+
+/* Match the existing reveal timing only on confirmed results. */
+@media(prefers-reduced-motion:no-preference){
+ .fusion-result .moment-art,.gift-result:not(.opening) .moment-art{--spark-delay:.67s}
+ .instant-panel[data-state=done] .moment-art{--spark-delay:.21s}
+ :is(.fusion-result,.gift-result:not(.opening),.instant-panel[data-state=done]) .moment-art::before,
+ .m-reveal:is(.m-opened,.m-upgrade)::after{
+  content:"";position:absolute;inset:0;margin:auto;width:4px;height:4px;pointer-events:none;
+  opacity:0;border-radius:50%;color:var(--green);
+  box-shadow:-100px -23px,-89px 37px 0 -1px #fff,-46px -63px 0 -1px,
+   -56px 73px,-119px 11px 0 -1px,-77px -46px 0 -1px #fff,
+   92px 33px,113px -19px 0 -1px,68px -56px,88px -7px 0 -1px #fff,
+   64px 59px 0 -1px #fff,101px 63px 0 -1px;
+  animation:card-sparks .61s var(--spark-delay,var(--delay)) cubic-bezier(.15,.66,.24,1)
+ }
+}
+@keyframes card-sparks{
+ from{opacity:0;transform:scale(.26) rotate(-12deg)}
+ 22%{opacity:1}
+ to{opacity:0;transform:scale(1.39) rotate(8deg)}
+}

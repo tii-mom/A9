@@ -648,7 +648,6 @@ main{padding-top:5px}
  .chart .ranges button:hover{background-color:var(--quiet)}
 }
 @media(prefers-reduced-motion:no-preference){
- .top nav [aria-current] svg{animation:nav-settle .26s var(--ease)}
  @keyframes nav-settle{from{transform:translateY(1px) scale(.88)}60%{transform:translateY(-1px) scale(1.06)}}
  .target-guide{animation:guide-in .2s var(--ease)}
  @keyframes guide-in{from{opacity:.3}}

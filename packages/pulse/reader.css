@@ -22,15 +22,22 @@ body{padding-inline:max(env(safe-area-inset-left),env(safe-area-inset-right))}
 .reader{position:sticky;top:0;z-index:5;background:var(--bg);padding-top:env(safe-area-inset-top);box-shadow:inset 0 -1px var(--line)}
 .bar,.bar a,.bar summary,.paper-footer,.paper-footer nav,.to-top{display:flex;align-items:center}
 .bar{height:var(--head);gap:13px;font-size:14px;font-weight:500}
-.bar a,.bar summary{gap:9px;min-height:44px;min-width:44px;justify-content:center}
+.bar a,.bar summary{gap:9px;min-height:44px;min-width:44px;justify-content:center;border-radius:24px}
 .bar .home{margin-right:auto;gap:12px}
 .bar .home img{width:34px;height:auto}
 .bar .contents{padding:0 15px;border-radius:28px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line)}
 .bar .contents svg{color:var(--accent)}
 .bar .light summary{padding:0 8px}
-@media(prefers-reduced-motion:no-preference){
+@media screen and (prefers-reduced-motion:no-preference){
+ .bar a,.bar summary,.to-top,.paper-cover-links a{transition:transform .22s cubic-bezier(.18,.82,.28,1.35),background-color .18s}
+ :is(.bar a,.bar summary,.to-top,.paper-cover-links a):active{transform:scale(.96);transition-duration:80ms}
+ .bar .light svg{animation:switch-light .28s ease-out}
+ @keyframes switch-light{from{transform:scale(.82) rotate(-42deg)}}
+ #paper-toc a{transition:background-color .18s}
+ .paper-chapter:target .paper-chapter-number,.policy h2:target small{animation:locate .48s ease-out}
+ @keyframes locate{from{box-shadow:0 0 0 0 color-mix(in srgb,var(--accent) 32%,transparent)}to{box-shadow:0 0 0 9px transparent}}
  @supports (animation-timeline:scroll()){
- .reader:after{content:"";position:absolute;bottom:0;left:0;width:100%;height:2px;background:var(--accent);transform-origin:left;animation:reading linear both;animation-timeline:scroll(root)}
+ .reader:after{content:"";position:absolute;bottom:0;left:0;width:100%;height:2px;background:var(--accent);transform-origin:left;transform:scaleX(0);animation:reading linear both;animation-timeline:scroll(root)}
  @keyframes reading{from{transform:scaleX(0)}to{transform:scaleX(1)}}
  }
 }
@@ -40,7 +47,10 @@ body{padding-inline:max(env(safe-area-inset-left),env(safe-area-inset-right))}
 .to-top{gap:8px;color:var(--ink)}
 .to-top svg{rotate:-90deg;color:var(--accent)}
 
-@media(hover:hover){a:hover,summary:hover{color:var(--accent)}}
+@media(hover:hover){
+ a:hover,summary:hover{color:var(--accent)}
+ .bar .contents:hover,.bar summary:hover{background-color:var(--tint)}
+}
 @media(max-width:800px){
  :root{--head:60px}
  body{font-size:1rem}

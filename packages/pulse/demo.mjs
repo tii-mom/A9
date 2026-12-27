@@ -4,7 +4,7 @@ import {cp, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {greenpaper, readerView, compactStyle, policies} from './release.mjs';
+import {greenpaper, readerView, compactStyle, policies, shellStyles} from './release.mjs';
 import {buildDemo} from './build.mjs';
 import {withReadingLinks} from './reader.mjs';
 import {demoDocument} from './demo-docs.mjs';
@@ -21,11 +21,11 @@ const {outputFiles}=await buildDemo();
 const digest=createHash('sha256');
 for(const file of outputFiles)digest.update(file.path.slice(root.length)).update('\0').update(file.contents);
 for(const name of ['style.css','market.css']) {
-  const css = await readFile(join(root,name),'utf8');
-  const install = name==='style.css' ? await readFile(join(root,'pwa.css'),'utf8') : '';
+  const base = await readFile(join(root,name));
+  const css = name==='style.css' ? await shellStyles(base) : base;
   const mini = surface==='mini' && name==='style.css' ?
     await readFile(join(root,'quest-mini.css'),'utf8') + await readFile(join(root,'mini-pages.css'),'utf8') : '';
-  const content=await compactStyle(css+install+mini);
+  const content=await compactStyle(css+mini);
   digest.update(name).update('\0').update(content);
   await writeFile(join(out,name),content);
 }

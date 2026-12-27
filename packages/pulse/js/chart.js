@@ -47,10 +47,14 @@ export function chart(mini=false) {
   </section>`;
 }
 
+// A fast second tap starts from the card's current on-screen position.
+const movingRows=new WeakMap();
 export function switchChart(key,control) {
   const panel=control.closest('.chart');
-  const slide=key==='expand' && !matchMedia('(prefers-reduced-motion:reduce)').matches;
-  const before=slide && panel.offsetHeight;
+  const slide=key==='expand' && panel.animate && !matchMedia('(prefers-reduced-motion:reduce)').matches;
+  const rows=slide && [...panel.parentElement.children]
+    .filter(el=>el.offsetTop>panel.offsetTop)
+    .map(el=>[el,el.getBoundingClientRect().top]);
   if(key==='expand') {
     state.expanded=!state.expanded;
     control.setAttribute('aria-expanded',state.expanded);
@@ -76,11 +80,12 @@ export function switchChart(key,control) {
   }
   draw(true);
   if (slide) {
-    const delta=before-panel.offsetHeight;
-    for(const item of panel.parentElement.children) {
-      if(item.offsetTop<=panel.offsetTop||item.getBoundingClientRect().top>innerHeight+Math.abs(delta)) continue;
-      item.animate([{translate:'0 '+delta+'px'},{translate:'0 0'}],
-        {duration:245,easing:'cubic-bezier(.19,.75,.21,1)'});
+    for (const [el] of rows) movingRows.get(el)?.cancel();
+    const moves=rows.map(([el,top])=>[el,top,el.getBoundingClientRect().top]);
+    for(const [el,from,to] of moves) {
+      if(Math.min(from,to)>innerHeight || Math.abs(from-to)<1)continue;
+      movingRows.set(el,el.animate([{translate:'0 '+(from-to)+'px'},{translate:'0 0'}],
+        {duration:245,easing:'cubic-bezier(.19,.75,.21,1)'}));
     }
   }
 }

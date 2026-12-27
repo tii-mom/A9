@@ -51,8 +51,9 @@ h3{font-size:18px}
 .paper-body p,.paper-body dt,.paper-tiles li{color:var(--muted);text-wrap:pretty}
 .paper-body strong{font-weight:540;color:var(--ink)}
 .paper-body summary{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:48px;font-weight:500;color:var(--accent)}
-.paper-body summary:after{content:"+";font-size:22px;line-height:1}
-.paper-body details[open]>summary:after{content:"−"}
+.paper-body summary:after{content:"";width:26px;height:26px;flex:none;border-radius:50%;
+ background:linear-gradient(currentColor,currentColor) center/12px 2px no-repeat,linear-gradient(currentColor,currentColor) center/2px 12px no-repeat,var(--tint)}
+.paper-body details[open]>summary:after{background-size:12px 2px,2px 0}
 .paper-body :where(.paper-details,.paper-example details)[open]>summary{margin-bottom:12px}
 .gate-example,.vesting,.risk-table,.distribution,.paper-outcomes,.paper-proof,.paper-example{background:var(--panel);box-shadow:inset 0 1px var(--line),inset 0 0 0 1px color-mix(in srgb,var(--line) 50%,transparent);border-radius:24px;padding:var(--inset)}
 figure figcaption,.paper-corridor,.paper-outcome,.allocation>div,.paper-example dl div{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -181,14 +182,17 @@ dd,.paper-outcome>strong{white-space:nowrap;font-weight:550;font-variant-numeric
  .distribution:has(.allocation div:nth-child(3):hover) g circle:nth-child(2),
  .distribution:has(.allocation div:nth-child(4):hover) g circle:last-child{stroke-width:26}
 }
-@media(prefers-reduced-motion:no-preference){
+@media screen and (prefers-reduced-motion:no-preference){
  .paper-cover-art img{animation:lift .85s cubic-bezier(.16,.84,.22,1) backwards;transition:transform .42s ease-out}
  .paper-cover-art:before{animation:dial 1.4s cubic-bezier(.22,.75,.21,1) backwards}
  .thread{animation:signal 1.6s ease-out backwards}
  .histogram div:last-child i{transition:transform .38s cubic-bezier(.2,.8,.28,1)}
  .compare svg,.ramp i:before,.supply-wheel g circle,.milestones summary{transition:transform .3s,box-shadow .25s,background-color .25s,stroke-width .24s}
  .compare[open] svg{transform:rotate(180deg)}
- .milestones details[open] dl,.paper-details[open] .paper-details-content{animation:reveal .25s ease-out}
+ .paper-body summary:after{transition:background-size .18s ease}
+ .milestones details[open] dl{animation:reveal .25s ease-out}
+ .paper-details[open] .paper-details-content,.paper-example details[open] dl{transform-origin:top;animation:unfold .23s ease-out}
+ @keyframes unfold{from{opacity:.6;transform:perspective(900px) rotateX(-4deg)}}
  @keyframes lift{from{transform:translateY(16px) rotate(-7deg)}}
  @keyframes dial{from{transform:rotate(-30deg) scale(.92);opacity:0}}
  @keyframes signal{from{stroke-dashoffset:64}to{stroke-dashoffset:-660}}

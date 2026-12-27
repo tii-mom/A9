@@ -176,11 +176,11 @@ body,button,a,input,select{font-variant-numeric:tabular-nums}
 }
 .wallet-line .gram{font-weight:600;min-width:0;font-size:clamp(11px,3.8cqw,15px);display:flex;gap:5px;align-items:center;margin-right:auto;overflow-wrap:anywhere;cursor:pointer}
 .wallet-line .gram svg{box-sizing:content-box;background:var(--on-green);color:var(--green);border-radius:50%;padding:3px;width:14px;height:14px}
-.tx-vault .wallet-line button{
+.tx-vault .wallet-line button:not(.gram){
  display:flex;gap:4px;align-items:center;border-radius:24px;padding:5px 8px;min-height:28px;
  white-space:nowrap;line-height:1.2;font-size:11px;font-weight:600;color:inherit;background:#fff2;border:1px solid #0003
 }
-.tx-vault .wallet-line button:hover,.tx-vault .member-wallet .refresh-vault:hover{background:#fff5}
+.tx-vault .wallet-line button:not(.gram):hover,.tx-vault .member-wallet .refresh-vault:hover{background:#fff5}
 .tx-vault.tx-member>.member-locked{position:relative;height:88px;display:flex;align-items:center;gap:8px;container-type:inline-size;padding:12px 13px}
 .member-locked .stake-values{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));min-width:0;gap:10px}
 .tx-vault .member-locked .bill-row{display:grid;justify-content:stretch;gap:6px;line-height:1.15;padding:0;font-size:12px;min-width:0}
@@ -220,7 +220,7 @@ dialog.workbench .sheet-head{position:static;margin:0;padding:18px 0 0;backgroun
 .workbench .sheet-head h2{font-size:20px}
 .detail-face{width:80px;margin:auto}
 @media(min-width:761px){dialog.workbench{margin:auto;border-radius:28px}}
-@media(max-width:374px){.segments button{font-size:12px}.tx-vault .wallet-line button{font-size:10px;padding:4px 6px}.tx-vault .member-dial{width:46px;height:46px}.tx-vault.tx-member>.member-wallet{padding-inline:12px}.tx-vault .member-locked .bill-row strong{font-size:13px}}
+@media(max-width:374px){.segments button{font-size:12px}.tx-vault .wallet-line button:not(.gram){font-size:10px;padding:4px 6px}.tx-vault .member-dial{width:46px;height:46px}.tx-vault.tx-member>.member-wallet{padding-inline:12px}.tx-vault .member-locked .bill-row strong{font-size:13px}}
 dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:none;border:none;border-radius:0;padding:clamp(28px,8dvh,100px) max(24px,(100vw - 406px)/2) 30px;background:radial-gradient(ellipse at 50% 24%,var(--glow),transparent 52%),var(--on-green)}
 .gift-result .btn+.btn{margin-top:10px}
 .gift-result .btn.share-action,.gift-result .btn.share-action:enabled:hover{

@@ -81,7 +81,7 @@ export async function transactions({surface,out,direct=false}) {
   // Only local visual layers. No extra public paths, imports or CSP sources.
   const web = surface==='web';
   const styles = ['quest-mini.css','mini-pages.css',
-    'transactions/style.css','transactions/dashboard.css','transactions/flagship.css'];
+    'transactions/style.css','transactions/dashboard.css','transactions/flagship.css','transactions/motion.css'];
   const css = await Promise.all(styles.map(async path=>{
     const text = await readFile(resolve(root,path),'utf8');
     // Web shares the phone controls, not Mini's short desktop header and grid rules.

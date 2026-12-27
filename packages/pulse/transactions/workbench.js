@@ -1,4 +1,4 @@
-import {icon} from '../js/primitives.js';
+import {bindSheet,icon} from '../js/primitives.js';
 
 export function workbench(host,t,title) {
   const dialog=document.createElement('dialog');
@@ -12,9 +12,10 @@ export function workbench(host,t,title) {
   close.setAttribute('aria-label',t('关闭','Close'));
   close.onclick=()=>dialog.close();
   dialog.onclick=e=>{
-    if(e.target===dialog || e.target.closest('a[href^="#"]')) dialog.close();
+    if(e.target.closest('a[href^="#"]')) dialog.close();
   };
-  dialog.onclose=()=>dialog.remove();
+  const reset=bindSheet(dialog,()=>dialog.close());
+  dialog.onclose=()=>{reset();dialog.remove();};
   dialog.append(sheet);
   host.append(dialog);
   dialog.showModal();
