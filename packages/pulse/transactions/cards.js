@@ -525,9 +525,12 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       block.classList.add('reservation');
       countdown(block.firstElementChild,item.lockUntil);
       if (item.lockUntil) block.append(row(t('锁单截止','Lock expires'),time(item.lockUntil,t)));
+      // Keep payment warnings first. The generic reminder follows the check
+      // button so a wrapped notice cannot push the action behind mobile nav.
+      let reminder;
       if (item.reconcileStatus === 'PARTIAL_PAYMENT') block.append(node('p','payment-warning',failure({code:'PARTIAL_PAYMENT_DETECTED'})));
       else if (item.reconcileStatus === 'REFUND_REVIEW') block.append(node('p','payment-warning',t('退款审核中，请勿重复付款。','Refund under review. Do not pay again.')));
-      else if (!seller) block.append(note(retry));
+      else if (!seller) reminder=note(retry);
       if (item.role === 'buyer' && item.buyerWalletKey === wallet && validMemo(id,item.orderMemo)) {
         const view=checks.get(item) || {};
         view.block=block;
@@ -550,6 +553,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         view.check.disabled=checks.has(item);
         block.append(view.check);
       }
+      if (reminder) block.append(reminder);
       block.append(refs);
     }
     if (Number.isSafeInteger(item.updatedAt) && item.updatedAt>0)

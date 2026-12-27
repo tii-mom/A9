@@ -161,6 +161,11 @@ test('market · a missing wallet reply is resolved by checking the same order on
   const trade=await openUnansweredTrade(t);
   const {page,check,expectNoOverflow}=trade;
   await uncovered(check);
+  // A third line at 320px reproduces the taller system font used in Linux CI.
+  await trade.notice.evaluate(el=>{el.style.maxWidth='184px';});
+  assert.ok(await trade.notice.evaluate(el=>el.clientHeight>=3*parseFloat(getComputedStyle(el).lineHeight)));
+  await uncovered(check);
+  assert.ok(await check.evaluate(el=>el.offsetHeight>=44));
   await check.evaluate(el=>{el.click();el.click();});
   const filled=page.locator('.trade-order');
   await filled.getByText('Both payments verified. Trade completed.').waitFor();
