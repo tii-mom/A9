@@ -1,7 +1,8 @@
 import { randomHex } from './auth.mjs';
 import { WARMUP_REWARD_CAMPAIGN, selectWarmupPrize } from './warmup-reward-pool.mjs';
 import { buildSupplyReserveStatements, buildSupplyConsumeStatements } from './d1-card-supply-reservations.mjs';
-import { normalizeTonAddress } from './ton-address.mjs';
+import { matchesWallet, walletForms } from './wallet-lookup.mjs';
+import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 
 // Internal staging component. Do not expose until inventory and minting share
 // the same atomic reservation and existing paid orders have been reconciled.
@@ -12,6 +13,11 @@ export class D1WarmupRewardHolds {
   }
 
   buildReserveStatement({ campaignId, network, roundId, inviterKey, inviteeKey, excludeLegacyChest = false }, nowSec) {
+    if (network === 'mainnet' && [inviterKey, inviteeKey].some(k => parseTonAddress(k)?.testOnly)) {
+      throw new Error('invalid reward reservation');
+    }
+    inviterKey = normalizeTonAddress(inviterKey) || inviterKey;
+    inviteeKey = normalizeTonAddress(inviteeKey) || inviteeKey;
     if (!campaignId || !['mainnet', 'testnet'].includes(network) ||
         !Number.isSafeInteger(roundId) || roundId < 1 || roundId > 10 ||
         !inviterKey || !inviteeKey || inviterKey === inviteeKey ||
@@ -53,7 +59,8 @@ export class D1WarmupRewardHolds {
              JOIN warmup_reservations inviter ON inviter.round_id = invitee.round_id
              WHERE invitee.round_id = ? AND invitee.wallet_key = ? AND invitee.status = 'ACTIVE'
                AND invitee.wallet_active = 1 AND inviter.wallet_key = ? AND inviter.status = 'ACTIVE'
-               AND invitee.referrer_tg_id = inviter.tg_user_id)
+               AND (invitee.referrer_tg_id = inviter.tg_user_id
+                 OR (inviter.tg_user_id = inviter.wallet_key AND ${matchesWallet('invitee.referrer_tg_id')})))
         AND (? = 0 OR NOT EXISTS (SELECT 1 FROM user_chests ch JOIN warmup_reservations inviter
               ON inviter.tg_user_id=ch.owner_user_id AND inviter.round_id=ch.slot_index
               WHERE ch.source='WARMUP_ROUND' AND inviter.round_id=? AND inviter.wallet_key=?))
@@ -61,7 +68,7 @@ export class D1WarmupRewardHolds {
       nowSec + WARMUP_REWARD_CAMPAIGN.confirmationSeconds, nowSec,
       campaignId, network, inviterKey, WARMUP_REWARD_CAMPAIGN.campaignLimit,
       inviterKey, roundId, WARMUP_REWARD_CAMPAIGN.perRoundLimit,
-      inviteeKey, inviterKey, inviteeKey, inviterKey, roundId, inviteeKey, inviterKey,
+      inviteeKey, inviterKey, inviteeKey, inviterKey, roundId, inviteeKey, inviterKey, walletForms(inviterKey),
       excludeLegacyChest ? 1 : 0, roundId, inviterKey);
     return { id, statement };
   }
@@ -73,6 +80,8 @@ export class D1WarmupRewardHolds {
   }
 
   async cancelPending({ campaignId, network, roundId, inviteeKey }, nowSec) {
+    if (network === 'mainnet' && parseTonAddress(inviteeKey)?.testOnly) throw new Error('invalid reward cancellation');
+    inviteeKey = normalizeTonAddress(inviteeKey) || inviteeKey;
     const result = await this.db.prepare(`UPDATE warmup_reward_eligibilities
       SET status = 'CANCELLED', updated_at = ?
       WHERE campaign_id = ? AND network = ? AND round_id = ? AND invitee_key = ? AND status = 'PENDING'`)
@@ -152,7 +161,8 @@ export class D1WarmupRewardHolds {
   async claim({ campaignId, network, eligibilityId, inviterKey, walletAddress, cardEngine }, nowSec) {
     if (!campaignId || !['mainnet', 'testnet'].includes(network) || !eligibilityId || !inviterKey ||
         !walletAddress || !cardEngine || !Number.isSafeInteger(nowSec) || nowSec < 0) throw new Error('invalid reward claim');
-    if (!normalizeTonAddress(walletAddress) || normalizeTonAddress(walletAddress) !== inviterKey) throw new Error('reward wallet mismatch');
+    if (typeof walletAddress !== 'string' || (network === 'mainnet' && parseTonAddress(walletAddress)?.testOnly) ||
+        normalizeTonAddress(walletAddress) !== inviterKey) throw new Error('reward wallet mismatch');
     const hold = await this.db.prepare(`SELECT * FROM warmup_reward_eligibilities
       WHERE campaign_id=? AND network=? AND eligibility_id=? AND inviter_key=? AND status='CONFIRMED'`)
       .bind(campaignId, network, eligibilityId, inviterKey).first();

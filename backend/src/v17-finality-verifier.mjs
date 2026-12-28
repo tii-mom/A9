@@ -8,7 +8,8 @@
 //    - 正确支持锁仓期内提前解押后重新锁仓（TicketAddStake 复位 exited=false），以 get_ticket_data() 最终状态结合全局 sum === totalStakeRaw 守恒为准。
 // 4. 不移除 api.mjs 主网 V17_CHAIN_SETTLEMENT_UNAVAILABLE 503 保护门禁。
 import { FAST_CONTROLLER, FAST_TIMING } from './isolated-fast.mjs';
-import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
+import { ensurePromoBalance } from './d1-promo-store.mjs';
+import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { parseBoc } from './ton-cell.mjs';
 import { decodeTransferNotification, matchesTonChainIdentity, TonCenterClient } from './toncenter.mjs';
 import { BudgetError } from './promo-budget.mjs';
@@ -1213,25 +1214,7 @@ export async function settleVerifiedStakeReferralsBatch({
     }
 
     for (const item of pendingItems) {
-      const aliases = Array.from(new Set([item.referrerKey, item.referrerWallet, ...addressAliases(item.referrerWallet)].filter(Boolean)));
-      const placeholders = aliases.map(() => '?').join(', ');
-      let balRow = await db
-        .prepare(`SELECT wallet_address, claimable_raw FROM promo_balances WHERE wallet_address IN (${placeholders}) LIMIT 1`)
-        .bind(...aliases)
-        .first();
-      if (!balRow) {
-        await db
-          .prepare(
-            `INSERT OR IGNORE INTO promo_balances (wallet_address, claimable_raw, total_claimed_raw, updated_at)
-             VALUES (?, '0', '0', ?)`,
-          )
-          .bind(item.referrerKey, nowSec)
-          .run();
-        balRow = await db
-          .prepare(`SELECT wallet_address, claimable_raw FROM promo_balances WHERE wallet_address IN (${placeholders}) LIMIT 1`)
-          .bind(...aliases)
-          .first();
-      }
+      const balRow = await ensurePromoBalance(db, item.referrerWallet, item.referrerKey, nowSec);
       if (!balRow) throw new V17RewardError('STORAGE_ERROR', 'failed to initialize promo_balances row');
       const balWallet = String(balRow.wallet_address);
       const prev = deltaByReferrer.get(balWallet);
@@ -1443,25 +1426,7 @@ export async function drawVerifiedRoundAirdrop({
     }
 
     const winnerKey = addressKey(picked.winnerWallet);
-    const aliases = Array.from(new Set([winnerKey, picked.winnerWallet, ...addressAliases(picked.winnerWallet)].filter(Boolean)));
-    const placeholders = aliases.map(() => '?').join(', ');
-    let balRow = await db
-      .prepare(`SELECT wallet_address, claimable_raw FROM promo_balances WHERE wallet_address IN (${placeholders}) LIMIT 1`)
-      .bind(...aliases)
-      .first();
-    if (!balRow) {
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO promo_balances (wallet_address, claimable_raw, total_claimed_raw, updated_at)
-           VALUES (?, '0', '0', ?)`,
-        )
-        .bind(winnerKey, nowSec)
-        .run();
-      balRow = await db
-        .prepare(`SELECT wallet_address, claimable_raw FROM promo_balances WHERE wallet_address IN (${placeholders}) LIMIT 1`)
-        .bind(...aliases)
-        .first();
-    }
+    const balRow = await ensurePromoBalance(db, picked.winnerWallet, winnerKey, nowSec);
     if (!balRow) throw new V17RewardError('STORAGE_ERROR', 'failed to initialize winner promo_balances row');
 
     const balWallet = String(balRow.wallet_address);

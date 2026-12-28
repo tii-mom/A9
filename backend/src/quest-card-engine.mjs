@@ -658,6 +658,17 @@ export async function requireOnchainTransfers({ verifier, required, senderAddres
   return { txHash, feeTxHash, txHashes, matchedTransfers: matchedList };
 }
 
+// User IDs can be legacy Telegram IDs. Only a verified wallet is a
+// second identity. Never return another user's cards on a wallet replay.
+export function newbieIdentity(userId, walletAddress) {
+  const uid = addressKey(userId);
+  if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
+  const account = normalizeTonAddress(uid);
+  const wKey = walletAddress ? addressKey(walletAddress) : account;
+  if (account && account !== wKey) throw new QuestCardError('WALLET_MISMATCH', '请核对当前钱包', 403);
+  return { uid, wKey };
+}
+
 export class QuestCardEngine {
   constructor({ teamWalletAddress = null, onchainTransferVerifier = null, requireOnchainVerification = false } = {}) {
     this.teamWalletAddress = teamWalletAddress ? String(teamWalletAddress).trim() : null;
@@ -668,6 +679,7 @@ export class QuestCardEngine {
     this.anchors = [];
     this.cards = new Map();
     this.newbieClaims = new Map();
+    this.newbieWallets = new Set();
     this.listings = new Map();
     this.stakeIntents = new Map();
     this.discountVouchers = new Map(); // `${userId}:${roundId}` -> record
@@ -903,9 +915,8 @@ export class QuestCardEngine {
   }
 
   async claimNewbieCards({ userId, walletAddress = null }, nowSec = Math.floor(Date.now() / 1000)) {
-    const uid = String(userId || '').trim();
-    if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
-    if (this.newbieClaims.has(uid)) {
+    const { uid, wKey } = newbieIdentity(userId, walletAddress);
+    if (this.newbieClaims.has(uid) || (wKey && this.newbieWallets.has(wKey))) {
       const existing = [...this.cards.values()]
         .filter((c) => c.ownerUserId === uid && c.sourceKind === 'NEWBIE_FREE')
         .map(formatCardRecord);
@@ -922,9 +933,10 @@ export class QuestCardEngine {
     }
     quota.mintedCount += NEWBIE_FREE_CARD_COUNT;
     quota.updatedAt = nowSec;
+    if (wKey) this.newbieWallets.add(wKey);
     this.newbieClaims.set(uid, {
       userId: uid,
-      walletKey: walletAddress ? addressKey(walletAddress) : null,
+      walletKey: wKey,
       cardCount: NEWBIE_FREE_CARD_COUNT,
       claimedAt: nowSec,
     });

@@ -610,10 +610,13 @@ export function createApiRouter({
         const match = await walletSessions.resolveReferralCode(value.toUpperCase(), network);
         if (match) return match;
       }
+      // Normalizing loses the test-only tag. Check it at the input boundary.
+      if (network === '-239' && parseTonAddress(value)?.testOnly) return null;
       const wallet = normalizeTonAddress(value);
       if (wallet || !/^[1-9]\d{0,19}$/.test(value)) return wallet;
       const legacy = await identityStore.getBinding(value, nowSec, { promotePending: false });
-      return legacy?.pending ? null : normalizeTonAddress(legacy?.walletAddress);
+      if (legacy?.pending || (network === '-239' && parseTonAddress(legacy?.walletAddress)?.testOnly)) return null;
+      return normalizeTonAddress(legacy?.walletAddress);
     }
     const browserOrigin = allowedBrowserOrigin(extractHeader(headers, 'origin'), env);
     if (!['GET', 'HEAD'].includes(method) && pathname.startsWith('/api/') &&

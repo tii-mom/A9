@@ -35,7 +35,8 @@ import { PresaleEngine, REFERRAL_BPS } from './presale-hotwallet.mjs';
 import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
 import { D1PromoBudgetLedger } from './promo-budget.mjs';
 import { ensurePromoBalance } from './d1-promo-store.mjs';
-import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
+import { storedWallets, walletLookup, matchesWallet, walletForms } from './wallet-lookup.mjs';
+import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
 import { D1PresaleRepo, CHECK_CHEST_AMOUNTS_SQL, isUnique, isNotNullOrConstraint, isMissingTableErr, changes } from './d1-presale-repo.mjs';
 import { D1WarmupRewardHolds } from './d1-warmup-reward-holds.mjs';
@@ -44,84 +45,93 @@ export { D1PresaleRepo };
 // ---------------------------------------------------------------------------
 // 1. D1SocialStore (referrals, warmup_registrations, team_groups, team_members)
 // ---------------------------------------------------------------------------
+const subjectKeysSql = storedWallets('referrals', 'subject_key');
+const memberKeysSql = storedWallets('team_members', 'wallet_address');
+const registrationKeysSql = storedWallets('warmup_registrations', 'wallet_address', 'legacy.round_id = ? AND');
+
 export class D1SocialStore {
   constructor({ db }) {
     if (!db) throw new Error('Cloudflare D1 binding (env.DB) is required');
     this.db = db;
   }
 
+  async _referral(subjectKey) {
+    const { results } = await this.db.prepare(
+      `SELECT referrer_id, bound_at FROM referrals WHERE subject_key IN (${subjectKeysSql})
+       ORDER BY bound_at ASC, subject_key ASC`).bind(walletLookup(subjectKey)).all();
+    if (results.length > 1 && new Set(results.map(row => addressKey(row.referrer_id))).size > 1) {
+      throw new SocialError('REFERRAL_CHANGED', '邀请记录不一致，需要先核对');
+    }
+    return results[0];
+  }
+
   async getReferrer(subjectKey) {
-    const subj = String(subjectKey || '').trim();
-    if (!subj) return null;
-    const candidates = Array.from(new Set([subj, addressKey(subj), ...addressAliases(subj)].filter(Boolean)));
-    const ph = candidates.map(() => '?').join(', ');
-    const row = await this.db
-      .prepare(`SELECT referrer_id FROM referrals WHERE subject_key IN (${ph}) ORDER BY bound_at ASC LIMIT 1`)
-      .bind(...candidates)
-      .first();
-    return row ? String(row.referrer_id) : null;
+    const subj = addressKey(subjectKey);
+    return subj ? (await this._referral(subj))?.referrer_id ?? null : null;
   }
 
   async listDirectReferees(referrerKeys = []) {
-    const expanded = new Set();
-    for (const k of referrerKeys || []) {
-      const clean = String(k || '').trim();
-      if (!clean) continue;
-      expanded.add(clean);
-      expanded.add(addressKey(clean));
-      for (const a of addressAliases(clean)) expanded.add(a);
-    }
-    const keys = Array.from(expanded);
-    if (!keys.length) return [];
-    const ph = keys.map(() => '?').join(', ');
-    const res = await this.db
-      .prepare(`SELECT DISTINCT subject_key FROM referrals WHERE referrer_id IN (${ph})`)
-      .bind(...keys)
-      .all();
-    return (res?.results || []).map((r) => String(r.subject_key));
+    if (!referrerKeys?.length) return [];
+    const res = await this.db.prepare(
+      `SELECT subject_key FROM referrals WHERE referrer_id IN (${storedWallets('referrals', 'referrer_id')})`)
+      .bind(walletLookup(...referrerKeys)).all();
+    return [...new Set(res.results.map(r => addressKey(r.subject_key)))];
   }
 
-  async bindReferral(subjectKey, referrerId, nowSec = Math.floor(Date.now() / 1000), { aliases = [] } = {}) {
-    const subj = String(subjectKey || '').trim();
-    const ref = String(referrerId || '').trim();
+  // Old rows may use a different spelling on each hop. The recursive SQL
+  // in the insert separately guards concurrent canonical bindings.
+  async _wouldCycle(ref, subjects) {
+    const seen = new Set(subjects.filter(Boolean).map(addressKey));
+    for (let key = addressKey(ref); key; key = addressKey(await this.getReferrer(key))) {
+      if (seen.has(key)) return true;
+      seen.add(key);
+    }
+    return false;
+  }
+
+  async bindReferral(subjectKey, referrerId, nowSec = Math.floor(Date.now() / 1000), { aliases = [], joinBatch } = {}) {
+    const subj = addressKey(subjectKey);
+    const ref = addressKey(referrerId);
     if (!subj || !ref) return null;
 
     const canonicalSubject = normalizeTonAddress(subj);
     const canonicalReferrer = normalizeTonAddress(ref);
     if (canonicalSubject && canonicalReferrer) {
-      const subjectAliases = [...new Set([canonicalSubject, ...addressAliases(canonicalSubject)])];
-      const marks = subjectAliases.map(() => '?').join(', ');
       const existing = await this.getReferrer(canonicalSubject);
       if (existing) return { subjectKey: canonicalSubject, referrerId: existing };
-      const result = await this.db.prepare(
+      if (await this._wouldCycle(canonicalReferrer, [canonicalSubject, ...aliases])) return null;
+      const insert = this.db.prepare(
         `WITH RECURSIVE ancestors(id) AS (
            VALUES (?) UNION
            SELECT r.referrer_id FROM referrals r JOIN ancestors a ON r.subject_key = a.id
          )
          INSERT OR IGNORE INTO referrals(subject_key, referrer_id, bound_at)
          SELECT ?, ?, ?
-         WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id IN (${marks}))
-           AND NOT EXISTS (SELECT 1 FROM referrals WHERE subject_key IN (${marks}))`,
-      ).bind(canonicalReferrer, canonicalSubject, canonicalReferrer, nowSec, ...subjectAliases, ...subjectAliases).run();
+         WHERE ${joinBatch ? 'changes() > 0 AND' : ''} NOT EXISTS (SELECT 1 FROM ancestors WHERE ${matchesWallet('id')})
+           AND NOT EXISTS (SELECT 1 FROM referrals WHERE subject_key IN (${subjectKeysSql}))`,
+      ).bind(canonicalReferrer, canonicalSubject, canonicalReferrer, nowSec, walletForms(canonicalSubject), walletLookup(canonicalSubject));
+      if (joinBatch) { joinBatch.push(insert); return; }
+      const result = await insert.run();
       const current = await this.getReferrer(canonicalSubject);
       if (!current) return null;
       return { subjectKey: canonicalSubject, referrerId: current, ...(Number(result?.meta?.changes) ? { boundAt: nowSec } : {}) };
     }
 
-    const allSubjects = [subj, ...aliases.map((a) => String(a || '').trim()).filter(Boolean)];
-    const refKey = addressKey(ref);
-    for (const s of allSubjects) {
-      if (s === ref || addressKey(s) === refKey) return null;
-    }
+    const allSubjects = [...new Set([subj, ...aliases.map(addressKey).filter(Boolean)])];
+    if (allSubjects.includes(ref)) return null;
 
+    const save = (subject, owner, boundAt) => {
+      const insert = bindSql(this.db,
+        `INSERT OR IGNORE INTO referrals (subject_key, referrer_id, bound_at)
+         SELECT ?, ?, ? ${joinBatch ? 'WHERE changes() > 0' : ''}`, subject, owner, boundAt);
+      if (joinBatch) { joinBatch.push(insert); return; }
+      return insert.run();
+    };
     for (const s of allSubjects) {
-      const existing = await bindSql(this.db,
-        'SELECT subject_key, referrer_id, bound_at FROM referrals WHERE subject_key = ?', s).first();
+      const existing = await this._referral(s);
       if (existing) {
         if (s !== subj) {
-          await bindSql(this.db,
-            'INSERT OR IGNORE INTO referrals (subject_key, referrer_id, bound_at) VALUES (?, ?, ?)',
-            subj, existing.referrer_id, Number(existing.bound_at)).run();
+          await save(subj, existing.referrer_id, Number(existing.bound_at));
         }
         return {
           subjectKey: subj,
@@ -131,22 +141,17 @@ export class D1SocialStore {
       }
     }
 
-    // Anti-cycle walk up to depth 8
-    const subjectKeys = new Set(allSubjects.map((s) => addressKey(s)));
-    let cursor = ref;
-    for (let depth = 0; depth < 8 && cursor; depth += 1) {
-      const parent = await this.getReferrer(cursor);
-      if (!parent) break;
-      if (allSubjects.includes(parent) || subjectKeys.has(addressKey(parent))) return null;
-      cursor = parent;
-    }
-
-    for (const s of allSubjects) {
-      await bindSql(this.db,
-        'INSERT OR IGNORE INTO referrals (subject_key, referrer_id, bound_at) VALUES (?, ?, ?)',
-        s, ref, nowSec).run();
-    }
+    if (await this._wouldCycle(ref, allSubjects)) return null;
+    for (const s of allSubjects) await save(s, ref, nowSec);
     return { subjectKey: subj, referrerId: ref, boundAt: nowSec };
+  }
+
+  async _registration(roundId, wallet) {
+    const { results } = await this.db.prepare(`SELECT * FROM warmup_registrations
+      WHERE round_id = ? AND wallet_address IN (${registrationKeysSql}) LIMIT 2`)
+      .bind(roundId, walletLookup(wallet), roundId).all();
+    if (results.length > 1) throw new SocialError('CONFLICT', '报名记录重复，需要先核对');
+    return results[0];
   }
 
   async registerWarmup(
@@ -165,55 +170,39 @@ export class D1SocialStore {
       }
     }
 
-    const existing = await bindSql(this.db,
-      'SELECT * FROM warmup_registrations WHERE round_id = ? AND wallet_address = ?', rId, walletAddress).first();
+    const existing = await this._registration(rId, walletAddress);
     if (existing && existing.status === 'ACTIVE') {
       return this._formatWarmup(existing);
     }
 
-    const isFirstSignup = !existing;
-    const validInvites = existing ? Number(existing.valid_invites) : 0;
-    const createdAt = existing ? Number(existing.created_at) : nowSec;
-    const refToStore = effectiveRef && addressKey(effectiveRef) !== addressKey(walletAddress) ? effectiveRef : null;
-
-    await bindSql(this.db,
-      `INSERT INTO warmup_registrations
+    // The unique insert and the inviter increment must win together, even
+    // for simultaneous first registrations using different spellings.
+    const owner = existing?.wallet_address || addressKey(walletAddress);
+    const ref = effectiveRef && addressKey(effectiveRef) !== addressKey(walletAddress)
+      ? addressKey(effectiveRef) : null;
+    const inviter = ref && !existing ? await this._registration(rId, ref) : null;
+    const statements = [bindSql(this.db,
+      `INSERT OR IGNORE INTO warmup_registrations
          (round_id, wallet_address, referrer_wallet, valid_invites, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)
-         ON CONFLICT(round_id, wallet_address) DO UPDATE SET
-           referrer_wallet = excluded.referrer_wallet,
-           status = 'ACTIVE',
-           updated_at = excluded.updated_at`,
-      rId, walletAddress, refToStore, validInvites, createdAt, nowSec).run();
-
-    // 仅首次报名时累加推荐人有效邀请，封堵反复 cancel -> register 刷榜漏洞
-    if (isFirstSignup && refToStore) {
-      await bindSql(this.db,
-        `UPDATE warmup_registrations
-           SET valid_invites = valid_invites + 1, updated_at = ?
-           WHERE round_id = ? AND wallet_address = ? AND status = 'ACTIVE'`,
-        nowSec, rId, refToStore).run();
-    }
-
-    return {
-      roundId: rId,
-      walletAddress,
-      referrerWallet: refToStore,
-      validInvites,
-      status: 'ACTIVE',
-      createdAt,
-      updatedAt: nowSec,
-    };
+       VALUES (?, ?, ?, 0, 'ACTIVE', ?, ?)`, rId, owner, ref, nowSec, nowSec)];
+    if (inviter) statements.push(bindSql(this.db,
+      `UPDATE warmup_registrations SET valid_invites = valid_invites + 1, updated_at = ?
+       WHERE changes() = 1 AND round_id = ? AND wallet_address = ? AND status = 'ACTIVE'`,
+      nowSec, rId, inviter.wallet_address));
+    statements.push(bindSql(this.db,
+      `UPDATE warmup_registrations SET status = 'ACTIVE', updated_at = ?
+       WHERE round_id = ? AND wallet_address = ? AND status = 'CANCELLED'`, nowSec, rId, owner));
+    await this.db.batch(statements);
+    return this._formatWarmup(await this._registration(rId, owner));
   }
 
   async cancelWarmup({ roundId = 1, walletAddress }, nowSec = Math.floor(Date.now() / 1000)) {
     const rId = Number(roundId);
-    const existing = await bindSql(this.db,
-      'SELECT * FROM warmup_registrations WHERE round_id = ? AND wallet_address = ?', rId, walletAddress).first();
+    const existing = await this._registration(rId, walletAddress);
     if (!existing) return null;
     await bindSql(this.db,
       "UPDATE warmup_registrations SET status = 'CANCELLED', updated_at = ? WHERE round_id = ? AND wallet_address = ?",
-      nowSec, rId, walletAddress).run();
+      nowSec, rId, existing.wallet_address).run();
     return { ...this._formatWarmup(existing), status: 'CANCELLED', updatedAt: nowSec };
   }
 
@@ -231,72 +220,69 @@ export class D1SocialStore {
     }));
   }
 
+  async _member(wallet) {
+    const { results } = await this.db.prepare(`SELECT wallet_address, team_id, joined_at
+      FROM team_members WHERE wallet_address IN (${memberKeysSql}) LIMIT 2`).bind(walletLookup(wallet)).all();
+    if (results.length > 1) throw new SocialError('CONFLICT', '入队记录重复，需要先核对');
+    return results[0];
+  }
+
   async createOrBindTeamGroup({ teamId, name, captainWallet, tgGroupHandle, tgChatId = null }, nowSec = Math.floor(Date.now() / 1000)) {
     if (!teamId || !captainWallet) throw new SocialError('BAD_REQUEST', 'teamId and captainWallet required');
-    const cur = await bindSql(this.db, 'SELECT * FROM team_groups WHERE team_id = ?', teamId).first();
-    if (cur && addressKey(cur.captain_wallet) !== addressKey(captainWallet)) {
+    return this._enroll(teamId, captainWallet, nowSec, { name, tgGroupHandle, tgChatId });
+  }
+
+  // Membership, captain ownership and both roster counts change together. The
+  // conflict check runs against the row at write time, including on a replay.
+  async _enroll(teamId, walletAddress, nowSec, group = null, referral = null) {
+    if (!teamId || typeof teamId === 'object') throw new SocialError('TEAM_NOT_FOUND', '战队不存在，请核对队号');
+    const prev = await this._member(walletAddress);
+    const guard = group
+      ? `NOT EXISTS (SELECT 1 FROM team_groups WHERE team_id = ? AND NOT ${matchesWallet('captain_wallet')})`
+      : 'EXISTS (SELECT 1 FROM team_groups WHERE team_id = ?)';
+    const statements = [bindSql(this.db,
+      `INSERT INTO team_members (wallet_address, team_id, joined_at)
+       SELECT ?, ?, ? WHERE ${guard}
+       ON CONFLICT(wallet_address) DO UPDATE SET
+         team_id = excluded.team_id,
+         joined_at = CASE WHEN team_id = excluded.team_id AND joined_at > 0 THEN joined_at ELSE excluded.joined_at END
+       WHERE team_id = excluded.team_id OR (team_id = ? AND (joined_at <= 0 OR joined_at <= ?))`,
+      prev?.wallet_address || addressKey(walletAddress), teamId, nowSec, teamId, ...(group ? [walletForms(walletAddress)] : []),
+      prev?.team_id ?? null, nowSec - TEAM_SWITCH_COOLDOWN_SEC)];
+
+    if (group) {
+      const { name, tgGroupHandle, tgChatId } = group;
+      const submitted = Boolean(tgGroupHandle);
+      statements.push(bindSql(this.db,
+        `INSERT INTO team_groups
+           (team_id, name, captain_wallet, tg_group_handle, tg_chat_id, bind_status, member_count, created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, 1, ?, ? WHERE changes() = 1
+         ON CONFLICT(team_id) DO UPDATE SET
+           name = COALESCE(?, name),
+           ${submitted ? `tg_group_handle = excluded.tg_group_handle, tg_chat_id = excluded.tg_chat_id,
+           bind_status = 'verifying',` : ''}
+           updated_at = excluded.updated_at`,
+        teamId, name || teamId, walletAddress, tgGroupHandle || null, submitted ? tgChatId : null,
+        submitted ? 'verifying' : 'unbound', nowSec, nowSec, name || null));
+    }
+
+    statements.push(bindSql(this.db,
+      `UPDATE team_groups SET
+         member_count = (SELECT COUNT(*) FROM team_members m WHERE m.team_id = team_groups.team_id),
+         updated_at = ?
+       WHERE changes() = 1 AND team_id IN (?, ?)`, nowSec, teamId, prev?.team_id ?? null));
+    if (referral) {
+      await this.bindReferral(walletAddress, referral.referrerId, nowSec, { aliases: referral.aliases, joinBatch: statements });
+    }
+    statements.push(bindSql(this.db, 'SELECT * FROM team_groups WHERE team_id = ?', teamId));
+    const results = await this.db.batch(statements);
+    const team = results.at(-1).results[0];
+    if (group && team && addressKey(team.captain_wallet) !== addressKey(walletAddress)) {
       throw new SocialError('NOT_CAPTAIN', 'only captain can bind TG group');
     }
-    // 校验队长是否已归属他队及 7 天换队冷却，防止通过新建战队绕过 joinTeam 冷却并造成旧队人数虚高
-    const capAliases = addressAliases(captainWallet);
-    const capPh = capAliases.map(() => '?').join(', ');
-    const prevRow = capAliases.length
-      ? await this.db
-          .prepare(`SELECT wallet_address, team_id, joined_at FROM team_members WHERE wallet_address IN (${capPh}) LIMIT 1`)
-          .bind(...capAliases)
-          .first()
-      : null;
-    const prevTeamId = prevRow?.team_id ? String(prevRow.team_id) : null;
-    const prevJoinedAt = prevRow?.joined_at ? Number(prevRow.joined_at) : 0;
-    if (prevTeamId && prevTeamId !== teamId && prevJoinedAt > 0 && nowSec < prevJoinedAt + TEAM_SWITCH_COOLDOWN_SEC) {
-      throw new SocialError('TEAM_SWITCH_COOLDOWN', '更换战队需间隔 7 天冷却期');
-    }
-    const nextName = name || cur?.name || teamId;
-    const nextHandle = tgGroupHandle || cur?.tg_group_handle || null;
-    const nextChatId = tgGroupHandle ? tgChatId : (cur?.tg_chat_id || null);
-    // Not verified against Telegram yet: a handle alone is never reported as bound.
-    const nextStatus = tgGroupHandle ? 'verifying' : (cur?.bind_status || 'unbound');
-    const createdAt = cur ? Number(cur.created_at) : nowSec;
-    const memberCount = cur ? Number(cur.member_count) : 1;
-
-    await bindSql(this.db,
-      `INSERT INTO team_groups
-         (team_id, name, captain_wallet, tg_group_handle, tg_chat_id, bind_status, member_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(team_id) DO UPDATE SET
-           name = excluded.name,
-           tg_group_handle = excluded.tg_group_handle,
-           tg_chat_id = excluded.tg_chat_id,
-           bind_status = excluded.bind_status,
-           updated_at = excluded.updated_at`,
-      teamId, nextName, captainWallet, nextHandle, nextChatId, nextStatus, memberCount, createdAt, nowSec).run();
-
-    const effectiveJoinedAt = prevTeamId === teamId && prevJoinedAt > 0 ? prevJoinedAt : nowSec;
-    if (prevRow && prevRow.wallet_address !== captainWallet) {
-      await bindSql(this.db, 'DELETE FROM team_members WHERE wallet_address = ?', prevRow.wallet_address).run();
-    }
-    await bindSql(this.db,
-      'INSERT OR REPLACE INTO team_members (wallet_address, team_id, joined_at) VALUES (?, ?, ?)',
-      captainWallet, teamId, effectiveJoinedAt).run();
-
-    if (prevTeamId && prevTeamId !== teamId) {
-      const prevCntRow = await bindSql(this.db, 'SELECT COUNT(*) AS cnt FROM team_members WHERE team_id = ?', prevTeamId).first();
-      await bindSql(this.db,
-        'UPDATE team_groups SET member_count = ?, updated_at = ? WHERE team_id = ?',
-        Number(prevCntRow?.cnt || 0), nowSec, prevTeamId).run();
-    }
-
-    return {
-      teamId,
-      name: nextName,
-      captainWallet,
-      tgGroupHandle: nextHandle,
-      tgChatId: nextChatId,
-      bindStatus: nextStatus,
-      memberCount,
-      createdAt,
-      updatedAt: nowSec,
-    };
+    if (!group && !team) throw new SocialError('TEAM_NOT_FOUND', '战队不存在，请核对队号');
+    if (!changes(results[0])) throw new SocialError('TEAM_SWITCH_COOLDOWN', '更换战队需间隔 7 天冷却期');
+    return this._teamView(team);
   }
 
   async verifyTeamGroupBinding(
@@ -379,67 +365,18 @@ export class D1SocialStore {
   }
 
   async joinTeam({ teamId, walletAddress, referrerId = null, aliases = [] }, nowSec = Math.floor(Date.now() / 1000)) {
-    const team = await bindSql(this.db, 'SELECT * FROM team_groups WHERE team_id = ?', teamId).first();
-    if (!team) throw new Error(`team ${teamId} not found`);
-
-    const memberAliases = addressAliases(walletAddress);
-    const aliasPh = memberAliases.map(() => '?').join(', ');
-    const prevRow = memberAliases.length
-      ? await this.db
-          .prepare(`SELECT wallet_address, team_id, joined_at FROM team_members WHERE wallet_address IN (${aliasPh}) LIMIT 1`)
-          .bind(...memberAliases)
-          .first()
-      : null;
-    const prevTeamId = prevRow?.team_id ? String(prevRow.team_id) : null;
-    const prevJoinedAt = prevRow?.joined_at ? Number(prevRow.joined_at) : 0;
-    if (prevTeamId && prevTeamId !== teamId && prevJoinedAt > 0 && nowSec < prevJoinedAt + TEAM_SWITCH_COOLDOWN_SEC) {
-      throw new SocialError('TEAM_SWITCH_COOLDOWN', '更换战队需间隔 7 天冷却期');
-    }
-    if (referrerId) await this.bindReferral(walletAddress, referrerId, nowSec, { aliases });
-
-    const effectiveJoinedAt = prevTeamId === teamId && prevJoinedAt > 0 ? prevJoinedAt : nowSec;
-    if (prevRow && prevRow.wallet_address !== walletAddress) {
-      await bindSql(this.db, 'DELETE FROM team_members WHERE wallet_address = ?', prevRow.wallet_address).run();
-    }
-    await bindSql(this.db,
-      'INSERT OR REPLACE INTO team_members (wallet_address, team_id, joined_at) VALUES (?, ?, ?)',
-      walletAddress, teamId, effectiveJoinedAt).run();
-
-    // 若发生换队，同步重算旧队人数，避免旧队 member_count 虚高
-    if (prevTeamId && prevTeamId !== teamId) {
-      const prevCntRow = await bindSql(this.db, 'SELECT COUNT(*) AS cnt FROM team_members WHERE team_id = ?', prevTeamId).first();
-      await bindSql(this.db,
-        'UPDATE team_groups SET member_count = ?, updated_at = ? WHERE team_id = ?',
-        Number(prevCntRow?.cnt || 0), nowSec, prevTeamId).run();
-    }
-
-    const cntRow = await bindSql(this.db, 'SELECT COUNT(*) AS cnt FROM team_members WHERE team_id = ?', teamId).first();
-    const memberCount = Number(cntRow?.cnt || 1);
-    await bindSql(this.db,
-      'UPDATE team_groups SET member_count = ?, updated_at = ? WHERE team_id = ?',
-      memberCount, nowSec, teamId).run();
-
-    return {
-      teamId: team.team_id,
-      name: team.name,
-      captainWallet: team.captain_wallet,
-      tgGroupHandle: team.tg_group_handle || null,
-      tgChatId: team.tg_chat_id || null,
-      bindStatus: team.bind_status,
-      memberCount,
-      createdAt: Number(team.created_at),
-      updatedAt: nowSec,
-    };
+    return this._enroll(teamId, walletAddress, nowSec, null, referrerId ? {referrerId, aliases} : null);
   }
 
   async getTeamByWallet(walletAddress) {
-    const aliases = addressAliases(walletAddress);
-    if (!aliases.length) return null;
-    const ph = aliases.map(() => '?').join(', ');
-    const t = await this.db.prepare(`SELECT g.* FROM team_members m
+    const { results } = await this.db.prepare(`SELECT g.* FROM team_members m
       JOIN team_groups g ON g.team_id = m.team_id
-      WHERE m.wallet_address IN (${ph}) LIMIT 1`).bind(...aliases).first();
-    if (!t) return null;
+      WHERE m.wallet_address IN (${memberKeysSql}) LIMIT 2`).bind(walletLookup(walletAddress)).all();
+    if (results.length > 1) throw new SocialError('CONFLICT', '入队记录重复，需要先核对');
+    return results.length ? this._teamView(results[0]) : null;
+  }
+
+  _teamView(t) {
     return {
       teamId: t.team_id,
       name: t.name,
@@ -455,16 +392,23 @@ export class D1SocialStore {
   }
 
   async listTeamMemberWallets(teamId) {
-    const res = await bindSql(this.db, 'SELECT wallet_address FROM team_members WHERE team_id = ?', String(teamId)).all();
-    return (res?.results || []).map((r) => String(r.wallet_address));
+    const members = await this.listTeamMembersWithJoinTime(teamId);
+    return members.map(member => member.walletAddress);
   }
 
   async listTeamMembersWithJoinTime(teamId) {
     const res = await bindSql(this.db, 'SELECT wallet_address, joined_at FROM team_members WHERE team_id = ?', String(teamId)).all();
-    return (res?.results || []).map((r) => ({
-      walletAddress: String(r.wallet_address),
-      joinedAt: Number(r.joined_at || 0),
-    }));
+    const members = new Map();
+    for (const row of res.results) {
+      const key = addressKey(row.wallet_address);
+      const joinedAt = Number(row.joined_at || 0);
+      // Never use a guessed date to qualify purchases made before joining.
+      if (members.has(key) && members.get(key).joinedAt !== joinedAt) {
+        throw new SocialError('CONFLICT', '入队时间不一致，需要先核对');
+      }
+      members.set(key, { walletAddress: key, joinedAt });
+    }
+    return [...members.values()];
   }
 
   /** 返回全部已通过四重真实核验（bind_status = 'bound' 且具备真实 tg_chat_id）的战队群。 */
@@ -584,17 +528,15 @@ export class D1SocialStore {
     const refUid = String(refRow.tg_user_id);
     const refWallet = refRow.wallet_address ? String(refRow.wallet_address) : null;
     const refKey = refRow.wallet_key ? String(refRow.wallet_key) : null;
-    const candidates = Array.from(new Set([refUid, refWallet, refKey].filter(Boolean)));
-    const ph = candidates.map(() => '?').join(', ');
     const agg = await this.db
       .prepare(
         `SELECT
            COUNT(*) AS raw_cnt,
            SUM(CASE WHEN wallet_key IS NOT NULL AND wallet_active = 1 THEN 1 ELSE 0 END) AS valid_cnt
          FROM warmup_reservations
-         WHERE round_id = ? AND status = 'ACTIVE' AND tg_user_id != ? AND referrer_tg_id IN (${ph})`,
+         WHERE round_id = ? AND status = 'ACTIVE' AND tg_user_id != ? AND referrer_tg_id IN (${storedWallets('warmup_reservations', 'referrer_tg_id', 'legacy.round_id = ? AND')})`,
       )
-      .bind(rId, refUid, ...candidates)
+      .bind(rId, refUid, walletLookup(refUid, refWallet, refKey), rId)
       .first();
     const rawInvites = Number(agg?.raw_cnt || 0);
     const validInvites = Number(agg?.valid_cnt || 0);
@@ -625,9 +567,10 @@ export class D1SocialStore {
     }
 
     const rawRef = String(referrerId || '').trim() || null;
-    const subjectKeys = [...new Set([uid, cleanWallet, wKey, ...addressAliases(uid), ...(cleanWallet ? addressAliases(cleanWallet) : [])].filter(Boolean))];
-    const subjectMarks = subjectKeys.map(() => '?').join(', ');
-    const storedRef = (await this.getReferrer(uid)) || (cleanWallet ? await this.getReferrer(cleanWallet) : null) || rawRef;
+    const subjects = walletLookup(uid, cleanWallet);
+    const priorRef = (await this.getReferrer(uid)) || (cleanWallet ? await this.getReferrer(cleanWallet) : null);
+    const candidate = !priorRef && rawRef && !(await this._wouldCycle(rawRef, [uid, wKey])) ? addressKey(rawRef) : null;
+    const storedRef = priorRef || candidate;
     const effectiveRef = storedRef && storedRef !== uid && (!wKey || addressKey(storedRef) !== wKey) ? storedRef : null;
 
     const existing = await bindSql(this.db,
@@ -646,7 +589,7 @@ export class D1SocialStore {
         .prepare(
           `INSERT INTO warmup_reservations
            (round_id, tg_user_id, wallet_address, wallet_key, wallet_active, referrer_tg_id, intent_tier, remind_enabled, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, (SELECT referrer_id FROM referrals WHERE subject_key IN (${subjectMarks}) ORDER BY bound_at ASC LIMIT 1), ?, ?, 'ACTIVE', ?, ?)
+           VALUES (?, ?, ?, ?, ?, (SELECT referrer_id FROM referrals WHERE subject_key IN (${subjectKeysSql}) ORDER BY bound_at ASC, subject_key ASC LIMIT 1), ?, ?, 'ACTIVE', ?, ?)
            ON CONFLICT(round_id, tg_user_id) DO UPDATE SET
              wallet_address = excluded.wallet_address,
              wallet_key = excluded.wallet_key,
@@ -657,23 +600,23 @@ export class D1SocialStore {
              status = 'ACTIVE',
              updated_at = excluded.updated_at`,
         )
-        .bind(rId, uid, nextWallet, nextWalletKey, nextWalletActive, ...subjectKeys, nextIntent, nextRemind, existing ? Number(existing.created_at) : nowSec, nowSec);
+        .bind(rId, uid, nextWallet, nextWalletKey, nextWalletActive, subjects, nextIntent, nextRemind, existing ? Number(existing.created_at) : nowSec, nowSec);
       const statements = [];
-      if (rawRef && rawRef !== uid && (!wKey || addressKey(rawRef) !== wKey)) {
-        const canonicalRef = normalizeTonAddress(rawRef) || rawRef;
+      if (candidate) {
+        const canonicalRef = candidate;
         statements.push(this.db.prepare(`WITH RECURSIVE ancestors(id) AS (
           VALUES (?) UNION SELECT r.referrer_id FROM referrals r JOIN ancestors a ON r.subject_key=a.id
         ) INSERT OR IGNORE INTO referrals(subject_key,referrer_id,bound_at)
-          SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE id IN (${subjectMarks}))
-          AND NOT EXISTS (SELECT 1 FROM referrals WHERE subject_key IN (${subjectMarks}))`)
-          .bind(canonicalRef, normalizeTonAddress(uid) || uid, canonicalRef, nowSec, ...subjectKeys, ...subjectKeys));
+          SELECT ?,?,? WHERE NOT EXISTS (SELECT 1 FROM ancestors WHERE ${matchesWallet('id')})
+          AND NOT EXISTS (SELECT 1 FROM referrals WHERE subject_key IN (${subjectKeysSql}))`)
+          .bind(canonicalRef, normalizeTonAddress(uid) || uid, canonicalRef, nowSec, walletForms(uid, cleanWallet), subjects));
       }
       statements.push(reservationStatement);
       if (nextRef) {
         statements.push(this.db.prepare(`INSERT INTO quest_card_events(event_id,event_type,detail_json,created_at)
           VALUES (?,CASE WHEN EXISTS (SELECT 1 FROM warmup_reservations
-            WHERE round_id=? AND tg_user_id=? AND referrer_tg_id=?) THEN 'WARMUP_REFERRAL_VERIFIED' ELSE NULL END,'{}',?)`)
-          .bind(`qce_${randomHex(12)}`, rId, uid, nextRef, nowSec));
+            WHERE round_id=? AND tg_user_id=? AND ${matchesWallet('referrer_tg_id')}) THEN 'WARMUP_REFERRAL_VERIFIED' ELSE NULL END,'{}',?)`)
+          .bind(`qce_${randomHex(12)}`, rId, uid, walletForms(nextRef), nowSec));
       }
       if (rewardCampaign && nextRef && nextWalletKey && nextWalletActive && rId <= 10) {
         const inviter = await this._findActiveReservationRowByRef(rId, nextRef);
@@ -688,7 +631,7 @@ export class D1SocialStore {
       await this.db.batch(statements);
     } catch (e) {
       const currentRef = (await this.getReferrer(uid)) || (cleanWallet ? await this.getReferrer(cleanWallet) : null);
-      if (currentRef && nextRef && currentRef !== nextRef) {
+      if (currentRef && nextRef && addressKey(currentRef) !== addressKey(nextRef)) {
         throw new SocialError('REFERRAL_CHANGED', '邀请关系已更新，请重试预约');
       }
       if (/UNIQUE|constraint/i.test(String(e?.message || e))) {
@@ -849,7 +792,7 @@ export class D1SocialStore {
     // Compatibility for independently backed adapters or explicit callers; never exceed D1's bind limit.
     let readyCapitalCount = 0;
     if (readyWalletSet?.size) {
-      const keys = [...readyWalletSet].filter(key => typeof key === 'string' && key.length);
+      const keys = [...new Set([...readyWalletSet].filter(key => typeof key === 'string' && key.length).map(addressKey))];
       for (let i = 0; i < keys.length; i += 80) {
         const chunk = keys.slice(i, i + 80);
         const row = await this.db.prepare(`SELECT COUNT(*) AS n FROM warmup_reservations

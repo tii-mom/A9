@@ -6,7 +6,8 @@
 import { bindSql } from './d1-statement.mjs';
 import { FIXED_CHEST_VERSION } from './paid-chest-rewards.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
-import { addressAliases, addressKey, normalizeTonAddress } from './ton-address.mjs';
+import { matchesWallet, walletForms, storedWallets, walletLookup } from './wallet-lookup.mjs';
+import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { D1V17RewardEngine } from './v17-rewards.mjs';
 import { randomHex } from './auth.mjs';
 import { marketEvidenceId, marketPaymentStart, requireMarketWalletSnapshot, resolvePartialMarketPayment } from './market-resolution.mjs';
@@ -18,6 +19,7 @@ import {
   supplyPoolKey,
   DEFAULT_ROUND_SUPPLY_CAPS,
   NEWBIE_FREE_CARD_COUNT,
+  newbieIdentity,
   NEWBIE_CARD_QUOTA_EXHAUSTED_ERROR,
   buildNewbieQuotaView,
   MAX_SLOTS_PER_ROUND,
@@ -632,9 +634,14 @@ export class D1QuestCardEngine {
   }
 
   async claimNewbieCards({ userId, walletAddress = null }, nowSec = Math.floor(Date.now() / 1000)) {
-    const uid = String(userId || '').trim();
-    if (!uid) throw new QuestCardError('BAD_REQUEST', 'userId required', 400);
-    const wKey = walletAddress ? addressKey(walletAddress) : null;
+    const { uid, wKey } = newbieIdentity(userId, walletAddress);
+    // The old schema only makes user_id unique. Check wallet ownership
+    // again inside the debit transaction. A failed NOT NULL guard rolls
+    // back the supply debit, all 20 cards and the claim together.
+    const previous = `SELECT 1 FROM quest_card_newbie_claims WHERE user_id = ?
+      OR ${matchesWallet('wallet_key')} OR user_id IN (${storedWallets('quest_card_newbie_claims', 'user_id')})`;
+    const keys = [uid, walletForms(wKey), walletLookup(wKey)];
+    const claimed = () => bindSql(this.db, previous, ...keys).first();
     const loadClaimedCards = async () => {
       const existing = await bindSql(this.db,
         "SELECT * FROM quest_cards WHERE owner_user_id = ? AND source_kind = 'NEWBIE_FREE' ORDER BY created_at ASC",
@@ -646,15 +653,14 @@ export class D1QuestCardEngine {
       return { claimed: false, alreadyClaimed: true, count: cards.length, cards, newbieQuota: await this.getNewbieQuota() };
     };
 
-    const existingClaim = await bindSql(this.db,
-      'SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ? OR wallet_key = ? LIMIT 1', uid, wKey).first();
-    if (existingClaim) return alreadyClaimedResult();
+    if (await claimed()) return alreadyClaimedResult();
     const spec = QUEST_CARD_TIERS.T1;
     const stmts = [
       ...this._batchDebit('T1', false, NEWBIE_FREE_CARD_COUNT, nowSec, null, 'NEWBIE_FREE'),
       bindSql(this.db,
-        'INSERT INTO quest_card_newbie_claims (user_id, wallet_key, card_count, claimed_at) VALUES (?, ?, ?, ?)',
-        uid, wKey, NEWBIE_FREE_CARD_COUNT, nowSec),
+        `INSERT INTO quest_card_newbie_claims (user_id, wallet_key, card_count, claimed_at)
+         VALUES (?, ?, CASE WHEN NOT EXISTS (${previous}) THEN ? END, ?)`,
+        uid, wKey, ...keys, NEWBIE_FREE_CARD_COUNT, nowSec),
       bindSql(this.db,
         `UPDATE quest_card_promo_quotas SET minted_count = minted_count + ?, updated_at = ?
          WHERE channel = 'NEWBIE_FREE' AND tier = 'T1' AND reserved_count + minted_count + ? <= cap_count`,
@@ -683,10 +689,7 @@ export class D1QuestCardEngine {
       // 并发下同一用户的两笔领取：赢家已提交后，输家可能先撞配额 CHECK/NOT NULL 守卫。
       // 若领取记录已存在则按幂等返回原卡，不误报“名额耗尽”。（整批已回滚，无任何扣减。）
       if (batchCapReached || isNotNullAbortError(e)) {
-        const racedClaim = await bindSql(this.db,
-          'SELECT user_id FROM quest_card_newbie_claims WHERE user_id = ? OR wallet_key = ? LIMIT 1',
-          uid, wKey).first();
-        if (racedClaim) return alreadyClaimedResult();
+        if (await claimed()) return alreadyClaimedResult();
       }
       // D-12：新人池 CAS 未命中（全局 1,000,000 张用尽或池行/预留不足）由命名 CHECK 触发。
       // 统一为精确的新人名额耗尽错误码，不再暴露易误解的 BATCH_SUPPLY_CAP_REACHED（“本批已结束”）。
@@ -1786,8 +1789,6 @@ export class D1QuestCardEngine {
     const uid = String(userId || '').trim();
     const wAddr = String(walletAddress || '').trim();
     if (!uid || !wAddr) return { claimed: 0, jobs: [] };
-    const candidates = [...new Set([addressKey(wAddr), wAddr, ...addressAliases(wAddr)].filter(Boolean))];
-    const marks = candidates.map(() => '?').join(',');
     let rows;
     try {
       const res = await this.db
@@ -1800,18 +1801,18 @@ export class D1QuestCardEngine {
            WHERE j.channel IN ('STAKE_REFERRAL', 'ROUND_AIRDROP', 'CHEST_REFERRAL')
              AND ((j.status = 'NEEDS_REVIEW' AND j.error_detail = 'UNRESOLVABLE_RECIPIENT')
                OR (j.status = 'EXHAUSTED' AND j.error_detail = 'PROMO_CARD_QUOTA_EXHAUSTED'))
-             AND j.recipient_user_id IN (${marks})
+             AND ${matchesWallet('j.recipient_user_id')}
            UNION ALL
            SELECT NULL, 'STAKE_REFERRAL', s.credit_id, NULL, '[]', s.created_at,
                   s.round_id, s.referrer_wallet, s.referee_wallet, s.referee_reward_raw, s.status, 0, s.created_at
            FROM stake_referral_credits s
-           WHERE s.status = 'PENDING_BIND' AND s.referrer_wallet IN (${marks})
+           WHERE s.status = 'PENDING_BIND' AND s.referrer_wallet IN (${storedWallets('stake_referral_credits', 'referrer_wallet')})
              AND NOT EXISTS (
                SELECT 1 FROM quest_card_promo_jobs j WHERE j.channel = 'STAKE_REFERRAL' AND j.source_ref = s.credit_id
              )
            ORDER BY quota_exhausted ASC, updated_at ASC, created_at ASC, source_ref ASC LIMIT 20`,
         )
-        .bind(...candidates, ...candidates)
+        .bind(walletForms(wAddr), walletLookup(wAddr))
         .all();
       rows = res?.results || [];
     } catch (e) {

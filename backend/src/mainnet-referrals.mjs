@@ -1,6 +1,7 @@
 // Review and commit must read exactly the same attribution rows in the card DB.
 // A group with no invitations also needs a guard against a concurrent first bind.
-import { addressAliases, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
+import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
+import { walletRanges, matchRange } from './wallet-lookup.mjs';
 import { V17RewardError } from './v17-rewards.mjs';
 
 const GROUP_SIZE = 64;
@@ -14,7 +15,8 @@ const snapshotSql = `SELECT json_group_array(json_array(
       c.wallet_key code_wallet, c.wallet_address code_address, c.network code_network, c.created_at code_created,
       b.wallet_key legacy_wallet, b.wallet_address legacy_address, b.pending_wallet_key pending_key
     FROM json_each(?) a
-    CROSS JOIN referrals r ON r.subject_key=json_extract(a.value,'$[1]')
+    CROSS JOIN json_each(a.value, '$[1][2]') prefix
+    CROSS JOIN referrals r ON ${matchRange('r.subject_key', "json_extract(a.value,'$[1]')", 'prefix.value')}
     LEFT JOIN referral_short_codes c ON c.code=upper(trim(r.referrer_id))
     LEFT JOIN wallet_bindings b ON b.tg_user_id=trim(r.referrer_id)
     WHERE typeof(r.bound_at) != 'integer' OR r.bound_at > 4294967295
@@ -28,12 +30,8 @@ function reconcile() {
 
 function aliasesFor(key, through = 0xffffffff) {
   if (!Number.isSafeInteger(through) || through <= 0 || through > 0xffffffff) reconcile();
-  const forms = new Set([key.toUpperCase()]);
-  for (const value of addressAliases(key)) {
-    forms.add(value);
-    if (value !== key) forms.add(value.replaceAll('-', '+').replaceAll('_', '/'));
-  }
-  return [...forms].map(alias => [key, alias, through]);
+  if (normalizeTonAddress(key) !== key) reconcile();
+  return walletRanges(key).map(range => [key, range, through]);
 }
 
 function recipientFor(entry, chainId) {
