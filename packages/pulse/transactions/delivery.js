@@ -1,7 +1,7 @@
 // Read-only by construction. No wallet provider, create, retry-payment or signing capability.
 import {deliveryPath, ordersPath, orderState} from './checkout.js';
 import {mainnetKey, requireThat} from './client.js';
-import {creditSku, shareableSku, stage} from './milestones.js';
+import {creditSku, cardsMatch, receiptCards, stage} from './milestones.js';
 import {element} from './workbench.js';
 import {reference} from './verification.js';
 import {a9Display} from '../js/money.js';
@@ -20,9 +20,9 @@ export function deliveryState(o, purchase) {
   if (!/^(?:[a-f\d]{64}|[a-z\d+/_-]{43}=?)$/i.test(o.inboundTxHash||'')) return 'review';
   if (o.status==='PAYMENT_CONFIRMED') return 'paid';
   if (['PAYOUT_PENDING','PAYOUT_SENT'].includes(o.status)) return 'sending';
-  const catalog={config,skus:[sku]};
-  if (!creditSku(o,wallet,catalog)) return 'review';
-  return shareableSku(o,wallet,catalog) ? 'done' : 'credit';
+  const credited=creditSku(o,wallet,{config,skus:[sku]});
+  if (!credited) return 'review';
+  return cardsMatch(o,credited) ? 'done' : 'credit';
 }
 
 export function pollDelay(age, failures=0, random=Math.random) {
@@ -51,29 +51,19 @@ function marker(value) {
 function parseRetryDirective(e, now) {
   // 解析 429 / Retry-After 指令，兼容 retryAt、retryAfterSec、retryAfter 及响应头。
   const until = Number.isFinite(e?.retryAt) && e.retryAt > now ? e.retryAt : 0;
-  let seconds = 0;
-  const rawSec = e?.retryAfterSec;
-  if (typeof rawSec === 'number' && Number.isFinite(rawSec) && rawSec > 0) {
-    seconds = rawSec;
-  } else if (typeof rawSec === 'string' && /^\d+(?:\.\d+)?$/.test(rawSec.trim())) {
-    const parsed = Number(rawSec.trim());
-    if (Number.isFinite(parsed) && parsed > 0) seconds = parsed;
+  // The structured field also accepts fractional seconds. The header is
+  // either an integer or a GMT date. Never accept an infinite delay.
+  function positive(value,format) {
+    if (typeof value==='string' && format.test(value.trim())) value=Number(value);
+    return Number.isFinite(value) && value>0 ? value : 0;
   }
+  let seconds=positive(e?.retryAfterSec,/^\d+(?:\.\d+)?$/);
   if (!seconds) {
-    const rawHeader = e?.retryAfter ?? e?.headers?.get?.('retry-after');
-    if (typeof rawHeader === 'number' && Number.isFinite(rawHeader) && rawHeader > 0) {
-      seconds = rawHeader;
-    } else if (typeof rawHeader === 'string') {
-      const trimmed = rawHeader.trim();
-      if (/^\d+$/.test(trimmed)) {
-        const parsed = Number(trimmed);
-        if (Number.isFinite(parsed) && parsed > 0) seconds = parsed;
-      } else if (/ GMT$/.test(trimmed)) {
-        const parsedAt = Date.parse(trimmed);
-        if (Number.isFinite(parsedAt) && parsedAt > now) {
-          seconds = Math.ceil((parsedAt - now) / 1000);
-        }
-      }
+    const header=e?.retryAfter ?? e?.headers?.get?.('retry-after');
+    seconds=positive(header,/^\d+$/);
+    if (typeof header==='string' && / GMT$/.test(header.trim())) {
+      const date=Date.parse(header.trim());
+      if (date>now) seconds=Math.ceil((date-now)/1000);
     }
   }
   const limited = e?.status === 429 || e?.code === 'RATE_LIMITED';
@@ -92,7 +82,6 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
   let timer = undefined;
   let timerTarget = 0;
   let uiVersion = 0;
-  let flightSeq = 0;
 
   function createBusiness(p, retryAt = 0, failures = 0, storedMarker = null) {
     const orderId = p.order?.orderId || null;
@@ -214,15 +203,22 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
     }
     clearTimer();
     b.lastAttemptAt = now;
-    const flight = { token: ++flightSeq, uiVersion: v, resume: null };
+    const flight = { uiVersion: v, resume: null };
     b.inFlight = flight;
     try {
       if (p.match) {
         const history = await read(ordersPath(p.wallet));
         if (!renderValid(b, v)) return;
-        const matches = await Promise.all(history.map(o => fingerprint(p.wallet, o)));
-        if (!renderValid(b, v)) return;
-        const order = history[matches.indexOf(p.match)];
+        // Bound concurrent digests and stop as soon as this tab's order
+        // matches. Session and view checks still follow every async read.
+        requireThat(Array.isArray(history));
+        let order;
+        for (let i=0;i<history.length && !order;i+=32) {
+          const batch=history.slice(i,i+32);
+          const matches=await Promise.all(batch.map(o=>fingerprint(p.wallet,o)));
+          if (!renderValid(b,v)) return;
+          order=batch[matches.indexOf(p.match)];
+        }
         if (!order) return close();
         const sku = p.config.chestMall.skus.find(s => s.skuId === order.skuId);
         if (!sku) return close();
@@ -293,6 +289,14 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
     }
   }
 
+  function follow(b) {
+    return () => {
+      if (!ownsBusiness(b) || !active() || b.finished) return;
+      paint(b.p, false, b.p.offline || Date.now() < b.retryAt);
+      void wake();
+    };
+  }
+
   function arm(purchase) {
     const nextOrderId = purchase?.order?.orderId || null;
     const nextKey = businessKey(purchase?.wallet, nextOrderId, null);
@@ -300,15 +304,10 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
     if (business && !business.cancelled && !business.finished &&
         business.session === session() && business.wallet === owner() &&
         business.key === nextKey && nextOrderId) {
-      const existing = business;
-      existing.p.config = purchase.config;
-      existing.p.sku = purchase.sku;
-      existing.p.order = purchase.order;
-      return () => {
-        if (!ownsBusiness(existing) || !active() || existing.finished) return;
-        paint(existing.p, false, existing.p.offline || Date.now() < existing.retryAt);
-        void wake();
-      };
+      business.p.config = purchase.config;
+      business.p.sku = purchase.sku;
+      business.p.order = purchase.order;
+      return follow(business);
     }
     // 切换订单或开启新购买：显式清理旧业务状态与 marker。
     close();
@@ -320,11 +319,7 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
       b.marker = value;
       persistBusiness(b);
     }).catch(() => {});
-    return () => {
-      if (!ownsBusiness(b) || !active() || b.finished) return;
-      paint(p, false, p.offline || Date.now() < b.retryAt);
-      void wake();
-    };
+    return follow(b);
   }
 
   function restore(config) {
@@ -445,9 +440,7 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
   }
   const waiting=t('待确认','Pending');
   asset(t('A9 实收','A9 received'),credit ? a9Display(o.totalA9Raw).text+' A9' : waiting,credit);
-  const counts=new Map();
-  if(done) for(const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
-  asset(t('冲关卡','Cards'),done?[...counts].map(([tier,n])=>tier+' × '+n).join(' · '):waiting,done);
+  asset(t('冲关卡','Cards'),done?receiptCards(o).map(([tier,n])=>tier+' × '+n).join(' · '):waiting,done);
   panel.append(assets);
   if (note) panel.append(make('p','instant-note',note));
   if (o?.inboundTxHash && ['paid','sending','credit','done'].includes(state))

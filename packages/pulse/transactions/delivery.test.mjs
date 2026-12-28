@@ -204,9 +204,12 @@ test('background absolute deadline survives reload, revalidates history once and
   await settleDigest(()=>store.value?.endsWith('|1060900|1'));
   assert.match(store.value,/^[A-Za-z0-9+/]{43}=\|1060900\|1$/);
   const paths=[];
+  // Recovery must also find a receipt beyond the first batch of history.
+  const history=Array.from({length:75},(_,i)=>({...order,orderId:String(i).padStart(32,'0')}));
+  history[68]=order;
   const fresh=observe(t,async path=>{
     paths.push(path);
-    return paths.length===1?[order]:done;
+    return paths.length===1?history:done;
   });
   fresh.watch.restore(config);
   await tick(59999);

@@ -223,3 +223,31 @@ test('market · a late wallet error cannot undo a trade confirmed via the origin
   await page.getByRole('button',{name:'History',exact:true}).click();
   await assertOriginalReceipt(trade);
 });
+
+test('market keeps the first listing, rejects malformed rows and orders exact prices and ratios above 2^53',async t=>{
+  const {page,state,login,errors}=await openCandidate(t,'web');
+  await login();
+  const price=2n**53n;
+  const offer=(serialNo,ask,tier='T1')=>{
+    const id=String(serialNo).padStart(12,'0');
+    return {...state.listingTemplate,serialNo,tier,listingId:'qcl_'+id,cardId:'qc_'+id,
+      faceValueRaw:state.config.questCards.tiers[tier].faceValueRaw,askA9Raw:String(ask)};
+  };
+  const invalid=[{askA9Raw:'0'},{askA9Raw:'-5'},{askA9Raw:'01'},{askA9Raw:'1.2'},{askA9Raw:123},
+    {askA9Raw:String(1n<<120n)},{faceValueRaw:'0'},{faceValueRaw:null},{tier:'T6'},
+    {cardId:'bad'},{listingId:['qcl_000000000111']},{cardId:['qc_000000000111']}];
+  state.listings=[offer(1,price+1n),offer(2,price*10n,'T2'),offer(3,price),offer(4,price*10n-1n,'T2'),
+    offer(1,1000000000n),...invalid.map((bad,i)=>({...offer(i+100,price),...bad})),offer(100,price)];
+  await page.evaluate(()=>location.hash='/market?tab=trade&view=buy');
+  const grid=page.locator('.offer-grid');
+  await grid.waitFor();
+  const order=()=>grid.locator('.between b').evaluateAll(nodes=>nodes.map(n=>Number(n.textContent.split('#')[1])));
+  assert.deepEqual(await order(),[3,1,4,2]);
+  await page.getByLabel('Sort',{exact:true}).selectOption({index:1});
+  assert.deepEqual(await order(),[4,2,3,1]);
+  await page.getByLabel('Sort',{exact:true}).selectOption({index:0});
+  assert.deepEqual(await order(),[3,1,4,2]);
+  assert.equal(await grid.locator('.btn.primary').count(),4);
+  assert.equal(state.signingActions.length+state.submissions.length,0);
+  assert.deepEqual(errors,[]);
+});

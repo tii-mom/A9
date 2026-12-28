@@ -6,10 +6,10 @@ import {mainnetDocument} from './c-docs.mjs';
 import { writeReleaseManifest } from './release-manifest.mjs';
 // Build a self-contained Cloudflare Pages directory. No deployment or runtime credentials.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, linkSync, lstatSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { constants, copyFile, link, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { constants, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 const { build, transform } = createRequire(import.meta.url)('../../.github/ci-tools/node_modules/esbuild');
@@ -75,10 +75,14 @@ if (!early || earlyWarnings.length || /<\/script/i.test(early)) throw Error('Rev
 const hash = createHash('sha256').update(early).digest('base64');
 const policy = "default-src 'none'; script-src 'self' 'sha256-"+hash+"'; connect-src 'self'; manifest-src 'self'; worker-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'";
 
+// Only the original, untransformed buffers can reuse a source extent.
+const origins = new WeakMap();
 async function source(path) {
   const file = resolve(root, path);
   if (await realpath(file) !== file) throw new Error('Unexpected symlink in release inputs');
-  return readFile(file);
+  const bytes = await readFile(file);
+  origins.set(bytes, file);
+  return bytes;
 }
 
 // The mainnet Jetton address depends on this metadata URI. Keep the public
@@ -430,7 +434,8 @@ const demoPhone = [...demoMarket,...demoShell,...(
 // templates create these classes. Keep each one if a client uses it again.
 const previewClasses = new Set(['vault-preview','unlock-split','public-squad','public-grid',
   'price-pair','round-summary','test-periods','standard-label']);
-const demoTokens = new RegExp('(?:'+[...demoPhone,...previewClasses].join('|')+')[\\w-]*','g');
+const demoNames = [...demoPhone,...previewClasses];
+const demoTokens = new RegExp('(?:'+demoNames.join('|')+')[\\w-]*','g');
 function demoUsage(...clients) {
   const seen = clients.flatMap(client => client.match(demoTokens) || []).join(' ');
   const dynamic = clients.flatMap(client => client.match(/\b[a-z][\w-]*-(?=\$\{|["'`]\s*\+)/g) || []);
@@ -471,9 +476,32 @@ function stripDemoRules(css, used, candidates, phone = false) {
     selectors.replace(/:(?:has|is|not)\([.:\w-]+(?:,[.:\w-]+)+\)/g,'').split(',').every(demoOnly) ? '' : rule);
 }
 
+// A pair has independent checkout builds. Reuse the expensive final cascade
+// only for identical source sheets and exactly the same pruning decisions.
+async function transactionSheets(files, cache) {
+  const used = demoUsage(files.get('index.html'), files.get('live.js'), files.get('wallet.js'));
+  const key = [...shellSheets.map(name => files.get(name)), ...demoNames.map(used)];
+  if (cache.key?.every((part, i) => key[i] === part)) return cache.output;
+  files.set('market.css', stripDemoRules(files.get('market.css'), used, demoMarket));
+  for (const name of ['style.css','account.css']) {
+    files.set(name, stripDemoRules(files.get(name), used, demoShell));
+  }
+  const layers = shellSheets.map(name => {
+    const css = files.get(name);
+    if (!css || /@(import|namespace|charset)\b/i.test(css)) throw Error('Review stylesheet: ' + name);
+    return css;
+  });
+  // Pruning can leave empty media blocks. Remove them with the CSS parser.
+  cache.output = await Promise.all([
+    compactStyle(stripDemoRules(layers.join(''), used, demoPhone, true)),compactStyle(illustratedStyle),
+  ]);
+  cache.key = key;
+  return cache.output;
+}
+
 // Called only after the transaction graph and its dependency checks complete.
 // Fingerprint leaves first so CSS and JS hashes cover their final nested URLs.
-export async function versionAssets(files) {
+export async function versionAssets(files, cache = {}) {
   const versions = Object.create(null);
   const record = name => {
     versions['/'+name] = createHash('sha256').update(files.get(name)).digest('hex').slice(0,16);
@@ -486,27 +514,14 @@ export async function versionAssets(files) {
     (match, prefix, base, path) => versions['/'+path] ? match+'?v='+versions['/'+path] : match);
   // These sheets share a base URL. Preserve their exact order and all media
   // rules. The four reader variants share their own sheet with root URLs.
-  const used = demoUsage(files.get('index.html'), files.get('live.js'), files.get('wallet.js'));
-  files.set('market.css', stripDemoRules(files.get('market.css'), used, demoMarket));
-  for (const name of ['style.css','account.css']) {
-    files.set(name, stripDemoRules(files.get(name), used, demoShell));
-  }
+  const [shell,reader] = await transactionSheets(files,cache);
   // The same local mark is also a CSS background. Match its request mode so
   // the browser can reuse the header's image without a second transfer.
   for (const name of ['index.html','live.js']) {
     const markup = files.get(name);
     files.set(name, markup.replace(/<img crossorigin (?=(?:alt="" )?src="mark\.svg")/g, '<img '));
   }
-  const layers = shellSheets.map(name => {
-    const css = files.get(name);
-    if (!css || /@(import|namespace|charset)\b/i.test(css)) throw Error('Review stylesheet: ' + name);
-    return css;
-  });
   for (const name of shellSheets) if (name !== 'live.css') files.delete(name);
-  // Pruning can leave empty media blocks. Remove them with the CSS parser.
-  const [shell,reader] = await Promise.all([
-    compactStyle(stripDemoRules(layers.join(''), used, demoPhone, true)),compactStyle(illustratedStyle),
-  ]);
   files.set('live.css',shell);
   files.set(readerSheet,reader);
   // Terms and privacy use one root-relative cascade, including their translated
@@ -645,28 +660,37 @@ export async function writeTree(files,out,network,surface,previous) {
   const dir = resolve(out);
   await mkdir(dir); // Existing output directories, including symlinks, must never be updated.
   try {
-    const pending = [...files].map(([name, bytes]) => [join(dir, name), bytes, name]);
-    const folders = new Set(pending.map(([file]) => dirname(file)));
+    const inputs = new Set();
+    const pending = [...files].map(([name, bytes]) => {
+      const shared = previous?.files.get(name) === bytes;
+      let input = shared ? previous.dir : origins.get(bytes);
+      // Exporting one buffer under two names must not create a hard link.
+      if (!shared && inputs.has(input)) input = undefined;
+      if (input) inputs.add(input);
+      return {file:join(dir,name), bytes, name, input, shared};
+    });
+    const folders = new Set(pending.map(({file}) => dirname(file)));
     folders.delete(dir);
     for (const path of folders) await mkdir(path, {recursive: true});
-    // Node can silently copy on APFS even with COPYFILE_FICLONE. Clone
-    // the newly built sibling once, in private staging. Only checked names
-    // are linked into the empty output and staging is removed before return.
+    // Node may silently copy on APFS even with COPYFILE_FICLONE. Clone the
+    // sibling directory and raw assets in one batch, with distinct inodes.
+    // Colliding input basenames and non-siblings use ordinary file copies.
     let staged;
-    if (previous && process.platform === 'darwin' && dirname(previous.dir) === dirname(dir)) {
+    if (process.platform === 'darwin' && inputs.size && (!previous || dirname(previous.dir) === dirname(dir)) &&
+        new Set([...inputs].map(path=>basename(path).toLowerCase())).size === inputs.size) {
       const {execFile} = await import('node:child_process');
       const {promisify} = await import('node:util');
-      staged = await mkdtemp(join(dir, '.assets-'));
-      await promisify(execFile)('/bin/cp', ['-cR', previous.dir + '/', staged]);
+      staged = await realpath(await mkdtemp(join(dir, '.assets-')));
+      await promisify(execFile)('/bin/cp', ['-cR', ...inputs, staged]);
     }
-    await mapFiles(pending, async ([file, bytes, name]) => {
-      if (!previous || previous.files.get(name) !== bytes) return writeFile(file, bytes, {flag: 'wx'});
-      // Independent inodes. On filesystems without reflinks Node copies the
-      // contents. Never trust a sibling file that changed after it was built.
-      if (staged) {
-        await link(join(staged, name), file);
-        if (!(await lstat(file)).isFile()) throw Error('Invalid shared asset: ' + name);
-      } else await copyFile(join(previous.dir, name), file, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    await mapFiles(pending, async ({file, bytes, name, input, shared}) => {
+      if (!input) return writeFile(file, bytes, {flag:'wx'});
+      // Reject an unexpected symlink before either linking or cloning.
+      const copy = staged ? join(staged, basename(input), shared ? name : '')
+        : shared ? join(realpathSync.native(input),name) : input;
+      if (realpathSync.native(copy) !== copy || !lstatSync(copy).isFile()) throw Error('Invalid shared asset: ' + name);
+      if (staged) linkSync(copy, file);
+      else await copyFile(copy, file, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
       if (!(await readFile(file)).equals(typeof bytes === 'string' ? Buffer.from(bytes) : bytes))
         throw Error('Shared release asset changed: ' + name);
     });

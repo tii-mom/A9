@@ -2,9 +2,6 @@ import { icon as originalIcon } from './icons.js';
 import { a9Markup } from './money.js';
 const custom = {
   book: '<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>',
-  play:'<path d="M6 4L20 12L6 20Z" fill="currentColor"/>',
-  pause:'<path d="M8 5v14M16 5v14" stroke-width="4"/>',
-  edit:'<path d="m15 5 4 4M4 16l-1 5 5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0Z"/>',
   share:'<path d="M12 3v12m-5-7 5-5 5 5M5 11H3v10h18V11h-2"/>',
   download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
   link:'<path d="m9 15 6-6m-5 9-1 1a4.95 4.95 0 0 1-7-7l4-4a5 5 0 0 1 6-1m2-2 1-1a5 5 0 0 1 7 7l-4 4a5 5 0 0 1-6 1"/>',
@@ -16,14 +13,20 @@ const custom = {
   flag: '<path d="M5 22V4c5-5 9 4 15-1v11c-5 5-10-4-15 1"/><path d="M5 4q2-1.8 5-.8v5.5q-3-1-5 .8Zm5 4.7q2.5.8 5 1v5.5q-2.5-.2-5-1Zm5-4.5q3 1 5-1.2v5.5q-2 2-5 1.2Z" fill="currentColor" stroke="none"/>',
   history: '<path d="M3 11a9 9 0 1 1 2 7M3 4v7h6M12 7v5l3 2"/>',
   refresh: '<path d="M21 3v6h-6M3 21v-6h6M4 9a8.5 8.5 0 0 1 14-3l3 3M20 15a8.5 8.5 0 0 1-14 3l-3-3"/>',
-  trend: '<path d="m2 17 7-7 4 4 8-9m-7 0h7v7"/>',
   target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1" fill="currentColor"/>',
   timer: '<path d="M9 2h6m-3 0v3m7 1 1-1m-8 8 3-4"/><circle cx="12" cy="13.5" r="8.5"/>',
   help: '<circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 4.5 2.6c-1.1.5-1.5 1.1-1.5 2.4M12 17h.01"/>',
-  line: '<path d="M3 3v17h18M6 14l5-6 4 4 6-8"/>',
-  minus:'<path d="M5 12h14"/>',
   cards:'<rect x="8" y="4" width="13" height="17" rx="2"/><path d="M5 18 2 5a2 2 0 0 1 2-2l7-1m1 14h5"/>',
-  coins:'<ellipse cx="9" cy="6" rx="7" ry="3"/><path d="M2 6v9c0 2 4 3 6 3m8-12v3M2 10c0 2 3 3 6 3"/><circle cx="16" cy="16" r="6"/><path d="M16 14v4"/>'
+  // Both live builds define the transaction flag. Only the demo uses these controls.
+  ...(typeof __A9_TRANSACTION_UI__ === 'undefined' && {
+    play:'<path d="M6 4L20 12L6 20Z" fill="currentColor"/>',
+    pause:'<path d="M8 5v14M16 5v14" stroke-width="4"/>',
+    edit:'<path d="m15 5 4 4M4 16l-1 5 5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0Z"/>',
+    trend: '<path d="m2 17 7-7 4 4 8-9m-7 0h7v7"/>',
+    line: '<path d="M3 3v17h18M6 14l5-6 4 4 6-8"/>',
+    minus:'<path d="M5 12h14"/>',
+    coins:'<ellipse cx="9" cy="6" rx="7" ry="3"/><path d="M2 6v9c0 2 4 3 6 3m8-12v3M2 10c0 2 3 3 6 3"/><circle cx="16" cy="16" r="6"/><path d="M16 14v4"/>'
+  }),
 };
 export function icon(name, size=20) {
   return custom[name] ? `<svg class="a9-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${custom[name]}</svg>` : originalIcon(name, size);

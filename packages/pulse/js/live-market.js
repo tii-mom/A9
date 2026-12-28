@@ -67,16 +67,17 @@ export function updateTrade(app,t,query) {
   return true;
 }
 
-function trade(view,t,experience) {
+function trade(view,t) {
   const tabs = [['buy',t('买卡','Buy')],['sell',t('卖卡','Sell')],['orders',t('订单','Orders')]];
   const selected = tradeView(view);
   const links = choices(tabs, selected, tradeRoute, tradeLabel(t), 'm-subtabs');
+  if (__A9_TRANSACTION_UI__) return links;
   const messages = {
     buy: t('暂不能查看在售卡或买卡。','Listings and purchases are unavailable.'),
     sell: t('暂不能查看持卡或寄售。','Your cards and listing tools are unavailable.'),
     orders: t('暂不能查单或撤单。','Order history and cancellations are unavailable.'),
   };
-  return experience ? links : links + readOnly(messages[selected],t);
+  return links + readOnly(messages[selected],t);
 }
 
 export function market(data, t, query = {}, experience = null) {
@@ -86,16 +87,17 @@ export function market(data, t, query = {}, experience = null) {
     <div class="m-top">
       <h1>${t('市场','Market')}</h1>
       ${choices(tabs, tab, '#/market?tab=', t('市场分类','Market categories'), 'm-tabs')}
-      ${experience ? experience.marketTools(t) : ''}
-      ${!experience && tab === 'chests' ? `<div class="m-wallet">${icon('eye',18)} ${t('暂不能下单','Ordering unavailable')}</div>` : ''}
+      ${__A9_TRANSACTION_UI__ ? experience.marketTools(t) : ''}
+      ${!__A9_TRANSACTION_UI__ && tab === 'chests' ? `<div class="m-wallet">${icon('eye',18)} ${t('暂不能下单','Ordering unavailable')}</div>` : ''}
     </div>
-    ${tab === 'chests' ? chests(data.skus,t) : tab === 'trade' ? trade(query.view,t,experience) : experience ? '' :
+    ${tab === 'chests' ? chests(data.skus,t) : tab === 'trade' ? trade(query.view,t) : __A9_TRANSACTION_UI__ ? '' :
       readOnly(t('暂不能合成冲关卡。','Card fusion is unavailable.'),t)}
   </section>`;
 }
 
 // Shared by the offer and the verified payment review. Never derive a quote from display text.
 export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.baseA9Raw) {
+  const amount = a9Display(received);
   const beforeLaunch = config.network==='mainnet' && config.poolState?.currentRoundId===0;
   const notice = beforeLaunch
     ? t('第 1 轮尚未开始。A9 还没有公开交易池，可能卖不出去。',
@@ -108,7 +110,7 @@ export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.base
       <small>${t('钱包网络费另计','Wallet network fee extra')}</small>
     </div></div>
     <div class="buy-line"><span>${t('钱包实收','To wallet')}</span>
-      <strong title="${html(a9Display(received).exact)}">${html(a9Display(received).text)} A9</strong></div>
+      <strong title="${html(amount.exact)}">${html(amount.text)} A9</strong></div>
     <div class="buy-line"><span>${t('金库固定赠卡','Fixed Vault cards')}</span>
       <strong>${html(guaranteed(sku,t))}</strong></div>
     <p>${t('冲关时需另备与卡面总额相同的 A9。','Entering a round requires A9 equal to the cards’ face value.')}
@@ -118,8 +120,6 @@ export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.base
 
 export function chestDetail(sku,t,config) {
   const cards = guaranteed(sku,t);
-  const amount = a9Display(sku.baseA9Raw);
-  const unknown = t('待核实','Unverified');
   if (config && sku.chestRewardVersion==='fixed-2x-v1' && cards) {
     return `<div class="m-live-detail">
       ${buySummary(sku,t,config)}
@@ -133,6 +133,8 @@ export function chestDetail(sku,t,config) {
       <p class="m-final">${icon('shieldAlert',17)}${t('暂不能下单，请勿转账。','Ordering unavailable. Do not send funds.')}</p>
     </div>`;
   }
+  const amount = a9Display(sku.baseA9Raw);
+  const unknown = t('待核实','Unverified');
   return `<div class="m-live-detail">
     <div class="m-unbox" data-metal="${html(sku.tier)}">
       ${chestArt(sku)}

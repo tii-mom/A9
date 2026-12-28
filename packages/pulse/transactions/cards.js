@@ -1,5 +1,5 @@
 import { a9Line, raw, scale } from '../js/money.js';
-import {workbench,element,billRow} from './workbench.js';
+import {workbench,element,billRow,note,transactionList} from './workbench.js';
 import { cardFace, icon } from '../js/primitives.js';
 import { reference, foldedReference, bindReferenceIcons } from './verification.js';
 import { failureNotice } from './notices.js';
@@ -94,7 +94,6 @@ export function lockedPlan(original, response, wallet, settings) {
 }
 
 const node = (tag, css, text) => element(tag, css || null, text);
-const note = label => node('p', 'muted', label);
 const row = (label, value, exact) => billRow(label, value, exact, null);
 function panel(title, spec, badge) {
   const el = node('section', badge ? 'panel tx-block trade-order' : 'panel tx-block');
@@ -111,12 +110,10 @@ function panel(title, spec, badge) {
 }
 
 export async function renderCards({ host, t, client, config, tab, view, wallet, canPay, present, onFusion, onChange, tier:filter }) {
-  const root = node('div', 'tx-list exchange');
-  host.replaceChildren(root);
+  const {root,active,button} = transactionList(host,'tx-list exchange',failure);
   const settings = config?.questCards || {};
   const team = address(settings.teamWalletAddress);
   const signedIn = Boolean(wallet && address(wallet) === wallet);
-  const active = () => root.isConnected && host.contains(root);
   const fees = marketFeeConfig(settings);
   const enabled = key => active() && signedIn && canPay === true && config?.network === 'mainnet' &&
     config.protocolVersion === 'v17.5' && settings.enabled === true && settings[key] === true &&
@@ -143,29 +140,6 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       case 'LISTING_UNAVAILABLE': return t('这张卡已被锁定或下架，请刷新列表。','Listing unavailable. Refresh the list.');
       default: return t('暂时无法确认结果，请稍后查看记录。','Result pending. Check your records shortly.');
     }
-  }
-
-  function button(label, action, primary = false) {
-    const el = node('button', 'btn' + (primary ? ' primary wide' : ''), label);
-    el.type = 'button';
-    let status;
-    el.addEventListener('click', async () => {
-      if (!active() || el.disabled || !root.contains(el)) return;
-      el.disabled = true;
-      if (primary) el.setAttribute('aria-busy','true');
-      status?.remove();
-      try {
-        await action(el);
-      } catch (error) {
-        status = note(failure(error));
-        status.setAttribute('role','status');
-        el.after(status);
-      } finally {
-        if (primary) el.removeAttribute('aria-busy');
-        el.disabled = false;
-      }
-    });
-    return el;
   }
 
   async function load(parent, fetchAndRender) {
@@ -279,18 +253,26 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     block.append(refs);
     return refs;
   }
+  // One clock for the current view. A filter swap drops the old rows
+  // immediately instead of holding every detached subtree until the next tick.
+  let timer;
+  function tick() {
+    timer=undefined;
+    if (active()) for (const clock of root.querySelectorAll('.clock:not(.expired)')) updateClock(clock);
+  }
+  function updateClock(clock) {
+    const diff=Math.max(0,clock.dataset.end-now());
+    clock.textContent=diff?t('剩余 ','Time left ')+Math.floor(diff/60)+':'+String(diff%60).padStart(2,'0'):
+      t('已到期 · 核对原订单','Expired · Check original order');
+    if (!diff) clock.classList.add('expired');
+    else timer ??= setTimeout(tick,1000);
+  }
   function countdown(block,end) {
     if(!Number.isSafeInteger(end))return;
-    const remaining=node('b','clock');
-    block.append(remaining);
-    const tick=()=>{
-      const diff=Math.max(0,end-now());
-      remaining.textContent=diff?t('剩余 ','Time left ')+Math.floor(diff/60)+':'+String(diff%60).padStart(2,'0'):
-        t('已到期 · 核对原订单','Expired · Check original order');
-      if (!diff) remaining.classList.add('expired');
-      if(diff>0) setTimeout(()=>{if(active() && block.isConnected)tick();},1000);
-    };
-    tick();
+    const clock=node('b','clock');
+    clock.dataset.end=end;
+    block.append(clock);
+    updateClock(clock);
   }
   const art=item=>{
     const image=node('div','small-face');
@@ -610,7 +592,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     }));
   }
 
-  function fusion(cards) {
+  function fusion(groups) {
     const blocks = [];
     for (const tier of tiers.slice(0,4)) {
       const recipe = settings.fusionRecipes?.[tier];
@@ -618,8 +600,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         recipe.recipeVersion !== 'v3' || recipe.requiredCount !== 10 || !amount(recipe.feeA9Raw)) continue;
       const {toTier,requiredCount,feeA9Raw:total} = recipe;
       for (const bound of tier === 'T1' ? [false,true] : [false]) {
-        const group = cards.filter(c=>c.tier === tier && c.fusable === true && c.tradable === !bound &&
-          (!bound || c.sourceKind === 'NEWBIE_FREE'));
+        const group = groups[bound ? 'starter' : tier] || [];
         const title=tier+' → '+toTier;
         const ready=group.length>=requiredCount;
         const block=node('article','panel forge-row'+(ready?' ready':''));
@@ -684,27 +665,21 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         }
         // Keep every card ID searchable inside the native disclosure. Only
         // the default selection needs live controls until it is expanded.
-        function choice(label,checked) {
-          const box = node('input');
-          box.type = 'checkbox';
-          box.value = group[boxes.length].cardId;
-          box.checked = checked;
-          box.disabled = !checked;
-          label.append(box);
-          boxes.push(box);
-        }
         details.append(summary);
-        const remaining = [];
-        for (const card of group) {
-          const label = node('label','bill-row', card.cardId);
-          if (boxes.length < requiredCount) choice(label,true);
-          else remaining.push(label);
-          details.append(label);
+        for (const id of group) details.append(node('label','bill-row',id));
+        function reveal(end) {
+          for(let i=boxes.length;i<end;i++){
+            const box=node('input');
+            box.type='checkbox';
+            box.value=group[i];
+            box.checked=i<requiredCount;
+            box.disabled=!box.checked;
+            details.children[i+1].append(box);
+            boxes.push(box);
+          }
         }
-        function expand() {
-          for (const label of remaining) choice(label,false);
-          remaining.length = 0;
-        }
+        reveal(requiredCount);
+        const expand=()=>reveal(group.length);
         // Populate before native activation, or on a find-in-page reveal.
         summary.addEventListener('click',expand,{once:true});
         details.addEventListener('toggle',expand,{once:true});
@@ -807,39 +782,48 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       const path=market+'?view=page'+(tier?'&tier='+encodeURIComponent(tier):'');
       // Reuse controls only for this response object in this tier. Never
       // move a pending action or its retry key to a new listing snapshot.
-      let visible=new Map();
+      const tiles=new Map();
       await collection(page,[path],(content,[items],paint)=>{
         loading.remove();
         repaint=paint;
-        const matching=items.filter(o=>o.status==='OPEN' && (!tier||o.tier===tier) && tiers.includes(o.tier) &&
-          cardId.test(o.cardId) && listingId.test(o.listingId) && amount(o.askA9Raw) && amount(o.faceValueRaw));
+        const matching=items.filter(o=>{
+          if(o.status==='OPEN' && (!tier||o.tier===tier) && tiers.includes(o.tier) &&
+              typeof o.cardId==='string' && cardId.test(o.cardId) && typeof o.listingId==='string' &&
+              listingId.test(o.listingId) && amount(o.askA9Raw) && amount(o.faceValueRaw)) return true;
+          tiles.set(o.listingId,null);
+          return false;
+        });
+        // Canonical positive decimal strings sort exactly by length then
+        // digits, including amounts too large to represent as Numbers.
+        const sortBy=sort.selectedIndex;
         matching.sort((a,b)=>{
-          if(sort.selectedIndex===2)return b.createdAt-a.createdAt;
-          const ratio=sort.selectedIndex===1;
-          const delta=BigInt(a.askA9Raw)*(ratio?BigInt(b.faceValueRaw):1n)-BigInt(b.askA9Raw)*(ratio?BigInt(a.faceValueRaw):1n);
-          return delta<0n?-1:delta>0n?1:0;
+          if(sortBy===2)return b.createdAt-a.createdAt;
+          const x=a.askA9Raw, y=b.askA9Raw;
+          if(sortBy!==1 || a.faceValueRaw===b.faceValueRaw)
+            return x.length-y.length || (x<y?-1:x>y?1:0);
+          const left=BigInt(x)*BigInt(b.faceValueRaw),right=BigInt(y)*BigInt(a.faceValueRaw);
+          return left<right?-1:left>right?1:0;
         });
         const grid=node('div','offer-grid');
-        const previous=visible;
-        visible=new Map();
         for(const [i,item] of matching.entries()){
-          let tile=previous.get(item);
-          if(!tile || tile.price!==item.askA9Raw) tile=purchase(item,i,paint);
+          let tile=tiles.get(item.listingId);
+          if(!tile || tile.price!==item.askA9Raw) {
+            tile=purchase(item,i,paint);
+            tiles.set(item.listingId,tile);
+          }
           else if(tile.number && tile.index!==i){
             tile.number.textContent=position(item,i);
             tile.index=i;
           }
-          visible.set(item,tile);
           grid.append(tile.card);
         }
         content.replaceChildren(matching.length?grid:note(t('暂无挂单。','No listings.')));
       },(items,batch)=>{
         // A repriced listing can move past the cursor between reads. Keep the
         // first snapshot and its retry key until the user refreshes this tier.
-        const seen=new Set(items.map(item=>item.listingId));
         for(const item of batch){
-          if(!item || seen.has(item.listingId))continue;
-          seen.add(item.listingId);
+          if(!item || tiles.has(item.listingId))continue;
+          tiles.set(item.listingId,null);
           items.push(item);
         }
       });
@@ -857,15 +841,28 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   if(!enabled(tab==='fusion'?'fuseEnabled':'marketEnabled')) root.append(note(readOnly));
   await load(root,async()=>{
     const [res,offers]=await Promise.all([client.get('/api/cards/mine'),tab==='fusion'?null:client.get(market+'?view=floors').catch(()=>null)]);
-    const cards=res.cards.filter(c=>c.status==='OWNED' && tiers.includes(c.tier) && cardId.test(c.cardId) &&
-      (!c.ownerWalletKey || c.ownerWalletKey===wallet));
-    if(tab==='fusion')return fusion(cards);
-    const groups=tiers.flatMap(tier=>{
-      const inventory=cards.filter(c=>c.tier===tier && c.tradable===true && amount(c.faceValueRaw) &&
-        c.faceValueRaw===settings.tiers?.[tier]?.faceValueRaw);
-      const item=inventory[0];
-      if(!item)return [];
-      const block=panel(tier+t(' 可交易 × ',' tradable × ')+inventory.length,item);
+    // Keep only the card IDs needed by fusion, or one representative and
+    // a count per sale tier. The shared /mine response can then be collected.
+    const inventory=Object.create(null);
+    for(const c of res.cards){
+      if(c?.status!=='OWNED' || !tiers.includes(c.tier) || typeof c.cardId!=='string' || !cardId.test(c.cardId) ||
+          (c.ownerWalletKey && c.ownerWalletKey!==wallet))continue;
+      if(tab==='fusion'){
+        const starter=c.tier==='T1' && c.tradable===false && c.sourceKind==='NEWBIE_FREE';
+        if(c.fusable!==true || (c.tradable!==true && !starter))continue;
+        const key=starter?'starter':c.tier;
+        (inventory[key] ??= []).push(c.cardId);
+      }else if(c.tradable===true && amount(c.faceValueRaw) && c.faceValueRaw===settings.tiers?.[c.tier]?.faceValueRaw){
+        const group=inventory[c.tier] ??= {item:c,count:0};
+        group.count++;
+      }
+    }
+    if(tab==='fusion')return fusion(inventory);
+    const groups=[];
+    for(const tier of tiers){
+      if(!inventory[tier])continue;
+      const {item,count}=inventory[tier];
+      const block=panel(tier+t(' 可交易 × ',' tradable × ')+count,item);
       block.classList.add('sale-card');
       block.append(row(t('单卡额度','Face value'),...a9(item.faceValueRaw)));
       const floor=offers?.floorByTier?.[tier]?.floorA9Raw || offers?.items?.find(o=>o.tier===tier && o.status==='OPEN')?.askA9Raw;
@@ -873,13 +870,14 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       const ids=details(block,t('卡号明细','Card ID'),'id',item.cardId);
       ids.prepend(node('small','',t('本次上架 1 张','Listing one card')));
       if(enabled('marketEnabled'))priceEditor(block,item,null,()=>renderCards({host,t,client,config,tab,view,wallet,canPay,present,onFusion,onChange,tier}));
-      return [{tier,block}];
-    });
+      if(tier===filter)groups.unshift(block);
+      else groups.push(block);
+    }
     if(!groups.length){
       const link=node('a','btn',t('暂无可交易卡 · 去开宝箱','No tradable cards · Browse chests'));
       link.href='#/market';
       return [link];
     }
-    return groups.sort((a,b)=>Number(b.tier===filter)-Number(a.tier===filter)).map(o=>o.block);
+    return groups;
   });
 }

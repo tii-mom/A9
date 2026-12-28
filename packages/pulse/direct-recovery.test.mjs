@@ -182,6 +182,10 @@ async function fixture(t, fault = {}) {
 
 test('V1 first connection can be cancelled and retried without authorizing a purchase', async t=>{
   const f = await fixture(t,{signedOut:true,cancelFirst:true});
+  const thumb=f.page.locator('dialog[open] .direct-detail .buy-total .m-chest-art[data-metal=silver][style*="--atlas"]');
+  await thumb.waitFor({state:'visible'});
+  assert.match(await thumb.evaluate(el=>getComputedStyle(el,'::before').backgroundImage),
+    /^url\(".+\/chests\/cases\.(?:avif|webp)(?:\?[^"]*)?"\)$/);
   assert.match(await f.buy.innerText(),/连接钱包，继续购买 · 5\.05 GRAM/);
   await f.buy.click();
   await f.notice.filter({hasText:/已取消连接/}).waitFor({state:'attached'});
