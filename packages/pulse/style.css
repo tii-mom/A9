@@ -28,7 +28,7 @@ em{font-style:normal}
 b,strong{font-weight:600}
 .container,main{width:min(var(--width),92%);margin-inline:auto}
 main{padding:28px 0 44px}
-.panel{background:var(--panel);border-radius:var(--round);min-width:0;box-shadow:inset 0 1px 0 #ffffff0b}
+.panel{background:var(--panel);border-radius:var(--round);min-width:0}
 .btn,.circle,.account,.top nav a,.actions>a,.actions button,.inline,.arrow{display:inline-flex;align-items:center;justify-content:center;gap:9px;font-weight:500}
 .btn{background:var(--tile);padding:11px 21px;min-height:46px;border-radius:48px;font-weight:550;line-height:1.4;text-align:center}
 .btn.primary{color:var(--on-green);background:var(--green);font-weight:650}
@@ -51,14 +51,13 @@ header{border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
 .brand{display:grid;place-items:center;width:46px;height:46px;margin-left:-5px}
 .brand img{width:46px;height:46px;object-fit:contain}
 .top nav{--gap:9px;display:flex;gap:var(--gap);align-items:center;position:relative;isolation:isolate}
-.top nav:before{content:"";position:absolute;z-index:-1;left:0;width:calc((100% - 2 * var(--gap))/3);height:45px;border-radius:32px;background:var(--green);transform:translateX(calc(var(--active,0) * (100% + var(--gap))));transition:transform .29s cubic-bezier(.25,.8,.15,1)}
-.top nav a[aria-current]{color:var(--on-green);background:transparent}
+.top nav a[aria-current]{background:transparent}
 .top nav a:active{transform:none}
-.top nav a{width:112px;border-radius:30px;position:relative;height:45px;font-size:15px}
+.top nav a{width:112px;position:relative;height:45px;font-size:15px}
 .tools{justify-content:flex-end;gap:15px}
 .bell{position:relative}
 .bell.unread:after{content:"";background:var(--green);width:7px;height:7px;border:2px solid var(--bg);border-radius:50%;position:absolute;top:7px;right:9px}
-.account{white-space:nowrap;gap:13px;border-radius:45px;border:1px solid var(--edge);font-size:14px;padding:4px 4px 4px 17px}
+.account{white-space:nowrap;border-radius:45px;border:1px solid var(--edge);font-size:14px;padding:4px 4px 4px 17px}
 .account img{border-radius:50%}
 .page-head{margin-bottom:22px}
 .title{gap:17px}
@@ -77,10 +76,9 @@ header{border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
 .growth{font-size:13px;gap:5px;padding:4px 10px;background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .quote{margin:10px 0 19px;gap:6px}
 .quote strong{font-size:clamp(30px,3.55vw,48px);letter-spacing:-.048em;line-height:1.18;font-weight:520}
-.ranges{gap:4px}
 .ranges button{font-size:13px;min-height:36px;min-width:38px;padding:0 12px;color:var(--muted);border-radius:30px;white-space:nowrap}
 .ranges [aria-pressed=true]{background:var(--tile);color:var(--ink);font-weight:500}
-.ranges .chart-type{display:grid;place-content:center;min-width:36px;padding:0;margin-left:4px;border-radius:50%;border:1px solid var(--edge);color:var(--ink)}
+.ranges .chart-type{display:grid;place-content:center;min-width:36px;padding:0;border-radius:50%;border:1px solid var(--edge);color:var(--ink)}
 .plot{flex:1;position:relative;min-height:140px;cursor:crosshair;touch-action:pan-y}
 .plot>.btn{position:absolute;top:50%;left:50%;translate:-50% -50%;white-space:nowrap}
 .plot[aria-busy] svg{width:100%;height:90%;opacity:.48}
@@ -108,7 +106,7 @@ header{border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
 .participate h2{font-size:25px}
 .participate p{color:var(--muted);font-size:15px;margin:7px 0 25px}
 .participate .btn{min-width:183px;gap:26px;min-height:50px;font-size:16px}
-.fan{pointer-events:none;position:absolute;right:6%;bottom:-1%;width:40%;height:100%;z-index:-1}
+.fan{pointer-events:none;position:absolute;z-index:-1}
 .pass{width:100%;position:relative;aspect-ratio:.72;display:block;border-radius:10% / 7.2%;background:var(--paper);color:var(--print);overflow:hidden;container-type:inline-size;box-shadow:0 8px 16px #0003,inset 0 1px 1px #ffffff9c,inset 0 -2px 2px #0004}
 .pass-1{--rank:1;--paper:linear-gradient(132deg,#bcc4cd,#f9fcff 29%,#a8b2ba 67%,#f4fcff);--print:#141c20}
 .pass-2{--rank:2;--paper:linear-gradient(125deg,#98ff73,#34ef32 32%,#1fd528 68%,#78ff77);--print:#061c0a}
@@ -134,15 +132,15 @@ header{border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
 @media (hover:hover){
 :is(.collectible,.m-trade,.participate):is(:hover,:focus-within) .pass:before,.big-card .pass:before{animation:polish .65s ease both}
 }
-.fan .pass{position:absolute;width:53%;top:20%;left:22%;transform-origin:50% 80%;transition:transform .42s cubic-bezier(.22,.72,.2,1);box-shadow:-5px 0 14px #0004,0 10px 18px #0003,inset 0 1px 2px #fffa,inset 0 0 0 1px #fff3}
+.fan .pass{position:absolute;width:53%;top:20%;left:22%;transform-origin:50% 80%;transition:transform .42s cubic-bezier(.22,.72,.2,1)}
 .fan .pass:first-child{transform:translate(-31%,14%) rotate(-23deg)}
 .fan .pass:nth-child(2){transform:translate(0,-4%) rotate(-4deg)}
 .fan .pass:last-child{transform:translate(33%,12%) rotate(16deg)}
 .arrow{border-color:var(--line);width:38px;height:38px;position:relative}
 .arrow:before{content:"";position:absolute;inset:-3px}
-.past{display:flex;flex-direction:column;justify-content:center;gap:5px}
+.past{display:flex;flex-direction:column;justify-content:center}
 .past .between{margin-bottom:8px}
-.history-item{display:grid;width:100%;grid-template-columns:max-content 1fr 48px;gap:16px;align-items:center;min-height:39px;text-align:left;font-size:14px}
+.history-item{display:grid;width:100%;grid-template-columns:max-content 1fr 48px;gap:16px;align-items:center;text-align:left;font-size:14px}
 .history-item b{text-align:right;white-space:nowrap;font-weight:500}
 .history-item b span{color:var(--muted);font-weight:400;font-size:13px}
 .strip{display:grid;grid-template-columns:repeat(12,1fr);gap:5px}
@@ -169,7 +167,6 @@ header{border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
 dialog{color:var(--ink);background:var(--panel);border:none;padding:0;max-width:100%;overscroll-behavior:contain}
 dialog[open]{animation:appear .19s ease-out}
 dialog::backdrop{background:#020508b0;backdrop-filter:blur(5px)}
-.sheet{padding:var(--pad)}
 .sheet-head,.bill-row,.choice,.step,.pair{display:flex;align-items:center;gap:12px}
 .sheet-head,.bill-row{justify-content:space-between}
 .sheet-head h2,.bill-row strong{overflow-wrap:anywhere}
@@ -228,15 +225,13 @@ dialog::backdrop{background:#020508b0;backdrop-filter:blur(5px)}
 }
 @media(max-width:760px){
 :root{--pad:19px;--space:14px;--round:24px}
-.top{height:66px;display:flex;justify-content:space-between}
+.top{display:flex;justify-content:space-between}
 .brand,.brand img{width:44px;height:44px}
 .container,main{width:calc(100% - 36px);max-width:550px}
 main{padding:13px 0 calc(115px + env(safe-area-inset-bottom))}
 .tools{gap:9px}
-.top nav{--gap:0px;position:fixed;bottom:calc(16px + env(safe-area-inset-bottom));left:50%;width:min(calc(100% - 30px),472px);translate:-50% 0;z-index:10;justify-content:center;border-radius:40px}
-.top nav:before{height:46px}
-.top nav:after{content:"";position:absolute;z-index:-3;inset:-5px;border-radius:40px}
-.top nav a{flex:1;max-width:162px;gap:7px;height:46px;font-size:14px}
+.top nav{--gap:0px;position:fixed;left:50%;translate:-50% 0;z-index:10;justify-content:center}
+.top nav a{flex:1;max-width:162px;gap:7px}
 .account{font-size:13px}
 h1{font-size:26px}
 h2{font-size:20px}
@@ -247,7 +242,7 @@ h2{font-size:20px}
 .status i{width:6px;height:6px}
 .actions{gap:5px}
 .actions button{font-size:0;min-width:44px;gap:0}
-.actions a{font-size:13px;gap:5px;padding:0 11px;min-height:40px;height:auto}
+.actions a{font-size:13px;gap:5px;padding:0 11px;height:auto}
 .actions a svg:last-child{display:none}
 .dashboard{grid-template-columns:1fr}
 .suffix{display:none}
@@ -256,27 +251,25 @@ h2{font-size:20px}
 .chart{grid-row:1;min-height:unset;height:300px;padding-block:16px;position:relative}
 .chart:not(.expanded){height:auto}
 .chart:not(.expanded) .ranges{display:none}
-.chart:not(.expanded) .plot{position:absolute;top:50%;right:43px;translate:0 -50%;height:50px;min-height:0;width:clamp(64px,24vw,135px);pointer-events:none}
+.chart:not(.expanded) .plot{position:absolute;right:43px;translate:0 -50%;height:50px;min-height:0;width:clamp(64px,24vw,135px);pointer-events:none}
 .chart-toggle{z-index:1;position:absolute;inset:0 0 auto;width:100%;height:100%;border-radius:var(--round);display:flex;align-items:center;justify-content:flex-end;padding-right:15px;color:var(--muted)}
 .chart-toggle svg{transform:rotate(90deg);transition:transform .24s}
 .expanded .chart-toggle svg{transform:rotate(-90deg)}
 .chart-toggle:not(:disabled):active{transform:none}
 .quote{margin:5px 0 12px;display:contents}
-.chart-head{gap:8px;flex-wrap:wrap}
 .chart-head h2{font-size:15px}
 .growth{font-size:12px;padding:3px 7px}
 .quote strong{font-size:clamp(22px,7vw,34px);margin-top:5px}
 .chart-head .growth{gap:4px}
 .ranges{justify-content:flex-start;margin:9px 0 8px;gap:6px}
-.ranges button{min-height:32px;padding:0 12px}
-.ranges .chart-type{margin-left:auto;width:39px;height:39px}
+.ranges button{padding:0 12px}
 .plot{min-height:112px}
 .plot text{font-size:11px}
 .participate,.past{padding:var(--pad);min-height:170px}
 .participate h2{font-size:20px}
-.participate p{max-width:56%;margin:5px 0 13px;line-height:1.55;font-size:13px}
+.participate p{margin:5px 0 13px;line-height:1.55;font-size:13px}
 .btn,.participate .btn{min-width:0;min-height:44px;padding:10px 17px;font-size:14px;gap:10px}
-.fan .pass{top:14%;bottom:auto;width:62%}
+.fan .pass{bottom:auto;width:62%}
 :lang(en) .participate .btn{gap:6px;padding-inline:13px}
 .actions button{position:relative}
 .actions button:after,.ranges button:after{content:"";position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);width:100%;height:44px}
@@ -288,7 +281,6 @@ h2{font-size:20px}
 .record{font-size:13px;gap:8px;flex-wrap:wrap}
 .bill-row{font-size:14px}
 dialog{margin:auto auto 0}
-.sheet{padding-bottom:calc(24px + env(safe-area-inset-bottom))}
 #notice{bottom:calc(94px + env(safe-area-inset-bottom))}
 }
 @media(max-width:383px){
@@ -300,11 +292,9 @@ dialog{margin:auto auto 0}
 h1{font-size:22px}
 .status{font-size:11px}
 .history-item{gap:7px;font-size:12px;grid-template-columns:max-content 1fr 42px}
-.participate p{max-width:55%;font-size:12px}
-.fan{right:8%;width:34%}
+.participate p{font-size:12px}
 .participate .btn{padding-inline:13px;gap:8px}
 :lang(en) .participate .btn svg{display:none}
-.fan .pass{top:20%}
 .participate p{max-width:52%}
 .top nav a{gap:6px}
 .chart-head .growth svg{display:none}
@@ -317,7 +307,7 @@ h1{font-size:22px}
 .chart{padding-block:12px}
 .page-head{margin-bottom:10px}
 main{padding-top:9px}
-.participate{padding-block:15px;min-height:156px}
+.participate{padding-block:15px}
 }
 @media(min-width:941px) and (max-height:830px){
 .top{height:76px}
@@ -335,7 +325,9 @@ main{padding-top:25px}
 .meter i{display:block;height:100%;width:var(--progress);background:var(--accent);transform-origin:left;animation:fill-bar .4s cubic-bezier(.23,.86,.27,1)}
 @keyframes fill-bar{from{transform:scaleX(.14)}}
 @media(prefers-reduced-motion:reduce){
-*,*:before,*:after{animation:none!important;transition:none!important}
+/* Reset names, durations and delays to their native defaults. A zero-duration
+   transition with zero delay never starts, even on an interactive control. */
+*,*:before,*:after{animation:initial!important;transition:initial!important}
 }
 .locale,.privacy{display:flex;align-items:center;justify-content:center;gap:6px;height:44px;min-width:44px;font-size:14px;font-weight:500;border-radius:28px}
 .locale{color:var(--muted);padding-inline:8px}
@@ -350,7 +342,7 @@ main{padding-top:25px}
 .ranges:after{z-index:-2;background:var(--bg);opacity:.6;width:calc(3*var(--size) + 10px);height:42px;margin-top:-21px;left:-3px}
 .ranges [data-min]{min-width:var(--size);padding:0}
 .ranges button[aria-pressed=true]{background:none}
-.ranges .chart-type{margin-left:11px;width:40px;height:40px}
+.ranges .chart-type{width:40px;height:40px}
 .participate p{letter-spacing:0}
 .participate .primary{padding-right:13px}
 .participate .primary svg{box-sizing:content-box;padding:6px;background:var(--on-green);color:var(--green);border-radius:50%}
@@ -364,8 +356,7 @@ main{padding-top:25px}
 }
 .record [data-private]{color:inherit}
 @media(min-width:761px){
-.top nav{background:var(--panel);border-radius:44px;--gap:1px}
-.top nav:after{content:"";position:absolute;inset:-5px;border-radius:44px;background:var(--panel);z-index:-3;border:1px solid #ffffff0a}
+.top nav{border-radius:44px;--gap:1px}
 .quote{margin-top:13px}
 .chart .ranges{margin-right:1px}
 .participate .primary{padding-block:8px}
@@ -384,9 +375,9 @@ main{padding-top:25px}
 .locale{font-size:13px;gap:5px}
 .chart-head h2 i{width:22px;height:22px;margin:0}
 .chart-head h2{gap:4px}
-.chart-head{gap:7px}
+.chart-head{gap:7px;flex-wrap:wrap}
 .chart-head .growth{font-size:12px}
-.ranges{margin-block:15px 12px;--size:64px}
+.ranges{margin-block:15px 12px}
 .ranges .chart-type{margin-left:auto}
 .ranges [data-min]{height:36px}
 .participate .primary{padding-block:8px;padding-right:10px}
@@ -438,7 +429,6 @@ main{padding-top:25px}
 .loading i:nth-child(3){opacity:.35}
 @media(max-width:760px){
 .top{position:relative}
-.top nav a:focus-visible{outline-offset:-2px}
 }
 @media(max-width:375px){
 .tools{gap:6px}
@@ -493,7 +483,7 @@ html{scroll-padding-bottom:calc(93px + env(safe-area-inset-bottom))}
 header{padding-top:env(safe-area-inset-top)}
 .panel,.sheet-head{--sheet-edge:inset 0 1px 0 var(--rim),inset 0 0 0 1px var(--quiet)}
 .panel{box-shadow:var(--sheet-edge)}
-.btn.primary,.top nav:before{box-shadow:inset 0 1px 1px #ffffff56,inset 0 -1px 1px #0001}
+.btn.primary{box-shadow:inset 0 1px 1px #ffffff56,inset 0 -1px 1px #0001}
 .account{gap:11px;background:var(--quiet);border-color:var(--rim)}
 .bell{border-color:var(--rim);background:var(--quiet)}
 .title .status{position:relative}
@@ -534,7 +524,6 @@ button.entry-risk>svg:last-child{margin-left:auto}
 .entry-risk{min-height:43px}
 }
 @media(max-width:760px){
-.top nav:after{background:color-mix(in srgb,var(--panel) 94%,var(--bg));box-shadow:0 8px 24px #0002,0 2px 4px #0001,inset 0 1px 0 var(--rim),inset 0 0 0 1px var(--quiet)}
 .actions a{min-height:42px}
 .participate{padding-block:16px 0;gap:13px;min-height:189px}
 .participate p{margin-block:4px 11px}
@@ -563,7 +552,7 @@ button.entry-risk>svg:last-child{margin-left:auto}
 }
 .bounds{display:flex;justify-content:space-between;gap:6px;line-height:1.15;margin-top:12px;margin-bottom:-5px}
 .bounds button{display:flex;align-items:center;gap:7px;position:relative;font-size:13px;color:var(--muted);min-height:27px;font-weight:450}
-.bounds button:after{content:"";position:absolute;inset:-6px 0}
+.bounds button:after{content:"";position:absolute}
 .bounds b{font-weight:500;letter-spacing:-.02em;color:var(--ink)}
 .bounds button:hover b{color:var(--accent)}
 .bounds button:before{content:"";width:6px;height:6px;border-left:1.5px solid currentColor;border-top:1.5px solid currentColor;transform:rotate(225deg) translateY(2px)}
@@ -643,7 +632,7 @@ main{padding-top:5px}
  .ranges{--size:51px}
 }
 .chart .plot{font-variant-numeric:tabular-nums}
-.chart .plot:focus-visible{outline-offset:6px;border-radius:8px}
+.chart .plot:focus-visible{border-radius:8px}
 @media(hover:hover){
  .chart .ranges button:hover{background-color:var(--quiet)}
 }

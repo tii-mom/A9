@@ -1,6 +1,6 @@
 import {deliveryObserver,expandDelivery,renderDelivery} from './delivery.js';
 import {workbench,element as el,billRow} from './workbench.js';
-import {panel,newbieReceipt,chestReceipt,showNewbie,showFreeChest,showFusion,showReceipt,nextFusion,shareableSku} from './milestones.js';
+import {panel,newbieReceipt,chestReceipt,showNewbie,showFreeChest,showFusion,showReceipt,nextFusion,shareableSku,receiptCards} from './milestones.js';
 import {buySummary} from '../js/live-market.js';
 import {openPoster} from './poster.js';
 import {supplyPanel} from './supply.js';
@@ -377,11 +377,7 @@ const delivery=deliveryObserver({
     deliveryPanel.signature=null;
     deliveryPanel.classList.remove('compact');
   },
-  paint:(purchase,animate,offline)=>{
-    renderDelivery(deliveryPanel,purchase,t,delivery.close,animate,offline);
-    if (!deliveryPanel.isConnected) document.body.append(deliveryPanel);
-    deliveryPanel.hidden=false;
-  },
+  paint:paintDelivery,
 });
 // Cookie sessions are shared between tabs. Send an invalidation only, never an identity.
 const sessionBus=!mini && typeof BroadcastChannel==='function' ? new BroadcastChannel('a9-session') : null;
@@ -405,10 +401,8 @@ function showNext() {
   }
 }
 function receiptDetails(o,sku,config) {
-  const counts=new Map();
-  for (const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
   const {text:amount,exact}=a9Display(o.totalA9Raw);
-  const receipt={amount,exact,cards:[...counts]};
+  const receipt={amount,exact,cards:receiptCards(o)};
   const drops=referralDrops(config,sku.skuId);
   const actions=[];
   if (drops && me.referralCode) {
@@ -937,13 +931,14 @@ function scheduleResumeTimer(targetAt) {
     void resume();
   }, wait);
 }
-function syncDeliveryCountdown() {
-  const p = delivery.current();
-  if (!p || p.finished) return;
-  const cooling = Boolean(p.offline || (p.retryAt && Date.now() < p.retryAt));
-  renderDelivery(deliveryPanel, p, t, delivery.close, false, cooling);
+function paintDelivery(p,animate,offline) {
+  renderDelivery(deliveryPanel,p,t,delivery.close,animate,offline);
   if (!deliveryPanel.isConnected) document.body.append(deliveryPanel);
   deliveryPanel.hidden = false;
+}
+function syncDeliveryCountdown() {
+  const p = delivery.current();
+  if (p && !p.finished) paintDelivery(p,false,Boolean(p.offline || p.retryAt>Date.now()));
 }
 async function resume() {
   if (document.hidden || signingIn || leaving || !official) return;
@@ -1990,17 +1985,22 @@ async function reconnectDirectWallet(wallet) {
   requireThat(user?.walletKey === wallet && mainnetKey(sdk.current()?.address) === wallet, 'SESSION_CHANGED');
   me = user;
 }
-function legacyChest({sku,modal,data,render}) {
+function showChest({sku,modal,data:{config},render}) {
   forgetSelection();
+  const reward=referralStrip(sku,config,true);
+  if (config) settings=config;
+  if (__A9_DIRECT_CHECKOUT_V1__) directChest(sku,modal,config,render,reward);
+  else legacyChest(sku,modal,config,render,reward);
+  // Direct checkout replaces the original detail node. Bind to its final
+  // thumbnail and ignore a late decode after a different sheet has opened.
   const thumb=modal.querySelector('.buy-total .m-chest-art');
   if (thumb) void decodeChests().then(image=>{
     if (thumb.isConnected && image) thumb.style.setProperty('--atlas','url("'+image.src+'")');
   });
-  const target = modal.querySelector('.m-final');
-  const config = data.config;
-  const reward = referralStrip(sku,config,true);
+}
+function legacyChest(sku,modal,config,render,reward) {
+  const target=modal.querySelector('.m-final');
   if (reward) target.after(reward);
-  if (data?.config) settings = data.config;
   if (!available(sku,config)) return;
   const wallet = me?.walletKey;
   const button = btn(wallet ? t('创建订单','Create order') : t('连接钱包','Connect wallet'),async ()=>{
@@ -2028,15 +2028,7 @@ function legacyChest({sku,modal,data,render}) {
   if (!wallet) button.dataset.connect='';
   target.replaceWith(button);
 }
-function directChest({sku,modal,data,render}) {
-  forgetSelection();
-  const thumb=modal.querySelector('.buy-total .m-chest-art');
-  if (thumb) void decodeChests().then(image=>{
-    if (thumb.isConnected && image) thumb.style.setProperty('--atlas','url("'+image.src+'")');
-  });
-  const config = data.config;
-  const reward = referralStrip(sku,config,true);
-  if (data?.config) settings = data.config;
+function directChest(sku,modal,config,render,reward) {
   const savedSku=savedDirectSku();
   if (!available(sku,config)) {
     if (savedSku===sku.skuId && me?.walletKey) {
@@ -2064,6 +2056,11 @@ function directChest({sku,modal,data,render}) {
     status.textContent=own ? directLabel(phase) : failure({code:'ATTEMPT_CONFLICT'});
     if (own && !modal.querySelector('[data-direct-progress]')) progressButton(modal,sku,config,status);
   };
+  function unlock() {
+    locked=false;
+    button.disabled=false;
+    button.setAttribute('aria-busy','false');
+  }
   function showConnection() {
     if (locked) return;
     const wallet=currentWallet(), connected=directConnected(wallet);
@@ -2081,8 +2078,8 @@ function directChest({sku,modal,data,render}) {
       locked = true;
       button.disabled = true;
       set('preparing');
-      if (me) { returnSku={id:sku.skuId,until:Date.now()+300000}; locked=false; button.disabled=false; return render(); }
       returnSku={id:sku.skuId,until:Date.now()+300000};
+      if (me) { unlock(); return render(); }
       let result;
       try { result=await signIn(sku.skuId); }
       catch (error) {
@@ -2090,25 +2087,14 @@ function directChest({sku,modal,data,render}) {
         // gesture only while this same, signed-out sheet is still active.
         if (button.isConnected && modal.open && !me) {
           returnSku=null;
-          locked=false;
-          button.disabled=false;
-          button.setAttribute('aria-busy','false');
+          unlock();
           status.textContent=failure(error);
         }
         throw error;
       }
       if (button.isConnected && modal.open) {
-        if (!me?.walletKey) {
-          locked=false;
-          button.disabled=false;
-          button.setAttribute('aria-busy','false');
-          showConnection();
-          return result;
-        }
-        if (savedDirectSku()) return hold();
-        locked=false;
-        button.disabled=false;
-        button.setAttribute('aria-busy','false');
+        if (me?.walletKey && savedDirectSku()) return hold();
+        unlock();
         showConnection();
       }
       return result;
@@ -2210,9 +2196,7 @@ function directChest({sku,modal,data,render}) {
         return error?.retryAt || failureNotice(error,t) ? failure(error) : paymentNote();
       }
       status.textContent=failure(error);
-      button.setAttribute('aria-busy','false');
-      button.disabled=false;
-      locked=false;
+      unlock();
       throw error;
     }
   },'primary wide');
@@ -2234,6 +2218,6 @@ export const experience = {
   launchHash: target?.skuId ? '#/market' : mini && target?.chestId ? '#/rewards' : null,
   teamRewards,supplyPanel,guide,guidePool,
   account:()=>walletButton(t,me && !leaving && shortWallet(me.walletKey),signingIn),
-  vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest:__A9_DIRECT_CHECKOUT_V1__ ? directChest : legacyChest,
+  vault:()=>privateView(t,false,!!me),team:()=>privateView(t,true,!!me),mount,chest:showChest,
   dashboard:(options,details)=>dashboard(options,!!me,details),pricePanel,questFrame,marketTools,catalogSummary,priceStatus,about,
 };

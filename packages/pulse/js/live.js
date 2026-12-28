@@ -35,7 +35,7 @@ const navItems = [
 ];
 let data, error, pending, nextRead, refreshAt, expiry, received;
 // Only the read-only Squad is static. The transaction surface needs live referral drops.
-const staticTeam = match => !experience && (match || route()).route.tab === 'team';
+const staticTeam = match => !__A9_TRANSACTION_UI__ && (match || route()).route.tab === 'team';
 let onTeam = staticTeam();
 let chartMode = 'qualified';
 let retries = 0, retryUntil = 0, expiresAt = 0, retrying = false;
@@ -51,7 +51,7 @@ function head(tab) {
   const index = Math.max(0,selected);
   const theme = root.dataset.theme === 'dark' ? 'sun' : 'moon';
   const style = root.lang + '/' + theme;
-  const account = experience?.account(t);
+  const account = __A9_TRANSACTION_UI__ ? experience.account(t) : null;
   // Keep the brand, links and their keyboard focus. A wallet button may have
   // changed independently during sign-in. Always source it from the current session.
   if (headerStyle === style) {
@@ -62,14 +62,14 @@ function head(tab) {
       link.setAttribute('aria-current','page');
       nav.style.setProperty('--active',index);
     }
-    if (experience) {
+    if (__A9_TRANSACTION_UI__) {
       const button = header.querySelector('[data-wallet]');
       if (account !== guestButton || button.matches('[data-linked],[aria-busy]')) button.outerHTML = account;
     }
     return name;
   }
   document.querySelector('meta[name="theme-color"]').content = theme === 'sun' ? '#03090c' : '#f4f7f4';
-  const net = network === 'testnet' ? t('测试网 · ','Testnet · ') : '';
+  const net = __A9_NETWORK__ === 'testnet' ? t('测试网 · ','Testnet · ') : '';
   header.innerHTML = `<div class="top container">
     <div class="brand-row"><a class="brand" href="#/round" aria-label="A9"><img crossorigin src="mark.svg" alt="A9" width="44" height="44"></a>${paperLink(t)}</div>
     <nav style="--active:${index}" aria-label="${t('主导航','Main')}">${navItems.map(([id,key,title],i)=>
@@ -77,10 +77,10 @@ function head(tab) {
     <div class="tools">
       <button data-action="language" class="locale" aria-label="${t('Switch to English','切换中文')} ${t('EN','中')}">${icon('globe',18)}${t('EN','中')}</button>
       <button data-action="theme" class="circle" aria-label="${t('切换主题','Change theme')}">${icon(theme,19)}</button>
-      ${experience ? account : `<button data-action="network" class="account">${net}${t('只读','Read only')}</button>`}
+      ${__A9_TRANSACTION_UI__ ? account : `<button data-action="network" class="account">${net}${t('只读','Read only')}</button>`}
     </div></div>`;
   headerStyle = style;
-  guestButton = header.querySelector('[data-wallet]:not([data-linked],[aria-busy])') ? account : undefined;
+  if (__A9_TRANSACTION_UI__) guestButton = header.querySelector('[data-wallet]:not([data-linked],[aria-busy])') ? account : undefined;
   return name;
 }
 
@@ -149,7 +149,7 @@ function chart(r) {
     ? `<b>${t('12 段中至少 8 段','8 of 12 needed')}</b><small>${t('均价达到目标价','with averages at or above target')}</small>`
     : `${formatted(r)} <small>${counts ? '/ 12' : 'A9'}</small>`;
   return `<section class="chart panel public-chart">
-    ${experience ? experience.priceStatus(t,r) : ''}
+    ${__A9_TRANSACTION_UI__ ? experience.priceStatus(t,r) : ''}
     <div class="between"><h2>${aborted ? t('成绩不适用','Score N/A') : waiting ? phase : counts ? t('达标次数','Qualifying intervals') : t('各轮锁仓','Stake by round')}</h2>
     <div class="ranges">${[['qualified',t('达标','Hits')],['stake',t('锁仓','Stake')]].map(([mode,text])=>
       `<button data-chart="${mode}" aria-pressed="${chartMode === mode}">${text}</button>`).join('')}</div></div>
@@ -337,30 +337,40 @@ function showReadStatus() {
 }
 
 let paintedHash, sheetReturn;
-function render(repaint = false, match = route()) {
+function render(repaint = false, match = route(), previous) {
   // The empty Quest skeleton has no draft or focus target. Reading scrollY
   // here would force a layout of the placeholder just before replacing it.
-  const skeleton = experience && app.firstElementChild?.matches('.tx-quest[data-pending]');
-  const preserve = repaint === true && paintedHash === location.hash && !skeleton;
+  const skeleton = __A9_TRANSACTION_UI__ && app.firstElementChild?.matches('.tx-quest[data-pending]');
+  // Only a verified poll can reuse the Quest. Totals and history are read
+  // from the new snapshot when Details opens. A new price, score, round,
+  // session, locale or route still renders normally. Leave stake forms and
+  // the open sheet's focus restoration path alone.
+  const keepQuest = __A9_TRANSACTION_UI__ && previous?.roundId && !modal.open && paintedHash === location.hash &&
+    match.route.path === '/round' && match.query.view !== 'stakes' &&
+    app.firstElementChild?.matches('.tx-quest:not([data-pending])') &&
+    previous.roundId === data.roundId && previous.state === data.state &&
+    previous.roundBasePriceUsdE8 === data.roundBasePriceUsdE8 &&
+    previous.targetPriceUsdE8 === data.targetPriceUsdE8 && previous.qualifiedCandles === data.qualifiedCandles;
+  const preserve = repaint === true && paintedHash === location.hash && !skeleton && !keepQuest;
   const restore = preserve && experience ? experience.captureDraft(app) : undefined;
   const top = preserve && scrollY;
   paintedHash = location.hash;
   const focused = document.activeElement?.closest('nav a');
   const name = head(match.route.tab);
-  const netSuffix = network === 'testnet' ? t(' · 测试网',' · Testnet') : '';
+  const netSuffix = __A9_NETWORK__ === 'testnet' ? t(' · 测试网',' · Testnet') : '';
   const site = t('价格解锁\u00a0\u00a0冲关A9','Price Unlock · A9 Quest');
   const title = (match.route.tab === 'round' ? site : name+' · '+site) + netSuffix;
   if (document.title !== title) document.title = title;
   // Retain the already decoded art and the focused rules button during the first public read.
-  const pendingRules = !experience && data?.roundId && app.querySelector('[data-pending] .public-rules');
+  const pendingRules = !__A9_TRANSACTION_UI__ && data?.roundId && app.querySelector('[data-pending] .public-rules');
   const pendingFan = pendingRules && app.querySelector('[data-pending] .fan');
   const restoreFocus = pendingRules && pendingRules.contains(document.activeElement);
-  const reuseTrade = experience && data && !error && match.route.tab === 'market' && updateTrade(app,t,marketQuery(match));
+  const reuseTrade = __A9_TRANSACTION_UI__ && data && !error && match.route.tab === 'market' && updateTrade(app,t,marketQuery(match));
   // The initial HTML already includes questFrame. Keep its animation and
   // nodes while the public read is pending, including on a locale change.
   if (skeleton && !error && !data && match.route.path === '/round') {
     app.firstElementChild.setAttribute('aria-label',t('加载冲关','Loading quest'));
-  } else if (!reuseTrade) {
+  } else if (!reuseTrade && !keepQuest) {
     app.innerHTML = body(match);
     if (sheetReturn) sheetReturn.replaced = true;
   }
@@ -373,7 +383,7 @@ function render(repaint = false, match = route()) {
     const links = group ? app.querySelectorAll('nav a') : header.querySelectorAll('nav a');
     [...links].find(link=>link.href===focused.href)?.focus({preventScroll:true});
   }
-  if (pendingRules) {
+  if (!__A9_TRANSACTION_UI__ && pendingRules) {
     app.querySelector('.public-rules')?.replaceWith(pendingRules);
     if (pendingFan) app.querySelector(".ticket-hero .fan")?.replaceWith(pendingFan);
     if (restoreFocus) pendingRules.querySelector('button').focus({preventScroll:true});
@@ -465,13 +475,13 @@ document.addEventListener('click',e=>{
   const button = e.target.closest('button');
   if (!button) return;
   const {action,chart:mode,round,chest,restore} = button.dataset;
-  if (experience && action === 'about') {
+  if (__A9_TRANSACTION_UI__ && action === 'about') {
     show(t('核对 A9 信息','Safety & verification'),experience.about(t,data?.config,true));
     experience.supplyPanel(modal.querySelector('.verify-project'),t);
     return;
   }
-  if (experience && action === 'guide') return show(t('玩法指南','Guide'),experience.guide(t),'',button);
-  if (experience && button.dataset.guide) {
+  if (__A9_TRANSACTION_UI__ && action === 'guide') return show(t('玩法指南','Guide'),experience.guide(t),'',button);
+  if (__A9_TRANSACTION_UI__ && button.dataset.guide) {
     const guide=button.closest('.start-guide');
     if (button.getAttribute('aria-pressed') === 'true') return;
     if (button.dataset.guide === '1' && !guide.querySelector('[aria-labelledby="guide-pool"]')) {
@@ -481,12 +491,12 @@ document.addEventListener('click',e=>{
     for (const article of guide.querySelectorAll('article')) article.hidden = article.getAttribute('aria-labelledby') !== button.id;
     return;
   }
-  if (experience && action === 'expand-price' && data) {
+  if (__A9_TRANSACTION_UI__ && action === 'expand-price' && data) {
     show(t('行情','Prices'),experience.pricePanel(t,data)+(data.roundId ? chart(data) :
       `<p class="price-explain">${t('参考价仅用于说明首轮目标，不是成交报价。12 小时内至少 8 个小时均价达标才通关。','The reference illustrates the first target. It is not a trade quote. At least 8 of 12 hourly averages must reach the target.')}</p>`));
     return;
   }
-  if (experience && action === 'my-stakes') {
+  if (__A9_TRANSACTION_UI__ && action === 'my-stakes') {
     location.hash='/round?view=stakes';
     return;
   }
@@ -513,8 +523,8 @@ document.addEventListener('click',e=>{
   }
   if (action === 'rules') return show(t('玩法规则','Rules'),rules(),'',button);
   if (action === 'network') show(t('数据来源','Data source'),
-    (experience?'':policyLinks(t)) + row(t('网络','Network'), network === 'testnet' ? 'TON · Testnet' : 'TON') + row(t('上次更新','Last updated'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
-    `<p class="live-note">${experience ? t('数据来自 A9 和区块链。钱包提交后，请查看订单确认是否到账。','Check your order for the final receipt after submission.') : t('本页只显示已确认的数据，不能连接钱包或付款。','Public data only. Wallet connection and transactions are disabled.')}</p>
+    (__A9_TRANSACTION_UI__?'':policyLinks(t)) + row(t('网络','Network'), __A9_NETWORK__ === 'testnet' ? 'TON · Testnet' : 'TON') + row(t('上次更新','Last updated'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
+    `<p class="live-note">${__A9_TRANSACTION_UI__ ? t('数据来自 A9 和区块链。钱包提交后，请查看订单确认是否到账。','Check your order for the final receipt after submission.') : t('本页只显示已确认的数据，不能连接钱包或付款。','Public data only. Wallet connection and transactions are disabled.')}</p>
       <button class="btn wide" data-action="refresh">${t('刷新','Refresh')}</button>${installGuide(t)}`);
   if (onTeam && (action === 'refresh' || (action === 'network' && !data))) {
     if (!pending) refresh(false,true);
@@ -522,8 +532,8 @@ document.addEventListener('click',e=>{
   }
   if (action === 'refresh') { modal.close(); refresh(true); }
   if (!data) return;
-  if (experience && action === 'round-info') show(t('冲关详情','Round details'),quest(true));
-  if (experience && action === 'chest-info') show(t('宝箱详情','Chest details'),experience.catalogSummary(data.skus,t));
+  if (__A9_TRANSACTION_UI__ && action === 'round-info') show(t('冲关详情','Round details'),quest(true));
+  if (__A9_TRANSACTION_UI__ && action === 'chest-info') show(t('宝箱详情','Chest details'),experience.catalogSummary(data.skus,t));
   if (mode && mode !== chartMode) {
     chartMode = mode;
     button.closest('.public-chart').outerHTML=chart(data);
@@ -603,6 +613,7 @@ async function refresh(reset = false, manual = false) {
     retrying = false;
     expiresAt = deadline;
     showReadStatus();
+    const previous = data;
     data = update;
     if (changed) experience?.updateOffers(data);
     received = performance.now() - update.roundAgeMs;
@@ -629,7 +640,7 @@ async function refresh(reset = false, manual = false) {
         const timing = modal.querySelector('.test-periods');
         if (timing) timing.innerHTML = testPeriods();
       }
-      if (!activeVault()) render(true);
+      if (!activeVault()) render(true,route(),previous);
     } else if (modal.open && modal.querySelector('[data-action=refresh]')) {
       modal.querySelector('[data-read]').textContent = date(data.chainReadAt)+' UTC+8';
     }

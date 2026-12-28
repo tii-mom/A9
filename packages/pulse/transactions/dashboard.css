@@ -51,9 +51,8 @@
 .member-wallet .address{letter-spacing:0}
 .tx-private .member-locked{grid-template-columns:1fr auto;gap:6px 12px;align-content:center}
 .member-locked .inline{grid-area:1/2;align-self:center;justify-self:end;gap:4px;min-height:38px;color:var(--accent);font-size:14px}
-.member-locked p,.stake-summary{grid-column:1/-1}
+.member-locked p{grid-column:1/-1}
 .tx-member .member-locked p{border-top:1px solid var(--line);padding-top:11px;margin:3px 0 0;text-wrap:pretty}
-.stake-summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px}
 .tx-private .stake-values .bill-row{min-height:0;padding:0;border:0;justify-content:start;gap:7px;flex-wrap:wrap}
 .stake-values .bill-row:first-child{flex-direction:column;align-items:start;gap:3px;margin-bottom:10px}
 .tx-private .stake-values .bill-row strong{max-width:100%;text-align:left}
@@ -243,7 +242,7 @@
 
 /* Personal actions stay separate from checkout, including on compact screens. */
 .welcome-slot,.gift-banner,.invite-drops{grid-column:1/-1;min-width:0}
-.welcome-slot:empty,.tx-list .invite-drops:empty,.share-feedback:empty,.tx-vault:has(.gift-banner.starter) .starter-inline{display:none}
+.welcome-slot:empty,.tx-list .invite-drops:empty,.share-feedback:empty{display:none}
 [data-welcome]:not(:empty){margin:0 0 14px}
 .gift-banner{
  display:flex;align-items:center;gap:16px;padding:14px 20px;border-radius:20px;
@@ -486,7 +485,7 @@ dialog .supply>div{grid-template-columns:1fr}
 }
 
 /* Keep actions comfortable even on the narrowest supported phones. */
-.gift-banner .btn,.starter-inline{white-space:nowrap;flex:none;max-width:none}
+.gift-banner .btn{white-space:nowrap;flex:none;max-width:none}
 .gift-text{min-width:0;text-wrap:pretty}
 .wallet-menu .sheet{display:grid;grid-template-columns:minmax(0,1fr);gap:5px}
 .wallet-menu .sheet h2{font-size:21px;letter-spacing:-.03em}

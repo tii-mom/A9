@@ -204,10 +204,11 @@ export async function transactions({surface,out,direct=false}) {
   try {
     // Share static inputs only. Client compilation and the unused-selector
     // check still run separately for each surface.
-    const [assets,wallet,css]=await Promise.all([
+    const [assets,wallet,css,webClient,miniClient]=await Promise.all([
       commonAssetsFor('mainnet'),compile('web','transactions/wallet.js'),transactionStyles(),
+      compile('web','js/live.js',direct),compile('mini','js/live.js'),
     ]);
-    const shared={assets,wallet,css};
+    const shared={assets,wallet,css,styles:{},web:webClient,mini:miniClient};
     const web=await buildSurface('web',resolve(dir,'web'),direct,shared);
     const mini=await buildSurface('mini',resolve(dir,'mini'),false,shared);
     return {web,mini};
@@ -232,7 +233,7 @@ async function transactionStyles() {
 async function buildSurface(surface,out,direct,shared) {
   const network='mainnet';
   const [files,wallet,css]=await Promise.all([
-    collectAssets({network,surface,out},()=>compile(surface,'js/live.js',direct),shared?.assets),
+    collectAssets({network,surface,out},()=>shared?.[surface] ?? compile(surface,'js/live.js',direct),shared?.assets),
     shared?.wallet ?? compile(surface,'transactions/wallet.js',direct),
     shared?.css ?? transactionStyles(),
   ]);
@@ -255,7 +256,7 @@ async function buildSurface(surface,out,direct,shared) {
   files.set('index.html',policy(files.get('index.html')).replace('<html ',web?'<html ':'<html data-mini ').replace('<head>', '<head><style>html{background:#03090c}</style>')
     .replace(/<main id="app"[^>]*>.*?<\/main>/,'<main id="app" tabindex="-1">'+questFrame(zh=>zh)+recoveryFrame+'</main>'));
 
-  const versions = await versionAssets(files);
+  const versions = await versionAssets(files,shared?.styles);
   const [settings,handler]=workerParts(network,surface,versions);
   const worker=policy(settings)
     .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/wallet.js",'+(web?'"/tonconnect-manifest.json",':''))

@@ -41,6 +41,9 @@ test('V4 · fusion counts unique eligible held cards, never guessed progress',()
     {cardId:'malformed'},{tier:'T4'}].map((props,i)=>({...cards[i+1],...props}));
   assert.equal(nextFusion([out,out,...unavailable],out,'owner',recipe),9);
   assert.equal(nextFusion(cards,out,'owner',recipe),0);
+  const late={...out,cardId:'qc_00000000ffff',tradable:false};
+  assert.equal(nextFusion(cards,late,'owner',recipe),null);
+  assert.equal(nextFusion([...cards,late],late,'owner',recipe),0);
   assert.equal(nextFusion([],out,'owner',recipe),null);
   assert.equal(nextFusion(cards,out,'owner',{...recipe,requiredCount:9}),null);
   assert.equal(nextFusion(cards,out,'other',recipe),null);

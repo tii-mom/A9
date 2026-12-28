@@ -1,6 +1,6 @@
 import { a9Line } from '../js/money.js';
 import { cardFace } from '../js/primitives.js';
-import { element, billRow as line } from './workbench.js';
+import { element, billRow as line, note, transactionList } from './workbench.js';
 import { reference } from './verification.js';
 import { failureNotice } from './notices.js';
 import { V175_CODE } from '../../../backend/src/v175/constants.mjs';
@@ -24,8 +24,6 @@ const address = value => {
 function requireState(ok, code = 'SIGNING_STATE_UNAVAILABLE') {
   if (!ok) throw Object.assign(new Error(code), { code });
 }
-
-const note = text => element('p', 'muted', text);
 
 function windowOpen(round) {
   return round?.state === 'STAKING_OPEN' && Number.isSafeInteger(round.stakeOpenAt) &&
@@ -51,9 +49,9 @@ function claimQuote(ticket) {
 // The wallet callback is only a cue to refresh. The server resolves the deposit
 // from the original intent ID. No client-provided amount or wallet BOC is proof.
 export async function renderRound({ host, t, client, config, rounds, wallet, canPay, present, onMine }) {
-  const root = element('div','tx-list');
-  host.replaceChildren(root);
-  const active = () => root.isConnected && host.contains(root);
+  const notice = note('');
+  notice.setAttribute('role','status');
+  const {root,active,button} = transactionList(host,'tx-list',feedback,notice);
   const connected = () => requireState(active() && wallet && address(wallet) === wallet, 'WALLET_CHANGED');
   if (!wallet || address(wallet) !== wallet) {
     root.append(note(t('连接钱包后，可查看冲关卡和锁仓记录。','Sign in to see your cards and stake records.')));
@@ -88,8 +86,6 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
   const ticketQuery = (from,to) => userPath + '?fromRound=' + from + '&toRound=' + to;
   const canSign = validConfig(config);
   const canStake = canPay === true && canSign;
-  const notice = note('');
-  notice.setAttribute('role','status');
 
   function panel(title) {
     const block = element('section','panel tx-block');
@@ -109,20 +105,6 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     if (error?.code === 'ROUND_ALREADY_PARTICIPATED') return t('本轮已有参与记录。','You already entered this round. ') + retry;
     if (error?.code === 'WALLET_CHANGED') return t('请重新登录原钱包。','Sign in with the original wallet.');
     return t('暂时无法确认结果，请稍后查看记录。','Result pending. Check your records shortly.');
-  }
-
-  function button(label, handle, primary = false) {
-    const el = element('button', primary ? 'btn primary wide' : 'btn', label);
-    el.type = 'button';
-    el.addEventListener('click', async () => {
-      if (el.disabled || !active() || !root.contains(el)) return;
-      el.disabled = true;
-      notice.textContent = '';
-      try { await handle(); }
-      catch (error) { notice.textContent = feedback(error); }
-      finally { el.disabled = false; }
-    });
-    return el;
   }
 
   let revision = 0;
@@ -233,11 +215,32 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
 
   function picker(items, portfolio) {
     const block = panel(roundName(id) + t(' · 插卡锁仓',' · Stake with cards'));
-    const owned = items.filter(c => c?.status === 'OWNED' && c.ownerUserId === wallet &&
-      (!c.ownerWalletKey || c.ownerWalletKey === wallet) && cardId.test(c.cardId) && /^T[1-5]$/.test(c.tier) &&
-      uint(c.faceValueRaw) && c.faceValueRaw === cards.tiers?.[c.tier]?.faceValueRaw && BigInt(c.faceValueRaw) >= 100000000000n);
+    // Zero is the empty option. Keep just the fields needed to review the
+    // stake. The API's full inventory can be released when this read ends.
+    const choices = [null], starters = [], seen = new Set(), amounts = new Map();
+    const options = document.createDocumentFragment();
+    options.append(new Option(t('未插入','Empty'),''));
+    for (const c of items) {
+      if (c?.status !== 'OWNED' || c.ownerUserId !== wallet || (c.ownerWalletKey && c.ownerWalletKey !== wallet)) continue;
+      const {cardId:key,tier,sourceKind,faceValueRaw}=c;
+      if (typeof key !== 'string' || !cardId.test(key) || typeof tier !== 'string' || !/^T[1-5]$/.test(tier) || !uint(faceValueRaw) ||
+          faceValueRaw !== cards.tiers?.[tier]?.faceValueRaw || BigInt(faceValueRaw) < 100000000000n) continue;
+      if (seen.has(key)) {
+        block.append(note(t('卡片记录重复，请刷新后再试。','Duplicate card records. Refresh and try again.')));
+        return;
+      }
+      seen.add(key);
+      const free = sourceKind === 'NEWBIE_FREE';
+      if (free) starters.push(choices.length);
+      choices.push({cardId:key,tier,faceValueRaw,free});
+      if (!amounts.has(tier)) amounts.set(tier,amount(faceValueRaw));
+      const [text,exact]=amounts.get(tier);
+      const option=new Option((free ? t('新人 ','Free ') : '')+tier+' · '+text+' · '+key.slice(-6),key);
+      option.title=exact;
+      options.append(option);
+    }
     block.append(line(t('钱包可用','Available'),...amount(portfolio.a9BalanceRaw)));
-    if (!owned.length) {
+    if (choices.length === 1) {
       block.append(note(t('还没有可插入的冲关卡。','No eligible cards yet.')));
       return;
     }
@@ -250,27 +253,23 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const info = note('');
     info.classList.add('stake-gap');
     const submit = button(t('核对锁仓','Review stake'), () => reviewStake(selected(),portfolio), true);
-    const selected = () => slots.map(({value}) => value && owned.find(c => c.cardId === value)).filter(Boolean);
-    // Read the native selections once. Looking up option.index or select.value
-    // for each card can walk the whole list for every option.
+    const selected = () => slots.map(slot=>{
+      const card=choices[slot.selectedIndex];
+      requireState(card ? slot.value===card.cardId : slot.selectedIndex===0 && !slot.value);
+      return card;
+    }).filter(Boolean);
+    // Only the three slot indices and the free-card group can change.
     let restricted = new Set();
     const update = () => {
       const chosen = selected();
-      const hasStarter = chosen.some(c => c.sourceKind === 'NEWBIE_FREE');
-      const ids = new Set(chosen.map(c => c.cardId));
-      const next = new Set();
-      for (let i = 0; i < owned.length; i++) {
-        const c = owned[i];
-        if (ids.has(c.cardId) || (hasStarter && c.sourceKind === 'NEWBIE_FREE')) next.add(i);
-      }
-      // Index zero is the empty choice. Revisit previously restricted cards
-      // as well, so removing a starter releases all the other starters.
+      const next = new Set(chosen.some(c=>c.free) ? starters : []);
+      for (const slot of slots) if (slot.selectedIndex>0) next.add(slot.selectedIndex);
       for (const i of next) restricted.add(i);
       for (const slot of slots) {
-        const value = slot.value;
+        const index = slot.selectedIndex;
         for (const i of restricted) {
-          const option = slot.options[i+1];
-          const disabled = next.has(i) && value !== owned[i].cardId;
+          const option = slot.options[i];
+          const disabled = next.has(i) && index !== i;
           if (option.disabled !== disabled) option.disabled = disabled;
         }
       }
@@ -289,15 +288,6 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       }
       submit.disabled = !chosen.length || short > 0n || !windowOpen(current);
     };
-    const options = document.createDocumentFragment();
-    options.append(new Option(t('未插入','Empty'),''));
-    for (const c of owned) {
-      const source = c.sourceKind === 'NEWBIE_FREE' ? t('新人 ','Free ') : '';
-      const [text,exact]=amount(c.faceValueRaw);
-      const option=new Option(source+c.tier+' · '+text+' · '+c.cardId.slice(-6),c.cardId);
-      option.title=exact;
-      options.append(option);
-    }
     for (let index = 1; index <= 3; index++) {
       const label = element('label','bill-row stake-slot');
       const caption = element('span','slot-label',t('卡槽 ','Slot ') + index);
@@ -309,8 +299,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       select.addEventListener('change',()=>{
         update();
         // Mirror the native selection only. The select remains the source of truth.
-        const value=select.value;
-        const card=owned.find(c=>c.cardId===value);
+        const card=choices[select.selectedIndex];
         preview.classList.toggle('released',!card && preview.hasChildNodes());
         preview.innerHTML=card ? cardFace(card.tier,card.faceValueRaw) : '';
       });
@@ -326,7 +315,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const ids = chosen.map(c => c.cardId);
     const value = chosen.reduce((sum,c) => sum + BigInt(c.faceValueRaw),0n);
     requireState(windowOpen(current) && ids.length > 0 && ids.length <= 3 && new Set(ids).size === ids.length &&
-      chosen.filter(c => c.sourceKind === 'NEWBIE_FREE').length <= 1 && value <= BigInt(portfolio.a9BalanceRaw));
+      chosen.filter(c => c.free).length <= 1 && value <= BigInt(portfolio.a9BalanceRaw));
     let order, used = false;
     const seq = revision;
     return present({

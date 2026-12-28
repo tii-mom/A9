@@ -15,6 +15,42 @@ export function billRow(label,value,exact,childClass='') {
   return row;
 }
 
+export const note = text => element('p','muted',text);
+
+// Both flows ignore detached controls and repeated clicks. Stakes have a
+// persistent notice, while each market action reports errors beside its row.
+export function transactionList(host,css,failure,notice) {
+  const root=element('div',css);
+  host.replaceChildren(root);
+  const active=()=>root.isConnected && host.contains(root);
+  function button(label,action,primary=false) {
+    const el=element('button',primary?'btn primary wide':'btn',label);
+    el.type='button';
+    let status;
+    el.addEventListener('click',async ()=>{
+      if (el.disabled || !active() || !root.contains(el)) return;
+      el.disabled=true;
+      if (notice) notice.textContent='';
+      else if (primary) el.setAttribute('aria-busy','true');
+      status?.remove();
+      try { await action(el); }
+      catch (error) {
+        if (notice) notice.textContent=failure(error);
+        else {
+          status=note(failure(error));
+          status.setAttribute('role','status');
+          el.after(status);
+        }
+      } finally {
+        if (!notice && primary) el.removeAttribute('aria-busy');
+        el.disabled=false;
+      }
+    });
+    return el;
+  }
+  return {root,active,button};
+}
+
 export function workbench(host,t,title) {
   const dialog=element('dialog','workbench');
   dialog.setAttribute('aria-label',title);

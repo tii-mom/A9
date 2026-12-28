@@ -34,3 +34,20 @@ test('stake slots preserve the inventory order and release only the right cards 
   assert.equal(state.signingActions.length+state.submissions.length,0);
   assert.deepEqual(errors,[]);
 });
+
+test('a repeated eligible card blocks staking until the inventory is refreshed',async t=>{
+  const {page,state,login,errors}=await openCandidate(t,'web');
+  const first=card('qc_111111111111','T1',wallet);
+  state.cards=[first,{...first,tier:'T2',faceValueRaw:'1000000000000'}];
+  await login();
+  await page.locator('header nav a[href="#/round"]').click();
+  await page.locator('[data-action=my-stakes]').click();
+  await page.getByText('Duplicate card records. Refresh and try again.').waitFor();
+  assert.equal(await page.locator('.stake-slot select').count(),0);
+  state.cards=[first];
+  await page.getByRole('button',{name:'Refresh',exact:true}).click();
+  await page.locator('.stake-slot select').first().waitFor();
+  assert.equal(await page.locator('.stake-slot select').count(),3);
+  assert.equal(state.signingActions.length+state.submissions.length,0);
+  assert.deepEqual(errors,[]);
+});

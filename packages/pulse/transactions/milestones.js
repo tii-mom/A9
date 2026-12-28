@@ -38,14 +38,19 @@ export function creditSku(o,wallet,data) {
   } catch { return null; } // Malformed addresses must not enable sharing.
   return sku;
 }
-export function shareableSku(o,wallet,data) {
-  const sku=creditSku(o,wallet,data);
-  if (!sku || !delivered(o)) return null;
+export function receiptCards(o) {
   const counts=new Map();
   for (const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
-  const cards=[...counts].sort(([a],[b])=>b.localeCompare(a)).map(([tier,n])=>n+'×'+tier).join(' + ');
-  if (cards!==sku.guaranteedCardsZh || cards!==sku.guaranteedCardsEn) return null;
-  return sku;
+  return [...counts];
+}
+export function cardsMatch(o,sku) {
+  if (!sku || !delivered(o)) return false;
+  const cards=receiptCards(o).sort(([a],[b])=>b.localeCompare(a)).map(([tier,n])=>n+'×'+tier).join(' + ');
+  return cards===sku.guaranteedCardsZh && cards===sku.guaranteedCardsEn;
+}
+export function shareableSku(o,wallet,data) {
+  const sku=creditSku(o,wallet,data);
+  return cardsMatch(o,sku) ? sku : null;
 }
 export function receiptTracker() {
   const pending = new Map(), shown = new Set();
@@ -63,12 +68,10 @@ export function receiptTracker() {
       }
       if (o.status!=='COMPLETED') { pending.delete(key); continue; }
       if (!o.skuId || pending.get(key)!==o.skuId || !delivered(o)) continue;
-      const counts=new Map();
-      for (const {tier} of o.issuedCards) counts.set(tier,(counts.get(tier)||0)+1);
       pending.delete(key);
       shown.add(key);
       const {text,exact}=a9Display(o.totalA9Raw);
-      events.push({skuId:o.skuId,amount:text,exact,cards:[...counts]});
+      events.push({skuId:o.skuId,amount:text,exact,cards:receiptCards(o)});
     }
     return events;
   };
@@ -77,11 +80,16 @@ export function receiptTracker() {
 export function nextFusion(cards,output,wallet,recipe) {
   if (!Array.isArray(cards) || !tierId.test(output?.tier) || recipe?.recipeVersion!=='v3' || recipe.requiredCount!==10 || recipe.fromTier!==output.tier ||
       recipe.toTier!=='T'+(Number(output.tier.slice(1))+1) || !tierId.test(recipe.toTier)) return null;
-  const ids=new Set(cards.filter(c=>c?.tier===output.tier && c.status==='OWNED' &&
-    c.tradable===true && c.fusable===true && c.ownerWalletKey===wallet &&
-    /^qc_[0-9a-f]{12}$/.test(c.cardId)).map(c=>c.cardId));
-  if (!cards.some(c=>c?.cardId===output.cardId && c.tier===output.tier && c.ownerWalletKey===wallet && c.status==='OWNED')) return null;
-  return Math.max(0,recipe.requiredCount-ids.size);
+  // Ten unique cards suffice, but the delivered card must also be present.
+  const ids=new Set();
+  let found=false;
+  for (const c of cards) {
+    if (c?.tier!==output.tier || c.status!=='OWNED' || c.ownerWalletKey!==wallet) continue;
+    if (c.cardId===output.cardId) found=true;
+    if (ids.size<recipe.requiredCount && c.tradable===true && c.fusable===true && /^qc_[0-9a-f]{12}$/.test(c.cardId)) ids.add(c.cardId);
+    if (found && ids.size===recipe.requiredCount) return 0;
+  }
+  return found ? recipe.requiredCount-ids.size : null;
 }
 
 export function panel(t,title,kind) {
@@ -97,10 +105,15 @@ export function panel(t,title,kind) {
   return dialog;
 }
 
-export function stage(tiers,metal) {
+function momentArt() {
   const art=node('div','moment-art');
   art.setAttribute('aria-hidden','true');
   art.innerHTML='<div class="moment-orbit"></div><div class="moment-rays"></div>';
+  return art;
+}
+
+export function stage(tiers,metal) {
+  const art=momentArt();
   if (metal) {
     const chest=node('div','moment-case');
     chest.dataset.metal=metal;
@@ -195,9 +208,7 @@ export function newbieReceipt(result,wallet) {
 export function showNewbie(t,{count,limit}) {
   const title=t('新人冲关卡已入库','Starter cards delivered');
   const dialog=panel(t,title,'gift-result newbie-result');
-  const art=node('div','moment-art');
-  art.setAttribute('aria-hidden','true');
-  art.innerHTML='<div class="moment-orbit"></div><div class="moment-rays"></div>';
+  const art=momentArt();
   const n=Math.min(count,20);
   for(let i=0;i<n;i++){
     const tile=node('div','gift-card');
