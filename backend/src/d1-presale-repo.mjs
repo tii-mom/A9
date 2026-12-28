@@ -1,3 +1,4 @@
+import { matchesWallet, walletForms } from './wallet-lookup.mjs';
 import { bindSql } from './d1-statement.mjs';
 import { ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import { directRunnerStatements } from './direct-runner-statements.mjs';
@@ -298,8 +299,6 @@ export class D1PresaleRepo {
     if (hasUserQuota) {
       const addTon = split9(o.tonNano);
       const capTon = split9(userQuotaNano);
-      const aliases = addressAliases(o.walletAddress);
-      const aliasPlaceholders = aliases.map(() => '?').join(', ');
       whereClause = `${poolWhereClause}
            AND EXISTS (
              SELECT 1 FROM (
@@ -308,11 +307,11 @@ export class D1PresaleRepo {
                    + (COALESCE(SUM(${loExpr('ton_nano')}), 0) + CAST(? AS INTEGER)) / 1000000000) AS tot_hi,
                  ((COALESCE(SUM(${loExpr('ton_nano')}), 0) + CAST(? AS INTEGER)) % 1000000000) AS tot_lo
                FROM presale_orders
-               WHERE (wallet_key = ? OR (wallet_key IS NULL AND wallet_address IN (${aliasPlaceholders}))) AND ${RESERVING_SQL}
+               WHERE (wallet_key = ? OR (wallet_key IS NULL AND ${matchesWallet('wallet_address')})) AND ${RESERVING_SQL}
              ) WHERE tot_hi < CAST(? AS INTEGER) OR (tot_hi = CAST(? AS INTEGER) AND tot_lo <= CAST(? AS INTEGER))
            )`;
       tailArgs.push(
-        addTon.hi, addTon.lo, addTon.lo, o.walletKey, ...aliases, nowSec, capTon.hi, capTon.hi, capTon.lo,
+        addTon.hi, addTon.lo, addTon.lo, o.walletKey, walletForms(o.walletKey), nowSec, capTon.hi, capTon.hi, capTon.lo,
       );
     }
     try {
@@ -470,21 +469,31 @@ export class D1PresaleRepo {
     return (res?.results || []).map(rowToOrder);
   }
 
-  /** 使用部分覆盖索引返回全部已完成购箱的去重钱包键，供预热转化漏斗精准统计且零整行拖表。 */
-  async listCompletedWalletKeys() {
-    const res = await this.db
-      .prepare("SELECT DISTINCT wallet_key FROM presale_orders WHERE status = 'COMPLETED' AND wallet_key IS NOT NULL")
-      .all();
-    return (res?.results || []).map((r) => String(r.wallet_key)).filter(Boolean);
+  // Never pull the entire buyer list for a same-database report. Only
+  // pre-backfill rows lack a key and need TON decoding outside SQLite.
+  async _legacyBuyers() {
+    const { results } = await this.db.prepare(`SELECT DISTINCT wallet_address FROM presale_orders
+      WHERE wallet_key IS NULL AND status = 'COMPLETED'`).all();
+    return new Set(results.map(row => addressKey(row.wallet_address)).filter(Boolean));
   }
 
-  /** Exact same-D1 report count: never transfer the all-time buyer wallet list to a Worker. */
+  async listCompletedWalletKeys() {
+    const keys = await this._legacyBuyers();
+    const { results } = await this.db
+      .prepare("SELECT DISTINCT wallet_key FROM presale_orders WHERE status = 'COMPLETED' AND wallet_key IS NOT NULL").all();
+    for (const row of results) if (row.wallet_key) keys.add(addressKey(row.wallet_key));
+    return [...keys];
+  }
+
   async countReadyWarmupWallets(roundId) {
+    const keys = await this._legacyBuyers();
+    const args = keys.size ? [JSON.stringify([...keys])] : [];
     const row = await this.db.prepare(`SELECT COUNT(*) AS n FROM warmup_reservations w
       WHERE w.round_id = ? AND w.status = 'ACTIVE' AND w.wallet_key IS NOT NULL AND w.wallet_key <> ''
-        AND EXISTS (SELECT 1 FROM presale_orders p
-          WHERE p.status = 'COMPLETED' AND p.wallet_key IS NOT NULL AND p.wallet_key = w.wallet_key)`)
-      .bind(Number(roundId)).first();
+        AND (EXISTS (SELECT 1 FROM presale_orders p
+          WHERE p.status = 'COMPLETED' AND p.wallet_key IS NOT NULL AND p.wallet_key = w.wallet_key)
+          ${keys.size ? 'OR w.wallet_key IN (SELECT value FROM json_each(?))' : ''})`)
+      .bind(Number(roundId), ...args).first();
     if (!Number.isSafeInteger(row?.n) || row.n < 0) throw new Error('Warmup buyer count unavailable');
     return row.n;
   }
@@ -1561,12 +1570,10 @@ export class D1PresaleRepo {
            )`;
       const tailArgs = [addA9.hi, addA9.lo, addA9.lo, nowSec, capA9.hi, capA9.hi, capA9.lo];
 
-      const pendingAliases = addressAliases(o.walletAddress);
-      const pendingPlaceholders = pendingAliases.map(() => '?').join(', ');
       whereClause += ` AND (SELECT COUNT(*) FROM presale_orders
-        WHERE (wallet_key = ? OR (wallet_key IS NULL AND wallet_address IN (${pendingPlaceholders})))
+        WHERE (wallet_key = ? OR (wallet_key IS NULL AND ${matchesWallet('wallet_address')}))
           AND status IN ('PENDING_PAYMENT', 'PENDING_TON') AND (expires_at = 0 OR expires_at >= ?)) < ?`;
-      tailArgs.push(o.walletKey, ...pendingAliases, nowSec, MAX_UNPAID_ORDERS_PER_WALLET);
+      tailArgs.push(o.walletKey, walletForms(o.walletKey), nowSec, MAX_UNPAID_ORDERS_PER_WALLET);
       const conflict = guardOrdinary ? await ordinaryCheckoutConflict(this.db, o) : null;
       if (conflict) {
         whereClause += ` AND NOT EXISTS (${conflict.sql})`;
@@ -1576,8 +1583,6 @@ export class D1PresaleRepo {
       if (hasUserQuota) {
         const addTon = split9(o.tonNano);
         const capTon = split9(userQuotaNano);
-        const aliases = addressAliases(o.walletAddress);
-        const aliasPlaceholders = aliases.map(() => '?').join(', ');
         whereClause += `
            AND EXISTS (
              SELECT 1 FROM (
@@ -1586,11 +1591,11 @@ export class D1PresaleRepo {
                    + (COALESCE(SUM(${loExpr('ton_nano')}), 0) + CAST(? AS INTEGER)) / 1000000000) AS tot_hi,
                  ((COALESCE(SUM(${loExpr('ton_nano')}), 0) + CAST(? AS INTEGER)) % 1000000000) AS tot_lo
                FROM presale_orders
-               WHERE (wallet_key = ? OR (wallet_key IS NULL AND wallet_address IN (${aliasPlaceholders}))) AND ${RESERVING_SQL}
+               WHERE (wallet_key = ? OR (wallet_key IS NULL AND ${matchesWallet('wallet_address')})) AND ${RESERVING_SQL}
              ) WHERE tot_hi < CAST(? AS INTEGER) OR (tot_hi = CAST(? AS INTEGER) AND tot_lo <= CAST(? AS INTEGER))
            )`;
         tailArgs.push(
-          addTon.hi, addTon.lo, addTon.lo, o.walletKey, ...aliases, nowSec, capTon.hi, capTon.hi, capTon.lo,
+          addTon.hi, addTon.lo, addTon.lo, o.walletKey, walletForms(o.walletKey), nowSec, capTon.hi, capTon.hi, capTon.lo,
         );
       }
 
@@ -1807,9 +1812,9 @@ export class D1PresaleRepo {
         if (reservedA9Raw >= BigInt(capA9Raw)) return { ok: false, code: 'SOLD_OUT' };
         if (reservedA9Raw + BigInt(o.a9AmountRaw) > BigInt(capA9Raw)) return { ok: false, code: 'EXCEEDS_POOL' };
         const pendingCount = await this.db.prepare(`SELECT COUNT(*) AS count FROM presale_orders
-          WHERE (wallet_key = ? OR (wallet_key IS NULL AND wallet_address IN (${pendingPlaceholders})))
+          WHERE (wallet_key = ? OR (wallet_key IS NULL AND ${matchesWallet('wallet_address')}))
             AND status IN ('PENDING_PAYMENT', 'PENDING_TON') AND (expires_at = 0 OR expires_at >= ?)`)
-          .bind(o.walletKey, ...pendingAliases, nowSec).first();
+          .bind(o.walletKey, walletForms(o.walletKey), nowSec).first();
         if (Number(pendingCount?.count || 0) >= MAX_UNPAID_ORDERS_PER_WALLET) return { ok: false, code: 'PENDING_ORDER_LIMIT' };
         if (inventorySnapshot?.presale) {
           const usedPresale = await this._presaleOutstandingA9(nowSec, inventorySnapshot.presale);

@@ -1,7 +1,9 @@
 // A9 Protocol v17.3 — Pass-Round Stake Referral Credits & Per-Round Equal Airdrop Draws.
 // Strictly reuses 0014_v17_price_unlock.sql tables (stake_referral_credits, round_jackpot_draws)
 // and promo_budget_ledger buckets (stake_referral: 200,000,000 A9, round_airdrop: 50,000,000 A9).
-import { addressKey, addressAliases, normalizeTonAddress } from './ton-address.mjs';
+import { addressKey, normalizeTonAddress } from './ton-address.mjs';
+import { storedWallets, walletLookup, matchesWallet, walletForms } from './wallet-lookup.mjs';
+import { ensurePromoBalance } from './d1-promo-store.mjs';
 import { BudgetError } from './promo-budget.mjs';
 import { rankedPage } from './ranked-page.mjs';
 import {
@@ -552,9 +554,6 @@ function replayCardReward(row, channel) {
 // ties a legacy TG job to this wallet for the cap only, never for user identity.
 async function readReferralCap(db, roundId, wallet, capKey) {
   const key = normalizeTonAddress(wallet);
-  const aliases = addressAliases(wallet);
-  const forms = [...new Set([...aliases, key.toUpperCase(), ...aliases.map(a => a.replaceAll('-', '+').replaceAll('_', '/'))])];
-  const placeholders = forms.map(() => '?').join(',');
   const [counter, history] = await db.batch([
     db.prepare('SELECT used_t1_eq FROM v17_stake_referral_caps WHERE round_id=? AND referrer_key=?')
       .bind(roundId, capKey),
@@ -564,21 +563,14 @@ async function readReferralCap(db, roundId, wallet, capKey) {
        ${referralJobJoin}
        LEFT JOIN v17_stake_referral_caps old ON old.round_id = c.round_id AND old.referrer_key = 'tg:' || j.recipient_user_id
        WHERE c.referrer_wallet IN (
-         SELECT value FROM json_each(?)
-         UNION
-         -- Legacy TG batches can contain mixed-case raw hex. Only search the
-         -- affected round when a TG counter exists. Never fold Base64 case.
-         SELECT h.referrer_wallet FROM stake_referral_credits h INDEXED BY idx_stake_referral_credits_round
-         WHERE h.round_id = ? AND h.status = 'CREDITED' AND lower(trim(h.referrer_wallet)) = ?
-           AND EXISTS (SELECT 1 FROM v17_stake_referral_caps
-                       WHERE round_id = ? AND referrer_key GLOB 'tg:*')
+         ${storedWallets('stake_referral_credits', 'referrer_wallet')} UNION SELECT ''
        ) AND c.round_id = ?
-         AND (c.referrer_wallet != '' OR j.recipient_user_id IN (${placeholders}))
+         AND (c.referrer_wallet != '' OR ${matchesWallet('j.recipient_user_id')})
          AND c.status = 'CREDITED' AND c.commission_raw = '0'
          AND (j.cards_json IS NOT '[]' OR j.status IS NOT 'COMPLETED' OR EXISTS (
            SELECT 1 FROM quest_cards q WHERE q.source_kind = 'STAKE_REFERRAL' AND q.source_ref = c.credit_id))
        LIMIT ?`,
-    ).bind(JSON.stringify([...forms, '']), roundId, key, roundId, roundId, ...forms,
+    ).bind(walletLookup(key), roundId, walletForms(key),
       STAKE_REFERRAL_MAX_T1_EQ_PER_ROUND + 1),
   ]);
   const recorded = counter.results[0]?.used_t1_eq;
@@ -623,28 +615,8 @@ export class D1V17RewardEngine {
     nowSec,
   }) {
     const walletKey = addressKey(targetWallet);
-    const aliases = Array.from(new Set([walletKey, targetWallet, ...addressAliases(targetWallet)].filter(Boolean)));
-    const placeholders = aliases.map(() => '?').join(', ');
-
     for (let attempt = 0; attempt < 8; attempt += 1) {
-      // 确保目标钱包在 promo_balances 存在余额行
-      let balRow = await this.db
-        .prepare(`SELECT wallet_address, claimable_raw FROM promo_balances WHERE wallet_address IN (${placeholders}) LIMIT 1`)
-        .bind(...aliases)
-        .first();
-      if (!balRow) {
-        await this.db
-          .prepare(
-            `INSERT OR IGNORE INTO promo_balances (wallet_address, claimable_raw, total_claimed_raw, updated_at)
-             VALUES (?, '0', '0', ?)`,
-          )
-          .bind(walletKey, nowSec)
-          .run();
-        balRow = await this.db
-          .prepare(`SELECT wallet_address, claimable_raw FROM promo_balances WHERE wallet_address IN (${placeholders}) LIMIT 1`)
-          .bind(...aliases)
-          .first();
-      }
+      const balRow = await ensurePromoBalance(this.db, targetWallet, walletKey, nowSec);
       if (!balRow) continue;
 
       const balWallet = String(balRow.wallet_address);
@@ -1072,17 +1044,15 @@ export class D1V17RewardEngine {
     const cleanWallet = String(walletAddress || '').trim();
     if (!cleanWallet) return referralSummary(null, [], 0);
     const lim = Math.max(1, Math.min(100, Math.floor(Number(limit) || 50)));
-    const aliases = Array.from(new Set([cleanWallet, ...addressAliases(cleanWallet), addressKey(cleanWallet)].filter(Boolean)));
-    const placeholders = aliases.map(() => '?').join(', ');
     const read = (withCards) => this.db
       .prepare(
         `SELECT c.*${withCards ? ', j.cards_json AS reward_cards_json, j.status AS reward_job_status' : ''}
          FROM stake_referral_credits c
          ${withCards ? "LEFT JOIN quest_card_promo_jobs j ON j.channel = 'STAKE_REFERRAL' AND j.source_ref = c.credit_id" : ''}
-         WHERE c.referrer_wallet IN (${placeholders})
+         WHERE c.referrer_wallet IN (${storedWallets('stake_referral_credits', 'referrer_wallet')})
          ORDER BY c.created_at DESC, c.round_id DESC`,
       )
-      .bind(...aliases)
+      .bind(walletLookup(cleanWallet))
       .all();
     const res = await read(true).catch((error) => {
       if (!/no such table:.*quest_card_promo_jobs/i.test(String(error?.message || error))) throw error;

@@ -13,25 +13,26 @@ import {
   claimAndTransfer,
   promoTransfer,
 } from './promo-hotwallet.mjs';
-import { addressKey, addressAliases } from './ton-address.mjs';
+import { storedWallets, walletLookup } from './wallet-lookup.mjs';
+import { addressKey } from './ton-address.mjs';
 
 const changes = (r) => Number(r?.meta?.changes ?? r?.changes ?? 0);
 const isMissingTableErr = (e) => /no such table/i.test(String(e?.message || e));
 
-// A canonical balance takes precedence over every legacy alias.
+const balanceKeys = storedWallets('promo_balances', 'wallet_address');
+const claimKeys = storedWallets('promo_claims', 'wallet_address');
+const pendingClaim = `SELECT 1 FROM promo_claims WHERE wallet_address IN (${claimKeys})
+  AND (status IN (?, ?) OR (status = ? AND expires_at > ?))`;
+const pendingArgs = (wallet, nowSec) => [walletLookup(wallet), CLAIM_STATUS.FEE_CONFIRMED,
+  CLAIM_STATUS.PAYOUT_SENT, CLAIM_STATUS.PENDING_FEE, nowSec];
+
+// Never choose an arbitrary row or sum two balances without ledger evidence.
 export async function findPromoBalance(db, walletAddress) {
-  const key = addressKey(walletAddress);
-  const row = await bindSql(db,
-    'SELECT wallet_address, claimable_raw, total_claimed_raw FROM promo_balances WHERE wallet_address = ?',
-    key).first();
-  if (row) return row;
-  const aliases = addressAliases(walletAddress).filter((a) => a !== key);
-  if (!aliases.length) return null;
-  const ph = aliases.map(() => '?').join(', ');
-  return db
-    .prepare(`SELECT wallet_address, claimable_raw, total_claimed_raw FROM promo_balances WHERE wallet_address IN (${ph}) LIMIT 1`)
-    .bind(...aliases)
-    .first();
+  const { results } = await db.prepare(`SELECT wallet_address, claimable_raw, total_claimed_raw
+    FROM promo_balances WHERE wallet_address IN (${balanceKeys}) LIMIT 2`)
+    .bind(walletLookup(walletAddress)).all();
+  if (results.length > 1) throw new PromoError('CONFLICT', '该钱包有多条余额记录，需要先核对');
+  return results[0] || null;
 }
 
 export async function ensurePromoBalance(db, walletAddress, key, nowSec) {
@@ -71,18 +72,7 @@ export class D1PromoStore {
   }
 
   async hasPendingClaim(walletAddress, nowSec = Math.floor(Date.now() / 1000)) {
-    const aliases = addressAliases(walletAddress);
-    if (!aliases.length) return false;
-    const ph = aliases.map(() => '?').join(', ');
-    const row = await this.db
-      .prepare(
-        `SELECT claim_id FROM promo_claims
-         WHERE wallet_address IN (${ph})
-           AND (status IN (?, ?) OR (status = ? AND expires_at > ?))
-         LIMIT 1`,
-      )
-      .bind(...aliases, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT, CLAIM_STATUS.PENDING_FEE, nowSec)
-      .first();
+    const row = await this.db.prepare(`${pendingClaim} LIMIT 1`).bind(...pendingArgs(walletAddress, nowSec)).first();
     return Boolean(row);
   }
 
@@ -101,26 +91,19 @@ export class D1PromoStore {
     if (await this.hasPendingClaim(fromWallet, nowSec)) {
       throw new PromoError('PENDING_CLAIM_ACTIVE', '原钱包存在处理中的推广领币单，请完成后再合并余额');
     }
-    const fromAliases = addressAliases(fromWallet);
-    const claimPh = fromAliases.map(() => '?').join(', ');
-    const noPendingClaimSql = fromAliases.length
-      ? ` AND NOT EXISTS (SELECT 1 FROM promo_claims WHERE wallet_address IN (${claimPh}) AND (status IN (?, ?) OR (status = ? AND expires_at > ?)))`
-      : '';
-    const noPendingClaimArgs = fromAliases.length
-      ? [...fromAliases, CLAIM_STATUS.FEE_CONFIRMED, CLAIM_STATUS.PAYOUT_SENT, CLAIM_STATUS.PENDING_FEE, nowSec]
-      : [];
+    const source = walletLookup(fromKey);
+    const noPendingClaimSql = ` AND NOT EXISTS (${pendingClaim})`;
+    const noPendingClaimArgs = pendingArgs(fromKey, nowSec);
 
     const srcRow = await findPromoBalance(this.db, fromWallet);
     const move = BigInt(srcRow?.claimable_raw || '0');
     if (!srcRow || move <= 0n) {
-      const srcAliases = Array.from(new Set([fromKey, ...fromAliases].filter(Boolean)));
-      const srcPh = srcAliases.map(() => '?').join(', ');
       return {
         noop: true,
         moveRaw: '0',
         guardSql:
-          `${noPendingClaimSql} AND NOT EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address IN (${srcPh}) AND claimable_raw != '0')`,
-        guardArgs: [...noPendingClaimArgs, ...srcAliases],
+          `${noPendingClaimSql} AND NOT EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address IN (${balanceKeys}) AND claimable_raw != '0')`,
+        guardArgs: [...noPendingClaimArgs, source],
         buildStmts: () => [],
       };
     }
@@ -160,7 +143,7 @@ export class D1PromoStore {
           .prepare(
             `UPDATE promo_balances
              SET claimable_raw = CASE
-                   WHEN claimable_raw = ?
+                   WHEN claimable_raw = ? AND NOT EXISTS (${pendingClaim})
                     AND EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address = ? AND claimable_raw = ?)${bindingGuardSql}
                    THEN '0'
                    ELSE NULL
@@ -168,7 +151,7 @@ export class D1PromoStore {
                  updated_at = ?
              WHERE wallet_address = ?`,
           )
-          .bind(srcCurStr, dstKey, dstCurStr, ...bindingGuardArgs, nowSec, srcKey),
+          .bind(srcCurStr, ...pendingArgs(srcKey, nowSec), dstKey, dstCurStr, ...bindingGuardArgs, nowSec, srcKey),
         this.db
           .prepare(
             `UPDATE promo_balances
@@ -269,30 +252,32 @@ export class D1PromoStore {
       throw new PromoError('NOTHING_TO_CLAIM', 'no claimable promotion reward');
     }
 
-    const aliases = addressAliases(walletAddress);
-    const ph = aliases.map(() => '?').join(', ');
-    const existing = await this.db
-      .prepare(`SELECT * FROM promo_claims WHERE wallet_address IN (${ph}) AND status = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1`)
-      .bind(...aliases, CLAIM_STATUS.PENDING_FEE, nowSec)
-      .first();
+    const lookup = walletLookup(walletAddress);
+    const pending = `FROM promo_claims WHERE wallet_address IN (${claimKeys}) AND status = ? AND expires_at > ?`;
+    const args = [lookup, CLAIM_STATUS.PENDING_FEE, nowSec];
+    const read = () => this.db.prepare(`SELECT * ${pending} ORDER BY created_at DESC LIMIT 1`).bind(...args).first();
+    const existing = await read();
     if (existing) return this._formatRow(existing);
 
     const claimId = randomBytes(6).toString('hex');
     const memo = `claim:${claimId}`;
     const expiresAt = nowSec + this.claimTtlSec;
-    await bindSql(this.db,
+    // Repeat the check in the write, including a balance guard against a
+    // simultaneous wallet rebind. A losing retry reuses the winning memo.
+    const result = await bindSql(this.db,
       `INSERT INTO promo_claims
          (claim_id, wallet_address, amount_raw, fee_required_nano, memo, status, created_at, expires_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      claimId,
-        walletAddress,
-        bal.claimableRaw,
-        this.userFeeNano.toString(),
-        memo,
-        CLAIM_STATUS.PENDING_FEE,
-        nowSec,
-        expiresAt,
-        nowSec).run();
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (SELECT 1 ${pending})
+         AND (SELECT count(*) FROM promo_balances WHERE wallet_address IN (${balanceKeys})) = 1
+         AND EXISTS (SELECT 1 FROM promo_balances WHERE wallet_address IN (${balanceKeys}) AND claimable_raw = ?)`,
+      claimId, walletAddress, bal.claimableRaw, this.userFeeNano.toString(), memo, CLAIM_STATUS.PENDING_FEE,
+      nowSec, expiresAt, nowSec, ...args, lookup, lookup, bal.claimableRaw).run();
+    if (!changes(result)) {
+      const winner = await read();
+      if (winner) return this._formatRow(winner);
+      throw new PromoError('CONFLICT', '余额已更新，请重新核对');
+    }
 
     return {
       claimId,

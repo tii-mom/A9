@@ -1,3 +1,4 @@
+import { matchesWallet, walletForms } from './wallet-lookup.mjs';
 import { addressAliases } from './ton-address.mjs';
 
 // Keep the branches separate to respect the D1 compound SELECT limit, but
@@ -83,15 +84,12 @@ export async function readVaultActivity(db, { accountId, walletKey, category = '
   const aliases = ['all','chest','other'].includes(category) ? addressAliases(walletKey) : [];
   let reward = null;
   if (category === 'all' || category === 'chest') {
-    const spellings = aliases.flatMap(address => [address, address.replace(/-/g, '+').replace(/_/g, '/')]);
-    const uniqueAliases = [...new Set(spellings)];
-    const marks = uniqueAliases.map(() => '?').join(',');
     // The modern and legacy ownership predicates are disjoint. Each can
     // seek to the cursor independently, with no compound query or rowid list.
     branches.push(purchases('o.wallet_key = ?', [walletKey]));
     branches.push(purchases(
-      `o.wallet_key IS NULL AND (o.wallet_address IN (${marks}) OR lower(o.wallet_address) = ?)`,
-      [...uniqueAliases, walletKey],
+      `o.wallet_key IS NULL AND ${matchesWallet('o.wallet_address')}`,
+      [walletForms(walletKey)],
     ));
     branches.push([
       `SELECT 'chest:' || chest_id AS id, opened_at AS time, 'chest' AS category, 'open' AS type,
@@ -157,8 +155,8 @@ export async function readVaultActivity(db, { accountId, walletKey, category = '
       branches.push([
         `SELECT 'warmup-invite:' || round_id || ':' || tg_user_id AS id, updated_at AS time, 'other' AS category, 'warmup_invite' AS type,
           json_object('roundId', round_id, 'status', status, 'walletActive', wallet_active) AS detail
-          FROM warmup_reservations WHERE referrer_tg_id IN (${warmupMarks}) AND status = 'ACTIVE'`,
-        warmupKeys,
+          FROM warmup_reservations WHERE ${matchesWallet('referrer_tg_id')} AND status = 'ACTIVE'`,
+        [walletForms(accountId, walletKey)],
       ]);
     }
     if (walletKey) {

@@ -258,15 +258,12 @@ export class SocialStore {
    * - Rejects mutual / cyclic referral chains (e.g. A -> B then B -> A).
    */
   bindReferral(subjectKey, referrerId, nowSec = Math.floor(Date.now() / 1000), { aliases = [] } = {}) {
-    const subj = String(subjectKey || '').trim();
-    const ref = String(referrerId || '').trim();
+    const subj = addressKey(subjectKey);
+    const ref = addressKey(referrerId);
     if (!subj || !ref) return null;
 
-    const allSubjects = [subj, ...aliases.map((a) => String(a || '').trim()).filter(Boolean)];
-    const refKey = addressKey(ref);
-    for (const s of allSubjects) {
-      if (s === ref || addressKey(s) === refKey) return null;
-    }
+    const allSubjects = [...new Set([subj, ...aliases.map(addressKey).filter(Boolean)])];
+    if (allSubjects.includes(ref)) return null;
 
     // 若本人或任一关联标识（如 TG ID 与绑定钱包）已有首次归因，保持首次归因不变
     for (const s of allSubjects) {
@@ -279,14 +276,10 @@ export class SocialStore {
       }
     }
 
-    // Anti-cycle walk: ensure `subj` (or any alias) is not already an ancestor of `ref`
-    const subjectKeys = new Set(allSubjects.map((s) => addressKey(s)));
-    let cursor = ref;
-    for (let depth = 0; depth < 8 && cursor; depth += 1) {
-      const parent = this.referrals.get(cursor)?.referrerId || null;
-      if (!parent) break;
-      if (allSubjects.includes(parent) || subjectKeys.has(addressKey(parent))) return null;
-      cursor = parent;
+    const seen = new Set(allSubjects);
+    for (let cursor = ref; cursor; cursor = addressKey(this.getReferrer(cursor))) {
+      if (seen.has(cursor)) return null;
+      seen.add(cursor);
     }
 
     const rec = { subjectKey: subj, referrerId: ref, boundAt: nowSec };
@@ -299,7 +292,7 @@ export class SocialStore {
   }
 
   getReferrer(subjectKey) {
-    const subj = String(subjectKey || '').trim();
+    const subj = addressKey(subjectKey);
     if (!subj) return null;
     const direct = this.referrals.get(subj);
     if (direct) return direct.referrerId;
@@ -350,7 +343,7 @@ export class SocialStore {
       }
     }
 
-    const key = `${roundId}:${walletAddress}`;
+    const key = `${Number(roundId)}:${addressKey(walletAddress)}`;
     const existing = this.warmups.get(key);
     if (existing && existing.status === 'ACTIVE') return existing;
 
@@ -368,7 +361,7 @@ export class SocialStore {
 
     // 仅在首次报名时计入推荐人有效邀请，防止反复 cancel -> register 刷榜
     if (isFirstSignup && rec.referrerWallet) {
-      const refKey = `${roundId}:${rec.referrerWallet}`;
+      const refKey = `${Number(roundId)}:${addressKey(rec.referrerWallet)}`;
       const ref = this.warmups.get(refKey);
       if (ref && ref.status === 'ACTIVE') {
         ref.validInvites += 1;
@@ -379,7 +372,7 @@ export class SocialStore {
   }
 
   cancelWarmup({ roundId = 1, walletAddress }, nowSec = Math.floor(Date.now() / 1000)) {
-    const key = `${roundId}:${walletAddress}`;
+    const key = `${Number(roundId)}:${addressKey(walletAddress)}`;
     const rec = this.warmups.get(key);
     if (!rec) return null;
     rec.status = 'CANCELLED';
@@ -409,7 +402,7 @@ export class SocialStore {
       tgGroupHandle: null,
       tgChatId: null,
       bindStatus: 'unbound',
-      members: new Set([captainWallet]),
+      members: new Set([addressKey(captainWallet)]),
       memberJoinedAt: new Map([[addressKey(captainWallet), nowSec]]),
       createdAt: nowSec,
       updatedAt: nowSec,
@@ -417,6 +410,7 @@ export class SocialStore {
     if (addressKey(cur.captainWallet) !== addressKey(captainWallet)) {
       throw new SocialError('NOT_CAPTAIN', 'only captain can bind TG group');
     }
+    this._enroll(cur, captainWallet, nowSec);
     if (name) cur.name = name;
     if (tgGroupHandle) {
       cur.tgGroupHandle = tgGroupHandle;
@@ -426,10 +420,6 @@ export class SocialStore {
     }
     cur.updatedAt = nowSec;
     this.teams.set(teamId, cur);
-    this.memberTeam.set(captainWallet, teamId);
-    if (!this.memberJoinedAt.has(addressKey(captainWallet))) {
-      this.memberJoinedAt.set(addressKey(captainWallet), nowSec);
-    }
     return this.formatTeam(cur);
   }
 
@@ -495,6 +485,12 @@ export class SocialStore {
   joinTeam({ teamId, walletAddress, referrerId = null, aliases = [] }, nowSec = Math.floor(Date.now() / 1000)) {
     const team = this.teams.get(teamId);
     if (!team) throw new Error(`team ${teamId} not found`);
+    this._enroll(team, walletAddress, nowSec, referrerId, aliases);
+    return this.formatTeam(team);
+  }
+
+  _enroll(team, walletAddress, nowSec, referrerId, aliases) {
+    const { teamId } = team;
     const wKey = addressKey(walletAddress);
     const prevTeamId = this._teamIdByWallet(walletAddress);
     if (prevTeamId && prevTeamId !== teamId) {
@@ -516,26 +512,18 @@ export class SocialStore {
         prevTeam.updatedAt = nowSec;
       }
     }
-    team.members.add(walletAddress);
+    team.members.add(wKey);
     if (!team.memberJoinedAt) team.memberJoinedAt = new Map();
     if (prevTeamId !== teamId || !team.memberJoinedAt.has(wKey)) {
       team.memberJoinedAt.set(wKey, nowSec);
       this.memberJoinedAt.set(wKey, nowSec);
     }
     team.updatedAt = nowSec;
-    this.memberTeam.set(walletAddress, teamId);
-    return this.formatTeam(team);
+    this.memberTeam.set(wKey, teamId);
   }
 
   _teamIdByWallet(walletAddress) {
-    let teamId = this.memberTeam.get(walletAddress);
-    if (!teamId) {
-      for (const alias of addressAliases(walletAddress)) {
-        teamId = this.memberTeam.get(alias);
-        if (teamId) break;
-      }
-    }
-    return teamId;
+    return this.memberTeam.get(addressKey(walletAddress));
   }
 
   getTeamByWallet(walletAddress) {
@@ -615,7 +603,7 @@ export class SocialStore {
     let validInvites = 0;
     for (const r of this.warmupReservations.values()) {
       if (r.roundId !== rId || r.status !== 'ACTIVE' || r.tgUserId === refRec.tgUserId) continue;
-      if (!r.referrerTgId || !candidates.has(r.referrerTgId)) continue;
+      if (!r.referrerTgId || !candidates.has(addressKey(r.referrerTgId))) continue;
       rawInvites += 1;
       if (r.walletKey && r.walletActive) validInvites += 1;
     }
@@ -659,7 +647,7 @@ export class SocialStore {
     if (rawRef && rawRef !== uid) {
       this.bindReferral(uid, rawRef, nowSec, { aliases: cleanWallet ? [cleanWallet] : [] });
     }
-    const storedRef = this.getReferrer(uid) || (cleanWallet ? this.getReferrer(cleanWallet) : null) || rawRef;
+    const storedRef = this.getReferrer(uid) || (cleanWallet ? this.getReferrer(cleanWallet) : null);
     const effectiveRef = storedRef && storedRef !== uid && (!wKey || addressKey(storedRef) !== wKey) ? storedRef : null;
 
     const key = `${rId}:${uid}`;
@@ -781,6 +769,7 @@ export class SocialStore {
   }
 
   getWarmupAdminSummary(roundId, { readyWalletSet = null, actualOnchainStakers = null } = {}) {
+    if (readyWalletSet) readyWalletSet = new Set([...readyWalletSet].map(addressKey));
     const rId = Number(roundId);
     const config = this.getWarmupRoundConfig(rId);
     const intentBreakdown = { '100': 0, '1000': 0, '5000': 0, '20000_plus': 0, watching: 0, unset: 0 };

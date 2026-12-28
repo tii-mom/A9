@@ -2,7 +2,7 @@ import { CHEST_MALL_CATALOG } from './chest-engine.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
 import { readRunnerPresaleSnapshot } from './operator-overview.mjs';
 import { opsQueries } from './ops-dashboard-queries.mjs';
-import { addressAliases, parseTonAddress } from './ton-address.mjs';
+import { addressAliases, parseTonAddress, addressKey } from './ton-address.mjs';
 import { simulateOpsFunds } from './ops-funds.mjs';
 
 const skus = Object.keys(CHEST_MALL_CATALOG);
@@ -105,9 +105,21 @@ export async function readOpsDashboard({ db, env, nowSec, previous = false, gram
   const queries = opsQueries({ skus, network, nowSec, ...period, maxAgeSec,
     saleAddresses: aliases(env.A9_PRESALE_SALE_WALLET_ADDRESS || env.A9_TEAM_WALLET_ADDRESS),
     hotAddresses: aliases(env.A9_PRESALE_HOT_WALLET_ADDRESS) });
-  const batch = await db.batch(queries.map(([sql,...args]) => args.length ? db.prepare(sql).bind(...args) : db.prepare(sql)));
-  if (!Array.isArray(batch) || batch.length !== queries.length || batch.some(r => r?.success !== true || !Array.isArray(r.results))) {
-    throw new Error('OPS_INCOMPLETE_RESULT');
+  const snapshot = async () => {
+    const batch = await db.batch(queries.map(([sql,...args]) => args.length ? db.prepare(sql).bind(...args) : db.prepare(sql)));
+    if (!Array.isArray(batch) || batch.length !== queries.length || batch.some(r => r?.success !== true || !Array.isArray(r.results))) {
+      throw new Error('OPS_INCOMPLETE_RESULT');
+    }
+    return batch;
+  };
+  let batch = await snapshot();
+  const missing = JSON.parse(only(batch[1].results).missing);
+  if (missing.length) {
+    // Keep a single consistent snapshot even if a new spelling arrives
+    // during decoding. Changing evidence needs reconciliation.
+    queries[1][3] = JSON.stringify(missing.map(value => [value, addressKey(value)]));
+    batch = await snapshot();
+    if (JSON.parse(only(batch[1].results).missing).length) throw new Error('OPS_REFERRAL_REVIEW');
   }
   const [sales, growthRows, openRows, inboundRows, refundRows, heartbeats] = batch.map(r => r.results);
   const [growth, open, inbound, refunds] = [growthRows, openRows, inboundRows, refundRows].map(only);

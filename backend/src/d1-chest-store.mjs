@@ -1,7 +1,8 @@
 // A9 Protocol v15 — Cloudflare D1 Persistence Adapter for Unified Chest Mall & Viral Social Assists.
 // Mirrors ChestEngine (chest-engine.mjs) 1:1 with atomic D1 db.batch() transitions.
 import { bindSql } from './d1-statement.mjs';
-import { addressKey, addressAliases } from './ton-address.mjs';
+import { findPromoBalance } from './d1-promo-store.mjs';
+import { addressKey } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
 import { utcDayFromSec, VOUCHER_TTL_MS } from './growth-engine.mjs';
 import {
@@ -603,22 +604,7 @@ export class D1ChestEngine {
           recipientKey = uid;
         } else {
           const canonicalWalletKey = addressKey(rawAddr);
-          let curRow = null;
-          if (rewardRaw > 0n) {
-            curRow = await bindSql(this.db,
-              'SELECT wallet_address, claimable_raw FROM promo_balances WHERE wallet_address = ? LIMIT 1',
-              canonicalWalletKey).first();
-            if (!curRow) {
-              const aliases = addressAliases(rawAddr).filter((a) => a !== canonicalWalletKey);
-              if (aliases.length) {
-                const ph = aliases.map(() => '?').join(', ');
-                curRow = await this.db
-                  .prepare(`SELECT wallet_address, claimable_raw FROM promo_balances WHERE wallet_address IN (${ph}) LIMIT 1`)
-                  .bind(...aliases)
-                  .first();
-              }
-            }
-          }
+          const curRow = rewardRaw > 0n ? await findPromoBalance(this.db, rawAddr) : null;
           recipientKey = curRow ? String(curRow.wallet_address) : canonicalWalletKey;
           if (rewardRaw > 0n) {
             if (curRow) {

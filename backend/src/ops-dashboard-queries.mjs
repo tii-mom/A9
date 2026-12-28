@@ -9,7 +9,7 @@ const total = (expr, filter = '1') =>
 // Only canonical workchain prefixes with 64 ASCII hex digits may be case folded.
 // Friendly addresses must match a trusted alias byte for byte.
 const payee = column => `(CASE
-  WHEN length(${column})=48 THEN ${column}
+  WHEN length(${column})=48 THEN replace(replace(${column}, '+', '-'), '/', '_')
   WHEN ((length(${column})=66 AND substr(${column},1,2)='0:')
      OR (length(${column})=67 AND substr(${column},1,3)='-1:'))
     AND instr(${column},char(0))=0 AND substr(${column},-64) NOT GLOB '*[^0-9A-Fa-f]*'
@@ -63,16 +63,27 @@ SELECT 'buyers',NULL,NULL,COUNT(*),NULL,NULL,NULL,COUNT(*) FILTER(WHERE last_at>
   COUNT(*) FILTER(WHERE b.bound_at<=first_at)
 FROM buyers LEFT JOIN wallet_bindings b ON b.wallet_key=buyer`;
 
-// Current wallet binding cohorts, not web UV. Referral aliases are matched
-// with indexed lookups. EXISTS prevents counting a legacy binding twice.
-const growth = `WITH bindings AS MATERIALIZED (
-  SELECT bound_at,EXISTS(SELECT 1 FROM referrals r WHERE r.subject_key IN
-    (b.wallet_key,b.wallet_address,b.tg_user_id) AND r.bound_at<?2) invited
-  FROM wallet_bindings b WHERE b.bound_at<?2
+// Group by first attribution, before applying the reporting period. Most
+// sessions already store raw keys. Only legacy friendly spellings need a
+// checksum-verified dictionary from the Worker. Never expose it in reports.
+const growth = `WITH forms AS MATERIALIZED (
+  SELECT json_extract(value, '$[0]') spelling, json_extract(value, '$[1]') canonical FROM json_each(?3)
+), subjects AS MATERIALIZED (
+  SELECT r.subject_key original, r.bound_at,
+    COALESCE(CASE WHEN length(r.subject_key) IN (66,67)
+      THEN ${payee('r.subject_key')} END, r.subject_key) subject
+  FROM referrals r WHERE r.bound_at<?2 AND length(r.subject_key)<>48
+  UNION ALL
+  SELECT r.subject_key, r.bound_at, f.canonical FROM forms f
+  CROSS JOIN referrals r ON r.subject_key=f.spelling WHERE r.bound_at<?2
 ), links AS MATERIALIZED (
-  SELECT r.bound_at,EXISTS(SELECT 1 FROM wallet_bindings w
-    WHERE (w.wallet_key=r.subject_key OR w.tg_user_id=r.subject_key) AND w.bound_at<?2) linked
-  FROM referrals r WHERE r.bound_at<?2
+  SELECT s.subject, MIN(s.bound_at) bound_at, EXISTS(SELECT 1 FROM wallet_bindings w
+    WHERE (w.wallet_key=s.subject OR w.tg_user_id=s.subject) AND w.bound_at<?2) linked
+  FROM subjects s GROUP BY s.subject
+), bindings AS MATERIALIZED (
+  SELECT b.bound_at,(b.wallet_key IN (SELECT subject FROM links)
+    OR b.tg_user_id IN (SELECT subject FROM links)) invited
+  FROM wallet_bindings b WHERE b.bound_at<?2
 ), attribution AS (
   SELECT COUNT(*) invites,COUNT(*) FILTER(WHERE bound_at>=?1) newInvites,
     COUNT(*) FILTER(WHERE linked) linkedInvites,COUNT(*) FILTER(WHERE linked AND bound_at>=?1) newLinked
@@ -81,7 +92,9 @@ const growth = `WITH bindings AS MATERIALIZED (
   SELECT COUNT(DISTINCT team_id) teams,COUNT(DISTINCT team_id) FILTER(WHERE joined_at>=?1) newTeams
   FROM team_members WHERE joined_at<?2
 )
-SELECT COUNT(*) users,COUNT(*) FILTER(WHERE bound_at>=?1) newUsers,
+SELECT (SELECT json_group_array(subject_key) FROM referrals
+          WHERE bound_at<?2 AND length(subject_key)=48 AND subject_key NOT IN (SELECT spelling FROM forms)) missing,
+  COUNT(*) users,COUNT(*) FILTER(WHERE bound_at>=?1) newUsers,
   COUNT(*) FILTER(WHERE invited) invitedUsers,COUNT(*) FILTER(WHERE invited AND bound_at>=?1) newInvited,
   (SELECT invites FROM attribution) invites,(SELECT newInvites FROM attribution) newInvites,
   (SELECT linkedInvites FROM attribution) linkedInvites,(SELECT newLinked FROM attribution) newLinked,
@@ -154,7 +167,7 @@ const heartbeats = `SELECT role,network,last_seen_at,meta_json FROM runner_heart
 export function opsQueries({ skus, network, nowSec, start, end, maxAgeSec, saleAddresses, hotAddresses }) {
   return [
     [sales, JSON.stringify(skus), nowSec, network, start, end, JSON.stringify(saleAddresses), JSON.stringify(hotAddresses)],
-    [growth, start, end], [openOrders, nowSec, start, end], [inbound], [refunds],
+    [growth, start, end, '[]'], [openOrders, nowSec, start, end], [inbound], [refunds],
     [heartbeats, network, nowSec - maxAgeSec],
   ];
 }
