@@ -15,3 +15,19 @@ node release/a9/services.mjs output/services --check-baseline
 - 只删除可由演示模板解释且未被正式页面引用的样式。邀请海报沿用商城图片的内容版本号，改图时版本必须随内容更新。
 - 到账检查只用于既有七条语句的同批确认。第 11 至 53 轮的发卡额度校验仍要求同批冻结记录、当前订单、轮次与 S53 版本。不得将回执校验扩展成通用订单查询。重复确认或发卡不能增加余额或重复交付。
 - 还原旧版本时，先保持接单和发货关闭。旧版 Runner 会拒绝上述两类确认，不能把旧版当作恢复营业的依据。仅前端回退时保留已修复的 Runner。
+
+## 网页和小程序切换
+
+保留当前正式入口的源码 prior-edge.mjs，使用两端新 Pages 不可变版本的 8 位 ID。以下工具只执行公开 GET 和本地文件生成。每次都用同一个 prior-edge.mjs 和同一份构建。不要用过渡文件当作下一次输入。工具拒绝覆盖已有输出。
+
+1. 双端新站点上传后，运行下方 bridge 命令。逐个校验新首页、资源版本和文件内容。任何失败都先保留原入口。
+2. 获得发布授权后先使用 bridge.mjs。首页不变，新旧版本的文件同时可用。
+3. 再运行 promote 命令。复核源站和正式域名，间隔两分钟读两次旧首页与新旧资源。任一请求失败、文件摘要不符或首页提前变更，均停止切换。两分钟是本次采用的观察时间，单个地区的结果不能证明全球都已同步。
+4. 通过后才能按发布授权使用 next-edge.mjs。核对双端首页、JS、CSS 和历史引用。需要回退首页时先使用 bridge.mjs，保留新页面引用的文件。保留所有旧来源。
+5. 业务检查单独使用最后一条命令，按配置、轮次、健康的顺序读取。不要与其他强制刷新脚本并行。失败时记录时间、接口、状态码、可用的错误代码和 Cloudflare 请求编号。真实故障仍然阻止放行。
+
+~~~sh
+node release/a9/static-switch.mjs bridge prior-edge.mjs output/site/publish "$WEB_ID" "$MINI_ID" bridge.mjs
+node release/a9/static-switch.mjs promote prior-edge.mjs output/site/publish "$WEB_ID" "$MINI_ID" next-edge.mjs
+node operations/release-health.mjs --business
+~~~

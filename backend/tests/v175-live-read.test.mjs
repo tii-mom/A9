@@ -587,3 +587,81 @@ test('a failed background refresh does not advance syncedAt; the next foreground
   assert.equal((await recovered.json()).data.syncedAt,(now+16)*1000);
   assert.equal(f.puts,2);
 });
+
+async function releaseFixture(t) {
+  const f = await publicFixture(t);
+  const dir = mkdtempSync(join(tmpdir(),'a9-probe-'));
+  const file = join(dir,'db.sqlite');
+  initLocal(file);
+  const db = createSqliteFileD1(file);
+  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+  f.env.DB = db;
+  return f;
+}
+
+// Keep the new scenarios out of the other fixtures' shared request budget.
+function probeAs(f, ip) {
+  return (path, headers={})=>f.read(path,{'cf-connecting-ip':ip,...headers});
+}
+
+const freshPaths = ['config','health','rounds'];
+test('parallel anonymous release probes use one new read without touching the display cache',async t=>{
+  const f = await releaseFixture(t);
+  const read = probeAs(f,'192.0.2.81');
+  const responses = await Promise.all(freshPaths.map(name => read(name+'?fresh=1&stamp=1')));
+  assert.deepEqual(responses.map(r=>r.status),[200,200,200]);
+  assert.equal(f.calls,7);
+  assert.equal(f.matches+f.puts,0);
+  for (const r of responses) assert.equal(r.headers.get('cache-control'),'no-store');
+  assert.equal((await read('rounds?fresh=1')).status,200);
+  assert.equal(f.calls,14);
+});
+
+test('parallel anonymous release probes fit one verified snapshot under a limited RPC budget',async t=>{
+  const f = await releaseFixture(t);
+  const read = probeAs(f,'192.0.2.82');
+  f.failure=async (path,opts)=> f.calls>7 ? new Response(null,{status:503}) : Response.json(await f.rpc.request(path,opts));
+  const responses = await Promise.all(freshPaths.map(name => read(name+'?fresh=1')));
+  assert.deepEqual(responses.map(r=>r.status),[200,200,200]);
+  assert.equal(f.calls,7);
+});
+
+test('fresh release reads exclude identity headers and late arrivals, even during a slow read',async t=>{
+  const f = await publicFixture(t);
+  const read = probeAs(f,'192.0.2.83');
+  const started = Promise.withResolvers(), unblock = Promise.withResolvers();
+  f.failure = async (path,opts)=>{
+    if (f.calls===1) {
+      started.resolve();
+      await unblock.promise;
+    }
+    return Response.json(await f.rpc.request(path,opts));
+  };
+  const first = read('config?fresh=1');
+  await started.promise;
+  try {
+    const results = await Promise.all([read('rounds?fresh=1'),read('config?fresh=1',{cookie:'canary'})]);
+    assert.deepEqual(results.map(r=>r.status),[200,200]);
+  } finally {
+    unblock.resolve();
+  }
+  assert.equal((await first).status,200);
+  assert.equal(f.calls,21);
+  assert.equal(f.matches+f.puts,0);
+});
+
+test('failed fresh batch never serves cached data and cannot poison recovery',async t=>{
+  const f = await publicFixture(t);
+  const read = probeAs(f,'192.0.2.84');
+  assert.equal((await read('config')).status,200);
+  f.failure=async ()=>new Response(null,{status:503});
+  const results=await Promise.all(['config','rounds'].map(p=>read(p+'?fresh=1')));
+  for (const r of results) {
+    assert.equal(r.status,503);
+    const b=await r.json();
+    assert.equal(b.error.code,'CHAIN_UNAVAILABLE');
+    assert.equal(b.data,undefined);
+  }
+  f.failure=null;
+  assert.equal((await read('rounds?fresh=1')).status,200);
+});

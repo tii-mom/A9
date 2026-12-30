@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {releaseBlockers} from '../release-health.mjs';
+import {releaseBlockers,checkBusiness} from '../release-health.mjs';
 
 function snapshot() {
   const ts = Date.now();
@@ -36,4 +36,40 @@ test('malformed, wrong chain, stale and optimistic summaries fail closed',()=>{
   }
   const b=snapshot();
   for(const x of [null,{}, {...b,ts:b.ts-31000},{...b,stale:true}])assert.ok(releaseBlockers(x).length);
+});
+
+test('business checks read fresh endpoints serially, accept no active round and stop on stale data',async t=>{
+  const calls=[];
+  let busy=false,stale=false;
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    assert(!busy);
+    busy=true;
+    await Promise.resolve();
+    assert.equal(opts.cache,'no-store');
+    const p=new URL(url);
+    assert.equal(p.search,'?fresh=1');
+    assert.equal(p.origin,'https://api.a9.lat');
+    calls.push(p.pathname);
+    busy=false;
+    const b=snapshot();
+    if (p.pathname==='/api/config') b.data={protocolVersion:'v17.5',stale};
+    if (p.pathname==='/api/rounds') b.data=[];
+    return Response.json(b);
+  });
+  assert.deepEqual(await checkBusiness(),[]);
+  assert.deepEqual(calls,['/api/config','/api/rounds','/api/health']);
+  stale=true;
+  assert.deepEqual(await checkBusiness(),['INVALID_CONFIG']);
+  assert.equal(calls.length,4);
+});
+
+test('keep the failing endpoint, status and safe reason without printing the response',async t=>{
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async ()=>{
+    calls++;
+    return Response.json({error:{code:'CHAIN_UNAVAILABLE',message:'canary'}},
+      {status:503,headers:{'cf-ray':'123456abcdef0000-HKG'}});
+  });
+  await assert.rejects(checkBusiness(),{message:'HTTP config 503 CHAIN_UNAVAILABLE 123456abcdef0000-HKG'});
+  assert.equal(calls,1);
 });

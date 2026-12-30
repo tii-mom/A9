@@ -444,6 +444,8 @@ export function buildChainCacheKey(env = {}, pathname = '/api/rounds') {
 const memChainCacheByTarget = new Map();
 // 缓存过期时共享同一次链上刷新，避免并发公共读一起击穿 TonCenter。
 const memChainInflightByTarget = new Map();
+// Anonymous release checks may share only a read that has not started yet.
+const pendingReleaseReads = new Map();
 const memHistoricalInflightByTarget = new Map();
 // 每个缓存键的单调版本号，写入 K 线或主动失效时递增，防止在途旧刷新晚返回覆盖新数据。
 const memChainGenerationByTarget = new Map();
@@ -1389,6 +1391,21 @@ export default {
         };
         const refresh = () => deadline ? deadline.run(refreshChainSnapshot) : refreshChainSnapshot();
         const flight = () => {
+          if (deadline && url.searchParams.get('fresh') === '1' &&
+              (probe || url.pathname === '/api/config' || url.pathname === '/api/rounds')) {
+            const key = url.origin + buildChainCacheKey(env, url.pathname);
+            const pending = pendingReleaseReads.get(key);
+            if (pending) return {job:pending,shared:true};
+            // Drop the batch before the first RPC. Later probes always start fresh.
+            // Only the verified chain read is shared, never readiness or a response.
+            const promise = new Promise(resolve => setTimeout(resolve, 10)).then(() => {
+              pendingReleaseReads.delete(key);
+              return refresh();
+            });
+            const job = {promise,trace};
+            pendingReleaseReads.set(key,job);
+            return {job,shared:false};
+          }
           const inflight = !force && memChainInflightByTarget.get(cacheKey);
           if (inflight) return {job:inflight,shared:true};
           const job = {promise:refresh(),trace};
