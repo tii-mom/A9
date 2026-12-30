@@ -65,7 +65,7 @@ for(const [surface,lang,theme] of [['web','en','light'],['mini','zh','dark']]){
     await page.evaluate(()=>location.hash='/market?tab=trade&view=orders');
     await uncovered(page.locator('.exchange .clock'));
     await uncovered(page.getByText(label('锁单截止','Lock expires'),{exact:true}));
-    await uncovered(page.getByText(/只确认收到部分款项。请保留订单等待处理，不要补付。|Partial payment found\. Keep the order and wait for review\. Do not pay again\./));
+    await uncovered(page.getByText(/仅收到部分款项。保留原单待处理，请勿补付。|Partial payment\. Keep the order for review\. Do not pay again\./));
     await uncovered(button(label('核对原订单','Check original order')));
     await expectNoOverflow('reserved order');
     assert.equal(state.requests.filter(r=>r.path.endsWith('/lock')).length,1);
@@ -94,7 +94,7 @@ test('market · a changed ask reports a single accessible error on each retry wi
     assert.deepEqual(pending,[true,'true']);
     await status.waitFor();
     assert.equal(await reserve.getAttribute('aria-busy'),null);
-    assert.match(await status.innerText(),/Order details changed/);
+    assert.match(await status.innerText(),/Order changed[.] Action stopped[.] Refresh and review the order[.]/);
     assert.equal(await reserve.isEnabled(),true);
     assert.equal(await page.locator('.tx-dialog').count(),0);
   }

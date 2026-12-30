@@ -92,7 +92,7 @@ test('wallet change during an outstanding clipboard request erases private feedb
     Object.defineProperty(navigator,'clipboard',{value:{writeText:()=>{copies++;return new Promise(r=>window.done=r);}}});
   });
   await page.waitForFunction(()=>jobs.length===1);
-  assert.equal(await page.locator('#chest-orders article').count(),12);
+  assert.equal(await page.locator('#chest-orders article').count(),6);
   await page.evaluate(()=>jobs[0]());
   assert.equal(await page.evaluate(()=>jobs.length),2);
   await page.evaluate(()=>location.hash='/round');
@@ -175,7 +175,7 @@ test('ledger uses bounded personal pages, explicit chain reads and hides amounts
   assert.equal(state.submissions.length,0);
 });
 
-test('100 historical orders render at most 12 at once and pending jump finds a later page without another read',async t=>{
+test('100 historical orders render at most 6 at once and pending jump finds a later page without another read',async t=>{
   const {page,state,login}=await openCandidate(t,'web');
   const now=Math.floor(Date.now()/1000);
   state.orders=Array.from({length:100},(_,i)=>({...state.orderTemplate,orderId:i.toString(16).padStart(32,'0'),
@@ -184,7 +184,7 @@ test('100 historical orders render at most 12 at once and pending jump finds a l
   await page.evaluate(()=>location.hash='/rewards');
   const host=page.locator('#chest-orders');
   await host.locator('article').first().waitFor();
-  assert.equal(await host.locator('article').count(),12);
+  assert.equal(await host.locator('article').count(),6);
   await page.locator('.vault-next').click();
   await host.locator('article').first().getByText('Awaiting payment confirmation',{exact:true}).waitFor();
   await host.getByText('Next',{exact:true}).click();

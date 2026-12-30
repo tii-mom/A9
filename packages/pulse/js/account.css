@@ -9,10 +9,10 @@
 .funds-top{position:relative;flex-direction:column}
 .vault h2{font-size:clamp(15px,4.5cqw,17px);font-weight:550;line-height:24px;letter-spacing:-.015em}
 .funds{background:radial-gradient(ellipse 54% 109% at 83% 2%,#e0ffac,transparent 87%),linear-gradient(122deg,#83ff68 -7%,var(--green) 45%,#64fa57);color:#071d0d;box-shadow:inset 0 1px 1px #ebffd480,inset 0 0 0 1px #001b0814}
-.funds:before,.squad-funds:before{content:"";position:absolute;inset:0 0 var(--footer) 0;pointer-events:none;z-index:-2;background:repeating-radial-gradient(circle at var(--center,80%) 50%,transparent 0 7px,currentColor 7.4px,transparent 8.4px);mask:radial-gradient(ellipse 54% 116% at var(--center,80%) 49%,#000 20%,transparent 98%);opacity:.21}
+.squad-funds:before{content:"";position:absolute;inset:0 0 var(--footer) 0;pointer-events:none;z-index:-2;background:repeating-radial-gradient(circle at var(--center,80%) 50%,transparent 0 7px,currentColor 7.4px,transparent 8.4px);mask:radial-gradient(ellipse 54% 116% at var(--center,80%) 49%,#000 20%,transparent 98%);opacity:.21}
 .funds:is([data-size=md],[data-size=lg],[data-size=xl]){--center:84%}
 .funds picture,.squad-funds picture{display:contents}
-.mint,.crest{position:absolute;object-fit:contain;z-index:-1;top:8%;right:1%;width:32%;height:84%;filter:drop-shadow(0 8px 6px #00331638)}
+.crest{position:absolute;object-fit:contain;z-index:-1;top:8%;right:1%;width:32%;height:84%;filter:drop-shadow(0 8px 6px #00331638)}
 .funds-top .between{justify-content:flex-start;gap:0}
 .privacy{margin:-10px 0}
 .privacy:hover,.privacy:active{background:#00190412}
@@ -336,3 +336,5 @@
 .a9-receipts>div{padding:12px 0;border-top:1px solid #82918d38;display:grid;grid-template-columns:1fr auto;gap:5px}
 .a9-receipts strong{font-variant-numeric:tabular-nums;color:#a4fa81}
 .a9-receipts small{grid-column:1/-1;overflow-wrap:anywhere}
+
+.vault .funds{background:linear-gradient(125deg,transparent 65%,#ffffff36 65.3%,transparent 90%),linear-gradient(112deg,var(--green),color-mix(in srgb,var(--green) 46%,#94ffdb))}

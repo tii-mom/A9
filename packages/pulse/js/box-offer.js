@@ -50,14 +50,14 @@ function rules(sku,t,tiers) {
   return `<div class="realm-rules">
     <section class="rule-route">
       <h3>${icon('vault',21)}${t('金库','Vault')}${icon('chevronRight',14)}${t('我的秘境','My realms')}</h3>
-      <p>${t('收款确认后入库，每次免费开 1 个。按住看背光，松手翻卡，也可一键开启剩余卡片。×3 表示 3 张。','Stored on payment confirmation. Open one at a time for free. Hold for a glow, release to turn or reveal all. ×3 means 3 cards.')}</p>
+      <p>${t('收款确认后入库，每次免费开 1 个。可逐张或一键翻卡。','Stored on payment confirmation. Open one realm at a time for free. Reveal cards individually or all at once.')}</p>
       <div>${line('wallet','A9',t('购买钱包','Paying wallet'))}
       ${line('cards',t('冲关卡','Quest cards'),t('金库','Vault'))}</div>
     </section>
     <div class="reading-list">
       ${ruleItem(t('冲关用卡','Using cards'),t('每轮一次，最多 3 张','Once per round, up to 3'),
-        `<p>${t('卡面代表冲关额度。锁仓需投入等额 A9，用过的卡不退。','Stake A9 equal to the face value. Used cards are not returned.')}</p>
-         <p>${t('未使用的卡可交易。T1 至 T4 可合成，T5 为最高级。','Unused cards can be traded. Only T1–T4 can be fused.')}</p>`)}
+        `<p>${t('按卡面额度锁仓 A9，用过的卡不退。','Stake the A9 shown. Used cards are not returned.')}</p>
+         <p>${t('未用卡可交易。T1–T4 可合成，T5 最高。','Trade unused cards. Fuse T1–T4 up to T5.')}</p>`)}
       ${ruleItem(t('合成费用','Fusion fees'),t('同级 10 合 1','10 of one tier → 1'),
         fees+`<p>${t('10 张 T4 可合成 1 张 T5。','Fuse 10 T4s into a T5.')}</p>`)}
       ${twins?ruleItem(t('奇点奖励','Singularity'),twins+'% '+t('双 T4','twin T4')+(t5?t(' · 含 ',' incl. ')+t5+'% T5':''),
@@ -80,17 +80,17 @@ export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',
   const panel=(key,body)=>`<div id="bo-${key}" role="tabpanel" aria-labelledby="bo-tab-${key}"${key==='buy'?'':' hidden'}>${body}</div>`;
   const main=`${alert}<div class="bo-hero buy-total" data-metal="${sku.tier}">
       <span class="bo-art"><span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${sku.tier}" aria-hidden="true"></span></span>
-      <div><span>${t('每个秘境 · 保底至最高','Per realm · Min / max')}</span>
+      <div><span>${t('单个保底 · 最高','Per realm · Min / max')}</span>
         <b>${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} <small>A9</small></b>
         <em>${blindLabel(sku,t)}</em></div>
     </div>
     <div class="box-cost">
       <div class="bo-pricing">
         <div><span class="bo-price">${t('单价','Unit price')}</span><b>${raw(sku.priceNano)} GRAM</b></div>
-        <div><span>${t('整单发货费 · 只收一次','Delivery per order')}</span><b>${raw(sku.deliveryFeeNano)} GRAM</b></div>
+        <div><span>${t('发货费 · 每单一次','Delivery per order')}</span><b>${raw(sku.deliveryFeeNano)} GRAM</b></div>
       </div>
       ${recipient}
-      <div class="bo-note">${icon('vault',16)}<span>${demo?t('存入金库，每次免费开 1 个。模拟免网络费。','Sent to your Vault. Open one at a time for free. No demo network fee.'):t('确认后入库，每次免费开启 1 个。付款无法撤销。','Stored on confirmation. Open one at a time for free. Sales are final.')}</span></div>
+      <div class="bo-note">${icon('vault',16)}<span>${demo?t('存入金库，每次免费开 1 个。模拟免网络费。','Sent to your Vault. Open one at a time for free. No demo network fee.'):t('确认收款后入库，每次免费开 1 个。付款不可撤销。','Stored on payment confirmation. Open one at a time for free. Payment is final.')}</span></div>
       ${notice}
       ${action}
     </div>`;

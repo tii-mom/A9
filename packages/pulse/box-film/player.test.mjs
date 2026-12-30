@@ -96,7 +96,7 @@ async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dro
     await page.waitForFunction(()=>result || get('output')?.className==='off',null,{polling:15});
     assert.equal(await page.evaluate(()=>result),null);
   };
-  const click=selector=>page.evaluate(selector=>get(selector).click(),selector);
+  const click=selector=>selector==='cancel-dialog'?page.keyboard.press('Escape'):page.evaluate(selector=>get(selector).click(),selector);
   const draw=elapsed=>page.evaluate(elapsed=>advance(elapsed),elapsed);
   const complete=async value=>{
     assert.equal(await page.evaluate(()=>flight),value);
@@ -119,17 +119,23 @@ test('four tiers and all 25 V10 outcomes use exact settled rewards on the non-We
       if (await page.evaluate(()=>get('[data-sound]').getAttribute('aria-pressed')==='true')) await click('[data-sound]');
     }
     await draw(3000);
+    if (item===rows[1]) {
+      assert.ok(await page.evaluate(()=>get('[data-hint]').hidden && !get('[data-skip]')));
+      await snapshot(page,'opening');
+    }
     const expected=Math.min(5,item.cards.reduce((n,c)=>n+c.count,0));
     assert.equal(await page.locator('[data-slot]').count(),expected);
     await click('[data-all]');
     await draw(15000);
+    if (item===rows[1]) await snapshot(page,'pulse');
     if (item===highest) await snapshot(page,'legendary-zh-small');
     const frame=await page.evaluate(()=>drawn);
     const quantity=item.cards.reduce((n,card)=>n+card.count,0);
     for (const card of item.cards) assert.ok(countShown(frame,card.tier,card.count),JSON.stringify(frame));
     assert.ok(frame.includes('+'+Number(BigInt(item.a9Raw)/1000000000n).toLocaleString('en-US')),JSON.stringify(frame));
-    assert.ok(frame.includes('共 '+quantity+' 张冲关卡'));
-    assert.equal(await page.evaluate(()=>get('[data-cue]').textContent),'收好奖励');
+    assert.ok(!frame.some(value=>/张冲关卡|GRAM|^A9$/.test(value)));
+    assert.ok(await page.evaluate(()=>!get('[data-skip]') && get('[data-pause]').hidden && get('[data-speed]').hidden));
+    assert.equal(await page.evaluate(()=>get('[data-cue]').textContent),'收下');
     await click('[data-cue]');
     const totals=await draw(2400);
     assert.ok(totals.includes('+'+quantity+' 张'));
@@ -237,7 +243,7 @@ test('cancel, replacement, skip, reduced motion and invalid data never obstruct 
   await page.evaluate(()=>cancel.abort());
   await complete('abort');
   await begin('reveal',input);
-  await click('[data-skip]');
+  await click('cancel-dialog');
   await complete('skip');
   await begin('reveal',input);
   assert.equal(await page.evaluate(options=>{
@@ -304,7 +310,7 @@ test('a delayed mobile audio unlock joins the current frame, muting cancels all 
   assert.ok(await page.evaluate(()=>playing[0]>.65 && playing[0]<.70));
   await click('[data-sound]');
   assert.equal(await page.evaluate(()=>playing.length),0);
-  await click('[data-skip]');
+  await click('cancel-dialog');
   await complete('skip');
 });
 
@@ -361,7 +367,7 @@ test('V10.3 same sealed case, same opening and card backs at rest, no payout lea
           waiting=same;
         }
         if(item===options[0])await snapshot(page,engine.name()+'-open-'+i);
-        await click('[data-skip]');
+        await click('cancel-dialog');
         await complete('skip');
       }
     }
@@ -393,9 +399,9 @@ for(const engine of [chromium,webkit])test(engine.name()+' single reveal keeps t
   await draw(700);await complete('done');
   await begin('reveal',{items:[highest]});
   await draw(2900);await click('[data-all]');await draw(15000);await click('[data-cue]');await draw(800);
-  await click('[data-skip]');await complete('done');
+  await click('cancel-dialog');await complete('done');
   await begin('reveal',{items:[highest],replay:true});
-  await draw(10030);await click('[data-skip]');await complete('skip');
+  await draw(10030);await click('cancel-dialog');await complete('skip');
 });
 
 test('ten individual sessions in a row release their surfaces and never carry over amounts',async t=>{
@@ -433,7 +439,7 @@ test('no new canvas or pixel plate on the live T4 flip, card scatter or A9 showe
     await snapshot(page,name);
   }
   assert.equal(await page.evaluate(()=>allocations),0);
-  await click('[data-skip]');
+  await click('cancel-dialog');
   await complete('skip');
 });
 
@@ -461,7 +467,7 @@ for(const engine of [chromium,webkit])test(engine.name()+' keeps the T5 face in 
   await draw(2600);await click('[data-all]');
   const old=await draw(9000);
   assert.ok(old.includes('+1,100,000') && !old.some(s=>s.includes('T5')));
-  await click('[data-skip]');await complete('skip');
+  await click('cancel-dialog');await complete('skip');
   await begin('reveal',{items:[highest],lang:'zh',replay:true});
   await draw(2500);await click('[data-all]');
   const poses=new Set();
@@ -618,7 +624,7 @@ test('each T5 schedules glass at the turn and the correct shower after all cards
       assert.ok(Math.abs((coin.when-prism.when)*rate-(4.5+.76-1.57))<.001);
       assert.ok((prism.end-prism.when)*rate>2.8);
     }
-    await click('[data-skip]');await complete('skip');
+    await click('cancel-dialog');await complete('skip');
   }
 });
 
@@ -646,9 +652,9 @@ for(const engine of [chromium,webkit])test(engine.name()+' all manual, T5 last, 
   assert.match(await page.locator('output').textContent(),/T5/);
   await click('[data-next]');
   const result=await draw(5200);
-  assert.ok(countShown(result,'T5',1)&&result.includes('+1,100,000')&&result.includes('共 33 张冲关卡'));
+  assert.ok(countShown(result,'T5',1)&&result.includes('+1,100,000')&&!result.includes('共 33 张冲关卡'));
   await draw(35000);
-  assert.equal(await page.locator('[data-cue]').innerText(),'收好奖励');
+  assert.equal(await page.locator('[data-cue]').innerText(),'收下');
   await click('[data-cue]');await draw(2950);
   await complete('done');
 });
@@ -704,7 +710,7 @@ for(const engine of [chromium,webkit])test(engine.name()+' pressure previews onl
     assert.equal((await flags()).busy,false);
     assert.equal((await flags()).open,1);
   }
-  await click('[data-skip]');await complete('skip');
+  await click('cancel-dialog');await complete('skip');
 });
 
 for(const engine of [chromium,webkit])test(engine.name()+' charge cancels on lost focus or pointer cancellation and Space waits for release',async t=>{
@@ -926,7 +932,7 @@ for(const engine of [chromium,webkit])test(engine.name()+' · twin T4 lights sha
     assert.ok(frame.prints>=2 && frame.glass>=6,JSON.stringify(frame));
     assert.equal(frame.unfiltered,0);
   }
-  await click('[data-skip]');await complete('skip');
+  await click('cancel-dialog');await complete('skip');
   assert.equal(await page.evaluate(()=>[...pools].every(s=>s.width<=1&&s.height<=1)),true);
 });
 
@@ -1024,7 +1030,7 @@ test('stalled atlas uses the matching still at the original opening deadline, ca
     await draw(200);
     assert.deepEqual(requests.filter(s=>s.startsWith('/chests/')),['/chests/realm-3.webp']);
     assert.ok(await page.evaluate(()=>stills.includes('/chests/realm-3.webp')));
-    await click('[data-skip]');await complete('skip');
+    await click('cancel-dialog');await complete('skip');
   }finally{resume()}
 });
 

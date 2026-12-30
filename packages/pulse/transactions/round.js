@@ -54,7 +54,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
   const {root,active,button} = transactionList(host,'tx-list',feedback,notice);
   const connected = () => requireState(active() && wallet && address(wallet) === wallet, 'WALLET_CHANGED');
   if (!wallet || address(wallet) !== wallet) {
-    root.append(note(t('连接钱包后，可查看冲关卡和锁仓记录。','Sign in to see your cards and stake records.')));
+    root.append(note(t('连接钱包查看冲关卡和锁仓记录。','Connect to see cards and stakes.')));
     return;
   }
   const id = config?.poolState?.currentRoundId;
@@ -96,8 +96,8 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
 
   function feedback(error) {
     const proof = error?.proofStatus || error?.details?.proofStatus;
-    if (proof === 'ACK_PENDING') return t('已收到锁仓请求，正在确认锁仓记录。卡片仍锁定，请稍后再查。','Stake request received. Your cards stay locked until your stake is confirmed. Check again later.');
-    if (proof === 'REJECTED') return t('转入的 A9 已退回或未成功到账。卡片还没用掉，请保留原订单等待处理。','Deposit returned or unsuccessful. Your cards have not been used. Keep the order for review.');
+    if (proof === 'ACK_PENDING') return t('锁仓确认中，卡片暂时锁定。请稍后查看。','Stake pending. Cards stay locked. Check back shortly.');
+    if (proof === 'REJECTED') return t('A9 已退回或未到账，卡片未消耗。请保留原单待处理。','A9 returned or not received. Cards unused. Keep the order for review.');
     const shared = failureNotice(error, t);
     if (shared) return shared;
     if (error?.code === 'ONCHAIN_TX_PENDING') return t('还没有最终结果。','Waiting for final confirmation. ') + retry;
@@ -144,7 +144,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       if (canStake && allowStake(config) && validRound(current,id) && windowOpen(current) && validWallet(portfolio)) {
         picker(data.cards, portfolio);
       } else if (canSign) {
-        root.append(note(t('暂时不能锁仓。你仍可查看以前的锁仓记录。','New stakes are paused. You can still see previous stakes.')));
+        root.append(note(t('锁仓暂停，历史记录可查。','Staking paused. Past stakes are still available.')));
       }
     }
     if (!tickets.length) root.append(note(t('第 ' + from + '–' + to + ' 轮没有锁仓记录。','No stakes in rounds ' + from + '–' + to + '.')));
@@ -166,7 +166,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     connected();
     requireState(result?.intentId === order.intentId && result.walletKey === wallet && result.roundId === order.roundId &&
       result.totalFaceRaw === order.totalFaceRaw && result.status === 'VERIFIED' && result.cardVerified === true && result.stakeTxHash);
-    return t('A9 已锁仓，记录已确认，冲关卡已用掉。','Deposit and stake confirmed. Your cards have been used.');
+    return t('锁仓成功，冲关卡已消耗。','Stake confirmed. Cards used.');
   }
 
   function recovery(order) {
@@ -185,7 +185,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
         // The list intentionally hides whether signing started. Only an
         // explicit server response can identify a cancellable reservation.
         if (canSign && err.code === 'STAKE_NOT_PREPARED' && order.reconciliationStatus === 'PENDING' && !block.querySelector('[data-cancel]')) {
-          status.textContent = t('这笔订单还没开始签名。撤销后可以取回卡片。','Signing has not started. Cancel to release the cards.');
+          status.textContent = t('尚未签名，撤单可取回卡片。','Not signed. Cancel to release the cards.');
           const cancel = button(t('撤销未签订单','Cancel unsigned order'), async () => {
             connected();
             const result = await client.post(stakePath + '/' + order.intentId + '/cancel', {});
@@ -387,11 +387,11 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       : [[t('可领本金','Claimable principal'),...amount(ticket.claimablePrincipalRaw)],
          [t('可领奖励','Unlocked reward'),...amount(ticket.claimableRewardRaw)],[t('未解锁奖励','Locked reward'),...amount(ticket.lockedRemainingRaw)]];
     block.append(...rows.map(pair => line(...pair)));
-    if (!claim && !exit) return block.append(note(t('现在不能领取 A9，也不能提前解押。','You cannot claim A9 or exit early right now.')));
+    if (!claim && !exit) return block.append(note(t('暂不可领取 A9 或提前解押。','Claims and early exits unavailable.')));
     if (!canSign) return;
     const title = exit ? t('提前解押','Exit early') : t('普通领取','Claim unlocked A9');
     const warning = exit ? t('卡片不会退还，本轮不能再参加。','You will not get your cards back or be able to rejoin this round.')
-      : t('奖励会逐步解锁，实际到账金额请看钱包记录。','Rewards unlock over time. Check your wallet to see how much arrived.');
+      : t('奖金逐步解锁，到账请查钱包。','Rewards unlock over time. Check your wallet for receipt.');
     block.append(note(warning));
     block.append(button(title, () => {
       let used = false;

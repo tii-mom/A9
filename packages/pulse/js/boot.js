@@ -40,7 +40,7 @@ if (blocked) {
     const {view,tab,path,query}=route();
     const chests=view==='market' && path!=='/market/history' && (!query.tab || query.tab==='chests');
     const hero=chests?'chests/realm-0':view==='round'?'foil/crystal':view==='rewards' &&
-      (tab==='round'?'foil/crest':'foil/mint');
+      tab==='round' && 'foil/crest';
     if (view==='rewards') load(view).catch(()=>{});
     if (hero) {
       const art=document.createElement('link');

@@ -121,10 +121,10 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     (key !== 'marketEnabled' || fees !== null);
   const connected = () => check(signedIn && active(), 'WALLET_CHANGED');
   const allowed = key => check(enabled(key), 'CARD_PAYMENT_DISABLED');
-  const readOnly = t('当前仅可查看，暂未开放新交易。','View only. New transactions are unavailable.');
-  const retry = t('请先查看原订单的到账情况。','Check the original order for payment updates.');
-  const login = t('请先登录钱包查看自己的卡片和订单。','Sign in to view your cards and orders.');
-  const allowance = t('卡面额度仅用于冲关，不能当作余额提取。','Card limits apply to rounds only and cannot be withdrawn.');
+  const readOnly = t('仅可查看，新交易暂停。','View only. Trading paused.');
+  const retry = t('请先查原单是否到账。','Check the original order for receipt first.');
+  const login = t('登录钱包查看卡片和订单。','Sign in to see cards and orders.');
+  const allowance = t('卡面额度仅限冲关，不能提现。','Card limits are for quests only. No withdrawals.');
   const networkFee = t('随交易附带，另付网络费','Attached, plus network fees');
   // Config and listings still carry legacy colour names. Tier is the stable identifier.
   const tierName = item => tiers.includes(item.tier) ? item.tier + t(' 冲关卡',' Pass Card') : t('冲关卡','Pass Card');
@@ -134,11 +134,11 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     if (shared) return shared;
     switch (error?.code) {
       case 'STARTER_MINIMUM': return starterRule;
-      case 'BALANCE_PENDING': return t('余额核对中，请稍后再试。仍可撤单。','Checking available A9. Try again shortly. You can still cancel a listing.');
+      case 'BALANCE_PENDING': return t('余额核对中，可撤单。请稍后重试。','Checking balance. You can still cancel. Retry shortly.');
       case 'INSUFFICIENT_A9': return t('可用余额不足以支付卡价。','Not enough available A9 to buy this card.');
-      case 'CARD_ORDER_MISMATCH': return t('订单信息有变，已停止操作。请刷新后核对原订单。','Order details changed. Refresh and check the original order.');
+      case 'CARD_ORDER_MISMATCH': return t('订单有变，操作已停止。刷新核对原单。','Order changed. Action stopped. Refresh and review the order.');
       case 'SIGNING_INTENT_EXPIRED': return t('付款时间已过，请核对原订单。','Payment window closed. Check the original order.');
-      case 'PARTIAL_PAYMENT_DETECTED': return t('只确认收到部分款项。请保留订单等待处理，不要补付。','Partial payment found. Keep the order and wait for review. Do not pay again.');
+      case 'PARTIAL_PAYMENT_DETECTED': return t('仅收到部分款项。保留原单待处理，请勿补付。','Partial payment. Keep the order for review. Do not pay again.');
       case 'WALLET_CHANGED': return login;
       case 'CARD_PAYMENT_DISABLED': return readOnly;
       case 'LISTING_UNAVAILABLE': return t('这张卡已被锁定或下架，请刷新列表。','Listing unavailable. Refresh the list.');
@@ -484,7 +484,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       submit.disabled=!value;
       [...chips.children].forEach((c,i)=>c.setAttribute('aria-pressed',String(i===3?!presets.includes(input.value):presets[i]===input.value)));
       if(!value){
-        info.replaceChildren(note(t('请输入至少 1 A9 的金额，最多 9 位小数。','Enter at least 1 A9 with up to 9 decimal places.')));
+        info.replaceChildren(note(t('最低 1 A9，最多 9 位小数。','Minimum 1 A9. Up to 9 decimal places.')));
         return;
       }
       const cost=fee(value,fees.feeBps);
@@ -494,7 +494,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     input.oninput=update;
     if(current) input.value=format(item.askA9Raw);
     update();
-    form.append(chips,input,info,note(t('按标准费率估算，折扣以锁单时为准。','Standard fee estimate. Discounts apply at reservation.')),submit);
+    form.append(chips,input,info,note(t('按标准费率估算，折扣以锁单为准。','Standard fee estimate. Discounts apply at reservation.')),submit);
     block.append(form);
   }
 
@@ -603,7 +603,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       try {await next();}
       catch (error) {
         if(!current())return;
-        initialError=note(failureNotice(error,t) || t('暂时无法读取，请稍后重试。','Could not load. Retry shortly.'));
+        initialError=note(failureNotice(error,t) || t('加载失败，稍后重试。','Could not load. Try again shortly.'));
         parent.append(initialError,more);
       }
     }));
@@ -760,7 +760,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       if (empty.nextSibling) empty.remove();
       if (!content.firstChild) content.append(empty);
     });
-    empty.textContent=t('已加载的记录中没有此类订单','No matching orders in the loaded records');
+    empty.textContent=t('已加载记录中暂无此类订单','No matches in loaded orders');
     return;
   }
   if(tab==='trade' && view==='buy'){

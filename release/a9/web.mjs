@@ -28,7 +28,7 @@ function addPwa(files){
  for(const n of ['retry.js','bootstrap.js','peer.js','push.mjs'])put(files,'pwa/'+n,asset('pwa/'+n))
  put(files,'pwa/shell.css',source('pwa/fit.css')+'\n'+source('pwa/shell.css'))
 
- const peer=process.argv.includes('--joint')?'<meta name="pwa-peer" content="https://t9.lat/"><script defer src="/pwa/peer.js"></script>':''
+ const peer=!process.argv.includes('--a9-only')?'<meta name="pwa-peer" content="https://t9.lat/"><script defer src="/pwa/peer.js"></script>':''
  const allowedBanner=peer+'<meta name="pwa-app" content="A9"><link rel="stylesheet" href="/pwa/shell.css"><script defer src="/pwa/bootstrap.js"></script>'
  files.set('index.html',String(files.get('index.html')).replace('</head>',allowedBanner+'</head>').replace('</body>','<aside class="pwa-status" role="status"></aside></body>'))
    // Keep the existing public proxy, document aliases, media and canonical redirects.

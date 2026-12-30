@@ -78,7 +78,6 @@ export function accountSection(model, t) {
           <h2>${title}</h2>
           <p>${description}</p>
         </div>
-        <picture aria-hidden="true"><source type="image/avif" srcset="foil/mint.avif"><img alt="" src="foil/mint.webp" width="348" height="395"></picture>
       </div>
       ${buttons ? `<div class="va-controls">${buttons}</div>` : ''}
       <p class="va-note">${t('仅限查看。登录只验证钱包归属，无法支付或领取。', 'View only. Signing in verifies wallet ownership. Payments and claims are disabled.')}</p>

@@ -153,11 +153,11 @@ test('candidate stake flow in Chromium, no network and no connected wallet', asy
     assert.equal(await button('Review stake').count(),0);
     await page.evaluate(() => { data.error = { code:'ONCHAIN_TX_PENDING', proofStatus:'REJECTED' }; });
     await button('Check original order').click();
-    assert.match(await body(),/Deposit returned or unsuccessful\. Your cards have not been used\. Keep the order for review\./);
+    assert.match(await body(),/A9 returned or not received[.] Cards unused[.] Keep the order for review[.]/);
     assert.equal(await button('Cancel unsigned order').count(),0);
     await page.evaluate(() => { data.error = null; data.user.tickets = [data.exit]; });
     await button('Check original order').click();
-    assert.match(await body(),/Deposit and stake confirmed/);
+    assert.match(await body(),/Stake confirmed[.] Cards used[.]/);
     const checks = await page.evaluate(() => posts.slice(2));
     assert.equal(checks.length,3);
     for (const [path,body] of checks) {

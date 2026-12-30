@@ -62,7 +62,7 @@ function entry(t,r,signedIn) {
   return !r.roundId && r.skus.length
     ? `<a class="btn primary" href="#/market">${r.skus.some(s=>s.blindRewards)?t('前往秘境商城','Browse realms'):t('前往宝箱商城','Browse chests')}${icon('arrowRight')}</a>`
     : !r.roundId ? go(t('查看规则与风险','Rules and risks'),'data-action="rules"')
-    : !signedIn ? go(t('连接钱包','Connect wallet'),'data-connect')+'<small class="connect-note">'+t('仅登录，不扣款，也不会自动锁仓','Sign in only. No payment or automatic stake.')+'</small>'
+    : !signedIn ? go(t('连接钱包','Connect wallet'),'data-connect')+'<small class="connect-note">'+t('仅登录，不扣款、不自动锁仓','Sign-in only. No charge or auto-staking.')+'</small>'
     : go(open?t('查看冲关卡与锁仓','View cards & stakes'):t('查看锁仓记录','View stakes'),'data-action="my-stakes"');
 }
 
@@ -110,7 +110,7 @@ export function dashboard({t,data:r,fan,roundName,label,clock,historyRows},signe
   const past = `<section class="panel past"><div class="between"><h2>${t('已结算战报','Past rounds')}</h2>
     ${previous.length ? `<button class="all-rounds" data-action="history">${t('全部','All')} ${icon('chevronRight',16)}</button>` : icon('history',19)}</div>
     ${previous.length ? historyRows(previous) : `<div class="empty-reports">${icon('flag',22)}
-      <div>${t('还没有已确认的往期战报','No verified reports yet')}<small>${t('轮次结算后可查看达标次数和锁仓量','Qualifying intervals and stakes appear after settlement')}</small></div></div>`}</section>`;
+      <div>${t('还没有已确认的往期战报','No verified reports yet')}<small>${t('结算后显示达标次数和锁仓量','Qualifying hours and stakes appear after settlement')}</small></div></div>`}</section>`;
   return `<div class="quest-grid mini-round round-info">${questHeading(t,name,'',true)}${stats}${past}
     <a class="inline" href="#/round?view=stakes">${t('我的锁仓和待确认订单','Stakes & pending orders')}</a></div>`;
 }
@@ -134,14 +134,14 @@ export function guide(t) {
       <button id="guide-pool" data-guide="1" aria-pressed="false">${t('70 亿奖池规则','7B pool rules')}</button></nav>
     <article class="panel" aria-labelledby="guide-cards">
       ${steps([
-        [t('新人免费领 20 张 T1','Claim 20 free T1 cards'),t('限量，每人一次。秘境按公示概率发放 A9 和卡。','One pack per person, while available. Realms award A9 and cards at published odds.')],
-        [t('合成 · 同级卡 10 合 1','Fuse 10 cards into 1'),t('用 10 张可合成的同级卡，换 1 张高一级的卡。','Fuse eligible cards of one tier for 10× the limit per card.')],
-        [t('邀请好友开启秘境','Invite friends to open realms'),t('好友绑定邀请并完成整单后，你按购买数量得卡，送完为止。','Your friend must link your invite. Earn cards per realm after the entire order completes, while supplies last.')],
+        [t('新人免费领 20 张 T1','Claim 20 free T1 cards'),t('每人一次，领完即止。秘境按公示概率发 A9 和卡。','One pack each, while available. Realms use the published odds.')],
+        [t('合成 · 同级卡 10 合 1','Fuse 10 cards into 1'),t('升一级，单卡额度变为 10 倍。','Move up one tier for 10× the card limit.')],
+        [t('邀请好友开启秘境','Invite friends to open realms'),t('好友绑定邀请并完成整单后，你按购买数量得卡，送完为止。','Friends must link your invite. Earn cards per realm after the entire order completes, while supplies last.')],
       ])}
       <div class="guide-actions"><a class="btn primary" href="#/rewards?view=benefits">${t('领新人卡','Starter cards')}</a>
         <a class="btn" href="#/market">${t('开启秘境','Get realms')}</a></div>
     </article>
-    <button class="guide-risk" data-action="rules">${icon('shieldAlert',16)}${t('未通关或提前解押会损失本金 · 查看规则','Failing or exiting early costs part of your stake. See risks')}${icon('chevronRight',14)}</button>
+    <button class="guide-risk" data-action="rules">${icon('shieldAlert',16)}${t('未通关或提前解押会损失本金 · 规则','Failure or early exit costs principal · Rules')}${icon('chevronRight',14)}</button>
     ${resources(t)}
   </section>`;
 }
@@ -150,9 +150,9 @@ export function guide(t) {
 export function guidePool(t) {
   return `<article class="panel" aria-labelledby="guide-pool">
       ${steps([
-        [t('开轮后，24 小时内锁仓','Stake during the 24h window'),t('选卡，按卡面额度锁入自己的 A9。','Choose cards and stake the matching A9 from your wallet.')],
-        [t('12 小时里至少 8 小时达标','Meet the target in 8 of 12 hours'),t('每小时均价达到目标就亮一格。满 8 格通关，不用连续。','Each hourly average that reaches the target earns a mark. Any 8 marks pass.')],
-        [t('过关结算后可领 20% 奖金','After a pass, claim 20% of the bonus at settlement'),t('本金也可领。余下 80% 奖金分 14 天逐秒解锁。','Claim your stake too. The other 80% unlocks every second over 14 days.')],
+        [t('开轮后，24 小时内锁仓','Stake during the 24h window'),t('按卡面额度锁入自己的 A9。','Stake your own A9 at face value.')],
+        [t('12 小时里至少 8 小时达标','Meet the target in 8 of 12 hours'),t('每小时均价达标亮一格，不用连续。','Each qualifying hourly average lights a mark. Any 8 count.')],
+        [t('过关结算后可领 20% 奖金','After a pass, claim 20% of the bonus at settlement'),t('本金可同领。其余 80% 奖金分 14 天逐秒解锁。','Claim your principal too. The other 80% unlocks every second over 14 days.')],
       ])}
       <div class="guide-actions"><a class="btn primary" href="#/market">${t('开启秘境','Get realms')}</a>
         <a class="btn" href="#/team">${t('邀好友赚卡','Invite friends')}</a></div>

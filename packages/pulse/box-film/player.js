@@ -13,7 +13,6 @@ const names=['Pulse Realm','Resonance Realm','Shift Realm','Singularity Realm'];
 let english=false;
 const tr=(zh,en)=>english?en:zh;
 const boxName=()=>tr(pack.n,names[tier]);
-const cardTotal=n=>tr('共 '+n+' 张冲关卡',format(n)+(n===1?' card':' cards'));
 const imageFor=(file)=>new URL(file,import.meta.url).href;
 
 const catalog=[{"n":"脉冲秘境","p":"1.99","r":[[25,2000,{"2":2}],[50,2500,{"2":3}],[20,3000,{"1":5,"2":3}],[4,4000,{"2":5}],[1,12500,{"3":1}]]},{"n":"共振秘境","p":"9.99","r":[[25,11000,{"2":1,"3":1}],[50,12000,{"2":3,"3":1}],[20,20000,{"2":1,"3":2}],[4,30000,{"2":10,"3":2}],[1,60000,{"2":10,"3":4}]]},{"n":"跃迁秘境","p":"49.99","r":[[30,70000,{"2":10,"3":4}],[20,75000,{"2":20,"3":5}],[40,100000,{"4":1}],[7,110000,{"3":1,"4":1}],[2,150000,{"3":5,"4":1}],[1,500000,{"3":10,"4":1}]]},{"n":"奇点秘境","p":"99.99","r":[[25,150000,{"2":10,"3":2,"4":1}],[25,155000,{"2":10,"3":4,"4":1}],[15,165000,{"2":10,"3":7,"4":1}],[30,205000,{"2":10,"3":9,"4":1}],[4,350000,{"2":10,"3":5,"4":2}],[1,1100000,{"2":10,"3":20,"4":2}]]}];
@@ -62,7 +61,7 @@ const seed=x=>{let t=S(x*78.217+8.24)*43758.545312;return t-Math.floor(t)};
 const particles=Array.from({length:142},(_,i)=>[seed(i),seed(899+i),seed(967+i),seed(i+300),seed(i+602)]);
 const numerals=new Intl.NumberFormat('en-US');
 const format=n=>numerals.format(n);
-let prism=false,mintAmount,mintWidth,mintTotal,mintInk;
+let prism=false,mintAmount,mintWidth,mintInk;
 let tier,row,degree,look,extra,top,pack,prize,openAt,materials;
 let foil=new Image(),caseImage,realmFallback=false;
 const coinBand=n=>n<10000?0:n<50000?1:n<150000?2:n<500000?3:n<1000000?4:5;
@@ -74,8 +73,6 @@ function configure(t,j,hasPrism,probability){
  if(prism)materials.splice(1,0,['5',1]);
  openAt=cues['t'+tier].sec;
  slotsForPrize=makeSlots();
- passCount=materials.reduce((a,[,n])=>a+n,0);
- mintTotal=cardTotal(passCount);
  for(const slot of slotsForPrize)slot.label=format(slot.n);
 }
 function line(x,y,u,v,c,w=1,o=1){
@@ -970,14 +967,17 @@ function innerLight(op){
  ctx.restore()
 }
 const ticketCache=new Map();
-function ticketLayer(w,h){
+function ticketLayer(w,h,print=false){
  const sheet=document.createElement('canvas');
- sheet.width=w;sheet.height=h;return sheet.getContext('2d')
+ sheet.width=w;sheet.height=h;return sheet.getContext('2d',print?{willReadFrequently:true}:undefined)
 }
 function ticketImage(id){
  if(ticketCache.has(id))return ticketCache.get(id);
- const c=ticketLayer(432,600);
+ const c=ticketLayer(432,600,true);
  printCrystal(c,foil,id,format(10**(id+1)));
+ // A partial WebP can have dimensions but no pixels. Do not cache a blank face.
+ const pixels=c.getImageData(212,236,8,8).data;
+ if (!pixels.some((v,i)=>i%4===3 && v>200)) throw Error('Card print unavailable');
  // The same enamel mark as the physical case, over the artist's stamp.
  c.save();c.translate(343,16);c.scale(.21,.21);
  c.beginPath();c.roundRect(0,0,360,360,40);c.fillStyle='#04090c';c.fill();
@@ -1349,7 +1349,7 @@ const mint=(()=>{
 // stacks
 // Each face is a type of pass, each exposed edge belongs to one actual copy.
 // Use descending grades on every receipt. The hit targets use the same geometry.
-let slotsForPrize,passCount;
+let slotsForPrize;
 function packSlots(){return slotsForPrize}
 function makeSlots(){
  const count=materials.length;
@@ -1367,7 +1367,6 @@ function makeSlots(){
   return {id,n,side,x,y,w,roll,lift}
  })
 }
-function passTotal(){return passCount}
 
 // All shots of a given case use the same light and sound until a card is chosen.
 function opening(t){
@@ -1410,10 +1409,8 @@ function summary(age){
 
  ctx.globalAlpha=ss(age,-.54,-.26);
  if(prism){
-  lettering(boxName(),270,132,27,540,'#edf8ff',-.24);
   lettering(lab,270,191,52,650,'#f8ffff',-.82)
  }else{
-  lettering(boxName()+'   ·   '+pack.p+' GRAM',270,130,20,460,'#b2bdbf',-.24);
   const tag=r?lab+'   ·   '+prize[0]+'%':lab;
   lettering(tag,270,190,top?37:34,610,r?'#ffda80':'#f5f8f6',-.65)
  }
@@ -1454,21 +1451,12 @@ function summary(age){
       '#f4fff9',[.21,'#feffff'],[.65,'#8bffb6'],[.83,'#defff0'],'#ffffff'):
       mintInk;
    lettering(amount,5,yOff,size,610,amountGrad,-2);
-   lettering('A9',w*.5+15,yOff+10,26,565,'#31f92e',-.78,'left');
    ctx.restore()
   }
   ctx.restore();
   if(delayed>0){
    ctx.save();ctx.globalAlpha=delayed;
-   const noteY=729+9*(1-delayed);
-   const total=passTotal();
-   lettering(mintTotal,270,noteY,22,455,'#bbc9c7',.3);
    landing(age,grade);
-   const m=total>9?93:83;
-   if(grade===0)for(const side of [-1,1]){
-    const x=270+side*m;
-    line(x,noteY,x+side*67*delayed,noteY,grad(x,noteY,x+side*67,noteY,'#9ac8b47a','#8eab9e00'),1);
-   }
    ctx.restore()
   }
  }
@@ -1952,10 +1940,31 @@ async function prepareCase(signal) {
   // Give a slow atlas a head start while keeping the original 1.8s deadline.
   let backup;
   const reserve=()=>!signal.aborted && (backup??=decode(image,src));
-  const timer=setTimeout(reserve,300);
-  try { await sheet.decode() }
+  let timer;
+  const still=new Promise(resolve=>{
+    timer=setTimeout(async()=>{
+      await reserve();
+      if (signal.aborted || (image.complete && image.naturalWidth>0)) resolve();
+    },300);
+  });
+  try { await Promise.race([sheet.decode(),still]) }
   catch { await reserve() }
   finally { clearTimeout(timer) }
+}
+
+async function preparePrint(signal) {
+  for (let attempt=0;attempt<2 && !signal.aborted;attempt++) {
+    const image=foil;
+    if (!image.src) image.src=imageFor('../foil/crystal.webp');
+    try {
+      await image.decode();
+      if (image.complete && image.naturalWidth===1122 && image.naturalHeight===1402) return;
+    } catch {}
+    if (signal.aborted || image!==foil) return;
+    foil=new Image();
+    ticketCache.clear();
+  }
+  throw Error('Card sheet unavailable');
 }
 
 async function prepareScene(mode,reduced,signal) {
@@ -1968,7 +1977,7 @@ async function prepareScene(mode,reduced,signal) {
   if (mode==='reveal' && !studioGL && !economySky) {
     economySky=true;canvas.width=540;
   }
-  if (mode!=='store') queue.push(decode(foil,'../foil/crystal.webp'));
+  if (mode!=='store') queue.push(preparePrint(signal));
   if (document.fonts) queue.push(document.fonts.load('610 40px Rubik').catch(()=>{}));
   await Promise.all(queue);
 }
@@ -1986,6 +1995,7 @@ function prewarm(mode,data,reduced) {
     return thumb;
   }
   if (mode==='reveal') {
+    for (const [id] of data.inventory) ticketImage(Number(id));
     mintAmount='+'+format(prize[1]);
     ctx.save();ctx.font='610 '+(prize[1]>=1000000?61:prize[1]>=100000?67:71)+'px Rubik';
     ctx.letterSpacing='-2px';mintWidth=ctx.measureText(mintAmount).width;ctx.restore();
@@ -2200,9 +2210,9 @@ function overlay(mode,data,options) {
   const dialog=document.createElement('dialog');
   dialog.lang=english?'en':'zh-CN';
   dialog.setAttribute('aria-label',tr('秘境','Realms'));
-  dialog.innerHTML='<header><b><img alt="">A9</b><small></small><button type="button" data-sound><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9z"/><path data-on d="M16 8q4 4 0 8m3-11q7 7 0 14"/><path data-off d="M16 9l6 6m-6 0l6-6"/></svg></button><button type="button" data-skip autofocus></button></header><div data-stage hidden></div><output role="status"></output><footer><button type="button" data-pause hidden></button><button type="button" data-speed hidden>1.0×</button><span data-hint hidden></span><button type="button" data-next hidden></button><button type="button" data-all hidden></button><button type="button" data-cue hidden></button></footer>';
+  dialog.innerHTML='<header><b><img alt="">A9</b><small></small><button type="button" data-sound><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9v6h4l5 5V4L7 9z"/><path data-on d="M16 8q4 4 0 8m3-11q7 7 0 14"/><path data-off d="M16 9l6 6m-6 0l6-6"/></svg></button></header><div data-stage hidden></div><output role="status"></output><footer><button type="button" data-pause hidden></button><button type="button" data-speed hidden>1.0×</button><span data-hint hidden></span><button type="button" data-next hidden></button><button type="button" data-all hidden></button><button type="button" data-cue hidden></button></footer>';
   const get=s=>dialog.querySelector(s);
-  const cue=get('[data-cue]'),skip=get('[data-skip]'),all=get('[data-all]'),next=get('[data-next]'),stage=get('[data-stage]'),hint=get('[data-hint]'),sound=get('[data-sound]'),status=get('output');
+  const cue=get('[data-cue]'),all=get('[data-all]'),next=get('[data-next]'),stage=get('[data-stage]'),hint=get('[data-hint]'),sound=get('[data-sound]'),status=get('output');
   const pause=get('[data-pause]'),speed=get('[data-speed]');
   next.textContent=tr('继续','Continue');
   pause.textContent=tr('暂停','Pause');
@@ -2215,7 +2225,6 @@ function overlay(mode,data,options) {
     else if(state==='store'||state==='collect') badges.push(tr(data.quantity+' 个',data.quantity+(data.quantity===1?' realm':' realms')));
     pause.hidden=speed.hidden=state!=='reveal';
     get('small').textContent=badges.join(' · ');
-    skip.textContent=tr('跳过','Skip');
   }
   function audioUI(enabled) {
     sound.setAttribute('aria-label',enabled?tr('静音','Mute'):tr('打开声音','Enable sound'));
@@ -2230,7 +2239,7 @@ function overlay(mode,data,options) {
   dialog.prepend(canvas);
   shadow.append(style,dialog);
   document.body.append(host);
-  return {host,dialog,cue,skip,stage,hint,all,next,sound,status,heading,audioUI,pause,speed};
+  return {host,dialog,cue,stage,hint,all,next,sound,status,heading,audioUI,pause,speed};
 }
 
 function storageFrame(thumb,quantity,elapsed) {
@@ -2289,14 +2298,15 @@ function present(initial,options) {
       const height=mode==='reveal'&&!exportCut?Math.max(960,Math.min(1536,540*innerHeight/innerWidth)):960;
       bounds.top=(960-height)/2;
       bounds.bottom=960-bounds.top;
-      canvas.height=Math.round(canvas.width*height/540);
+      const pixels=Math.round(canvas.width*height/540);
+      if (canvas.height!==pixels) canvas.height=pixels;
     }
     const board=initial==='reveal'?plan(data.inventory,staticMode?0:openAt+.93,staticMode,exportCut?()=>.39:undefined):null;
     if(board&&exportCut)board.all(board.start+.22);
     const controller=new AbortController();
     const listen=(node,type,action)=>node.addEventListener(type,action,{signal:controller.signal});
     const ui=overlay(mode,data,options);
-    const {host,dialog,cue,skip,sound,all,status,stage,hint,next}=ui;
+    const {host,dialog,cue,sound,all,status,stage,hint,next}=ui;
     const current=()=>active===finish;
     let rate=1,paused=false;
     sound.hidden=staticMode;
@@ -2348,21 +2358,22 @@ function present(initial,options) {
       const canChoose=playing&&!paused&&!held&&remain>0;
       const wait=!!held && !paused && position>=held.end;
       // Three bits for 0–5 groups, then six independent control flags.
-      const key=remain | (canChoose<<3) | (wait<<4) | (paused<<5)
+      const reward=position>=board.finish+.74;
+      const key=remain | (reward<<9) | (canChoose<<3) | (wait<<4) | (paused<<5)
         | (playing<<6) | (atEnd<<7) | (!!touch<<8);
       if(lastUI===key)return;
       lastUI=key;
       stage.hidden=!canChoose;
       for(const [i,b] of buttons.entries()) b.disabled=Number.isFinite(board.slots[i].at);
-      hint.hidden=!canChoose;
+      hint.hidden=!canChoose || !!touch || remain===board.slots.length;
       all.disabled=!!touch;
       hint.textContent=touch?tr('松手翻开 · 滑开取消','Release to turn · Slide to cancel'):
-        remain===board.slots.length?tr('按住卡背蓄力，松手翻开','Hold a card, release to reveal'):
+        remain===board.slots.length?'':
         tr('还有 '+remain+' 组待揭晓',remain+' left to reveal');
       next.hidden=!wait;
       all.hidden=!canChoose&&!(wait&&remain>0);
       all.textContent=remain===board.slots.length?tr('一键翻开本盒','Reveal this realm'):tr('翻开本盒剩余卡','Reveal remaining');
-      ui.pause.hidden=ui.speed.hidden=staticMode||canChoose||wait||atEnd;
+      ui.pause.hidden=ui.speed.hidden=staticMode||canChoose||wait||atEnd||reward;
       if(!paused && !touch && canChoose && board.shots.length===0){
         status.textContent=hint.textContent;
       }
@@ -2409,7 +2420,7 @@ function present(initial,options) {
       controls();
       status.textContent=data.inventory.map(([key,n])=>'T'+key+' × '+n).join(', ')+', +'+format(data.amount)+' A9';
       cue.hidden=false;
-      cue.textContent=options.replay?tr('完成','Done'):tr('收好奖励','Collect');
+      cue.textContent=options.replay?tr('完成','Done'):tr('收下','Collect');
       cue.focus({preventScroll:true});
     }
     const tick=guarded(()=>{
@@ -2424,7 +2435,8 @@ function present(initial,options) {
       }
       position=Math.min(offset+(now-from)*rate/1000,duration());
       const idle=mode==='reveal' && position>=board.edge && !Number.isFinite(board.finish);
-      if(!idle || touch || now-lastPaint>=32 || (position===offset)){
+      const interval=idle&&!touch?64:1000/60-1;
+      if(now-lastPaint>=interval || position===offset || position>=duration()){
         draw();lastPaint=now;
       }
       if(position>=duration()){done();return}
@@ -2471,7 +2483,7 @@ function present(initial,options) {
       mode='collect';rate=1;fitStage();
       host.dataset.a9Film=mode;ui.heading(mode);
       position=0;
-      status.textContent=tr('收好奖励','Collect');
+      status.textContent=tr('收下','Collect');
       events=fx.load(mode);
       playback();
     }
@@ -2507,7 +2519,6 @@ function present(initial,options) {
       for(const event of ['pagehide','hashchange','popstate'])listen(window,event,abort);
       listen(dialog,'cancel',event=>{event.preventDefault();finish('skip')});
       listen(dialog,'close',abort);
-      listen(skip,'click',()=>finish('skip'));
       listen(cue,'click',guarded(proceed));
       listen(window,'blur',guarded(()=>drop()));
       listen(all,'click',guarded(()=>!touch&&selected(()=>board.all(position))));
@@ -2581,7 +2592,9 @@ function present(initial,options) {
       });
       dialog.showModal();
       events=staticMode?[]:fx.load(mode,board);
-      timeout=setTimeout(guarded(begin),1800);
+      // A timeout cannot stand in for a decoded texture. Always retain the receipt.
+      listen(canvas,'contextlost',fallback);
+      timeout=setTimeout(guarded(fallback),3200);
       const cap=new Promise(resolve=>setTimeout(resolve,150));
       Promise.all([prepareScene(mode,staticMode,controller.signal),Promise.race([fx.prepared(),cap])]).then(guarded(begin),fallback);
       // The coin plates need no images or fonts. Warm them while those decode.

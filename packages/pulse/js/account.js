@@ -67,7 +67,6 @@ export function vault() {
         <div class="funds-top">
           <div class="between"><h2>${t('可用余额','Available balance')}</h2>
             <button data-action="privacy" class="privacy" aria-label="${t('隐藏余额','Hide balances')}" aria-pressed="false">${icon('eye',20)}</button></div>
-          <picture><source type="image/avif" srcset="foil/mint.avif"><img class="mint" src="./foil/mint.webp" alt="" width="348" height="395"></picture>
           <button class="amount inspect-amount" data-action="precision" data-key="funds" aria-haspopup="dialog">
             <span class="funds-figure"><span class="balance-number" data-private></span> <em>A9</em>${icon('chevronRight',16)}</span>
             <span class="valuation"><span data-private></span><span>${t('模拟估值','Demo estimate')}</span></span>

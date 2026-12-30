@@ -138,28 +138,18 @@ body,button,a,input,select{font-variant-numeric:tabular-nums}
 /* Polished green metal. Two passes of reflected light, engraved rings behind the coin. */
 .tx-vault.tx-member>.member-wallet{
  position:relative;isolation:isolate;overflow:hidden;display:grid;align-content:stretch;container-type:inline-size;
- grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(34px,auto) 1fr minmax(51px,auto);min-height:174px;gap:0;padding:12px 17px 7px
+ grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(34px,auto) 1fr minmax(51px,auto);min-height:155px;gap:0;padding:10px 17px 5px
 }
 .tx-vault.tx-member>.member-wallet,.tx-private .guest-card.funds{
- --center:78%;
  color:var(--on-green);
- background:
-  radial-gradient(ellipse 42% 106% at var(--center) 33%,#fff7,transparent 80%),
-  linear-gradient(118deg,#fff2,transparent 24% 43%,#fff2 54%,transparent 55% 81%,#0001),
-  linear-gradient(126deg,var(--green) 24%,color-mix(in srgb,var(--green) 89%,black) 58%,var(--green) 83%);
- box-shadow:inset 0 1px 0 #ffffffb3,inset 0 0 0 1px #ffffff38,inset 0 -2px 5px #0002,0 7px 28px -10px var(--glow)
+ background:linear-gradient(112deg,var(--green) 8%,color-mix(in srgb,var(--green) 46%,#94ffdb));
+ box-shadow:inset 0 0 0 1px #ffffff4a
 }
 .tx-vault .member-wallet:before{
- content:"";position:absolute;inset:0;z-index:-2;pointer-events:none;
- background:
-  repeating-radial-gradient(circle at var(--center) 42%,transparent 0 5px,#0002 5.6px,#fff3 6.4px,transparent 7px),
-  repeating-linear-gradient(117deg,transparent 0 2px,#ffffff18 2.5px,transparent 3px);
- mask-image:radial-gradient(ellipse 49% 92% at var(--center) 42%,#000 16%,transparent 94%)
-}
-.member-wallet picture{position:absolute;inset:0;z-index:-1}
-.tx-vault .member-wallet .mint{
- position:absolute;top:15%;right:9%;width:26%;height:54%;object-fit:contain;
- filter:drop-shadow(0 2px 1px #0006) drop-shadow(0 9px 9px #0004)
+ content:"";position:absolute;pointer-events:none;z-index:-1;inset:0 0 57px 47%;
+ background:linear-gradient(126deg,transparent 38%,#004d3324 38.3%,#ffffff42 38.8%,transparent 63%),
+   linear-gradient(126deg,transparent 52%,#004d3338 52.3%,#ffffff6b 52.8%,transparent 85%);
+ mask-image:linear-gradient(#000 0% 40%,transparent 100%)
 }
 .tx-vault .member-wallet h2{color:inherit;letter-spacing:0;font-size:14px;font-weight:600;gap:6px}
 .tx-vault .member-wallet :is(.privacy,.refresh-vault){
@@ -172,8 +162,8 @@ body,button,a,input,select{font-variant-numeric:tabular-nums}
 .syncing .sync{display:block}
 @keyframes spin-sync{to{transform:rotate(360deg)}}
 .tx-vault .member-wallet .member-amount,.member-wallet .v-placeholder{
- align-self:center;margin:0 0 10px;line-height:1.14;font-size:clamp(26px,10cqw,44px);
- font-weight:680;max-width:72%;cursor:pointer;overflow-wrap:anywhere
+ align-self:center;margin:0 0 10px;line-height:1.14;font-size:clamp(28px,11cqw,44px);
+ font-weight:680;max-width:100%;cursor:pointer;overflow-wrap:anywhere
 }
 .member-wallet .v-placeholder{height:38px;width:54%;--panel:#0001;--tile:#fff4}
 .tx-vault .member-wallet .member-amount.long{font-size:clamp(16px,6cqw,32px)}
@@ -183,7 +173,6 @@ body,button,a,input,select{font-variant-numeric:tabular-nums}
  background:none;color:inherit;border-top:1px solid #0003
 }
 .wallet-line .gram{font-weight:600;min-width:0;font-size:clamp(11px,3.8cqw,15px);display:flex;gap:5px;align-items:center;margin-right:auto;overflow-wrap:anywhere;cursor:pointer}
-.wallet-line .gram svg{box-sizing:content-box;background:var(--on-green);color:var(--green);border-radius:50%;padding:3px;width:14px;height:14px}
 .tx-vault .wallet-line button:not(.gram){
  display:flex;gap:4px;align-items:center;border-radius:24px;padding:5px 9px;min-height:44px;min-width:54px;justify-content:center;touch-action:manipulation;
  white-space:nowrap;line-height:1.2;font-size:11px;font-weight:600;color:inherit;background:#fff2;border:1px solid #0003
@@ -439,7 +428,7 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
 #app .m-live .m-caption p+p{max-width:60%}
 .exchange .tx-list .forge-row{padding-block:9px;min-height:70px}
 .tx-member #chest-orders{scroll-margin-top:12px;box-shadow:none;background:none;padding:0;gap:10px}
-#chest-orders:has(.order-status)>h2{display:none}
+#chest-orders:has(.order-status)>h2{margin:2px 0}
 #chest-orders .tx-item{border:0;background:var(--panel);box-shadow:var(--panel-rim);padding:14px 16px;gap:10px}
 #chest-orders .order-status{font-size:16px}
 #chest-orders .delivery-steps,#chest-orders .order-share{margin-block:0}
@@ -599,3 +588,22 @@ dialog.moment.delivery *, .instant-panel .moment-card .pass:before{animation:non
 .tx-squad .squad-ready .crest{height:80px;top:24px}
 .tx-squad .squad-ready .bill-row:not(:first-of-type){max-width:100%}
 .tx-squad .squad-ready .tx-actions > *{flex:1 1 auto}
+
+#chest-orders .tx-item.order-compact{padding:4px 14px;gap:4px}
+#chest-orders .order-compact>.refs{order:0;min-width:0;margin:0;border:0;padding-top:0}
+#chest-orders .order-compact>.refs>summary{display:grid;grid-template-columns:minmax(0,1fr) auto 12px;min-height:62px;gap:10px}
+#chest-orders .order-compact>.refs[open]>summary{border-bottom:1px solid var(--line);margin-bottom:12px}
+.order-facts,.order-outcome{display:grid;gap:3px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.order-outcome{text-align:right}
+.order-facts strong,.order-outcome b{font-size:15px;color:var(--ink);font-weight:600}
+.order-outcome b{font-size:14px;color:var(--accent)}
+.order-outcome b.closed,.order-compact summary small{color:var(--muted);font-size:13px}
+.order-compact .order-status{margin-block:10px}
+.order-compact .refs>.btn{margin-top:8px}
+#chest-orders .order-compact>.btn{margin-bottom:8px}
+@media(max-width:374px){#chest-orders .tx-item.order-compact{padding-inline:10px}.order-compact summary small{font-size:11px}}
+
+.tx-vault .vault-tabs{scroll-margin-top:74px}
+.tx-vault .member-wallet .wallet-line .gram{padding-inline:0}
+.tx-vault .member-wallet .wallet-line button:not(.gram){border:0;background:#ffffff26;box-shadow:none}
+.tx-vault .member-wallet .wallet-line button:not(.gram):hover{background:#ffffff57}

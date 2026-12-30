@@ -15,7 +15,7 @@ export const face = tier => {
 export function walletArt(team) {
   return team
     ? '<picture><source type="image/avif" srcset="foil/crest.avif"><img class="crest" alt="" src="foil/crest.webp"></picture>'
-    : '<picture><source type="image/avif" srcset="foil/mint.avif"><img class="mint" alt="" src="foil/mint.webp"></picture>';
+    : '';
 }
 
 // Display only. Aggregate the returned successful tickets by A9 amount,
@@ -89,20 +89,20 @@ function vaultGuide(t) {
     <h2>${icon('timer')}${t('奖金解锁规则','Reward schedule')}</h2>
     <div class="unlock-rule"><div><strong>20%</strong>${t('通关结算后可领','At settlement')}</div>
       <div><strong>80%</strong>${t('14 天逐秒解锁','Over 14 days')}</div></div>
-    <p>${t('本金另计，通关后可与首笔奖金一起领取。','On a pass, claim your principal with the first reward payment.')}</p>
+    <p>${t('通关后，本金与首笔奖金可一起领。','Claim principal with the first reward after a pass.')}</p>
   </section>
   <section class="guide-tiers"><div class="between"><h2>${t('卡片图鉴 · 非持仓','Card guide')}</h2>
     <a class="inline" href="#/market">${t('秘境商城','Realms')} ${icon('chevronRight',16)}</a></div>
     <div class="tier-gallery">${faces.map((value,i)=>`<div class="panel">${face('T'+(i+1))}</div>`).join('')}</div>
-    <p>${t('卡面数字是锁仓额度，本金需自备。每轮最多用 3 张卡。','Each card shows how much A9 to lock. Use up to 3 per round and supply the A9 yourself.')}</p>
+    <p>${t('每轮最多 3 张，按卡面额度自备 A9。','Up to 3 cards per round. Supply A9 equal to their face value.')}</p>
   </section>`;
 }
 
 function teamGuide(t) {
   const steps = [
-    ['link',t('分享邀请链接','Share your invite'),t('连接钱包后可复制专属链接或邀请码。','Connect to copy your link or invite code.')],
-    ['timer',t('先绑定，再锁仓','Link before staking'),t('好友最迟要在锁仓到账的那一秒绑定邀请，以合约时间为准。晚了就不补发这笔奖励。','Your friend must link the invite by the second their stake reaches the contract. Later links only count for future stakes.')],
-    ['cards',t('通关后查看奖励','Check rewards after a pass'),t('满足条件后，奖励的冲关卡会发到金库。卡片数量有限。','If you qualify, cards go to your Vault. The number of cards is limited.')]
+    ['link',t('分享邀请链接','Share your invite'),t('连接钱包，复制链接或邀请码。','Connect to copy your link or code.')],
+    ['timer',t('先绑定，再锁仓','Link before staking'),t('好友最迟在锁仓到账同一秒绑定，以合约时间为准。逾期不补发。','Link by the second the stake reaches the contract. Late links earn no past rewards.')],
+    ['cards',t('通关后查看奖励','Check rewards after a pass'),t('符合条件的冲关卡发至金库，送完即止。','Eligible cards go to your Vault while available.')]
   ];
   return `<section class="panel guide-invite"><h2>${t('邀请规则','How invites work')}</h2>
     ${steps.map(([key,title,copy])=>`<div>${icon(key)}<div><strong>${title}</strong><p>${copy}</p></div></div>`).join('')}</section>`;
@@ -117,7 +117,7 @@ export function privateView(t, team, connected) {
       ${walletArt(team)}
       <h2>${icon(team?'team':'wallet',22)} ${team?t('战队与邀请','Squad and invites'):t('钱包资产','Wallet assets')}</h2>
       <strong>${team?t('邀请好友一起冲关','Quest with friends'):t('连接后查看资产','View my assets')}</strong>
-      <p>${team?t('连接后查看成员、邀请记录和绑定状态。','Connect to see members, referrals and link status.'):t('余额、卡片、秘境和订单都在这里。','Connect to see your balance, cards, unopened realms and orders.')}</p>
+      <p>${team?t('查看成员、邀请记录和绑定状态。','View members, invites and link status.'):t('余额、卡片、秘境和订单','Balance, cards, realms and orders')}</p>
       <button class="btn primary" data-connect>${icon('wallet',18)} ${t('连接钱包','Connect wallet')}</button>
     </section>${team?teamGuide(t):vaultGuide(t)}`;
   return `<div class="page-head"><div class="title">${back}<h1>${title}</h1></div>

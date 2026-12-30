@@ -61,7 +61,7 @@ const safari = manualSafariReturn(surface,navigator.userAgent);
 const safariHint = () => t('iPhone Safari 无法自动返回，请在钱包确认后手动切回本页。',
   'On iPhone Safari, switch back to this tab after confirming in your wallet.');
 const returnNote = () => safari ? safariHint() :
-  t('在钱包确认后，若未自动返回，请切回本页。','If your wallet doesn’t bring you back, switch to this tab.');
+  t('钱包确认后若未返回，请切回本页。','After confirming, switch back if needed.');
 const paymentNote = () => t('请到金库查看订单，切勿重复付款。','Check your Vault orders. Do not pay twice.');
 function urlButton() {
   const button = el('button','url-copy',t('复制当前网址','Copy page link'));
@@ -112,7 +112,7 @@ function say(text='',order) {
   if (text) noticeTimer = setTimeout(()=>say(),text.includes(returnNote()) ? 16000 : 8000);
 }
 function failure(e) {
-  if(e?.code==='INSUFFICIENT_GRAM') return t('GRAM 不足，请补足转账金额和网络费。','Top up GRAM to cover the transfer and network fees.');
+  if(e?.code==='INSUFFICIENT_GRAM') return t('GRAM 不足，需补足转账金额和网络费。','Add GRAM for the transfer and network fees.');
   if(e?.code==='INSUFFICIENT_A9') return t('A9 余额不足，请先补足 A9。','Not enough A9. Top up first.');
   const shared = failureNotice(e, t) || teamIssue(e?.code,t);
   if (shared) return shared;
@@ -210,9 +210,9 @@ function referralMessage() {
     case 'existing': return t('已绑定邀请人，将保留原有绑定。','Your original inviter is already linked.');
     case 'self': return t('不能填写自己的邀请码。','You can’t use your own code.');
     case 'invalid': return t('邀请码不可用，请检查后再填。','Check the invite code and try again.');
-    case 'notbound': return t('未绑定成功，请检查邀请码和已有绑定。','Could not link this code. Check your code and existing inviter.');
+    case 'notbound': return t('绑定失败，请核对邀请码和原邀请人。','Link failed. Check the code and current inviter.');
     case 'manual': return t('邀请码已提交，请查看绑定结果。','Code submitted. Check your inviter.');
-    case 'failed': return t('暂未绑定，下单时会再试。也可手动填写邀请码。','Not linked yet. We’ll retry at checkout, or you can enter the code.');
+    case 'failed': return t('下单时重试绑定，也可手填邀请码。','We’ll retry at checkout. You can also enter the code.');
     default: return '';
   }
 }
@@ -327,7 +327,7 @@ async function shareInvite(link, message = t('一起来 A9 看秘境和冲关挑
   if (mini && typeof window.Telegram?.WebApp?.openTelegramLink === 'function') {
     try {
       window.Telegram.WebApp.openTelegramLink('https://t.me/share/url?url='+encodeURIComponent(link)+'&text='+encodeURIComponent(message));
-      return t('已打开 Telegram 分享窗口。','Telegram share window opened.');
+      return t('已打开 Telegram 分享。','Telegram sharing opened.');
     } catch {}
   }
   if (typeof navigator.share === 'function') {
@@ -347,7 +347,7 @@ async function shareInvite(link, message = t('一起来 A9 看秘境和冲关挑
     const shareUrl = 'https://t.me/share/url?url=' + encodeURIComponent(link) + '&text=' + encodeURIComponent(message);
     try {
       const opened = window.open(shareUrl, '_blank', 'noopener,noreferrer');
-      if (opened) return t('已打开 Telegram 分享窗口。','Telegram share window opened.');
+      if (opened) return t('已打开 Telegram 分享。','Telegram sharing opened.');
     } catch {}
   }
   const copied = await copyText(link);
@@ -538,7 +538,7 @@ function referralStrip(sku,config,detail=false) {
   return line;
 }
 function rewardTerms() {
-  return t('仅限已绑定的直邀好友。整单完成后按购买数量发卡，受可用额度限制。','Direct referrals only. Per-realm rewards follow full order completion, subject to quota.');
+  return t('仅限已绑定的直邀好友。整单完成后按件发卡，送完即止。','Linked direct invites only. Earn cards per realm after the full order completes, while available.');
 }
 function teamRewards(app,data) {
   const panel = app.querySelector('.tx-squad .invite-drops');
@@ -629,7 +629,7 @@ function invitePanel(host, query, write) {
   } else {
     section.append(btn(t('复制邀请码','Copy code'),copyCode));
   }
-  section.append(el('p','muted',t('好友通过链接首次登录后绑定你，绑定后不能更改。邀请码不能代替战队 ID。','Friends who sign in through your link keep you as their inviter. The code is only for invites.')));
+  section.append(el('p','muted',t('好友首次用链接登录后永久绑定。邀请码不能用作战队 ID。','Your friend’s first sign-in via this link binds you permanently. Invite codes are not squad IDs.')));
   const status = referralMessage();
   if (status) section.append(el('p','muted',status));
   // Manual invite-code entry remains available (also prefilled from a web ref link).
@@ -950,7 +950,7 @@ function present({title,rows,prepare,after,existing=false,config,purchase,orderM
       if (orderMemo) {
         if (action.market?.confirmed) return;
         action.uncertainOrder = orderMemo;
-        return t('交易结果待确认。请核对原订单，不要重复签名。','Status is unknown. Check the original order. Do not sign again.');
+        return t('交易待确认。核对原单，请勿重复签名。','Transaction pending. Check the order. Do not sign again.');
       }
       return t('暂时无法确认交易结果。','Transaction status is unknown. ')+
         (intent.action === 'presale' ? paymentNote() : t('请查看原交易记录，不要重复签名。','Check the original transaction. Do not sign again.'));
@@ -1003,7 +1003,7 @@ async function watchOrders(wallet,host,refreshHoldings,focus=false,onList) {
     const list=await client.get(ordersPath(wallet));
     if (!active()) return;
     requireThat(Array.isArray(list) && list.every(o=>o.walletAddress===wallet || mainnetKey(o.walletAddress)===wallet));
-    const size=12;
+    const size=6;
     let start=-1;
     const slots=[];
     function showPage(index) {
@@ -1391,6 +1391,10 @@ function orderActions(host,o,wallet,shared) {
       (isBlind(pack) && settings.chestMall.legacySkus?.includes(pack)?t(' · 旧版',' · Original'):'')));
   item.append(heading);
   const step = verified ? deliveryStep(o) : 0;
+  const closed=['CANCELLED','EXPIRED'].includes(o.status) &&
+    (o.checkoutQuoteVersion!==3 || o.directClosed===true) && !o.inboundTxHash && !o.payoutTxHash;
+  const stored=batch && ['BOX_STORED','COMPLETED'].includes(o.status);
+  const compact=closed || stored || step===3;
   if (step && shared?.progress[step]) item.append(shared.progress[step].cloneNode(true));
   else if (step) {
     const bar = el('ol','delivery-steps');
@@ -1424,7 +1428,7 @@ function orderActions(host,o,wallet,shared) {
       if (shared) {shared.recipient=o.payTo;shared.address=address;}
       refs.insertAdjacentHTML('beforeend',address);
     }
-    const amounts=step===3?refs:item;
+    const amounts=compact?refs:item;
     row(amounts,t('应付','Amount due'),raw(o.payTonNano)+' GRAM');
     if (isBlind(pack)) {
       if (batch) {
@@ -1461,12 +1465,36 @@ function orderActions(host,o,wallet,shared) {
       } else return t('请刷新查看原订单，勿重复付款。','Refresh and check this order. Do not pay again.');
     }));
   }
+  if (compact) {
+    // Summarise only closed, stored or verified orders. Keep payment and refund actions visible.
+    item.classList.add('order-compact');
+    const summary=refs.firstElementChild;
+    const facts=el('span','order-facts');
+    const outcome=el('span','order-outcome');
+    const time=Number(o.createdAt);
+    const date=new Date(time<1e11?time*1000:time);
+    const stamp=time>0 && Number.isFinite(+date) ?
+      date.getFullYear()+'/'+[date.getMonth()+1,date.getDate()].map(n=>String(n).padStart(2,'0')).join('/')+
+      ' '+[date.getHours(),date.getMinutes()].map(n=>String(n).padStart(2,'0')).join(':') :
+      '#'+String(o.orderId).slice(-8);
+    const label=pack?t(pack.zh,pack.en):t('订单','Order');
+    facts.append(el('strong','',label+(batch?' × '+o.quantity:'')),el('small','',stamp));
+    const status=stored ? o.sealedCount>0 ? t('待开 '+o.sealedCount,o.sealedCount+' sealed') :
+      o.status==='BOX_STORED'?t('待发放','Pending'):t('已开启','Opened') :
+      closed?orderState(o,t):t('已到账','Received');
+    outcome.append(el('b',closed?'closed':'',status),el('small','',raw(o.payTonNano)+' GRAM'));
+    summary.replaceChildren(facts,outcome);
+    summary.title=t('订单明细','Order details');
+    const progress=item.querySelector('.delivery-steps');
+    summary.after(heading);
+    if (progress) heading.after(progress);
+  }
   host.append(item);
-  if (batch && ['BOX_STORED','COMPLETED'].includes(o.status)) {
+  if (stored) {
     const link=el('a','btn',t('我的秘境','My realms'));
     link.href='#/rewards?view=boxes';
     link.onclick=()=>document.querySelector('.vault-tabs [data-view=boxes]')?.click();
-    item.append(link);
+    (o.sealedCount>0?item:refs).append(link);
     return;
   }
   if (step!==3) {
@@ -1496,11 +1524,11 @@ function orderActions(host,o,wallet,shared) {
   }));
   refs.append(receipt);
   const slot=el('div','order-share');
-  refs.before(slot);
+  refs.append(slot);
   return slot;
 }
 function paintOrderShare(slot,o,wallet,templates) {
-  const heading=slot.parentElement.firstElementChild;
+  const heading=slot.parentElement.querySelector('.order-status');
   if (slot.hasChildNodes()) {
     heading.querySelector('.order-tier')?.remove();
     slot.replaceChildren();
@@ -1616,7 +1644,7 @@ function assistMessage(code) {
   switch (code) {
     case 'SELF_ASSIST_FORBIDDEN': return t('不能给自己的宝箱助力。','You cannot assist your own chest.');
     case 'ALREADY_ASSISTED': case 'OWNER_PAIR_LIMIT': return t('已为这位好友助力过，无需重复操作。','You have already helped this friend.');
-    case 'WALLET_NOT_ACTIVE': return t('请先激活 TON 钱包，再回来助力。','Activate your TON wallet before helping.');
+    case 'WALLET_NOT_ACTIVE': return t('激活 TON 钱包后再助力。','Activate your TON wallet to help.');
     case 'DAILY_ASSIST_LIMIT': return t('今日助力已达上限。','Daily assist limit reached.');
     case 'ASSIST_FULL': case 'CHEST_CLOSED': return t('好友的宝箱已结束助力。','This chest no longer needs help.');
     case 'CHEST_LOCKED': case 'CHEST_NOT_FOUND': case 'ASSIST_NOT_ALLOWED':
@@ -1642,7 +1670,7 @@ async function assist(wallet,id) {
 }
 
 const readSquad = wallet => client.get('/api/team/'+encodeURIComponent(wallet));
-const invalidInvite = () => t('邀请中的队号无效或有冲突，请向队长核对后手动填写。','Invalid or conflicting squad ID. Check with the captain and enter it manually.');
+const invalidInvite = () => t('队号无效或冲突，请向队长核对后手填。','Invalid or conflicting ID. Check with the captain and enter it manually.');
 
 async function teamReturn(host,team) {
   const owner = me;
@@ -1676,7 +1704,7 @@ async function teamReturn(host,team) {
     try { latest = await readSquad(owner.walletKey); } catch {}
     if (!current() || reportLink(latest)!==href) {
       link.remove();
-      if (me===owner && host.isConnected) say(reason(latest?.t9Access) || t('本队信息已变化或暂时无法核实，请刷新战队。','Refresh your squad to check membership again.'));
+      if (me===owner && host.isConnected) say(reason(latest?.t9Access) || t('战队信息待核实，请刷新。','Refresh to verify squad details.'));
       return;
     }
     const next = document.createElement('a');
@@ -1752,10 +1780,10 @@ function renderSquad(host,wallet,query,write) {
     if (membership===undefined || input.readOnly || busy?.joinOwner===owner) return;
     const same = membership?.teamId===input.value;
     submit.disabled = same;
-    hint.textContent = same ? t('已在本队，无需重复加入。','Already a member.') :
-      membership ? t('当前战队 ','Current squad ')+membership.teamId+t('。入队满 7 天才能换队，确认后会离开原队。','. Switching leaves your current squad and requires 7 days of membership.') :
-      id ? t('请先向队长核对队号。入队满 7 天才能换队。','Check the ID with the captain. You can switch after 7 days.') :
-        t('向队长索取战队 ID，粘贴会自动去空格。下方群资料仅队长填写。','Ask the captain for the squad ID. Spaces are removed on paste.');
+    hint.textContent = same ? t('已加入本队。','Already a member.') :
+      membership ? t('当前战队 ','Current squad ')+membership.teamId+t('。满 7 天可换队，确认后离开原队。','. After 7 days, switching leaves your current squad.') :
+      id ? t('向队长核对队号。入队满 7 天可换队。','Verify the ID with the captain. Switch after 7 days.') :
+        t('向队长索取战队 ID。仅队长需填群资料。','Ask the captain for the squad ID. Only captains enter group details.');
   }
   input.addEventListener('input',updateJoin);
   if (panel) {
@@ -1767,7 +1795,7 @@ function renderSquad(host,wallet,query,write) {
   }
   const captain=form(group,t('仅队长 · 申请绑定群','Request captain verification'),[
     ['teamId',t('本队 ID','Your squad ID')],['name',t('战队名','Squad name')],['tgGroupHandle','@group'],
-    ['tgChatId',t('群数字 ID','Numeric group ID'),null,t('队长须关联 Telegram 并为群主或管理员。请让 @A9_TonBot 加群、可发言并能查询管理员。公开群填 @群名，私密群填数字 ID（通常以 -100 开头）。','Link Telegram as the group owner or admin. Add @A9_TonBot and allow it to post and check admins. Enter a public @handle or a private numeric ID (usually starts with -100).')]
+    ['tgChatId',t('群数字 ID','Numeric group ID'),null,t('队长须绑定 Telegram 且为群主或管理员。将 @A9_TonBot 加入群，允许发言和查询管理员。公开群填 @群名，私密群填数字 ID（通常以 -100 开头）。','Link Telegram as group owner or admin. Add @A9_TonBot with posting and admin lookup access. Use a public @handle or private numeric ID (usually starts with -100).')]
   ],body=>write('/api/team/bind-tg',body));
   const {tgGroupHandle:handle,tgChatId:chat} = captain.elements;
   handle.required = false;
@@ -1787,13 +1815,13 @@ function renderSquad(host,wallet,query,write) {
     }
     if (!current()) return;
     updateJoin();
-    if (rechecking && membership?.teamId!==rechecking) hint.textContent=t('未查到本次入队，请刷新记录后核对再试。','No matching join found. Refresh your records before retrying.');
+    if (rechecking && membership?.teamId!==rechecking) hint.textContent=t('未查到本次入队，请刷新后重试。','Join not found. Refresh before retrying.');
     const team = membership;
     if (!team) {
       if (panel) { profile.remove(); return; }
       const empty=el('div','bill-row squad-empty');
       empty.append(el('strong','',t('尚未加入战队','No squad yet')),
-        el('span','',t('在「战队与邀请」中填写「战队 ID」即可加入。','Enter a Squad ID under “Squad and invitations” to join.')));
+        el('span','',t('到「战队与邀请」填写战队 ID。','Enter the squad ID in Squad and invites.')));
       profile.append(empty);
       return;
     }
@@ -1818,7 +1846,7 @@ function renderSquad(host,wallet,query,write) {
       const play = el('a','btn primary',t('参与冲关','Go to Quest'));
       play.href='#/round';
       next.append(rules,play);
-      profile.append(el('p','',t('冲关需用卡、锁仓 A9 并支付网络费。未通关或提前解押会损失部分本金。','Quests use cards, lock A9 and incur network fees. Failure or early exit costs part of your stake.')),next);
+      profile.append(el('p','',t('冲关需用卡、锁仓 A9 并付网络费。未通关或提前解押会损失部分本金。','Quests use cards, stake A9 and incur network fees. Failure or early exit costs part of your stake.')),next);
     }
     if (id===null || invitedMember) void teamReturn(profile,team);
     if (invitedMember) details();
@@ -1851,7 +1879,6 @@ function personal(host,wallet,query,team,config,hasDraft) {
   const layout=document.createDocumentFragment();
   const balance=box(t('钱包可用','Available in wallet'),layout);
   balance.classList.add('member-wallet');
-  balance.insertAdjacentHTML('afterbegin',walletArt(false));
   const eye=el('button','privacy circle');
   const sync=el('span','sync',t('同步中','Syncing'));
   const refresh=el('button','refresh-vault');
@@ -1933,7 +1960,7 @@ function personal(host,wallet,query,team,config,hasDraft) {
     pending.classList.toggle('active',found);
     pending.disabled=false;
     pendingInfo.textContent=!list?t('待处理 · 订单加载失败','Orders unavailable'):found
-      ? t('待处理 · ','Pending · ')+(verifying(list[index])?t('核对原单','Check order'):orderState(list[index],t)):t('暂无待处理的订单','No pending orders');
+      ? (verifying(list[index])?t('付款待核对','Payment check pending'):orderState(list[index],t)):t('暂无待处理的订单','No pending orders');
     jump.textContent=!list?t('重试','Retry'):found?t('查看原单','View order'):t('查看订单','Orders');
     jump.insertAdjacentHTML('beforeend',icon('arrowRight',15));
     pending.onclick=()=>{
@@ -2031,6 +2058,7 @@ function personal(host,wallet,query,team,config,hasDraft) {
       if (saved.tab===key) return;
       select(key);
       views[key].classList.add('tab-arrived');
+      if (tabs.getBoundingClientRect().bottom>innerHeight*.48) tabs.scrollIntoView({block:'start'});
     };
     tabs.append(tab);
   }
@@ -2070,7 +2098,6 @@ function personal(host,wallet,query,team,config,hasDraft) {
       const nano=u?.gramBalanceAvailable===true && typeof u.gramNano==='string' && /^(0|[1-9]\d*)$/.test(u.gramNano)?u.gramNano:null;
       showAmount(host,t,gram,hidden?'•••• GRAM':nano===null?t('GRAM 待确认','GRAM pending'):overview(nano).text+' GRAM',
         hidden||nano===null?'':fullAmount(nano)+' GRAM');
-      gram.insertAdjacentHTML('afterbegin','<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h16L10 18Z M10 4v14"/></svg>');
     }
     // Keep the help button mounted even if a delayed refresh lands while
     // its sheet is open. Clear the previous exact values when masking.
@@ -2302,7 +2329,7 @@ function personal(host,wallet,query,team,config,hasDraft) {
       }
       else if (!needsTelegram) alerts.append(el('p','',mini
         ? t('尚未绑定通知接收人。','No alert recipient is linked yet.')
-        : t('请到 Telegram 小程序内绑定提醒接收人。','Link your recipient inside the Telegram Mini App.')));
+        : t('请在 Telegram 小程序绑定提醒接收人。','Link the alert recipient in the Telegram Mini App.')));
     });
   };
   // Recreate hidden draft fields on same-route repaint. Only captureDraft
@@ -2312,6 +2339,9 @@ function personal(host,wallet,query,team,config,hasDraft) {
     gifts();
   }
   select(initialTab);
+  if (query.view==='orders') requestAnimationFrame(()=>{
+    if (current() && saved.tab==='orders') tabs.scrollIntoView({block:'start'});
+  });
   host.append(layout);
 }
 // Carry editable text through a single repaint. Never retain a preview, a
@@ -2396,7 +2426,7 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
       const guest=outlet.querySelector('.guest-card');
       if (id && guest) {
         guest.querySelector('strong').textContent=t('受邀加入 ','Squad invite ')+id;
-        guest.querySelector('p').textContent=t('连接钱包，核对你所在的战队。确认后才会入队，不会绑定个人邀请人。','Connect to check your squad. Joining requires your confirmation and does not link an inviter.');
+        guest.querySelector('p').textContent=t('连接钱包核对战队。确认后才入队，不绑定个人邀请人。','Connect to check the squad. Confirm to join. No inviter is linked.');
         guest.append(urlButton());
         outlet.querySelector('.guide-invite h2').textContent=t('个人邀请规则，入队无需绑定','Personal invite rules · No inviter required to join');
       }
@@ -2607,7 +2637,7 @@ function progressButton(modal,sku,config,status) {
       if (order.directClosed===true && ['EXPIRED','CANCELLED','REFUNDED'].includes(order.status)) {
         updateAttempt(saved,null);
         modal.close();
-        return t('已确认原订单关闭。如需购买，请重新确认。','Order closed. Confirm again to make a new purchase.');
+        return t('原订单已关闭，重新购买需再次确认。','Order closed. Confirm a new purchase separately.');
       }
       modal.close();
       const wake=delivery.arm({wallet,config,order,sku,live:false});
@@ -2641,10 +2671,10 @@ function directLabel(phase) {
 const higherRefund=pricing=>pricing.userFaultFeeNano!=null && BigInt(pricing.userFaultFeeNano)>BigInt(pricing.refundFeeNano);
 function paymentGuide(higher,blind=false){
   return `    <div class="pay-guide">
-      <p>${blind?t('确认收款后入库，请到金库开启秘境。','After payment is verified, open your realm in the Vault.'):''}${t('请核对金额和收款方。若已付款或结果不明，请勿再次付款。','Check the total and recipient. If paid or unsure, don’t pay again.')}</p>
+      <p>${blind?t('确认收款后入库，请到金库开启秘境。','After payment is verified, open your realm in the Vault.'):''}${t('核对金额和收款方。已付或不确定时请勿再付。','Check total and recipient. If paid or unsure, do not pay again.')}</p>
       <details><summary>${t('退款规则','Refund rules')}</summary>
-        ${higher?t('通常扣退款费。若因你的操作退款，改扣上方较高的一项。两项不叠加。','The higher fee replaces the standard fee only if your action caused the refund. You never pay both.'):t('退款时只扣上方的退款费。','Only the refund fee shown above applies.')}
-        ${t('付款前会再次核对订单。结果未明时，请到金库查看原单。','We recheck the order before payment. Check the original order in Vault if the result is unclear.')}
+        ${higher?t('默认扣退款费。因本人操作退款时只扣较高一项，不叠加。','Standard fee unless you caused the refund. In that case, only the higher fee applies.'):t('退款时只扣上方的退款费。','Only the refund fee shown above applies.')}
+        ${t('付款前复核订单。结果不明，请到金库查原单。','We recheck before payment. If unsure, check the order in Vault.')}
       </details>
     </div>
 `;
@@ -2670,9 +2700,9 @@ function directDetail(sku, config, pricing, t) {
         </div><div class="pay-group">
         ${detailRow(t('退款扣费','Refund fee'),refund)}
         ${fault==null?'':detailRow(t('用户原因扣费','User error fee'),raw(fault)+' GRAM')}
-        <p>${t('退款只扣一项。仅因本人操作导致退款且用户原因扣费更高时，才扣较高的一项。','Only one fee applies. A higher fee applies only if your error caused the refund.')}</p></div>
+        <p>${t('退款只扣一项。仅因本人操作退款时，按较高一项扣费。','One fee applies. Only refunds caused by your action use the higher fee.')}</p></div>
         <p>${t('付款前核对钱包、网络、金额、收款方、备注和有效期。','We recheck wallet, network, amount, recipient, memo and expiry.')}</p>
-        <p class="pay-hold">${t('结果未确认时保留原单，不自动取消、解锁或再次付款。','Pending orders stay locked. No automatic cancellation or repeat payment.')}</p>
+        <p class="pay-hold">${t('待确认时保留原单，不自动撤单、解锁或重复付款。','While pending, no automatic cancellation, unlock or repeat payment.')}</p>
       </div>`,
     });
   }
@@ -2814,7 +2844,7 @@ function directChest(sku,modal,config,render,reward,initial=1) {
     button.textContent=connected ? t('立即购买 · '+amountLabel,'Buy now · '+amountLabel)
       : t('连接钱包，继续购买 · '+amountLabel,'Connect wallet to continue · '+amountLabel);
     status.textContent=connected ? t('钱包已连接，付款需在钱包内确认。','Wallet connected. Confirm payment in your wallet.')
-      : wallet ? t('网站已登录，钱包未连接。连接后仍需本人确认付款。','Signed in. Reconnect your wallet, then confirm payment there.')
+      : wallet ? t('已登录。连接钱包后仍须本人确认付款。','Signed in. Connect your wallet and confirm payment.')
       : t('先连接钱包登录。付款仍需本人确认。','Connect your wallet to sign in. Payment requires separate confirmation.');
   }
   const button = btn('',async ()=>{

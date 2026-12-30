@@ -50,7 +50,7 @@ function chests(skus, t) {
   if (!skus.length) return readOnly(t('暂时无法获取秘境和价格。', 'Realms and prices are unavailable.'), t, false);
   const blind=skus.some(isBlind);
   return `<div class="m-caption">
-    <p>${blind?t('同档最多 10 个 · 每单只收一次发货费','Up to 10 of a kind · One delivery fee'):t('A9 到钱包，冲关卡入金库。','A9 to wallet · Cards to Vault')}</p>
+    <p>${blind?t('同档每单最多 10 个 · 发货费收一次','Up to 10 of one tier · One delivery fee'):t('A9 到钱包，冲关卡入金库。','A9 to wallet · Cards to Vault')}</p>
     ${blind && __A9_TRANSACTION_UI__ ? `<a href="#/rewards?view=boxes">${icon('vault',16)}${t('我的秘境','My realms')}</a>` : `<p>${blind?t('钱包网络费另计。','Wallet fees extra.'):t('含配送费，钱包网络费另计。','Delivery included. Network fees extra.')}</p>`}
   </div>
   <div class="m-grid${blind?' blind-grid':''}">${skus.map(sku => chestCard(sku,t)).join('')}</div>
@@ -109,8 +109,8 @@ export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.base
   const amount = a9Display(received);
   const beforeLaunch = config.network==='mainnet' && config.poolState?.currentRoundId===0;
   const notice = beforeLaunch
-    ? t('第 1 轮尚未开始。A9 还没有公开交易池，可能卖不出去。',
-        'Round 1 has not started. No public trading pool yet, so A9 may be hard to sell.')
+    ? t('第 1 轮尚未开始。还没有公开交易池，A9 可能卖不出去。',
+        'Round 1 has not started. No public trading pool. A9 may be hard to sell.')
     : t('A9 价格会波动，也可能卖不出去。','The price of A9 can change, and you may have trouble selling it.');
   return `<section class="buy-summary" aria-label="${t('购买说明','Purchase summary')}" data-metal="${html(sku.tier)}">
     <div class="buy-total">${chestArt(sku)}<div>
@@ -125,7 +125,7 @@ export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.base
       <strong title="${html(amount.exact)}">${html(amount.text)} A9</strong></div>
     <div class="buy-line"><span>${t('金库固定赠卡','Fixed Vault cards')}</span>
       <strong>${html(guaranteed(sku,t))}</strong></div>
-    <p>${t('冲关时需另备与卡面总额相同的 A9。','Entering a round requires A9 equal to the cards’ face value.')}
+    <p>${t('冲关需自备等额 A9。','Supply A9 equal to the cards’ face value.')}
       <span>${notice}</span></p>`}
   </section>`;
 }

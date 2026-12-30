@@ -9,32 +9,32 @@ export function failureNotice(error, t) {
         'Too many requests. Try again in '+seconds+(seconds === 1 ? ' second.' : ' seconds.'));
     }
     case 'BLIND_INVITE_SHORTAGE':
-      return t('本档邀请奖励的卡片余量不足，未创建订单。','Not enough referral cards remain for this tier. No order was created.');
+      return t('本档邀请奖励卡不足，未下单。','Not enough referral cards. No order placed.');
     case 'CARD_SUPPLY_EXHAUSTED':
     case 'CHEST_CARD_SHORTAGE':
-      return t('本档冲关卡余量不足，暂时无法下单。','Not enough cards remain for this tier. Ordering is paused.');
+      return t('本档冲关卡不足，暂不可下单。','Not enough cards. Orders paused for this tier.');
     case 'PROMO_BUDGET_EXHAUSTED':
-      return t('本档 A9 加赠余额不足，暂时无法下单。','The A9 bonus budget cannot cover this tier. Ordering is paused.');
+      return t('本档加赠 A9 不足，暂停下单。','Not enough bonus A9. Orders paused for this tier.');
     case 'SOLD_OUT':
     case 'EXCEEDS_POOL':
-      return t('本档 A9 可用额度不足，暂时无法下单。','Not enough A9 remains for this tier. Ordering is paused.');
+      return t('本档 A9 可用额度不足，暂不可下单。','Not enough A9. Orders paused for this tier.');
     case 'QUOTE_CHANGED':
-      return t('价格、费用或收款地址有变化，请重新查看订单。','The price, fee or recipient changed. Review the order again.');
+      return t('价格、费用或收款方有变，请重新查看订单。','Price, fee or recipient changed. Review the order.');
     case 'CHECKOUT_CHANNEL_CLOSED':
     case 'TELEGRAM_CHANNEL_CLOSED':
     case 'LIVE_FUNDS_DISABLED':
-      return t('暂不接受新支付，已有订单可在金库查看。','Payments are paused. Find your existing orders in Vault.');
+      return t('新支付暂停，原单可在金库查看。','Payments paused. Find existing orders in Vault.');
     case 'TELEGRAM_CHANNEL_REQUIRES_INIT_DATA':
-      return t('请从 Telegram 重新打开并登录，或改用网页版支付。','Reopen from Telegram and sign in, or pay on the website.');
+      return t('从 Telegram 重新打开并登录，或改用网页版支付。','Sign in again via Telegram or pay on the website.');
     case 'TELEGRAM_INIT_DATA_INVALID':
-      return t('Telegram 登录信息无效或已过期。请从 Telegram 重新打开并登录，或改用网页版。',
-        'Your Telegram sign-in is invalid or expired. Reopen A9 in Telegram and sign in again, or use the website.');
+      return t('Telegram 登录无效或过期。请重新打开小程序登录，或用网页版。',
+        'Telegram sign-in expired or invalid. Reopen the Mini App or sign in on the web.');
     case 'TELEGRAM_LINK_CONFLICT':
-      return t('钱包和账号不匹配，不能改绑其他 Telegram 账号。请用原钱包和账号登录，或使用网页版。',
-        'This wallet and Telegram account do not match. You cannot change the link here. Use the original wallet and account or sign in on the website.');
+      return t('钱包和账号不匹配，不可改绑。请用原钱包和账号登录，或使用网页版。',
+        'Wallet and Telegram account do not match. Relinking is unavailable. Use the original pair or sign in on the web.');
     case 'AUTH_REQUIRED':
     case 'SESSION_CHANGED':
-      return t('登录已过期或钱包已切换，请重新连接钱包。','Your session expired or the wallet changed. Reconnect to continue.');
+      return t('登录过期或钱包已切换，请重新连接钱包。','Session expired or wallet changed. Reconnect your wallet.');
     case 'PROOF_INVALID':
       return t('无法确认登录信息，请重新连接钱包。','Sign-in could not be verified. Reconnect your wallet.');
     case 'NETWORK_MISMATCH':

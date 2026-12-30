@@ -15,25 +15,25 @@ export function reportLink(team) {
 export function teamIssue(code,t) {
   switch (code) {
     case 'TEAM_SWITCH_COOLDOWN':
-      return t('加入当前战队满 7 天后才能换队，请届时再试。','Wait 7 days from joining your current squad before switching.');
+      return t('入队满 7 天后可换队。','Switch squads after 7 days.');
     case 'TEAM_NOT_FOUND':
-      return t('找不到这支战队，请向队长核对队号。','Squad not found. Check the ID with the captain.');
+      return t('找不到这支战队，请核对队号。','Squad not found. Verify the ID with the captain.');
     case 'PILOT_ACCESS_DENIED':
-      return t('此账号未开放试点，请联系队长核对资格。','This account is outside the pilot. Check eligibility with the captain.');
+      return t('账号未开放试点，请向队长核对。','Not in the pilot. Check with the captain.');
     case 'TELEGRAM_NOT_LINKED':
-      return t('请先在金库的提醒设置中关联 Telegram，再回来核验。','Link Telegram in Vault alerts, then retry.');
+      return t('先在金库提醒中关联 Telegram，再核验。','Link Telegram in Vault alerts, then retry.');
     case 'NOT_CAPTAIN':
       return t('请由本队队长操作。','Ask the squad captain to do this.');
     case 'NOT_GROUP_ADMIN':
-      return t('队长关联的 Telegram 账号须为群主或管理员。','The captain’s linked Telegram account must own or administer the group.');
+      return t('队长的 Telegram 账号须为群主或管理员。','The captain must own or administer the linked group.');
     case 'BOT_NOT_IN_GROUP':
-      return t('请核对群号，确保 @A9_TonBot 在群内、可发言并能查询管理员。','Check the group ID and allow @A9_TonBot to post and check admins in the group.');
+      return t('核对群号，确保 @A9_TonBot 已入群、可发言和查询管理员。','Verify the group ID. Allow @A9_TonBot to post and check admins in the group.');
     case 'GROUP_ALREADY_BOUND':
-      return t('该群已绑定其他战队，请向群主核对。','Another squad uses this group. Check with its owner.');
+      return t('该群已绑定其他战队，请联系群主。','Group in use by another squad. Contact the owner.');
     case 'TELEGRAM_CHECK_UNAVAILABLE':
-      return t('群权限暂时无法确认，请稍后重试。','Group check unavailable. Try again shortly.');
+      return t('群权限暂时无法确认，稍后重试。','Group check unavailable. Try again later.');
     case 'GROUP_CHANGED':
-      return t('群权限已变化，请联系队长重新核验。','Group permissions changed. Ask the captain to verify again.');
+      return t('群权限有变，请联系队长重新核验。','Permissions changed. Ask the captain to verify again.');
     default: return '';
   }
 }

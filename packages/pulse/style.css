@@ -1522,3 +1522,15 @@ main .quest-heading a{border:0;background:none;padding-inline:0}
 [data-realm]>.m-chest-art::before,[data-realm]>.m-chest-art::after{
  background:var(--realm-art) center / contain no-repeat!important
 }
+
+.realm-receipt .sheet>.between{justify-content:flex-start;align-items:center;min-height:44px;gap:4px;padding-right:42px}
+.realm-receipt .sheet>.between h2{margin:0 auto 0 0;font-size:clamp(18px,5.2vw,24px);text-align:left}
+.realm-receipt .sheet>.between .circle{top:50%;transform:translateY(-50%);height:44px;width:44px}
+.realm-receipt .realm-tools{padding:0;gap:2px;border:0}
+.realm-receipt .realm-tools .btn{width:44px;height:44px;padding:0;flex:none;border-radius:50%;box-shadow:none;background:transparent;color:var(--ink)}
+.realm-receipt .realm-tools .btn:hover{background:var(--panel)}
+.realm-receipt .realm-tools .btn:before{width:21px;height:21px}
+.realm-receipt .realm-left{font-size:13px;color:var(--muted);text-align:center}
+.realm-receipt .realm-next{padding:8px;min-height:44px;color:var(--accent);background:none;border:0;font:inherit;font-weight:600;cursor:pointer}
+.realm-receipt .box-actions>.btn{flex:1;min-width:0;padding-inline:8px}
+.realm-receipt .replay-status{text-align:center;color:var(--muted)}

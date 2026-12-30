@@ -52,7 +52,7 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await button('Review stake').click();
   assert.match(await page.locator('.tx-dialog').innerText(),/1,000 A9/);
   await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
-  try {await page.locator('.tx-status').filter({hasText:'Deposit and stake confirmed'}).waitFor();}
+  try {await page.locator('.tx-status').filter({hasText:'Stake confirmed. Cards used.'}).waitFor();}
   catch (error) {
     throw new Error('Stake submit did not confirm: '+JSON.stringify({
       status:await page.locator('.tx-status').innerText(),
@@ -113,7 +113,7 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await page.locator('.m-subtabs a[href$="view=sell"]').click();
   const price=page.locator('.tx-list input').first();
   await price.fill('0.5');
-  await page.getByText('Enter at least 1 A9 with up to 9 decimal places.').waitFor();
+  await page.getByText('Minimum 1 A9. Up to 9 decimal places.').waitFor();
   await price.fill('120.5');
   await button('Confirm listing').first().click();
   await page.getByText('Listed',{exact:true}).waitFor();
@@ -132,12 +132,12 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await button('Cancel order').click();
   assert.equal(state.requests.filter(item=>item.path.startsWith('/api/presale/orders/')&&item.method==='POST').length,0);
   await button('I have not paid · Cancel').click();
-  await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
+  await page.locator('#chest-orders').getByText('Closed',{exact:true}).filter({visible:true}).waitFor();
 
   await page.locator('[data-action=language]').click();
   assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN');
   await page.getByRole('heading',{name:'我的金库'}).waitFor();
-  await page.getByRole('heading',{name:'已关闭',exact:true}).waitFor();
+  await page.locator('#chest-orders').getByText('已关闭',{exact:true}).filter({visible:true}).waitFor();
   await page.locator('[data-action=theme]').click();
   assert.equal(await page.locator('html').getAttribute('data-theme'),'light');
   assert.match(page.url(),/lang=zh/);
@@ -173,7 +173,7 @@ test('candidate mini enables GRAM checkout with in-memory bearer and keeps safe 
   await view.locator('select').first().selectOption('qc_000000000101');
   await button('Review stake').click();
   await view.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
-  await view.locator('.tx-status').filter({hasText:'Deposit and stake confirmed'}).waitFor();
+  await view.locator('.tx-status').filter({hasText:'Stake confirmed. Cards used.'}).waitFor();
 
   for (const name of ['Claim unlocked A9','Exit early']) {
     await button(name).click();
@@ -233,7 +233,7 @@ test('candidate mini keeps new payments read-only when the mini channel is close
 
   await page.locator('.m-tabs a[href$="trade"]').click();
   await page.locator('.m-subtabs a[href$="view=buy"]').click();
-  await page.getByText('View only. New transactions are unavailable.').first().waitFor();
+  await page.getByText('View only. Trading paused.').first().waitFor();
   assert.equal(await button('Reserve and review').count(),0);
   await page.locator('.listing-info').click();
   await page.locator('.workbench summary').click();
@@ -241,7 +241,7 @@ test('candidate mini keeps new payments read-only when the mini channel is close
   await page.keyboard.press('Escape');
 
   await page.locator('.m-tabs a[href$="fusion"]').click();
-  await page.getByText('View only. New transactions are unavailable.').first().waitFor();
+  await page.getByText('View only. Trading paused.').first().waitFor();
   assert.equal(await button('Review fusion').count(),0);
   assert.equal(await button('Fuse now').count(),0);
 
@@ -250,7 +250,7 @@ test('candidate mini keeps new payments read-only when the mini channel is close
   await button('Cancel order').click();
   assert.equal(state.requests.filter(item=>item.path.startsWith('/api/presale/orders/')&&item.method==='POST').length,0);
   await button('I have not paid · Cancel').click();
-  await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
+  await page.locator('#chest-orders').getByText('Closed',{exact:true}).filter({visible:true}).waitFor();
 
   await page.locator('[data-action=language]').click();
   assert.equal(await page.locator('html').getAttribute('lang'),'zh-CN');
@@ -293,7 +293,7 @@ test('candidate web cannot borrow an open mini channel and keeps records, cancel
   await page.keyboard.press('Escape');
 
   await page.locator('.m-tabs a[href$="trade"]').click();
-  await page.getByText('View only. New transactions are unavailable.').first().waitFor();
+  await page.getByText('View only. Trading paused.').first().waitFor();
   assert.equal(await button('Reserve and review').count(),0);
   await page.locator('.m-tabs a[href$="fusion"]').click();
   assert.equal(await button('Review fusion').count(),0);
@@ -304,7 +304,7 @@ test('candidate web cannot borrow an open mini channel and keeps records, cancel
   await button('Cancel order').click();
   assert.equal(state.requests.filter(item=>item.path.startsWith('/api/presale/orders/')&&item.method==='POST').length,0);
   await button('I have not paid · Cancel').click();
-  await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
+  await page.locator('#chest-orders').getByText('Closed',{exact:true}).filter({visible:true}).waitFor();
   await expectNoOverflow('disabled candidate vault');
 
   await page.locator('header nav a[href="#/round"]').click();
@@ -339,7 +339,7 @@ test('candidate web requires a top-level window for new payments while existing 
 
   await view.locator('.m-tabs a[href$="trade"]').click();
   await view.locator('.m-subtabs a[href$="view=buy"]').click();
-  await view.getByText('View only. New transactions are unavailable.').first().waitFor();
+  await view.getByText('View only. Trading paused.').first().waitFor();
   assert.equal(await button('Reserve and review').count(),0);
 
   state.tickets.push(structuredClone(state.exitTicket));
@@ -545,9 +545,11 @@ for(const surface of ['web','mini']) test('V4 · '+surface+' · verified receipt
     payoutTxHash:'94'.repeat(32),issuedCards:[{tier:'T2'},{tier:'T2'},{tier:'T2'}]});
   await button('Refresh records').click();
   const popup=page.locator('.delivery[open]');
-  await page.locator('.delivery-steps li:nth-child(3)[aria-current=step]').first().waitFor();
+  const receiptSummary=page.locator('#chest-orders details summary').filter({hasText:'Received'}).first();
+  await receiptSummary.waitFor();
   assert.equal(await popup.count(),0); // History never autoplays.
-  await page.locator('#chest-orders details summary').first().click();
+  await receiptSummary.click();
+  await page.locator('.delivery-steps li:nth-child(3)[aria-current=step]').first().waitFor();
   await button('View receipt').click();
   await popup.waitFor();
   assert.match(await popup.innerText(),/T2 × 3/);

@@ -199,7 +199,7 @@ function quest(details=false) {
 
 function publicQuest(r) {
   if (!r.roundId) return questNotice(t('等待开轮','Waiting for a round'),
-    t('新一轮开放后，这里会显示锁仓信息。','Staking details will appear here.'),true);
+    t('开轮后显示锁仓信息。','Staking details appear when the round opens.'),true);
   const previous = r.rounds.slice(-4,-1).reverse();
   return `${questHeading(t,roundName(r.roundId))}
     <div class="quest-grid public-grid">
@@ -229,8 +229,8 @@ const periods = () => __A9_NETWORK__ === 'testnet' ? `<aside class="test-periods
 function rules() {
   return `<div class="public-copy">${periods()}
     ${roundGuide(t,row)}
-    <details><summary>${t('奖金怎么算？谁来结算？','How are rewards and results determined?')}</summary>
-    <p>${t('你能分到多少，取决于你锁入的比例和本轮奖金上限。每小时均价在区块链外计算。负责管理规则的人提交达标次数，合约据此自动结算。','Rewards depend on your share of the total stake and the round budget. Hourly averages are calculated outside the blockchain. The contract uses the count reported by the people who manage the rules.')}</p></details>
+    <details><summary>${t('奖金与结算','Rewards and settlement')}</summary>
+    <p>${t('奖金取决于锁仓占比和本轮上限。小时均价在链下计算，规则管理方提交达标次数，合约自动结算。','Rewards depend on your stake share and the round cap. Hourly averages are calculated off-chain. The contract settles using the qualifying hours reported by the rules administrator.')}</p></details>
     <a class="btn wide" href="${paperPath(t)}">${t('阅读绿皮书','Read the Greenpaper')} ${icon('upRight',16)}</a></div>`;
 }
 
@@ -239,7 +239,6 @@ function vault() {
     <div class="vault vault-preview">
       <section class="panel funds">
         <h2>${t('金库仅供预览','Vault preview')}</h2>
-        <picture><source type="image/avif" srcset="foil/mint.avif"><img class="mint" src="./foil/mint.webp" alt="" width="348" height="395"></picture>
         <p>${t('暂不能查询余额或领取 A9。','Balances and claims are unavailable here.')}</p>
       </section>
       <section class="panel claim-guide"><h2>${t('通关后怎么领？','How do I claim?')}</h2>
@@ -247,7 +246,7 @@ function vault() {
         <div class="unlock-split" aria-hidden="true"><span>20%</span><span>80%</span></div>
         ${row(t('结算后可申请','At settlement'),t('本金 + 20% 个人奖金','Principal + 20% of your reward'))}
         ${row(t('14 天逐秒解锁','Over 14 days'),t('其余 80% 奖金','Remaining 80%, every second'))}
-        <p>${t('上图仅指奖金。本金另计，通关结算后可一起申请领取。奖金取决于本轮预算和锁仓占比，实际到账以钱包记录为准。','The split applies to rewards only. You can also claim your principal at settlement. Rewards depend on the budget and your stake share. Check your wallet to confirm receipt.')}</p>
+        <p>${t('图中仅含奖金，按本轮预算和锁仓占比分配。通关结算后可一并领取本金，到账请查钱包。','The chart shows rewards only, based on your stake share and the round budget. Claim your principal too after a pass. Check your wallet for receipt.')}</p>
         <button class="btn" data-action="rules">${t('查看规则与风险','Rules and risks')} ${icon('upRight',16)}</button>
       </section>
     </div>`;
@@ -297,19 +296,19 @@ function message(title,details,retry=false) {
 const syncing = () => t('正在同步链上数据，请稍候','Syncing on-chain data. Please wait.');
 function errorView(code) {
   if (code === 'SERVICE_NOT_READY' || code === 'RATE_LIMITED') return {prep:true, title:syncing(),
-    details:t('将自动重试。你仍可查看规则、风险说明与绿皮书。','Retrying automatically. Rules, risks and the Greenpaper are still available.')};
+    details:t('正在重试。规则、风险和绿皮书仍可查看。','Retrying. Rules, risks and the Greenpaper are still available.')};
   if (code === 'OFFLINE') return {title:t('网络已断开','You are offline'),
-    details:t('恢复网络连接后，页面会自动重新读取。','Reconnect and the page will retry automatically.')};
+    details:t('联网后自动刷新。','Refreshes on reconnect.')};
   if (code === 'TIMEOUT') return {title:t('读取超时','Read timed out'),
-    details:t('服务暂未响应，请稍后重试。','The service did not respond. Please retry later.')};
+    details:t('服务未响应，稍后重试。','No response. Try again shortly.')};
   if (code === 'NETWORK_MISMATCH' || code === 'PROTOCOL_MISMATCH') return {title:t('数据与规则不符','Data does not match the rules'),
-    details:t('已停止展示与当前规则不一致的数据，请稍后重试。','Data that does not match the current rules is not shown. Please retry later.')};
+    details:t('数据与规则不符，已隐藏。请稍后重试。','Data conflicts with the rules and is hidden. Try again later.')};
   if (code === 'STALE_ROUND' || code === 'STALE_CONFIG') return {prep:true, title:location.hash.startsWith('#/market')?t('市场报价已过期','Quotes expired'):t('本轮数据已过期','Round data expired'),
-    details:location.hash.startsWith('#/market')?t('已清除旧报价，正在核对最新挂单。','Old quotes cleared. Rechecking listings.'):t('已清除过期数据，正在重新核对。本轮结果以核对后为准。','Re-checking the latest data. Expired values have been cleared.')};
+    details:location.hash.startsWith('#/market')?t('报价已过期，正在刷新挂单。','Quotes expired. Updating listings.'):t('数据已过期，正在核对本轮结果。','Data expired. Checking this round.')};
   if (code === 'ROUND_MISMATCH') return {title:t('轮次正在切换','Round changing'),
     details:t('轮次正在同步，请稍后重试。','The round is changing. Please retry.')};
   return {title:t('服务暂不可用','Service unavailable'),
-    details:t('暂时无法读取最新数据，服务恢复后会自动更新。','The latest data is temporarily unavailable. It will update automatically once the service recovers.')};
+    details:t('数据暂不可用，恢复后自动刷新。','Data unavailable. Refreshes on recovery.')};
 }
 
 const marketQuery = ({route,query}) => route.path === '/market/history' ? {tab:'trade',view:'orders'} : query;
@@ -473,7 +472,7 @@ function report(r,fromList) {
     row(t('开轮基准价','Opening price'),usd(r.roundBasePriceUsdE8)) +
     `</div><section class="round-times"><h3 class="between">${t('轮次时间线','Timeline')}<small>UTC+8</small></h3>
     ${events.map(([name,ms])=>`<div class="between${ms && ms<=at?' elapsed':''}"><span>${name}</span><b>${date(ms)}</b></div>`).join('')}</section>
-    <p class="live-note">${t('开轮基准价仅供对照，暂无实时行情。','The opening price is a reference. Live pricing is unavailable.')}</p>`,fromList ? r.roundId : '');
+    <p class="live-note">${t('开轮价仅供参考，暂无实时行情。','Opening price only. No live quote.')}</p>`,fromList ? r.roundId : '');
   experience?.teamReturn(modal.querySelector('.sheet'));
 }
 
@@ -508,7 +507,7 @@ document.addEventListener('click',e=>{
   }
   if (__A9_TRANSACTION_UI__ && action === 'expand-price' && data) {
     show(t('行情','Prices'),experience.pricePanel(t,data)+(data.roundId ? chart(data) :
-      `<p class="price-explain">${t('参考价仅用于说明首轮目标，不是成交报价。12 小时内至少 8 个小时均价达标才通关。','The reference illustrates the first target. It is not a trade quote. At least 8 of 12 hourly averages must reach the target.')}</p>`));
+      `<p class="price-explain">${t('首轮参考价非成交价。12 小时中至少 8 小时均价达标才通关。','The first target is a reference, not a quote. At least 8 of 12 hourly averages must reach it to pass.')}</p>`));
     return;
   }
   if (__A9_TRANSACTION_UI__ && action === 'my-stakes') {
@@ -539,7 +538,7 @@ document.addEventListener('click',e=>{
   if (action === 'rules') return show(t('玩法规则','Rules'),rules(),'',button);
   if (action === 'network') show(t('数据来源','Data source'),
     (__A9_TRANSACTION_UI__?'':policyLinks(t)) + row(t('网络','Network'), __A9_NETWORK__ === 'testnet' ? 'TON · Testnet' : 'TON') + row(t('上次更新','Last updated'),'<span data-read>'+date(data?.chainReadAt)+' UTC+8</span>') +
-    `<p class="live-note">${__A9_TRANSACTION_UI__ ? t('数据来自 A9 和区块链。钱包提交后，请查看订单确认是否到账。','Check your order for the final receipt after submission.') : t('本页只显示已确认的数据，不能连接钱包或付款。','Public data only. Wallet connection and transactions are disabled.')}</p>
+    `<p class="live-note">${__A9_TRANSACTION_UI__ ? t('数据来自 A9 和链上。提交后请查订单确认到账。','Data from A9 and the blockchain. Check your order for receipt after submitting.') : t('本页只显示已确认的数据，不能连接钱包或付款。','Public data only. Wallet connection and transactions are disabled.')}</p>
       <button class="btn wide" data-action="refresh">${t('刷新','Refresh')}</button>${installGuide(t)}`);
   if (onTeam && (action === 'refresh' || (action === 'network' && !data))) {
     if (!pending) refresh(false,true);

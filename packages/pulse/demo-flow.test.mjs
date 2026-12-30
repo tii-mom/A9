@@ -271,7 +271,7 @@ test('interactive demo', async t => {
 
   // With reduced motion the player waits for the same explicit actions.
   // This also checks that an asset failure cannot masquerade as a successful reveal.
-  async function revealAll(page,action='收好奖励') {
+  async function revealAll(page,action='收下') {
     const scene=page.locator('[data-a9-film=reveal]');
     await scene.locator('[data-all]').click();
     const finish=scene.locator('[data-cue]');
@@ -286,7 +286,7 @@ test('interactive demo', async t => {
     await page.evaluate(()=>crypto.getRandomValues=a=>a.fill(9999));
     await click('[data-id=chest_v3_prism]');
     await click('#bo-tab-rules');
-    assert.match(await find('#bo-rules').innerText(),/Hold for a glow, release to turn or reveal all/);
+    assert.match(await find('#bo-rules').innerText(),/Reveal cards individually or all at once/);
     await click('.bo-back');
     await click('[data-action=m-open]');
     await click('.box-choice .primary');
@@ -354,6 +354,11 @@ test('interactive demo', async t => {
     await revealAll(page);
     const receipt=find('.realm-receipt');
     await receipt.waitFor();
+    assert.deepEqual(await receipt.locator('.box-actions .btn').allTextContents(),['查看我的秘境','收下']);
+    assert.deepEqual(await receipt.locator('.between .realm-tools button').allTextContents(),['','']);
+    assert.equal(await receipt.getByRole('button',{name:'翻卡回放'}).count(),1);
+    assert.equal(await receipt.getByRole('button',{name:'保存与分享'}).count(),1);
+    if (process.env.A9_CAPTURE) await page.screenshot({path:process.env.A9_CAPTURE+'/receipt.png'});
     assert.equal(await receipt.locator('.realm-amount').textContent(),'+1,100,000 A9');
     assert.equal(await receipt.locator('.realm-tally b').textContent(),'33');
     assert.deepEqual(await receipt.locator('.realm-grade>div>span').allTextContents(),['T5','T4','T3','T2']);
@@ -396,7 +401,7 @@ test('interactive demo', async t => {
       await click('#bo-tab-odds');
       assert.equal(await find('[data-action=m-open]').isVisible(),false);
       await click('#bo-tab-rules');
-      assert.match(await find('#bo-rules').innerText(),/按住看背光，松手翻卡，也可一键开启剩余卡片/);
+      assert.match(await find('#bo-rules').innerText(),/可逐张或一键翻卡/);
       await click('.bo-back');
       assert.equal(await find('.box-pick output').textContent(),String(quantity));
       assert.ok((await find('[data-action=m-open]').innerText()).includes(total+' GRAM'));
@@ -449,7 +454,7 @@ test('interactive demo', async t => {
     for(let i=1;i<=10;i++){
       await revealAll(page);
       await find('.realm-receipt[open]').waitFor();
-      assert.ok((await find('.realm-receipt h2').innerText()).includes('第 '+i+' 个'));
+      assert.ok((await find('.realm-receipt .realm-breakdown').textContent()).includes('第 '+i+' 个'));
       if(i<=2){
         assert.equal(await find('.realm-receipt .realm-amount').textContent(),'+350,000 A9');
         assert.equal(await find('.realm-fan .pass-5').count(),i===1?1:0);
