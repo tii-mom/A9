@@ -86,7 +86,7 @@ async function scenario(browser,out,surface,width,lang,theme,old){
           loggedIn=true;
           return reply({...user(),expiresAt,...(mini?{bearerToken:'12'.repeat(32)}:{})});
         }
-        if(path==='/api/auth/logout'){loggedIn=false;return reply({revoked:true});}
+        if(path==='/api/auth/logout'){loggedIn=false;return reply({revoked:true,transport:mini?'bearer':'cookie'});}
       }
       return refuse();
     }

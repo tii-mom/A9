@@ -129,10 +129,11 @@ export class WalletSessions {
   }
 
   async revoke(value, now) {
-    if (!value) return;
+    if (!value) return false;
     const hash = await digest(value);
-    if (this.db) await this.db.prepare('UPDATE auth_wallet_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL').bind(now, hash).run();
-    else this.sessions.delete(hash);
+    if (!this.db) return this.sessions.delete(hash);
+    const result = await this.db.prepare('UPDATE auth_wallet_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL').bind(now, hash).run();
+    return changes(result) === 1;
   }
 
   /**

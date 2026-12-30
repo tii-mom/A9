@@ -28,12 +28,15 @@ export const RATE_LIMIT_GROUPS = Object.freeze({
   tonProof: { limit: 20, windowSec: 60 },
   admin: { limit: 60, windowSec: 60 },
   webhook: { limit: 2000, windowSec: 60 },
+  // A page refresh or polling burst must not consume the sign-out budget.
+  logout: { limit: 60, windowSec: 60 },
   general: { limit: 60, windowSec: 60 },
 });
 
 export function classifyRateLimitRoute(method, pathname) {
   const p = String(pathname || '');
   const m = String(method || '').toUpperCase();
+  if (m === 'POST' && p === '/api/auth/logout') return 'logout';
   if (p === '/api/telegram/webhook') return 'webhook';
   if (p.startsWith('/api/admin/')) return 'admin';
   if (p.startsWith('/api/auth/ton-proof/')) return 'tonProof';

@@ -94,7 +94,7 @@ async function run(browser,dir,side,mode) {
     if(path===logout) {
       assert.equal(data.transport,transport);
       valid=false;
-      return ok({},mini?{}:{'set-cookie':cookie+'; Max-Age=0'});
+      return ok({revoked:true,transport},mini?{}:{'set-cookie':cookie+'; Max-Age=0'});
     }
     if(mode==='stale session' && path===session) return ok({...account,network:'-239'});
     return ok(account);

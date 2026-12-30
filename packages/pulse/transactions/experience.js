@@ -768,7 +768,9 @@ async function logout() {
   try {
     const [server,bridge] = await Promise.allSettled([client.logout(),sdk?.disconnect()]);
     if (server.status==='rejected' || bridge.status==='rejected') {
-      if (server.reason?.code==='RATE_LIMITED') return failureNotice(server.reason,t);
+      if (server.reason?.code==='RATE_LIMITED') {
+        return t('未能确认退出。','Sign-out not confirmed. ') + failureNotice(server.reason,t);
+      }
       return t('未能确认退出，请联网后重试。','Could not confirm sign-out. Reconnect and try again.');
     }
   } finally {
