@@ -15,6 +15,7 @@ import { isIsolatedFast, fastBindingErrors } from './isolated-fast.mjs';
 import { stakeQueueIndexes, matchesStakeIndex } from './stake-queue-schema.mjs';
 import { reviewSnapshot, queueBacklog } from './queue-observability.mjs';
 import { createTonCenterV17ChainReader } from './v17-finality-verifier.mjs';
+import { AuditLog } from './audit-log.mjs';
 import { allowedBrowserOrigin, WalletSessions } from './wallet-sessions.mjs';
 // A9 Protocol v15 — Cloudflare Worker production/testnet entrypoint.
 // Automatically switches to D1 persistence when env.DB is bound; falls back to memory locally.
@@ -818,6 +819,16 @@ function extractClientIp(request, env = {}) {
   return resolveClientIp(request?.headers, env);
 }
 
+// Maintenance exception for wallet sign-in and current-session sign-out only.
+// The business router, GETs and scheduled jobs remain in read-only mode.
+function closedSessionWrite(method, path, env) {
+  return method === 'POST' && env.A9_SESSION_ONLY === '1' && env.A9_PUBLIC_READ_ONLY === '1'
+    && env.A9_LAUNCH_STAGE === 'closed' && env.A9_LIVE_FUNDS_ENABLED === '0'
+    && env.A9_REQUIRE_SHARED_RATE_LIMIT === '1' && env.A9_SHARED_RATE_LIMIT_D1 === '1'
+    && env.A9_ENVIRONMENT === 'production' && env.A9_NETWORK === 'mainnet' && !!env.DB
+    && (path === '/api/auth/ton-proof/payload' || path === '/api/auth/ton-proof/verify' || path === '/api/auth/logout');
+}
+
 export async function checkEdgeRateLimitAsync(method, pathname, clientIp, nowSec, env = {}, request = null) {
   if (method === 'GET' && pathname === '/api/admin/ops-dashboard') {
     // Additional local budget for lifetime aggregates. The shared admin check still applies.
@@ -827,7 +838,7 @@ export async function checkEdgeRateLimitAsync(method, pathname, clientIp, nowSec
   }
   const group = classifyRateLimitRoute(method, pathname);
   const rule = RATE_LIMIT_GROUPS[group] || RATE_LIMIT_GROUPS.general;
-  if (env.A9_PUBLIC_READ_ONLY === '1') {
+  if (env.A9_PUBLIC_READ_ONLY === '1' && !closedSessionWrite(method, pathname, env)) {
     // Reads remain rate limited in the shadow isolate without a persistent D1 counter.
     // This is not shared between instances and never replaces the live-write limiter.
     return checkEdgeRateLimit(method, pathname, clientIp, nowSec, {}, { ...rule, method: 'SHADOW', prefix: group });
@@ -1006,7 +1017,8 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders('application/json; charset=utf-8', {}, corsOrigin) });
     }
     const shadowReadOnly = env.A9_PUBLIC_READ_ONLY === '1';
-    if (shadowReadOnly && !['GET', 'HEAD'].includes(request.method)) {
+    const sessionDB = closedSessionWrite(request.method, url.pathname, env) ? env.DB : null;
+    if (shadowReadOnly && !sessionDB && !['GET', 'HEAD'].includes(request.method)) {
       return new Response(JSON.stringify({ ok: false, error: { code: 'PUBLIC_READ_ONLY', message: 'This deployment only serves read requests' } }),
         { status: 405, headers: corsHeaders(undefined, { allow: 'GET, HEAD, OPTIONS', 'cache-control': 'no-store' }, corsOrigin) });
     }
@@ -1036,6 +1048,7 @@ export default {
         { status: 503, headers: corsHeaders('application/json; charset=utf-8', { 'cache-control': 'no-store' }, corsOrigin) },
       );
     }
+    const rateLimitEnv = env;
     if (shadowReadOnly) {
       env = { ...env, DB: env.DB ? createShadowDatabase(env.DB) : env.DB,
         A9_PRESALE_OPEN: '0', A9_CHEST_OPEN_ENABLED: '0', A9_BROADCAST_ENABLED: '0',
@@ -1054,7 +1067,7 @@ export default {
         // Ignore cache read failures and fall through to origin render
       }
     }
-    const rl = await checkEdgeRateLimitAsync(request.method, url.pathname, extractClientIp(request, env), nowSecPre, env, request);
+    const rl = await checkEdgeRateLimitAsync(request.method, url.pathname, extractClientIp(request, env), nowSecPre, sessionDB ? rateLimitEnv : env, request);
     if (!rl.allowed) {
       logEdgeReject('edge.rate_limited', 429, { code: 'RATE_LIMITED', retryAfter: rl.retryAfter, reason: rl.reason || null });
       return new Response(
@@ -1945,7 +1958,7 @@ export default {
 
     const walletSessions = (isRoundsRead || isConfigRead || isWarmupLeaderboardRead)
       ? null
-      : (hasD1 ? new WalletSessions(env.DB) : memWalletSessions);
+      : (hasD1 ? new WalletSessions(sessionDB || env.DB) : memWalletSessions);
     const router = createApiRouter({
       env,
       stateStore,
@@ -1964,7 +1977,7 @@ export default {
       userReader: isLightPublicRead ? null : userReader,
       identityStore,
       walletSessions,
-      auditLog: isLightPublicRead ? null : undefined,
+      auditLog: sessionDB ? new AuditLog({ db: sessionDB }) : isLightPublicRead ? null : undefined,
       publicKeyResolver: tc && !isLightPublicRead ? (addr) => tc.fetchWalletPublicKey(addr) : null,
       walletStateResolver: tc && !isLightPublicRead ? (addr) => tc.fetchWalletAccountState(addr) : null,
       supplyAnchorVerifier: tc && !isLightPublicRead ? (args) => tc.verifySupplyAnchorTx(args) : null,
