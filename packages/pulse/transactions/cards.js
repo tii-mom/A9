@@ -128,10 +128,14 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
   const networkFee = t('随交易附带，另付网络费','Attached, plus network fees');
   // Config and listings still carry legacy colour names. Tier is the stable identifier.
   const tierName = item => tiers.includes(item.tier) ? item.tier + t(' 冲关卡',' Pass Card') : t('冲关卡','Pass Card');
+  const starterRule = t('新人卡买卖双方各需至少 100 A9 可用余额。','Both sides need at least 100 available A9 to trade starter cards.');
   function failure(error) {
     const shared = failureNotice(error, t);
     if (shared) return shared;
     switch (error?.code) {
+      case 'STARTER_MINIMUM': return starterRule;
+      case 'BALANCE_PENDING': return t('余额核对中，请稍后再试。仍可撤单。','Checking available A9. Try again shortly. You can still cancel a listing.');
+      case 'INSUFFICIENT_A9': return t('可用余额不足以支付卡价。','Not enough available A9 to buy this card.');
       case 'CARD_ORDER_MISMATCH': return t('订单信息有变，已停止操作。请刷新后核对原订单。','Order details changed. Refresh and check the original order.');
       case 'SIGNING_INTENT_EXPIRED': return t('付款时间已过，请核对原订单。','Payment window closed. Check the original order.');
       case 'PARTIAL_PAYMENT_DETECTED': return t('只确认收到部分款项。请保留订单等待处理，不要补付。','Partial payment found. Keep the order and wait for review. Do not pay again.');
@@ -326,7 +330,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     const card=node('article','listing panel');
     const head=node('div','between');
     const serial=Number.isSafeInteger(item.serialNo) && item.serialNo>0;
-    const number=node('b','',serial?item.tier+' · #'+item.serialNo:position(item,index));
+    const number=node('b','',item.starter?t('新人 T1','Starter T1'):serial?item.tier+' · #'+item.serialNo:position(item,index));
     const id=button('',()=>{
       const sheet=workbench(root,t,tierName(item));
       sheet.append(art(item),row(t('卡面额度','Face value'),...a9(item.faceValueRaw)),row(t('标价','Price'),...a9(item.askA9Raw)));
@@ -362,6 +366,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         const summary=node('div','purchase-summary');
         summary.append(art(item),row(item.tier+t(' 卡面额度',' face value'),...a9(item.faceValueRaw)),row(t('标价','Price'),...a9(item.askA9Raw)));
         sheet.append(summary,note(allowance));
+        if(item.starter)sheet.append(note(starterRule));
         details(sheet,t('卡号明细','Card ID'),'id',item.cardId);
         sheet.append(button(t('锁定并核对','Reserve and review'),async el=>{
         allowed('marketEnabled');
@@ -622,7 +627,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         track.setAttribute('aria-label',title);
         const desc=node('div','forge-info');
         const name=node('b','',title);
-        name.append(node('small','',bound?t('新人绑定','Starter'):t('可交易','Tradable')));
+        name.append(node('small','',bound?t('新人卡','Starter'):t('可交易','Tradable')));
         const [cost,exact]=a9(total);
         const sub=node('small','forge-cost');
         sub.append(node('span','',group.length+'/'+requiredCount),node('span','',t('合成费 ','Fee ')+cost));
@@ -653,7 +658,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         arrow.innerHTML=icon('arrowRight',22);
         preview.append(source,arrow,art(settings.tiers[toTier]));
         sheet.append(preview,row(t('合成费','Fusion fee'),...a9(total)),row(networkFee,gas(1n)),
-          note(bound?t('新人绑定卡合成后仍为绑定卡。','Fused starter cards stay bound.'):t('消耗 10 张可交易卡。','Consumes 10 tradable cards.')));
+          note(bound?t('10 张新人卡合成 1 张绑定 T2。','10 starter cards fuse into a bound T2.'):t('消耗 10 张可交易卡。','Consumes 10 tradable cards.')));
         const details = node('details');
         const summary = node('summary');
         const boxes = [];
@@ -824,7 +829,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
             tile=purchase(item,i,paint);
             tiles.set(item.listingId,tile);
           }
-          else if(tile.number && tile.index!==i){
+          else if(tile.number && !item.starter && tile.index!==i){
             tile.number.textContent=position(item,i);
             tile.index=i;
           }
@@ -860,22 +865,23 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     for(const c of res.cards){
       if(c?.status!=='OWNED' || !tiers.includes(c.tier) || typeof c.cardId!=='string' || !cardId.test(c.cardId) ||
           (c.ownerWalletKey && c.ownerWalletKey!==wallet))continue;
+      const starter=c.tier==='T1' && c.sourceKind==='NEWBIE_FREE';
       if(tab==='fusion'){
-        const starter=c.tier==='T1' && c.tradable===false && c.sourceKind==='NEWBIE_FREE';
         if(c.fusable!==true || (c.tradable!==true && !starter))continue;
         const key=starter?'starter':c.tier;
         (inventory[key] ??= []).push(c.cardId);
       }else if(c.tradable===true && amount(c.faceValueRaw) && c.faceValueRaw===settings.tiers?.[c.tier]?.faceValueRaw){
-        const group=inventory[c.tier] ??= {item:c,count:0};
+        const group=inventory[starter?'starter':c.tier] ??= {item:c,count:0};
         group.count++;
       }
     }
     if(tab==='fusion')return fusion(inventory);
     const groups=[];
-    for(const tier of tiers){
-      if(!inventory[tier])continue;
-      const {item,count}=inventory[tier];
-      const block=panel(tier+t(' 可交易 × ',' tradable × ')+count,item);
+    for(const key of ['starter',...tiers]){
+      if(!inventory[key])continue;
+      const {item,count}=inventory[key],tier=item.tier;
+      const block=panel(key==='starter'?t('新人 T1 × ','Starter T1 × ')+count:tier+t(' 可交易 × ',' tradable × ')+count,item);
+      if(key==='starter')block.append(note(starterRule));
       block.classList.add('sale-card');
       block.append(row(t('单卡额度','Face value'),...a9(item.faceValueRaw)));
       const floor=offers?.floorByTier?.[tier]?.floorA9Raw || offers?.items?.find(o=>o.tier===tier && o.status==='OPEN')?.askA9Raw;

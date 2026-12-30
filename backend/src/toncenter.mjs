@@ -1891,8 +1891,22 @@ export class TonCenterClient {
     return { verified: false, mismatch: true, reason: 'ANCHOR_COMMENT_OR_SENDER_MISMATCH' };
   }
 
+  // This is a read of the authenticated user's JettonWallet, never an
+  // inventory balance. Reuse the direct and indexed account-head checks.
+  async fetchStarterBalance(master, owner) {
+    if (this.testnet || this.protocolVersion !== 'v17.5') throw Error('STARTER_NETWORK');
+    const user = await this.fetchUserJettonWallet(master, owner);
+    if (!user.balanceAvailable || user.jettonWallet !== await pinnedWalletAddress({owner, jettonMaster:master}))
+      throw Error('STARTER_WALLET');
+    if (user.a9BalanceRaw === '0') return {amount:'0', lt:'0', at:Math.floor(Date.now()/1000)};
+    const state = await this.fetchHotWalletInventoryState(master, owner, {withBlockTime:true});
+    if (user.a9BalanceRaw!==state.a9BalanceRaw || user.jettonWallet!==state.jettonWallet)
+      throw Error('STARTER_BALANCE_UNCONFIRMED');
+    return {amount:state.a9BalanceRaw,lt:state.walletLt,at:state.at};
+  }
+
   /** Read the balance and transaction position from the same indexed JettonWallet state. */
-  async fetchHotWalletInventoryState(jettonMasterAddress, ownerAddress) {
+  async fetchHotWalletInventoryState(jettonMasterAddress, ownerAddress, {withBlockTime=false} = {}) {
     const params = new URLSearchParams({ owner_address: ownerAddress, jetton_address: jettonMasterAddress, limit: '2' });
     const body = await this._requestV3(`/jetton/wallets?${params}`);
     const rows = body?.jetton_wallets;
@@ -1913,7 +1927,18 @@ export class TonCenterClient {
         || direct.result?.last_transaction_id?.lt !== walletLt) {
       throw new Error('Indexed JettonWallet inventory is not at the current account head');
     }
-    return { jettonWallet, walletLt, a9BalanceRaw: wallet.balance, balanceAvailable: true };
+    const state = { jettonWallet, walletLt, a9BalanceRaw: wallet.balance, balanceAvailable: true };
+    if (withBlockTime) {
+      const block = direct.result.block_id;
+      const hash = TonCenterClient.normalizeTxHashHex(block?.root_hash);
+      if (!/^[a-f0-9]{64}$/.test(hash || '')) throw Error('STARTER_BLOCK');
+      const params = new URLSearchParams({workchain:block.workchain,shard:block.shard,seqno:block.seqno});
+      const header = await this._request('/getBlockHeader?' + params);
+      if (!header?.ok || TonCenterClient.normalizeTxHashHex(header.result?.id?.root_hash)!==hash ||
+          !Number.isSafeInteger(header.result.gen_utime)) throw Error('STARTER_BLOCK');
+      state.at = header.result.gen_utime;
+    }
+    return state;
   }
 
   async _stakeAck(tx, queryId, { ticketKey, controller, owner, round, parsed, finalized, originalHash }) {

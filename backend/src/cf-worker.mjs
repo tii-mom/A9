@@ -25,6 +25,7 @@ import {
 } from './readiness.mjs';
 import { createApiRouter, parseApiQuery } from './api.mjs';
 import { TonCenterClient } from './toncenter.mjs';
+import { walletMarket } from './starter-balance.mjs';
 import { PromoHotWalletEngine } from './promo-hotwallet.mjs';
 import { PresaleHotWalletEngine, retryPaidChestCardJobs, retryPromoCardJobs } from './presale-hotwallet.mjs';
 import { runWarmupRewardJobs } from './d1-warmup-reward-holds.mjs';
@@ -1633,7 +1634,7 @@ export default {
       : null;
     const questCardEngine = needQuestCardEngine
       ? (hasD1
-          ? new D1QuestCardEngine({ db: env.DB, ...questCardEngineOpts })
+          ? new D1QuestCardEngine({ db: env.DB, ...questCardEngineOpts, starterFunds: walletMarket(env, tc) })
           : (requireOnchainVerification
             // 实盘/测试网即使意外缺少 D1，也不能回退到默认关闭核验的内存引擎。
             ? new QuestCardEngine(questCardEngineOpts)
