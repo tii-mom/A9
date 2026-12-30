@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -44,7 +45,7 @@ test('local server bounds round reads and does not overlap slow sync intervals',
   await new Promise((resolve) => portProbe.listen(0, '127.0.0.1', resolve));
   const serverPort = portProbe.address().port;
   await new Promise((resolve) => portProbe.close(resolve));
-  const child = spawn(process.execPath, [new URL('../src/server.mjs', import.meta.url).pathname], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/server.mjs', import.meta.url))], {
     env: { PATH: process.env.PATH, A9_HOST: '127.0.0.1', A9_PORT: String(serverPort), A9_NETWORK: 'testnet',
       A9_SYNC_INTERVAL_MS: '30', A9_ROUND_CONTROLLER_ADDRESS: '0:' + '12'.repeat(32),
       TONCENTER_API_BASE: `http://127.0.0.1:${upstream.address().port}/api/v2`, TONCENTER_API_KEY: 'fixture' },
@@ -105,7 +106,7 @@ test('local server isolates historical round failure so current and previous rou
   await new Promise((resolve) => portProbe.listen(0, '127.0.0.1', resolve));
   const serverPort = portProbe.address().port;
   await new Promise((resolve) => portProbe.close(resolve));
-  const child = spawn(process.execPath, [new URL('../src/server.mjs', import.meta.url).pathname], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/server.mjs', import.meta.url))], {
     env: {
       PATH: process.env.PATH, A9_HOST: '127.0.0.1', A9_PORT: String(serverPort), A9_NETWORK: 'testnet',
       A9_SYNC_INTERVAL_MS: '100', A9_ROUND_CONTROLLER_ADDRESS: '0:' + '13'.repeat(32),
@@ -157,7 +158,7 @@ test('local server publishes critical rounds while an older read is blocked', as
   await new Promise((resolve) => portProbe.listen(0, '127.0.0.1', resolve));
   const serverPort = portProbe.address().port;
   await new Promise((resolve) => portProbe.close(resolve));
-  const child = spawn(process.execPath, [new URL('../src/server.mjs', import.meta.url).pathname], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../src/server.mjs', import.meta.url))], {
     env: { PATH: process.env.PATH, A9_HOST: '127.0.0.1', A9_PORT: String(serverPort), A9_NETWORK: 'testnet',
       A9_SYNC_INTERVAL_MS: '10000', A9_ROUND_CONTROLLER_ADDRESS: '0:' + '14'.repeat(32),
       TONCENTER_API_BASE: `http://127.0.0.1:${upstream.address().port}/api/v2`, TONCENTER_API_KEY: 'fixture' },
