@@ -332,7 +332,7 @@ async function buyChest(target) {
     <strong class="box-stored">${chestArt(sku)}${name(sku)}${t(' · '+quantity+' 个',' × '+quantity)}</strong>
     <b>${t('模拟扣款','Demo payment')} · ${raw(order.priceRaw)} GRAM</b>
     <small>${t('发货费已含，开启不再收费。','Delivery included. No opening fee.')}</small>
-    <small>${t('已同步至金库和 Mini，稍后可继续。','Stored for this demo session only.')}</small>
+    <small>${state.shared.standalone?t('仅本次演示有效，刷新后重置。','Stored for this demo session only.'):t('已同步至金库和 Mini，稍后可继续。','Stored for this demo session only.')}</small>
   </div><div class="box-choice"></div>`);
   demoStored(document.querySelector('#modal .box-choice'),order,closeModal);
 }
@@ -341,6 +341,7 @@ let highFirst = false;
 const sortLabel = () => ((extraPage||state.shared.after)?t('本批 · ','Page · '):'')+(highFirst ? t('价格从高到低','High to low') : t('价格从低到高','Low to high'));
 
 function infoLine(){
+ if(state.shared.standalone)return '';
  const g=state.shared.starter;
  const status=g.eligible?t('可交易','Eligible'):t('未达门槛','Below minimum');
  const link=!state.shared.newbie||g.canClaim?'<a href="/#me">'+t('去 T9 领取','Claim in T9')+' ↗</a>':'<a href="#/rewards">'+t('去金库','Vault')+' ↗</a>';

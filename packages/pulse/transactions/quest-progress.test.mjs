@@ -12,7 +12,7 @@ test('quest reports cumulative hits without inventing a result for a pending or 
     assert.equal(track.match(/<\/i>/g).length,12);
     assert.ok(html.includes('累计达标 '+n));
     assert.match(html,/A9 开轮价/);
-    assert.match(html,/通关线 8\/12/);
+    assert.match(html,/aria-label="12 小时中至少 8 小时达标即可通关">12 小时中至少 8 小时达标</);
     assert.doesNotMatch(html,/已通关/);
   }
   for(const n of [null,undefined,-1,13,1.5,'3']){
@@ -32,21 +32,33 @@ test('small screens keep the full opening price and aggregate score in both ques
     secondsRemaining:state.config.observationSeconds-5*3600,candlesSeen:5,qualifiedCandles:3,
     priceUsdE8:'123456789000001',targetPriceUsdE8:'185185183500001'});
   await page.goto(origin+'/?lang=en&theme=light#/round');
-  for(const selector of ['.quest-scale','dialog[open]']){
-    if(selector==='dialog[open]')await page.locator('[data-action=expand-price]').click();
-    const card=page.locator(selector+' .target-scale');
-    await card.waitFor();
-    await page.evaluate(()=>document.fonts.ready);
+  const summary=page.locator('.quest-scale .phone-goal');
+  await summary.waitFor();
+  await page.evaluate(()=>document.fonts.ready);
+  assert.match(await summary.innerText(),/A9 target[\s\S]*Open[\s\S]*No live quote[\s\S]*Hits 3[\s\S]*8 hourly averages on target in 12 hours/);
+  const prices=['$1,234,567.89000001','$1,851,851.83500001'];
+  const exactLines=async nodes=>nodes.evaluateAll(elements=>elements.map(el=>{
+    const match=/\$[\d,.]+/.exec(el.textContent);
+    const range=document.createRange();
+    range.setStart(el.firstChild,match.index);
+    range.setEnd(el.firstChild,match.index+match[0].length);
+    return [match[0],range.getClientRects().length];
+  }));
+  // The phone summary leads with the target, while Prices leads with the opening value.
+  assert.deepEqual(await exactLines(summary.locator('strong, small:first-of-type')),[[prices[1],1],[prices[0],1]]);
+  assert.ok(await summary.evaluate(el=>el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth));
+  const scale=page.locator('.quest-scale .target-scale');
+  assert.equal(await scale.isVisible(),false);
+  await page.locator('[data-action=expand-price]').click();
+  const detail=page.locator('dialog[open] .target-scale');
+  await detail.waitFor();
+  for(const card of [scale,detail]){
     assert.equal(await card.locator('.hour-track i').count(),12);
     assert.equal(await card.locator('.hit').count(),3);
-    assert.match(await card.innerText(),/A9 opening price[\s\S]*Hits 3[\s\S]*Goal 8\/12/);
-    const lines=await card.locator('.scale-values :is(strong,b)').evaluateAll(nodes=>nodes.map(el=>{
-      const range=document.createRange();
-      range.selectNodeContents(el);
-      return [el.textContent,range.getClientRects().length];
-    }));
-    assert.deepEqual(lines,[['$1,234,567.89000001',1],['$1,851,851.83500001',1]]);
-    assert.ok(await card.evaluate(el=>el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth));
+    assert.match(await card.innerText(),/A9 opening price[\s\S]*Hits 3[\s\S]*Pass 8 of 12 hours/);
+    assert.deepEqual(await card.locator('.scale-values :is(strong,b)').allTextContents(),prices);
   }
+  assert.deepEqual(await exactLines(detail.locator('.scale-values :is(strong,b)')),prices.map(price=>[price,1]));
+  assert.ok(await detail.evaluate(el=>el.scrollHeight<=el.clientHeight && el.scrollWidth<=el.clientWidth));
   assert.deepEqual(errors,[]);
 });

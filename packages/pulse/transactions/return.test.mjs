@@ -1,3 +1,4 @@
+import {fileURLToPath} from "node:url";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFile} from 'node:fs/promises';
@@ -45,7 +46,7 @@ test('only iPhone Safari on Web needs the manual return hint',()=>{
 
 for (const [surface,origin] of [['web',web],['mini',mini]]) test(surface+' · connect and send use back across route changes',async()=>{
   const {build} = createRequire(import.meta.url)('../../../.github/ci-tools/node_modules/esbuild');
-  const compiled = await build({entryPoints:[new URL('./wallet.js',import.meta.url).pathname],format:'cjs',bundle:true,
+  const compiled = await build({entryPoints:[fileURLToPath(new URL('./wallet.js',import.meta.url))],format:'cjs',bundle:true,
     external:['@tonconnect/ui'],write:false});
   const location = {origin,hash:'#/round'};
   const calls = [];

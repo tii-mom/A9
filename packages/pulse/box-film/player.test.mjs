@@ -196,7 +196,7 @@ for(const engine of [chromium,webkit])test(engine.name()+' real touch, cancellat
   await draw(2400);await draw(15000);
   const target=page.locator('[data-slot="0"]');
   const all=page.locator('[data-all]');
-  assert.equal(await all.innerText(),'一键开启');
+  assert.equal(await all.innerText(),'一键翻开本盒');
   assert.equal(await target.getAttribute('aria-label'),'翻开第 1 组卡片');
   await snapshot(page,engine.name()+'-table');
   await page.touchscreen.tap(200,395);
@@ -220,7 +220,7 @@ for(const engine of [chromium,webkit])test(engine.name()+' real touch, cancellat
   await page.locator('[data-slot="4"]').tap();
   await draw(700);
   assert.equal(await page.locator('[data-slot]:disabled').count(),2);
-  assert.equal(await all.innerText(),'一键开启剩余');
+  assert.equal(await all.innerText(),'翻开本盒剩余卡');
   await all.tap();
   await draw(3700);
   assert.ok(!(await page.evaluate(()=>get('dialog').hasAttribute('data-lit'))));
@@ -969,4 +969,97 @@ test('realm art after both WebGL and the animation atlas fail',async t=>{
     await page.evaluate(()=>{cancel.abort();return flight});
   }
   assert.ok(!requests.includes('/chests/cases.webp'));
+});
+
+test('reduced motion omits opening and coin-flight assets, then normal replay can still animate',async t=>{
+  const {page,requests,begin,draw,click,complete}=await player(t);
+  await page.evaluate(()=>{
+    const context=HTMLCanvasElement.prototype.getContext;
+    window.flightPlates=[];
+    HTMLCanvasElement.prototype.getContext=function(...args){
+      if(this.width===1152&&this.height===576 || this.width===1024&&this.height===1024)
+        flightPlates.push(this);
+      return context.apply(this,args);
+    };
+  });
+  await page.emulateMedia({reducedMotion:'reduce'});
+  for(const sku of BLIND_CHEST_TIERS){
+    const item=rows.filter(r=>r.skuId===sku.skuId).at(-1);
+    await begin('reveal',{items:[item],replay:true});
+    await click('[data-all]');
+    const frame=await page.evaluate(()=>drawn);
+    for(const card of item.cards)assert.ok(countShown(frame,card.tier,card.count));
+    assert.ok(frame.includes('+'+Number(BigInt(item.a9Raw)/1000000000n).toLocaleString('en-US')));
+    await click('[data-cue]');await complete('done');
+  }
+  assert.deepEqual(requests.filter(path=>path.endsWith('.webp')),['/foil/crystal.webp']);
+  assert.equal(await page.evaluate(()=>flightPlates.length),0);
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await begin('reveal',{items:[highest],replay:true});
+  assert.ok(requests.includes('/box-film/fallback3.webp'));
+  assert.equal(await page.evaluate(()=>flightPlates.length),2);
+  await draw(2700);await click('[data-all]');
+  const frame=await draw(15000);
+  assert.ok(frame.includes('+1,100,000')&&countShown(frame,'T4',2)&&countShown(frame,'T5',1));
+  await click('[data-cue]');await complete('done');
+});
+
+test('stalled atlas uses the matching still at the original opening deadline, cancellation leaves no late request',async t=>{
+  const {page,requests,begin,draw,click,complete}=await player(t);
+  let resume;
+  const pending=new Promise(resolve=>{resume=resolve});
+  await page.route('**/box-film/fallback*.webp',async route=>{await pending;await route.abort()});
+  try{
+    await page.evaluate(()=>{
+      window.stills=[];
+      const paint=CanvasRenderingContext2D.prototype.drawImage;
+      CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
+        if(source.src?.includes('/chests/'))stills.push(new URL(source.src).pathname);
+        return paint.call(this,source,...args);
+      };
+    });
+    await page.evaluate(item=>{start('reveal',{items:[item]});cancel.abort()},rows[0]);
+    await complete('abort');
+    await begin('reveal',{items:[highest],replay:true});
+    await draw(200);
+    assert.deepEqual(requests.filter(s=>s.startsWith('/chests/')),['/chests/realm-3.webp']);
+    assert.ok(await page.evaluate(()=>stills.includes('/chests/realm-3.webp')));
+    await click('[data-skip]');await complete('skip');
+  }finally{resume()}
+});
+
+test('quick replay reuses the atlas, idle release frees coin canvases and a later replay rebuilds them',async t=>{
+  const {page,requests,begin,draw,click,complete}=await player(t);
+  await page.evaluate(()=>{
+    const timeout=window.setTimeout,context=HTMLCanvasElement.prototype.getContext;
+    window.setTimeout=(fn,ms,...args)=>{
+      if(ms===10000)window.expire=fn;
+      return timeout(fn,ms,...args);
+    };
+    // The browser can reuse encoded data after the player releases its Image.
+    const decode=Image.prototype.decode;
+    window.atlases=new Set();
+    Image.prototype.decode=function(...args){
+      if(this.src.endsWith('/box-film/fallback3.webp'))atlases.add(this);
+      return decode.apply(this,args);
+    };
+    window.sheets=[];
+    HTMLCanvasElement.prototype.getContext=function(...args){
+      if(this.width===1152&&this.height===576)sheets.push(this);
+      return context.apply(this,args);
+    };
+  });
+  for(const round of [1,2,3]){
+    await begin('reveal',{items:[highest],replay:true});
+    if(round===2)await page.evaluate(()=>expire()); // late cleanup cannot interrupt an active replay
+    assert.equal(await page.evaluate(()=>sheets.at(-1).width),1152);
+    assert.equal(await page.evaluate(()=>sheets.length),round===3?2:1);
+    assert.equal(await page.evaluate(()=>atlases.size),round===3?2:1);
+    if(round<=2)assert.equal(requests.filter(p=>p==='/box-film/fallback3.webp').length,1);
+    await draw(2700);await click('[data-all]');await draw(9117);
+    const end=await draw(4000);
+    assert.ok(end.includes('+1,100,000')&&countShown(end,'T5',1)&&countShown(end,'T4',2));
+    await click('[data-cue]');await complete('done');
+    if(round===2)assert.equal(await page.evaluate(()=>{expire();return sheets[0].width}),1);
+  }
 });

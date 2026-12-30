@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { buildV15ConfigPayload, mapV15RoundDetail } from '../../backend/src/v15-indexer.mjs';
 import { QUEST_CARD_TIERS } from '../../backend/src/quest-card-engine.mjs';
 import { pinnedWalletAddress, pinnedTicketAddress } from '../../backend/src/v175/address.mjs';
@@ -15,7 +16,7 @@ const ticketAddress = await pinnedTicketAddress({ owner:wallet, rc, roundId:2 })
 const claimAddress = await pinnedTicketAddress({ owner:wallet, rc, roundId:1 });
 const cardIds = [1,2,3,4].map(n => 'qc_' + String(n).repeat(12));
 const tests = [];
-const entry = await build({ entryPoints:[new URL('transactions/round.js',import.meta.url).pathname],
+const entry = await build({ entryPoints:[fileURLToPath(new URL('transactions/round.js',import.meta.url))],
   bundle:true, format:'iife', globalName:'roundModule', write:false, platform:'browser', target:'es2022' });
 
 function fixture() {

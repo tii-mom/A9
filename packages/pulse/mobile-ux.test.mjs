@@ -143,7 +143,14 @@ async function scenario(browser,out,surface,width,lang,theme,old){
   };
   try {
     await page.goto(origin+'/?lang='+lang+'&theme='+theme+'#/round');
-    await loc('.price-wait').waitFor();
+    if(!old && width<=760){
+      const goal=loc('.quest-scale .phone-goal');
+      await goal.waitFor();
+      assert.equal(await goal.locator('strong').innerText(),'—');
+      assert.equal(await goal.locator('small').first().innerText(),lang==='zh'?'首轮参考价待确认':'Round 1 reference pending');
+      assert.equal(await loc('.price-wait').count(),1);
+      assert.equal(await loc('.price-wait').isVisible(),false);
+    }else await loc('.price-wait').waitFor();
     if(!old) await loc('[data-action=guide]').click();
     const guide=loc(old?'main .verify-project':'.start-guide');
     await guide.waitFor();

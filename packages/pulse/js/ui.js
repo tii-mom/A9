@@ -77,7 +77,7 @@ export function applyTheme(theme,save=false){
 const requestedTheme=params.get('theme');
 if(requestedTheme==='dark'||requestedTheme==='light')applyTheme(requestedTheme);
 else if(initialPrefs?.pulseTheme==='light')applyTheme('light');
-state.settings.pulseAvatar=state.shared.avatar;
+state.settings.pulseAvatar=state.shared.standalone&&validFace(saved)?saved:state.shared.avatar;
 export function saveFace(id){
   if(!validFace(id)) return;
   state.settings.pulseAvatar=id;

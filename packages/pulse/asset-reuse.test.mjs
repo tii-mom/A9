@@ -1,0 +1,39 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import test from 'node:test';
+import {collectPwaWeb} from './transactions.mjs';
+import {transactionShellStyles} from './release.mjs';
+
+test('only omit reviewed simulation classes, retaining mixed, dynamic and unknown selectors', async () => {
+  const sources=await Promise.all(['market','activity','account'].map(name=>
+    readFile(new URL('./js/'+name+'.js',import.meta.url),'utf8')));
+  for (const name of ['world-desk','starter-info','flow-live','joint-limits','vault-tools','squad-invitation']) {
+    assert.ok(sources.some(source=>source.includes(name)),name);
+    const rule='.'+name+' b{color:red}';
+    const keep='.other,.'+name+' b{color:green}.m-page:not(.'+name+'){color:white}.world-unknown{color:snow}';
+    assert.equal(transactionShellStyles(rule+keep,'',true),keep);
+    for (const code of [name,name.split('-')[0]+'-${part}'])
+      assert.equal(transactionShellStyles(rule+keep,code,true),rule+keep);
+  }
+});
+
+test('poster, catalog, card preload and worker share the current content hashes', async () => {
+  const files=await collectPwaWeb();
+  const css=files.get('live.css'),live=files.get('live.js'),html=files.get('index.html');
+  const versions=JSON.parse(files.get('_worker.js').match(/^const VERSIONS = (.+);$/m)[1]);
+  const paths=['foil/crystal.webp','chests/cases.webp',...[0,1,2,3].map(n=>'chests/realm-'+n+'.webp')];
+  for (const path of paths) {
+    const version=createHash('sha256').update(files.get(path)).digest('hex').slice(0,16);
+    const key=path+'?v='+version;
+    assert.equal(versions['/'+path],version);
+    assert.ok(css.includes('url('+key+')'),path);
+    assert.ok(live.includes('"/'+key+'"'),path);
+    assert.ok(!live.includes('"/'+path+'"'),path);
+    if (path==='foil/crystal.webp') assert.ok(html.includes('data-art="./'+key+'"'));
+  }
+  // The old concatenated "/chests/realm-" URL triggered the m- dynamic class guard.
+  assert.doesNotMatch(css,/(?:^|[{}])\.(?:m-reveal|m-order|world-desk|flow-live)\{/);
+  assert.ok(css.includes('.m-chest-art'));
+  assert.ok(css.includes('.box-case'));
+});

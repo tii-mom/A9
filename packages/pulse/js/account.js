@@ -60,8 +60,8 @@ export function vault() {
     ${state.vaultExample?`<p class="vault-sample">${phoneLayout()?
       t('独立金库样本，轮次与战报无关。','Vault sample · separate from past rounds.'):
       t('独立金库样本，轮次与往期战报无关。','Standalone vault example. Rounds are separate from past reports.')}</p>`:''}
-    <div class="joint-strip vault-identity"><a href="/#me">${face(state.settings.pulseAvatar,24)}${clean(state.shared.name)} <span>${clean(state.shared.account)}</span></a><a href="${state.shared.team?'#/team':'/#team'}">${icon('team',17)}${clean(state.shared.team?.name||t('加入战队','Join a squad'))}${icon('chevronRight',14)}</a></div>
-    ${vaultTools()}
+    ${state.shared.standalone?'':`<div class="joint-strip vault-identity"><a href="/#me">${face(state.settings.pulseAvatar,24)}${clean(state.shared.name)} <span>${clean(state.shared.account)}</span></a><a href="${state.shared.team?'#/team':'/#team'}">${icon('team',17)}${clean(state.shared.team?.name||t('加入战队','Join a squad'))}${icon('chevronRight',14)}</a></div>`}
+    ${state.shared.standalone?'':vaultTools()}
     <div class="dashboard vault">
       <section class="panel funds" data-size="${size(funds.whole)}">
         <div class="funds-top">
@@ -164,29 +164,29 @@ export function team() {
        ${candidate||creating?`<button class="btn primary" data-action="team-accept">${creating?t('确认创建「'+clean(label)+'」','Confirm creation'):t('确认加入战队','Confirm membership')}</button>`:''}
        <a class="joint-link" href="/#team">${candidate||creating?t('返回 T9','Back to T9'):t('去 T9 选择或创建战队','Find a squad in T9')} →</a></section>`;
   }
-  const s={name:current.name,teamStakedTon:p.squadStake,teamStakedTarget:Math.max(700000,p.squadStake),membersActive:current.members,directInvites:p.assists,topMembers:p.members};
+  const s=p.standalone?state.team:{name:current.name,teamStakedTon:p.squadStake,teamStakedTarget:Math.max(700000,p.squadStake),membersActive:current.members,directInvites:p.assists,topMembers:p.members};
   const pct=100*s.teamStakedTon/s.teamStakedTarget;
   return `<div class="page-head"><div class="title"><a href="#/round" class="circle" aria-label="${t('返回','Back')}">${icon('arrowLeft')}</a><h1>${t('我的战队','My squad')}</h1></div>
     <button class="btn primary" data-action="invite" aria-haspopup="dialog">${icon('plus',18)}${t('邀请好友','Invite')}</button></div>
-    <div class="joint-strip"><a href="/#team">${t('去 T9 看首冲人数','Back to T9')} →</a><a href="#/round">${t('前往冲关','Quest')} →</a></div>
+    ${state.shared.standalone?'':`<div class="joint-strip"><a href="/#team">${t('去 T9 看首冲人数','Back to T9')} →</a><a href="#/round">${t('前往冲关','Quest')} →</a></div>`}
     <div class="dashboard squad">
       <section class="panel squad-funds">
-        <button class="captain" data-action="avatars" aria-haspopup="dialog" aria-label="${t('更换头像','Choose avatar')}">${face(undefined,40)}<span>${clean(s.name)}</span>${icon('edit',15)}</button>
+        <button class="captain" data-action="avatars" aria-haspopup="dialog" aria-label="${t('更换头像','Choose avatar')}">${face(undefined,40)}<span>${p.standalone?t(s.name,'A9 Quest Squad'):clean(s.name)}</span>${icon('edit',15)}</button>
         <picture><source type="image/avif" srcset="foil/crest.avif"><img src="foil/crest.webp" alt="" class="crest" width="420" height="455"></picture>
         <div><span class="dim-label">${t('战队总锁仓','Squad stake')} <b>${pct.toFixed(1)}%</b></span><strong class="amount">${num(s.teamStakedTon)} <em>A9</em></strong></div>
         <div class="meter" role="meter" aria-label="${t('战队锁仓目标','Squad stake goal')}" aria-valuemin="0" aria-valuemax="${s.teamStakedTarget}" aria-valuenow="${s.teamStakedTon}"><i style="--progress:${Math.min(100,pct)}%"></i></div>
-        <div class="between"><span>${t('目标','Goal')} ${num(s.teamStakedTarget)} A9</span><b>${current.id} · ${current.first} ${t('首冲','first entries')}</b></div>
+        <div class="between"><span>${t('目标','Goal')} ${num(s.teamStakedTarget)} A9</span><b>${p.standalone?'Lv. '+s.level+' · '+t('队长','Captain'):current.id+' · '+current.first+' '+t('首冲','first entries')}</b></div>
       </section>
       <section class="panel linked">
-        <div><span>${icon('team',18)}${t('成员','Members')}</span><b>${num(s.membersActive)}</b></div>
-        <div><span>${icon('link',18)}${t('本轮助力','Assists')}</span><b>${num(s.directInvites)}</b></div>
+        <div><span>${icon('team',18)}${p.standalone?t('成员 / 上限','Members / cap'):t('成员','Members')}</span><b>${num(s.membersActive)}${p.standalone?'<small>/'+s.membersTotal+'</small>':''}</b></div>
+        <div><span>${icon('link',18)}${p.standalone?t('直接邀请','Invited'):t('本轮助力','Assists')}</span><b>${num(s.directInvites)}</b></div>
         <button data-action="copy" aria-label="${t('复制邀请码','Copy invite code')} ${state.user.referralCode}">
           ${t('复制邀请码','Copy invite code')}<b>${state.user.referralCode}${icon('copy',15)}</b>
         </button>
       </section>
     </div>
     <div class="section-head"><h2>${t('队内排名 · 按锁仓金额','Squad standings')}</h2><span class="rank-count">${icon('trophy',16)}TOP ${s.topMembers.length}</span></div>
-    <div class="panel ranking">${s.topMembers.map((m,i)=>`<div class="record"><span class="standing">${m.rank}</span>${face(m.avatar,38)}<b>${clean(m.addr)}</b>
+    <div class="panel ranking">${s.topMembers.map((m,i)=>`<div class="record"><span class="standing">${m.rank}</span>${face(p.standalone?[3,2,11][i]:m.avatar,38)}<b>${clean(m.addr)}</b>
       <div class="leader-bar" aria-hidden="true"><i style="width:${Math.round(m.ton*100/Math.max(s.topMembers[0].ton,1))}%"></i></div>
       <strong>${num(m.ton)} <em>A9</em></strong></div>`).join('')}</div>`;
 }

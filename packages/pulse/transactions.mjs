@@ -272,11 +272,7 @@ export async function transactions({surface,out,direct=false,standalone=false}) 
   try {
     // Share static inputs only. Client compilation and the unused-selector
     // check still run separately for each surface.
-    const [assets,wallet,art,css,webClient,miniClient]=await Promise.all([
-      commonAssetsFor('mainnet'),compile('web','transactions/wallet.js'),compile('web','transactions/poster-art.js'),transactionStyles(),
-      compile('web','js/live.js',direct),compile('mini','js/live.js'),
-    ]);
-    const shared={assets,wallet,art,css,styles:{},web:webClient,mini:miniClient};
+    const shared=await sharedInputs(direct);
     const web=await buildSurface('web',resolve(dir,'web'),direct,shared,standalone);
     const mini=await buildSurface('mini',resolve(dir,'mini'),false,shared,standalone);
     return {web,mini};
@@ -284,6 +280,24 @@ export async function transactions({surface,out,direct=false,standalone=false}) 
     await rm(dir,{recursive:true,force:true});
     throw error;
   }
+}
+
+async function sharedInputs(direct) {
+    const [assets,wallet,art,css,webClient,miniClient]=await Promise.all([
+      commonAssetsFor('mainnet'),compile('web','transactions/wallet.js'),compile('web','transactions/poster-art.js'),transactionStyles(),
+      compile('web','js/live.js',direct),compile('mini','js/live.js'),
+    ]);
+    return {assets,wallet,art,css,styles:{},web:webClient,mini:miniClient};
+}
+
+// Compile two isolated clients, sharing only common static buffers. Production
+// Web keeps four complete documents, Mini serves light variants on demand.
+export async function collectProductionPair() {
+  const shared=await sharedInputs(true);
+  const web=await buildSurface('web','pwa-memory',true,shared,true,true);
+  shared.previous={files:web};
+  const mini=await buildSurface('mini','mini-memory',false,shared,false,true);
+  return {web,mini};
 }
 
 async function transactionStyles() {

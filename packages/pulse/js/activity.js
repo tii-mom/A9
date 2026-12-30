@@ -77,5 +77,7 @@ async function update(action){
  }catch{if(id===request){field('status',t('同步中断','Offline'));if(action)toast(t('速度未确认，请重试','Try again'))}}
 }
 export const pace=action=>update(action);
-setInterval(()=>update(),2000);
-document.addEventListener('visibilitychange',()=>update());
+if(!state.shared.standalone){
+ setInterval(()=>update(),2000);
+ document.addEventListener('visibilitychange',()=>update());
+}
