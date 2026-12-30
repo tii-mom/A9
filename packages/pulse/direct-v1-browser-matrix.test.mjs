@@ -32,6 +32,21 @@ const matrixReport = {
   checks: [],
 };
 
+// WebKit may post close after removing the open attribute. Wait for the
+// previous dialog's handlers before starting the next independent scenario.
+async function closeOffer(page) {
+  const settled = await page.locator('dialog[open]').evaluateHandle(dialog => {
+    const signal = {closed:false};
+    dialog.addEventListener('close', () => { signal.closed=true; }, {once:true});
+    return signal;
+  });
+  try {
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(signal => signal.closed, settled);
+    await page.locator('dialog[open]').waitFor({state:'detached'});
+  } finally { await settled.dispose(); }
+}
+
 test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chrome UA & PC), 320/390/430/1440px, 6 SKUs, double-click idempotency, quote drift, stock shortage and first-read completed regression', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'a9-matrix-'));
   const webOut = join(dir, 'web');
@@ -175,8 +190,7 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       // 未点击购买前不得创建订单、不得发签名前审核
       assert.equal(counts.directIntent, 0);
       assert.equal(counts.signingReview, 0);
-      await page.keyboard.press('Escape');
-      await page.locator('dialog[open]').waitFor({ state: 'detached' });
+      await closeOffer(page);
       await chest.waitFor({state:'visible'});
     }
 
@@ -191,7 +205,7 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       assert.equal(counts.signingReview, 0);
       assert.equal(counts.submits, 0);
       await page.evaluate(() => sessionStorage.removeItem('a9.direct.v1'));
-      await page.keyboard.press('Escape');
+      await closeOffer(page);
 
       // 报价篡改/漂移 fail-closed
       faultMode = 'quote-drift';
@@ -202,7 +216,7 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       assert.equal(counts.signingReview, 0, prof.name + ' quote drift must stop before signing review');
       assert.equal(counts.submits, 0, prof.name + ' quote drift must never submit wallet tx');
       await page.evaluate(() => sessionStorage.removeItem('a9.direct.v1'));
-      await page.keyboard.press('Escape');
+      await closeOffer(page);
       faultMode = null;
 
       // 断连再重连钱包测试

@@ -568,7 +568,9 @@ dialog.moment.delivery *, .instant-panel .moment-card .pass:before{animation:non
 .ledger-entry[open] i{rotate:90deg}
 .ledger-entry .ledger-flow{justify-self:end;text-align:end;font-variant-numeric:tabular-nums;max-width:min(35vw,235px)}
 .ledger-flow .in{color:var(--accent)}
-.ledger-flow :is(.lock,.unlock){min-inline-size:min(8em,35vw,235px);overflow-wrap:anywhere}
+/* Leave a real gutter when the fallback font fills the intrinsic amount column. */
+.ledger-entry .ledger-flow:has(.lock,.unlock){max-width:min(40vw,235px)}
+.ledger-flow :is(.lock,.unlock){min-inline-size:min(8em,40vw,235px);padding-inline-start:3px;overflow-wrap:anywhere}
 .ledger-info{background:var(--well);border-radius:14px;padding:10px 12px;font-size:13px;margin:0 0 12px}
 .ledger-note,.ledger-info p{color:var(--muted);font-size:13px;line-height:1.5;padding-block:9px}
 .ledger-pages{gap:10px;justify-content:center;flex-wrap:wrap;font-size:13px}
