@@ -1548,7 +1548,14 @@ export function createApiRouter({
             }
             try {
               // 钱包↔Telegram 绑定不可变；同一钱包已绑定其他 Telegram 账号时直接拒绝本次登录。
-              await identityStore.linkTelegramRecipient(telegramIdentity.telegramUserId, address, nowSec);
+              if (env.A9_PUBLIC_READ_ONLY === '1') {
+                // Existing Telegram sign-ins only. No new binding or wallet migration during the hold.
+                const linked = await dbHandle.prepare('SELECT 1 AS ok FROM wallet_bindings WHERE tg_user_id=? AND wallet_key=? AND pending_wallet_key IS NULL')
+                  .bind(String(telegramIdentity.telegramUserId), addressKey(address)).first();
+                if (!linked?.ok) return err('TELEGRAM_LINK_REQUIRED', 'Use an existing linked account or sign in on a9.lat', 403);
+              } else {
+                await identityStore.linkTelegramRecipient(telegramIdentity.telegramUserId, address, nowSec);
+              }
             } catch (error) {
               if (error instanceof AuthError && error.code === 'TELEGRAM_LINK_CONFLICT') {
                 return err('TELEGRAM_LINK_CONFLICT', '该钱包已绑定其他 Telegram 账号，无法通过当前 Telegram 身份验证', 409);
@@ -1558,7 +1565,7 @@ export function createApiRouter({
           }
           const telegramBound = Boolean(telegramIdentity);
           const wallet = { accountId: address, walletKey: address, walletAddress: address, network };
-          const referralCode = await walletSessions.referralCode(wallet, network, nowSec);
+          const referralCode = await getReferralCode(wallet);
           const login = await walletSessions.login(challenge, body.address, nowSec, iframe ? null : oldSession,
             iframe
               ? { purpose: 'bearer', ttlSec: BEARER_TTL, tgUserId: telegramIdentity?.telegramUserId || null }
