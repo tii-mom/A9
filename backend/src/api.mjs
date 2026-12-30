@@ -1475,7 +1475,12 @@ export function createApiRouter({
         const oldSession = iframe ? bearer : cookieValue(headers, SESSION_COOKIE);
         if (pathname === '/api/auth/logout') {
           const session = oldSession && network ? await walletSessions.get(oldSession, network, nowSec) : null;
-          await walletSessions.revoke(oldSession, nowSec);
+          const changed = await walletSessions.revoke(oldSession, nowSec);
+          // A concurrent logout is idempotent. Never acknowledge an active session
+          // if the store did not confirm the write and it is still present.
+          if (session && !changed && await walletSessions.get(oldSession, network, nowSec)) {
+            return err('LOGOUT_UNCONFIRMED', 'Sign-out could not be confirmed', 503);
+          }
           await auditLog.record({
             action: 'auth.logout', path: pathname, method, statusCode: 200,
             actorHint: session?.walletKey || null, clientIp: clientIpFromHeaders(headers), createdAt: nowSec,

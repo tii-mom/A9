@@ -192,8 +192,12 @@ export function createSession({surface, origin, request = fetch, expired = () =>
     } catch (e) { if (gen === generation) clear(); throw e; }
   }
   async function logout() {
-    try { if (key) await post('/api/auth/logout', {transport}); }
-    finally { clear(); }
+    try {
+      if (!key) return;
+      const receipt = await post('/api/auth/logout', {transport});
+      requireThat(receipt?.revoked === true && receipt.transport === transport, 'LOGOUT_UNCONFIRMED');
+      return receipt;
+    } finally { clear(); }
   }
   const api = {revision:()=>revision, get, post, patch:(path,body)=>run('PATCH',path,body),check,restore,login,logout,clear};
   if (direct) api.generation = ()=>generation;

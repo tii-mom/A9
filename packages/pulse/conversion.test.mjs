@@ -203,7 +203,7 @@ async function scenario(browser,out,surface,width,lang,theme) {
           state.loggedIn=true;
           return reply({...user,expiresAt,...(mini?{bearerToken:randomBytes(32).toString('hex')}:{})});
         }
-        if (path==='/api/auth/logout') { state.loggedIn=false; return reply({}); }
+        if (path==='/api/auth/logout') { state.loggedIn=false; return reply({revoked:true,transport}); }
         if (path==='/api/presale/intent') { state.intents++; return reply(order(false)); }
       }
       return refuse();

@@ -178,7 +178,7 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       const transport=surface==='mini'?'bearer':'cookie';
       return apiResponse(route,{authenticated:state.loggedIn,walletKey:wallet,transport,network:'-239'});
     }
-    if (method==='POST'&&path==='/api/auth/logout') return apiResponse(route,{loggedOut:true});
+    if (method==='POST'&&path==='/api/auth/logout') return apiResponse(route,{revoked:true,transport:surface==='mini'?'bearer':'cookie'});
     if (method==='GET'&&path==='/api/me') {
       return apiResponse(route,{walletKey:wallet,network:'-239',purpose:surface==='mini'?'bearer':'cookie',referralCode:'CAND01'});
     }

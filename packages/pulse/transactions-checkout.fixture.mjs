@@ -35,6 +35,24 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
       const page=await browser.newPage({viewport:web?{width:1380,height:900}:{width:390,height:844},hasTouch:!web,
         reducedMotion:'reduce',serviceWorkers:'block'});
       page.setDefaultTimeout(6000);
+      async function verifyLogout(){
+        const transport=web?'cookie':'bearer';
+        const row=await api.DB.prepare('SELECT rowid AS id FROM auth_wallet_sessions WHERE purpose=? AND revoked_at IS NULL ORDER BY rowid DESC LIMIT 1').bind(transport).first();
+        assert.ok(row, 'expected an active local session before disconnect');
+        await page.locator('[data-wallet]').click();
+        const [response]=await Promise.all([
+          page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname==='/api/auth/logout'),
+          page.getByRole('button',{name:web?'断开当前连接':'Disconnect'}).click(),
+        ]);
+        assert.equal(response.status(),200,surface+' sign-out must not consume the general read budget');
+        const receipt=await response.json();
+        assert.equal(receipt.ok,true);
+        assert.deepEqual(receipt.data,{revoked:true,transport});
+        const stored=await api.DB.prepare('SELECT revoked_at FROM auth_wallet_sessions WHERE rowid=?').bind(row.id).first();
+        assert.ok(stored?.revoked_at>0,surface+' logout must revoke the same session in the ledger');
+        await page.locator('.tx-private').getByText(web?'连接钱包':'Connect wallet').waitFor();
+        t.diagnostic(surface+' logout confirmed by HTTP response and database');
+      }
       let shelfReads=0, openRequests=0;
       let phase,reads=0,singles=0,balances=0,sessions=0,proofs=0,reconnects=0;
       const captured=new Map();
@@ -326,9 +344,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
           assert.equal(submissions,1);
           await snap('received');
           assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
-          await page.locator('[data-wallet]').click();
-          await page.getByRole('button',{name:web?'断开当前连接':'Disconnect'}).click();
-          await page.locator('.tx-private').getByText(web?'连接钱包':'Connect wallet').waitFor();
+          await verifyLogout();
           assert.equal(await rows.count(),0);
           await page.close();
           continue;
@@ -430,9 +446,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
         phase=undefined;
         captured.clear();
         assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
-        await page.locator('[data-wallet]').click();
-        await page.getByRole('button',{name:web?'断开当前连接':'Disconnect'}).click();
-        await page.locator('.tx-private').getByText(web?'连接钱包':'Connect wallet').waitFor();
+        await verifyLogout();
         const loggedOut=[reads,balances,sessions];
         await visible(true);
         await visible(false);

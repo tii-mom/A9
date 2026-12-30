@@ -752,6 +752,7 @@ const RATE_LIMIT_MAX_BUCKETS = 8000;
 const RATE_LIMIT_MAX_PER_ROUTE = 2000;
 const RATE_LIMIT_OVERFLOW_SHARDS = 64;
 const RATE_LIMIT_RULES = Object.freeze([
+  { method: 'POST', prefix: '/api/auth/logout', ...RATE_LIMIT_GROUPS.logout },
   { method: 'POST', prefix: '/api/auth/ton-proof/payload', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/auth/ton-proof/verify', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/me/notifications', limit: 30, windowSec: 60 },
@@ -838,7 +839,7 @@ export async function checkEdgeRateLimitAsync(method, pathname, clientIp, nowSec
   const required = strictShared || env.A9_REQUIRE_SHARED_RATE_LIMIT === '1';
   let adapter = env.A9_RATE_LIMIT_ADAPTER;
   if (!adapter && strictShared && env.DB) adapter = createD1RateLimitAdapter(env.DB);
-  const critical = ['funds', 'tonProof', 'admin', 'webhook'].includes(group);
+  const critical = ['funds', 'tonProof', 'admin', 'webhook', 'logout'].includes(group);
   if (adapter && typeof adapter.check === 'function') {
     try {
       const shared = await adapter.check(args);
