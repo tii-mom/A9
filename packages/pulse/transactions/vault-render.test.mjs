@@ -85,7 +85,10 @@ test('vault lock amounts leave unit space and long values can wrap without clipp
   await page.evaluate(()=>location.hash='/rewards');
   const values=page.locator('.ledger-flow .lock,.ledger-flow .unlock');
   await values.nth(1).waitFor();
-  for(const width of [393,320,430,393]){
+  // A wider font can make the text just fill the column on Linux.
+  for(const [width,expand] of [[393],[320],[430],[393],[393,true],[320]]){
+    if (expand)
+      await page.addStyleTag({content:'.ledger-flow b{letter-spacing:0.5px}'});
     await page.setViewportSize({width,height:710});
     const rows=await values.evaluateAll(async nodes=>{
       await document.fonts.ready;
