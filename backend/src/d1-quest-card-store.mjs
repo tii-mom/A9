@@ -3,6 +3,7 @@
 // PK-enforced txHash replay prevention, voucher freeze on lock, payment-submitted protection,
 // persistent chest drop plans, stake intent TTL/cancel, and SQL-indexed market pagination.
 
+import { starterGuard } from './starter-balance.mjs';
 import { bindSql } from './d1-statement.mjs';
 import { sealedReward, BLIND_CHEST_VERSION, blindChestSpec, FIXED_CHEST_VERSION } from './paid-chest-rewards.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
@@ -135,6 +136,7 @@ function mapCardRow(r) {
 function mapListingRow(r) {
   if (!r) return null;
   return formatListingRecord({
+    starter: r.starter === 1,
     listingId: r.listing_id,
     cardId: r.card_id,
     sellerUserId: r.seller_user_id,
@@ -198,15 +200,23 @@ function isNotNullAbortError(err) {
 }
 
 export class D1QuestCardEngine {
-  constructor({ db, teamWalletAddress = null, onchainTransferVerifier = null, noPaymentVerifier = null, stakeDepositVerifier = null, requireOnchainVerification = false } = {}) {
+  constructor({ db, starterFunds = null, teamWalletAddress = null, onchainTransferVerifier = null, noPaymentVerifier = null, stakeDepositVerifier = null, requireOnchainVerification = false } = {}) {
     if (!db) throw new Error('D1QuestCardEngine requires db');
     this.db = db;
+    this.starterFunds = starterFunds;
     this.teamWalletAddress = teamWalletAddress ? String(teamWalletAddress).trim() : null;
     this.teamWalletKey = this.teamWalletAddress ? addressKey(this.teamWalletAddress) : null;
     this.onchainTransferVerifier = onchainTransferVerifier;
     this.noPaymentVerifier = noPaymentVerifier;
     this.requireOnchainVerification = Boolean(requireOnchainVerification);
     this.stakeDepositVerifier = stakeDepositVerifier;
+  }
+
+  async _starterChecks(cardId, seller, buyer, ask) {
+    if (!this.starterFunds) return [];
+    const checks = await this.starterFunds(this.db, cardId, seller, buyer, ask);
+    return checks.map(({wallet, receipt}) => this.db.prepare(
+      'INSERT INTO p3_guard SELECT 0 WHERE NOT ' + starterGuard()).bind(wallet, receipt));
   }
 
   _requireTeamWallet() {
@@ -2526,13 +2536,14 @@ export class D1QuestCardEngine {
     const card = await this.db.prepare('SELECT * FROM quest_cards WHERE card_id = ?').bind(String(cardId || '').trim()).first();
     if (!card) throw new QuestCardError('CARD_NOT_FOUND', '未找到对应冲关卡', 404);
     if (card.owner_user_id !== uid) throw new QuestCardError('FORBIDDEN', '只能挂售自己持有的冲关卡', 403);
-    if (Number(card.tradable) !== 1) throw new QuestCardError('CARD_NOT_TRADABLE', '新人免费白卡或官方兜底绑定卡不可挂售', 400);
+    if (Number(card.tradable) !== 1) throw new QuestCardError('CARD_NOT_TRADABLE', '绑定卡不可挂售', 400);
     if (card.status !== 'OWNED') throw new QuestCardError('CARD_NOT_AVAILABLE', '该冲关卡当前不可挂售', 409);
 
     const listingId = `qcl_${randomHex(6)}`;
     const wKey = addressKey(walletAddress);
     try {
       await this.db.batch([
+        ...await this._starterChecks(card.card_id, wKey),
         bindSql(this.db,
           "UPDATE quest_cards SET status = 'LISTED', updated_at = ? WHERE card_id = ? AND owner_user_id = ? AND status = 'OWNED' AND tradable = 1",
           nowSec, card.card_id, uid),
@@ -2545,6 +2556,8 @@ export class D1QuestCardEngine {
         this._eventStmt('LIST', card.card_id, uid, { listingId, askA9Raw: ask.toString() }, nowSec, operationId),
       ]);
     } catch (e) {
+      if (/CHECK constraint failed: v\s*=\s*1/i.test(String(e?.cause||e)))
+        throw new QuestCardError('BALANCE_PENDING', '可用余额已变动，请重试', 409);
       if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
       if (operationId && /UNIQUE constraint failed: quest_card_events.event_id/i.test(String(e?.cause || e))) {
         throw new QuestCardError('ALREADY_PROCESSED', '该请求已执行，请刷新订单记录', 409);
@@ -2601,6 +2614,7 @@ export class D1QuestCardEngine {
     // 将改价更新与 REPRICE 事件写入放入同一 D1 原子批次，防止并发锁单或事件失败导致价格与流水不一致
     try {
       await this.db.batch([
+        ...await this._starterChecks(row.card_id, row.seller_wallet_key),
         bindSql(this.db,
           `UPDATE quest_card_listings
              SET ask_a9_raw = ?, seller_net_a9_raw = ?, team_fee_a9_raw = ?, updated_at = ?
@@ -2614,6 +2628,8 @@ export class D1QuestCardEngine {
           .bind(`qce_${randomHex(6)}`, row.card_id, uid, JSON.stringify({ listingId: row.listing_id, askA9Raw: ask.toString(), feeBps: split.feeBps }), nowSec),
       ]);
     } catch (e) {
+      if (/CHECK constraint failed: v\s*=\s*1/i.test(String(e?.cause||e)))
+        throw new QuestCardError('BALANCE_PENDING', '可用余额已变动，请重试', 409);
       if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
       if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_LOCKED', '挂单已被锁定或成交，无法改价', 409);
       throw e;
@@ -2683,6 +2699,9 @@ export class D1QuestCardEngine {
     const source = (filterTier ? `${OPEN_TIER} ?` : "FROM quest_card_listings WHERE status = 'OPEN'")+visible;
     const args = filterTier ? [filterTier] : [];
     const size = safeLimit + 1;
+    const fields = this.starterFunds
+      ? "*, EXISTS(SELECT 1 FROM quest_cards c WHERE c.card_id=quest_card_listings.card_id AND c.source_kind='NEWBIE_FREE') AS starter"
+      : "*";
     let page;
     if (cursorObj) {
       const { len, ask, createdAt, listingId } = cursorObj;
@@ -2693,14 +2712,14 @@ export class D1QuestCardEngine {
       // range tags only when ordered. Only the longer range varies in length.
       // Otherwise keep length in the merge order with a singleton IN.
       const tagged = filterTier && filterTier > 'OPEN';
-      page = this.db.prepare(`SELECT *, ${tagged ? 'status AS part, status' : 'LENGTH(ask_a9_raw)'} AS sort_key ${source}
+      page = this.db.prepare(`SELECT ${fields}, ${tagged ? 'status AS part, status' : 'LENGTH(ask_a9_raw)'} AS sort_key ${source}
         AND LENGTH(ask_a9_raw) ${tagged ? '= ?' : 'IN (SELECT ?)'} AND (${PRICE_FIELDS}) >= (?, ?, ? || char(0))
         UNION ALL
-        SELECT *, ${tagged ? 'tier, ' : ''}LENGTH(ask_a9_raw) ${source} AND LENGTH(ask_a9_raw) > ?
+        SELECT ${fields}, ${tagged ? 'tier, ' : ''}LENGTH(ask_a9_raw) ${source} AND LENGTH(ask_a9_raw) > ?
         ORDER BY ${tagged ? 'part, ' : ''}sort_key, ${PRICE_FIELDS} LIMIT ?`)
         .bind(...args, len, ask, createdAt, listingId, ...args, len, size);
     } else {
-      page = this.db.prepare(`SELECT * ${source} ORDER BY ${PRICE_ORDER} LIMIT ? OFFSET ?`).bind(...args, size, safeOffset);
+      page = this.db.prepare(`SELECT ${fields} ${source} ORDER BY ${PRICE_ORDER} LIMIT ? OFFSET ?`).bind(...args, size, safeOffset);
     }
 
     const paging = { safeLimit, safeOffset, cursorObj };
@@ -2772,7 +2791,7 @@ export class D1QuestCardEngine {
     const lockUntil = nowSec + MARKET_LOCK_TTL_SEC;
 
     // 原子锁单 + 冻结专属折扣券（若券已被并发占用或挂单已被抢锁，整批回滚）
-    const stmts = [];
+    const stmts = await this._starterChecks(row.card_id, row.seller_wallet_key, bKey, row.ask_a9_raw);
     if (appliedVoucherId) {
       stmts.push(
         bindSql(this.db,
@@ -2816,6 +2835,8 @@ export class D1QuestCardEngine {
     try {
       await this.db.batch(stmts);
     } catch (e) {
+      if (/CHECK constraint failed: v\s*=\s*1/i.test(String(e?.cause||e)))
+        throw new QuestCardError('BALANCE_PENDING', '可用余额已变动，请重试', 409);
       if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
       if (operationId && /UNIQUE constraint failed: quest_card_events.event_id/i.test(String(e?.cause || e))) {
         throw new QuestCardError('ALREADY_PROCESSED', '该请求已执行，请刷新订单记录', 409);
@@ -2945,19 +2966,22 @@ export class D1QuestCardEngine {
   }
 
   async prepareListingPayment({ listingId, buyerUserId, walletAddress, memo }, nowSec) {
-    const row = await this.db.prepare(`SELECT buyer_wallet_address, seller_wallet_address, team_fee_wallet_address
+    const row = await this.db.prepare(`SELECT card_id, seller_wallet_key, ask_a9_raw, buyer_wallet_address, seller_wallet_address, team_fee_wallet_address
       FROM quest_card_listings WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?
         AND buyer_wallet_key = ? AND order_memo = ?`).bind(listingId, buyerUserId, addressKey(walletAddress), memo).first();
     if (!row) throw new QuestCardError('PAYMENT_NOT_PREPARABLE', '该订单无法发起付款，请查询原单', 409);
     const wallets = requireMarketWalletSnapshot(row, { strict: this.requireOnchainVerification });
+    const checks = this.starterFunds ? await this.starterFunds(
+      this.db, row.card_id, row.seller_wallet_key, addressKey(walletAddress), row.ask_a9_raw) : [];
+    const guard = checks.map(() => ' AND ' + starterGuard()).join('');
     const result = await bindSql(this.db,
       `UPDATE quest_card_listings
        SET reconcile_status = 'PAYMENT_PREPARED_BOUNDED', updated_at = ?
        WHERE listing_id = ? AND status = 'LOCKED' AND buyer_user_id = ?
          AND buyer_wallet_key = ? AND order_memo = ? AND lock_until > ?
-         AND payment_submitted = 0 AND reconcile_status IS NULL AND team_fee_wallet_address = ?
+         AND payment_submitted = 0 AND reconcile_status IS NULL AND team_fee_wallet_address = ?${guard}
        RETURNING lock_until`,
-      nowSec, listingId, buyerUserId, addressKey(walletAddress), memo, nowSec + 30, wallets.team).first().catch(e=>{if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);throw e});
+      nowSec, listingId, buyerUserId, addressKey(walletAddress), memo, nowSec + 30, wallets.team, ...checks.flatMap(c => [c.wallet, c.receipt])).first().catch(e=>{if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);throw e});
     if (!result) {
       throw new QuestCardError('PAYMENT_NOT_PREPARABLE', '该订单无法发起付款，请查询原单', 409);
     }
@@ -2996,6 +3020,10 @@ export class D1QuestCardEngine {
       throw new QuestCardError('PAYMENT_MEMO_MISMATCH', '支付备注不匹配', 400);
     }
 
+    if (this.starterFunds && !paymentPrepared && !alreadySubmitted &&
+        await this.db.prepare("SELECT 1 FROM quest_cards WHERE card_id=? AND source_kind='NEWBIE_FREE'").bind(row.card_id).first()) {
+      throw new QuestCardError('PAYMENT_PREPARATION_REQUIRED', '请先核对可用余额和原订单', 409);
+    }
     if (paymentSubmitted && !alreadySubmitted) {
       if (this.requireOnchainVerification && !paymentPrepared) {
         throw new QuestCardError('PAYMENT_PREPARATION_REQUIRED', '请先发起付款准备后再提交确认', 409);

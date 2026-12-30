@@ -592,6 +592,7 @@ export function formatListingRecord(l) {
   if (!l) return null;
   const spec = QUEST_CARD_TIERS[l.tier] || null;
   return {
+    ...(l.starter ? {starter:true} : {}),
     listingId: l.listingId,
     cardId: l.cardId,
     sellerUserId: l.sellerUserId,

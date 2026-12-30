@@ -14,12 +14,15 @@ export async function handleQuestCardsRoutes(ctx) {
   }
 
   async function starterReady(identity,cardId,listingId){
+    // The A9-only reader checks the actual card inside the store, after
+    // ownership checks and idempotency replay, using the same write batch.
+    if (questCardEngine?.starterFunds) return true;
     const network=businessNetwork(env);
     if(!network||!questCardEngine?.db)return true;
     const db=questCardEngine.db;
     const card=listingId?
-      await db.prepare('SELECT c.source_kind,l.seller_wallet_key FROM quest_cards c JOIN quest_card_listings l USING(card_id) WHERE l.listing_id=?').bind(listingId).first():
-      await db.prepare('SELECT source_kind FROM quest_cards WHERE card_id=? AND owner_user_id=?').bind(cardId??null,identity.accountId).first();
+      await db.prepare('SELECT c.source_kind,l.seller_wallet_key FROM quest_cards c JOIN quest_card_listings l USING(card_id) WHERE l.listing_id=?').bind(String(listingId).trim()).first():
+      await db.prepare('SELECT source_kind FROM quest_cards WHERE card_id=? AND owner_user_id=?').bind(String(cardId??'').trim(),identity.accountId).first();
     if(card?.source_kind!=='NEWBIE_FREE')return true;
     if(!await ensureOpeningBalance(db,env,identity.walletKey,network,nowSec))return false;
     return !listingId||card.seller_wallet_key===identity.walletKey||
