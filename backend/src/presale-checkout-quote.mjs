@@ -1,5 +1,6 @@
 import { addressKey, parseTonAddress, normalizeTonAddress } from './ton-address.mjs';
-import { FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
+import { parseDecimalUnits } from './money.mjs';
+import { hasRewardIds, BLIND_CHEST_VERSION, blindChestSpec, FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
 
 const VERSION = 2;
 // Older workers cannot treat a direct quote as a new payment authorization.
@@ -8,6 +9,21 @@ const DIRECT_VERSION = 3;
 // Version 2 requires an explicit offer. A damaged v2 must never fall back to v1,
 // and v1-only checkout readers must not accept a v2 order.
 export function chestRewardVersion(quote) {
+  const spec = blindChestSpec(quote?.skuId);
+  if (hasRewardIds(quote?.skuId) && !Object.hasOwn(quote,'quantity')) return null;
+  if (quote && Object.hasOwn(quote,'quantity') &&
+      (!spec || !Number.isInteger(quote.quantity) || quote.quantity < 1 || quote.quantity > 10 ||
+       quote.deliveryFeeNano !== '60000000')) return null;
+  if (spec) {
+    const count = BigInt(quote.quantity ?? 1);
+    const base = parseDecimalUnits(spec.baseA9);
+    return quote.chestRewardVersion === BLIND_CHEST_VERSION &&
+      ((quote.version === VERSION && !Object.hasOwn(quote, 'entry')) ||
+       (quote.version === DIRECT_VERSION && quote.entry === 'direct-v1')) &&
+      quote.openMode === 'INSTANT' && quote.baseA9Raw === String(base * count) &&
+      quote.maxBoostA9Raw === String((parseDecimalUnits(spec.maxA9) - base) * count) &&
+      quote.principalNano === String(parseDecimalUnits(spec.priceGram) * count) ? BLIND_CHEST_VERSION : null;
+  }
   if (quote?.version === 1 && !Object.hasOwn(quote, 'chestRewardVersion')) return LEGACY_CHEST_VERSION;
   if (quote?.version === DIRECT_VERSION && quote.entry === 'direct-v1' &&
       quote.chestRewardVersion === FIXED_CHEST_VERSION) return FIXED_CHEST_VERSION;
@@ -43,9 +59,12 @@ export function makeCheckoutQuote(order, { network, jettonMasterAddress, saleWal
     payTo = normalizeTonAddress(payTo);
     jettonMasterAddress = normalizeTonAddress(jettonMasterAddress);
   }
+  const spec = blindChestSpec(order.skuId);
   const draft = {
     ...(order.direct ? {version:DIRECT_VERSION,entry:'direct-v1'} : {version:VERSION}),
-    chestRewardVersion: FIXED_CHEST_VERSION,
+    chestRewardVersion: spec ? BLIND_CHEST_VERSION : FIXED_CHEST_VERSION,
+    ...(spec ? { maxBoostA9Raw: String((parseDecimalUnits(spec.maxA9) - parseDecimalUnits(spec.baseA9)) * BigInt(order.quantity ?? 1)) } : {}),
+    ...(order.quantity !== undefined ? {quantity:order.quantity} : {}),
     policy: REFUND_POLICY,
     ...identity(order),
     network,

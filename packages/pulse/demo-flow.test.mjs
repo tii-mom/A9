@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { checkSafeHeader, checkTicketCue } from './mobile-layout-check.mjs';
 import { buildDemo } from './build.mjs';
+import { boxFilmAssets } from './box-film-assets.mjs';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
@@ -30,7 +31,8 @@ test('interactive demo', async t => {
         if(failChart && file.endsWith('/shared-chart-detail.js') && !url.search)return route.abort();
         if(files.has(file))return route.fulfill({body:Buffer.from(files.get(file)),contentType:'text/javascript'});
         if(file==='/')return route.fulfill({path:cwd+'index.html'});
-        if(/^\/(?:style\.css|market\.css|mark\.svg|avatar\.svg|(?:fonts|chests|foil|avatars)\/[\w.-]+)$/.test(file))
+        if(file.startsWith('/box-film/') && boxFilmAssets.includes(file.slice(1)))return route.fulfill({path:cwd+file});
+        if(/^\/(?:style\.css|market\.css|mark\.svg|avatar\.svg|(?:fonts|chests|foil|avatars|realm-clips)\/[\w.-]+)$/.test(file))
           return route.fulfill({path:cwd+file});
       }
       errors.push(file);
@@ -258,8 +260,8 @@ test('interactive demo', async t => {
     assert.match(await find('.m-balance').textContent(),/48,200/);
     await back();
     await click('.m-tabs a[href*="chests"]');
-    await click('[data-action=m-chest][data-id=chest_bronze]');
-    assert.match(await find('dialog .m-entry').textContent(),/1,000.*1×T2.*500 A9.*2 张卡/s);
+    await click('[data-action=m-chest][data-id=chest_v3_bronze]');
+    assert.match(await find('dialog .m-entry').textContent(),/2,000.*使用冲关卡.*T2 × 2.*0 A9.*0 张卡/s);
     await page.clock.setFixedTime(new Date('2026-12-13T02:15:00Z'));
     await click('[data-action=m-open]');
     await find('dialog [role=alert]').waitFor();
@@ -267,20 +269,216 @@ test('interactive demo', async t => {
     assert.match(await find('.m-balance').textContent(),/1,250\.50/);
   });
 
-  await t.test('fixed chest details, simulated delivery and receipt separate A9 and capacity',async t=>{
-    const {find,click}=await setup(t,'#/market?tab=chests');
-    await click('[data-action=m-chest][data-id=chest_legendary]');
-    const sheet=find('dialog');
-    assert.match(await sheet.textContent(),/1,025,000 A9.*20×T4 \+ 5×T3.*2,050,000 A9/s);
-    assert.doesNotMatch(await sheet.textContent(),/掉落|概率|加赠/);
+  // With reduced motion the player waits for the same explicit actions.
+  // This also checks that an asset failure cannot masquerade as a successful reveal.
+  async function revealAll(page,action='收好奖励') {
+    const scene=page.locator('[data-a9-film=reveal]');
+    await scene.locator('[data-all]').click();
+    const finish=scene.locator('[data-cue]');
+    await finish.waitFor();
+    assert.equal(await finish.innerText(),action);
+    await finish.click();
+    await scene.waitFor({state:'detached'});
+  }
+
+  await t.test('V10.2 · English single-card then reveal all, replay and export keep the original rewards',async t=>{
+    const {find,click,page}=await setup(t,'?lang=en#/market?tab=chests');
+    await page.evaluate(()=>crypto.getRandomValues=a=>a.fill(9999));
+    await click('[data-id=chest_v3_prism]');
+    await click('#bo-tab-rules');
+    assert.match(await find('#bo-rules').innerText(),/Hold for a glow, release to turn or reveal all/);
+    await click('.bo-back');
     await click('[data-action=m-open]');
-    await find('dialog .m-opened').waitFor();
-    assert.match(await sheet.textContent(),/1,025,000 A9.*20×T4 \+ 5×T3.*2,050,000 A9/s);
-    await click('[data-action=m-done]');
-    await click('.m-caption a');
+    await click('.box-choice .primary');
+    const cards=find('[data-a9-film=reveal] [data-slot]');
+    await cards.first().waitFor();
+    assert.equal(await cards.count(),5);
+    await cards.nth(2).tap();
+    assert.equal(await find('[data-a9-film=reveal] [data-slot]:disabled').count(),1);
+    assert.equal(await find('[data-a9-film=reveal] [data-all]').innerText(),'Reveal remaining');
+    assert.equal(await find('.realm-receipt').count(),0);
+    await revealAll(page,'Collect');
+    assert.equal(await find('.realm-receipt .realm-amount').textContent(),'+1,100,000 A9');
+    await click('.realm-watch');
+    await revealAll(page,'Done');
+    assert.equal(await find('.realm-receipt .realm-amount').textContent(),'+1,100,000 A9');
+    await click('.realm-video');
+    assert.match(await find('.realm-export').innerText(),/preset order/);
+    await click('.realm-export .circle');
+    await click('.realm-done');
+    await page.evaluate(()=>location.hash='#/rewards?view=boxes');
+    await find('.box-record').waitFor();
+    assert.equal(await find('.box-record').count(),1);
+    assert.equal(await find('.box-slot').count(),0);
+  });
+
+  await t.test('realm details, simulated delivery and receipt separate A9 and capacity',async t=>{
+    const {find,click,page}=await setup(t,'#/market?tab=chests');
+    await page.evaluate(()=>crypto.getRandomValues=a=>a.fill(9999));
+    await click('[data-action=m-chest][data-id=chest_v3_prism]');
+    const sheet=find('dialog');
+    assert.match(await sheet.textContent(),/150,000 – 1,100,000 A9.*概率/s);
+    assert.deepEqual(await sheet.locator('.blind-odds tbody tr').last().locator('td').allTextContents(),['1%','1,100,000','1','2','20','10']);
+    assert.equal(await sheet.locator('.blind-odds tbody tr').count(),7);
+    assert.doesNotMatch(await sheet.textContent(),/固定赠卡|累计冲关额度 · 2 倍/);
+    await click('[data-action=m-open]');
+    await find('dialog .box-choice').waitFor();
+    assert.doesNotMatch(await sheet.textContent(),/1,100,000|T4/);
+    assert.equal(await sheet.locator('.realm-amount,.realm-grade,.realm-card').count(),0);
+    await click('dialog .box-choice .primary');
+    await revealAll(page);
+    await find('.box-dialog .box-winnings').waitFor();
+    assert.match(await find('.box-dialog').textContent(),/1,100,000 A9.*保底 150,000 \+ 加赠 950,000 A9.*1,410,000 A9/s);
+    assert.equal(await find('.box-dialog .realm-tally b').textContent(),'33');
+    assert.deepEqual(await find('.box-dialog .realm-grade>div>span').allTextContents(),['T5','T4','T3','T2']);
+    assert.deepEqual(await find('.box-dialog .realm-grade b').allTextContents(),['1张','2张','20张','10张']);
+    await click('.box-dialog .primary');
+    await click('.m-caption a[href*="view=orders"]');
     await find('.m-orders summary').first().click();
     assert.match(await find('.m-orders').textContent(),/模拟已入账.*卡已入库/s);
-    assert.match(await find('.m-orders').textContent(),/20×T4 \+ 5×T3.*2,050,000 A9/s);
+    assert.match(await find('.m-orders').textContent(),/1,100,000 A9.*1,410,000 A9/s);
+    assert.deepEqual(await find('.m-orders .realm-card').allTextContents(),['T5 × 1','T4 × 2','T3 × 20','T2 × 10']);
+  });
+
+  await t.test('realms · one serial per action with distinct rewards on the same order',async t=>{
+    const {find,click,page}=await setup(t,'#/market');
+    await page.evaluate(()=>{
+      const draws=[9999,0];
+      crypto.getRandomValues=a=>a.fill(a.length===1?draws.shift()??0:0);
+    });
+    await click('[data-id=chest_v3_prism]');
+    await click('.box-pick output+button');
+    await click('[data-action=m-open]');
+    assert.equal(await find('.box-choice>.btn').count(),0);
+    await click('.box-choice .primary');
+    await revealAll(page);
+    const receipt=find('.realm-receipt');
+    await receipt.waitFor();
+    assert.equal(await receipt.locator('.realm-amount').textContent(),'+1,100,000 A9');
+    assert.equal(await receipt.locator('.realm-tally b').textContent(),'33');
+    assert.deepEqual(await receipt.locator('.realm-grade>div>span').allTextContents(),['T5','T4','T3','T2']);
+    assert.deepEqual(await receipt.locator('.realm-grade b').allTextContents(),['1张','2张','20张','10张']);
+    assert.equal(await receipt.locator('.realm-thumb .pass .emblem').count(),4);
+    await receipt.getByRole('button',{name:'放大查看 T5 冲关卡'}).click();
+    assert.match(await find('.realm-inspect p').textContent(),/单张冲关额度 · 1,000,000 A9/);
+    await click('.realm-inspect .circle');
+    await receipt.getByRole('button',{name:'放大查看 T3 冲关卡'}).click();
+    assert.equal(await find('.realm-inspect strong').textContent(),'本次获得 20 张');
+    await page.keyboard.press('Escape');
+    await find('.realm-inspect').waitFor({state:'detached'});
+    assert.equal(await receipt.locator('.realm-tally b').textContent(),'33');
+    assert.equal(await receipt.locator('.realm-left b').textContent(),'1');
+    assert.match(await receipt.textContent(),/1,410,000 A9/);
+    assert.ok(await receipt.evaluate(el=>el.scrollWidth<=el.clientWidth && el.scrollHeight<=el.clientHeight+1));
+    await click('.box-dialog .realm-done');
+    await page.evaluate(()=>location.hash='#/rewards?view=boxes');
+    await find('.box-batch').waitFor();
+    assert.equal(await find('.box-slot').count(),1);
+    await click('.box-batch .primary');
+    await revealAll(page);
+    await receipt.waitFor();
+    assert.equal(await receipt.locator('.realm-amount').textContent(),'+150,000 A9');
+    assert.equal(await receipt.locator('.realm-tally b').textContent(),'13');
+    assert.match(await receipt.textContent(),/第 2 个/);
+    assert.doesNotMatch(await receipt.textContent(),/T5/);
+    await click('.box-dialog .primary');
+    assert.equal(await find('.box-shelf .box-record').count(),2);
+  });
+
+  await t.test('ten in one purchase · store, select one serial, keep other orders sealed and replay for free',async t=>{
+    const {page,click,find}=await setup(t,'#/market');
+    const boxes=page.locator('.box-shelf');
+    const buy=async(sku,quantity,total)=>{
+      await click('[data-action=m-chest][data-id=chest_v3_'+sku+']');
+      await find('.box-pick').getByRole('button',{name:String(quantity),exact:true}).click();
+      assert.ok((await find('.box-cost').textContent()).includes(total+' GRAM'));
+      assert.equal(await find('.box-pick output').textContent(),String(quantity));
+      await click('#bo-tab-odds');
+      assert.equal(await find('[data-action=m-open]').isVisible(),false);
+      await click('#bo-tab-rules');
+      assert.match(await find('#bo-rules').innerText(),/按住看背光，松手翻卡，也可一键开启剩余卡片/);
+      await click('.bo-back');
+      assert.equal(await find('.box-pick output').textContent(),String(quantity));
+      assert.ok((await find('[data-action=m-open]').innerText()).includes(total+' GRAM'));
+      await click('[data-action=m-open]');
+      await click('#modal .box-actions .btn:not(.primary)');
+      await boxes.locator('.box-batch').first().waitFor();
+    };
+    await buy('bronze',10,'19.96');
+    assert.equal(await boxes.locator('.box-slot').count(),10);
+    await boxes.getByRole('button',{name:'第 8 个',exact:true}).click();
+    await boxes.getByText('开启第 8 个',{exact:true}).click();
+    await revealAll(page);
+    await click('.box-dialog .realm-done');
+    assert.equal(await boxes.locator('.box-slot').count(),9);
+    assert.equal(await boxes.locator('.box-record').count(),1);
+    await click('header a[href="#/market"]');
+    await buy('resonance',5,'50.01');
+    assert.equal(await boxes.locator('.box-slot').count(),14);
+    assert.doesNotMatch(await boxes.innerText(),/跨批开启|批量开启|全部开启/);
+    assert.equal(await boxes.locator('.box-batch .box-actions button').count(),2);
+    for(let i=14;i>0;i--){
+      await boxes.locator('.box-batch .primary').first().click();
+      await revealAll(page);
+      await find('.box-dialog .box-winnings').waitFor();
+      await click('.box-dialog[open] .realm-done');
+      assert.equal(await boxes.locator('.box-record').count(),16-i);
+      assert.equal(await boxes.locator('.box-slot').count(),i-1);
+    }
+    const funds=await find('.funds').innerText();
+    assert.match(funds,/1,180\.53/);
+    await boxes.locator('.box-replay').first().click();
+    await revealAll(page,'完成');
+    await click('.box-dialog[open] .realm-done');
+    assert.equal(await find('.funds').innerText(),funds);
+    assert.equal(await page.evaluate(()=>document.body.scrollWidth<=innerWidth),true);
+  });
+
+  await t.test('V10 · ten sealed, next only on tap, highlights and read-only export stay on the right reward',async t=>{
+    const {page,click,find}=await setup(t,'#/market');
+    const media=[];
+    page.on('request',req=>{if(req.url().includes('realm-clips/'))media.push(req.url());});
+    await page.evaluate(()=>{
+      const draws=[9800,9600,0,0,0,0,0,0,0,0];
+      crypto.getRandomValues=a=>a.fill(a.length===1?draws.shift()??0:0);
+    });
+    await click('[data-id=chest_v3_prism]');
+    await find('.box-pick').getByRole('button',{name:'10',exact:true}).click();
+    await click('[data-action=m-open]');
+    await click('.box-choice .primary');
+    for(let i=1;i<=10;i++){
+      await revealAll(page);
+      await find('.realm-receipt[open]').waitFor();
+      assert.ok((await find('.realm-receipt h2').innerText()).includes('第 '+i+' 个'));
+      if(i<=2){
+        assert.equal(await find('.realm-receipt .realm-amount').textContent(),'+350,000 A9');
+        assert.equal(await find('.realm-fan .pass-5').count(),i===1?1:0);
+        if(i===1)assert.deepEqual(media,[]);
+        await click('.realm-video');
+        const url=await find('.realm-save').getAttribute('href');
+        assert.equal(url.includes('t5x'),i===1);
+        assert.equal(url,await find('.realm-export video').getAttribute('src'));
+        assert.ok(url.startsWith(origin+'/realm-clips/') && !url.includes('CM-'));
+        await click('.realm-export .circle');
+      }
+      if(i===10)break;
+      assert.equal(await find('.realm-left b').innerText(),String(10-i));
+      await find('.realm-next').evaluate(el=>{el.click();el.click();});
+    }
+    assert.equal(await find('.realm-next').count(),0);
+    await click('.realm-done');
+    await page.evaluate(()=>location.hash='#/rewards?view=boxes');
+    await click('.realm-highlights');
+    assert.equal(await find('.box-record:visible').count(),2);
+    assert.equal(await find('.box-slot').count(),0);
+    await find('.box-record:visible .box-save').first().click();
+    await click('.realm-export .circle');
+    await find('.box-record:visible .box-replay').first().click();
+    await revealAll(page,'完成');
+    assert.equal(await find('.realm-next').count(),0);
+    await click('.realm-done');
+    await click('.realm-highlights');
+    assert.equal(await find('.box-record:visible').count(),10);
   });
 
   await t.test('masked passes and claims require an explicit review, and never unmask the vault',async t=>{
@@ -420,7 +618,7 @@ test('interactive demo', async t => {
     assert.match(await find('.round-steps li:last-child').innerText(),lang==='zh'
       ? /全部本金.*个人奖金的 20%.*14 天.*钱包/s
       : /all your principal plus 20%.*14 days.*wallet/s);
-    await click('dialog details summary');
+    await click('dialog .pool-guide summary');
     const rules=await find('dialog .rule .report-list').innerText();
     assert.doesNotMatch(rules,/v17\.\d/);
     assert.match(rules,lang==='zh'

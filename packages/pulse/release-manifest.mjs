@@ -163,6 +163,19 @@ export async function verifyReleaseTree({ dir, manifest }) {
     const expected = manifest.kind === 'transactions-web'
       ? "frame-ancestors 'none'" : 'frame-ancestors https://web.telegram.org https://*.telegram.org';
     if (frames.length !== 1 || frames[0] !== expected) problems.push('incorrect frame-ancestors policy for ' + manifest.surface);
+    // Releases before the poster split have no separate module. For split
+    // builds the public route, both import URLs and bytes must agree.
+    const art='poster-art.js';
+    if (fileSet.has(art) || live.includes(art) || worker.includes('/'+art)) {
+      const version=actual.files.find(file=>file.path===art)?.sha256.slice(0,16);
+      let bound=false;
+      try {
+        const versions=JSON.parse(worker.match(/^const VERSIONS = (.+);$/m)?.[1]);
+        bound=version && versions['/'+art]===version && JSON.parse(paths?.[1]).includes('/'+art) &&
+          live.split('"./'+art+'?v='+version+'"').length===3;
+      } catch { /* Reject missing or malformed bindings. */ }
+      if (!bound) problems.push('transaction poster module is missing or unbound');
+    }
     if (!servesWallet) problems.push('transaction worker does not serve wallet.js');
   } else {
     if (fileSet.has('wallet.js')) problems.push('read-only package must not contain wallet.js');

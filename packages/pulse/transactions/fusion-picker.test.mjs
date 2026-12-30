@@ -36,7 +36,14 @@ for (const surface of ['web','mini']) {
     assert.ok(await last.isChecked());
     await summary.click();
     await review.click();
-    assert.ok((await page.locator('.tx-dialog').innerText()).includes([...ids.slice(1,10),ids.at(-1)].join(' · ')));
+    const list=page.locator('.tx-dialog .review-cards');
+    assert.equal(await list.evaluate(d=>d.open),false);
+    const chosen=list.locator('li');
+    assert.ok(await chosen.first().isHidden());
+    await list.locator('summary').click();
+    assert.ok(await chosen.last().isVisible());
+    assert.deepEqual(await chosen.allInnerTexts(),[...ids.slice(1,10),ids.at(-1)]);
+    assert.ok(await list.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
     assert.equal(state.signingActions.length+state.submissions.length,0);
     assert.deepEqual(errors,[]);
   });

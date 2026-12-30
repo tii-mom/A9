@@ -4,6 +4,9 @@ export function requireThat(condition, code = 'CHECK_FAILED') {
   if (!condition) throw Object.assign(new Error(code), {code});
 }
 export function mainnetKey(address) {
+  // A normalized mainnet key already has the exact validated output shape.
+  // Other spellings still require the address parser and its network checks.
+  if (typeof address==='string' && /^0:[0-9a-f]{64}$/.test(address)) return address;
   const parsed = parseTonAddress(address);
   requireThat(parsed.workchain === 0 && !parsed.testOnly, 'NETWORK_MISMATCH');
   return canonicalWalletKey(address);

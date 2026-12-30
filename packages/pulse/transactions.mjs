@@ -6,7 +6,7 @@ import {mkdir,readFile,rm} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
-import {commonAssetsFor,collectAssets,compactStyle,workerParts,versionAssets,writeTree} from './release.mjs';
+import {publicRewards,commonAssetsFor,collectAssets,compactStyle,workerParts,versionAssets,writeTree} from './release.mjs';
 import { writeReleaseManifest } from './release-manifest.mjs';
 const root = fileURLToPath(new URL('.',import.meta.url));
 const deps = resolve(root,'../../.github/ci-tools/node_modules');
@@ -22,6 +22,20 @@ export function posterMatrix(source) {
   const start = source.indexOf('  _this.createTableTag =');
   // Keep the same synchronous poster API. Build the lookup tables once,
   // when the first poster needs them. The poster uses the default byte codec.
+  // The poster always uses the highest correction level. Retain every H
+  // capacity and reject any other level instead of encoding it incorrectly.
+  const blockStart=source.indexOf('  const RS_BLOCK_TABLE =');
+  const blockEnd=source.indexOf('  _this.getRSBlocks =',blockStart);
+  const blocks=source.slice(blockStart,blockEnd).match(/\[\d+(?:, *\d+)+\]/g);
+  if (blocks?.length!==160) throw Error('Review poster capacities');
+  const high=blocks.filter((_,i)=>i%4===3);
+  const helpers=source.slice(source.indexOf('  const qrRSBlock =',blockStart),source.indexOf('  const getRsBlockTable =',blockStart));
+  source=source.slice(0,blockStart)+`
+    const RS_BLOCK_TABLE = [${high}];
+    ${helpers}function getRsBlockTable(type,level) {
+      if (level === QRErrorCorrectionLevel.H) return RS_BLOCK_TABLE[type-1];
+    }
+  `+source.slice(blockEnd);
   return source.slice(0,start).replace('export const qrcode =', `
     let encoder;
     export default function qr(type,level) { return (encoder ??= init())(type,level); }
@@ -98,6 +112,36 @@ function withoutAnalytics(source) {
     'throw Error("Unexpected TonConnect analytics mode");\n' + source.slice(end);
 }
 
+// Keep all 34 wallets from the pinned SDK. The ordinary remote-list path
+// shouldn't construct a second directory, bridge objects and feature arrays.
+// Fold recurring JSON fields at build time. Expand only on the first failure.
+function lazyWalletDirectory(source) {
+  const block = source.match(/^const FALLBACK_WALLETS_LIST = (\[[^;]+\]);$/m);
+  const read = 'walletsList = FALLBACK_WALLETS_LIST;';
+  if (!block || source.split(read).length !== 2 || source.split('FALLBACK_WALLETS_LIST').length !== 3)
+    throw Error('Review TonConnect fallback directory');
+  const list = JSON.parse(block[1].replaceAll("'",'"').replace(/([\s{])(\w+): /g,'$1"$2": '));
+  const data = JSON.stringify(list);
+  const fields = /"features":\[.+?\}\]|"platforms":\[.+?\]|"type":"\w+","\w+":|"\w+":(?:"https:\/\/)?/g;
+  const keys = [...new Set(data.match(fields))].filter(key=>data.split(key).length>3);
+  const packed = data.replace(fields,key=>keys.includes(key)?'|'+String.fromCharCode(65+keys.indexOf(key)):key);
+  if (list.length !== 34 || keys.length > 26 || packed.replace(/\|[A-Z]/g,key=>keys[key.charCodeAt(1)-65]) !== data)
+    throw Error('Review TonConnect fallback fields');
+  return source.replace(block[0],'let FALLBACK_WALLETS_LIST;').replace(read,()=>`
+    const keys=${JSON.stringify(keys)};
+    walletsList = FALLBACK_WALLETS_LIST ??= JSON.parse(${JSON.stringify(packed)}
+      .replace(/\\|[A-Z]/g,key=>keys[key.charCodeAt(1)-65]));`);
+}
+
+// Console removal already makes all six pinned loggers no-ops. Empty
+// declarations let esbuild drop their rest arrays and literal messages
+// while retaining any argument evaluations with side effects.
+function omitWalletLogs(source) {
+  const loggers = /^function (log(?:Debug|Error|Warning))\(\.\.\.args\) \{[\s\S]*?^\}/gm;
+  if (source.match(loggers)?.length !== 3) throw Error('Review TonConnect logging');
+  return source.replace(loggers,'function $1(){}');
+}
+
 // @tonconnect/ui 6.2.1 can expand 'back' to the entire launch URL. Its SDK
 // 5.1.2 also caches the raw Telegram fragment outside the connector's storage.
 // Apply narrow, version-checked substitutions only in the wallet bundle.
@@ -117,14 +161,22 @@ function privateWalletLinks(b) {
     // directory fetch from opening a new modal. Check this attempt once,
     // before it can start either the embedded or external flow.
     const lookup = 'const walletsList = yield this.getWallets();';
-    if ([fonts,touch,icons,lookup].some(snippet=>source.split(snippet).length !== 2)) throw Error('Review TonConnect UI resources');
+    // getResult() also matches CPU and rendering engine, neither of which
+    // the picker consumes. Retain the full device, browser and OS rules.
+    const agent = 'const results = new UAParser().getResult();';
+    // The pinned style parser removes the same comments once per CSS
+    // declaration. Strip them once per input while retaining parser order.
+    const scan = 'for (; t4 = l.exec(e3.replace(a, "")); )';
+    if ([fonts,touch,icons,lookup,agent,scan].some(snippet=>source.split(snippet).length !== 2)) throw Error('Review TonConnect UI resources');
     const contents = source.replaceAll(fallback,"options.returnStrategy = 'none';")
       .replace(fonts,'').replace(icons,'')
+      .replace(scan,'for (e3=e3.replace(a,""); t4=l.exec(e3); )')
+      .replace(agent,'const ua=new UAParser(),results={browser:ua.getBrowser(),os:ua.getOS(),device:ua.getDevice()};')
       .replace(lookup,lookup+' if (options?.signal?.aborted) throw new Error("Wallet connection cancelled");')
       .replace(touch,'document.body.addEventListener("touchstart",()=>{},{passive:true});');
     if (source.split(fallback).length-1 !== 9 || contents.includes('location.href')) throw Error('Review TonConnect return URLs');
     ui = true;
-    return {contents,loader:'js'};
+    return {contents:omitWalletLogs(contents),loader:'js'};
   });
   b.onLoad({filter:/\/@tonconnect\/sdk\/lib\/esm\/index\.mjs$/},async ({path})=>{
     const source = await readFile(path,'utf8');
@@ -136,12 +188,22 @@ function privateWalletLinks(b) {
     const write = '.setItem(LAUNCH_PARAMS_STORAGE_KEY, JSON.stringify(initParams))';
     if (source.split(read).length !== 2 || source.split(write).length !== 2 ||
         source.split('LAUNCH_PARAMS_STORAGE_KEY').length !== 4) throw Error('Review TonConnect launch storage');
-    const contents = withoutAnalytics(source).replace(read,'null').replace(write,'.removeItem(LAUNCH_PARAMS_STORAGE_KEY)');
+    const contents = withoutAnalytics(lazyWalletDirectory(source)).replace(read,'null').replace(write,'.removeItem(LAUNCH_PARAMS_STORAGE_KEY)');
     sdk = true;
-    return {contents,loader:'js'};
+    return {contents:omitWalletLogs(contents),loader:'js'};
   });
   b.onEnd(()=>{ if (!ui || !sdk) throw Error('Missing TonConnect privacy checks'); });
 }
+// After shader compaction, the 1,206 lines indented by four or more
+// spaces in the pinned UI are inside CSS templates. Match their complete
+// text before removing spaces. Preserve all newlines and license notices.
+function compactWalletStyles(code) {
+  const lines = code.match(/^ {4,}.*$/gm);
+  if (digest(JSON.stringify(lines)) !== '4d6a10bf505441bf5218ccec3790a266fd11506e526d0b953d8893e504320cd6')
+    throw Error('Review TonConnect CSS indentation');
+  return code.replace(/^ {4,}/gm,'');
+}
+
 // The four plain GLSL literals in TonConnect UI 6.2.1 contain indentation
 // and ordinary line comments. Keep every line, directive, JS byte outside
 // these literals and all licenses. Review new SDK or compiler output first.
@@ -162,9 +224,14 @@ async function compile(surface,entry,direct=false) {
     ...(entry==='transactions/wallet.js' ? {drop:['console']} : {}),
     define:{__A9_TRANSACTION_UI__:'true',
       __A9_NETWORK__:'"mainnet"',__A9_SURFACE__:JSON.stringify(surface),__A9_DIRECT_CHECKOUT_V1__:String(surface==='web' && direct)},
-    plugins:[{name:'candidate-only',setup(b){
+    plugins:[publicRewards,{name:'candidate-only',setup(b){
       if (entry === 'transactions/wallet.js') privateWalletLinks(b);
-      if (entry === 'js/live.js') b.onLoad({filter:/\/js\/vendor\/qrcode\.mjs$/},async ({path})=>({
+      if (entry === 'js/live.js') b.onResolve({filter:/^\.\/poster-art\.js$/},args=>{
+        if (args.importer !== resolve(root,'transactions/poster.js') || args.kind !== 'dynamic-import')
+          throw Error('Unexpected poster import');
+        return {path:'./poster-art.js',external:true};
+      });
+      if (entry === 'transactions/poster-art.js') b.onLoad({filter:/\/js\/vendor\/qrcode\.mjs$/},async ({path})=>({
         contents:posterMatrix(await readFile(path,'utf8')),loader:'js'
       }));
       b.onResolve({filter:/^\.\/experience\.js$/},()=>({path:resolve(root,'transactions/experience.js')}));
@@ -177,9 +244,9 @@ async function compile(surface,entry,direct=false) {
       }
     }}]});
   for(const [path,input] of Object.entries(result.metafile.inputs)) {
-    if (path !== 'transactions/poster.js' && input.imports.some(i=>i.path==='js/vendor/qrcode.mjs'))
+    if (path !== 'transactions/poster-art.js' && input.imports.some(i=>i.path==='js/vendor/qrcode.mjs'))
       throw Error('Review additional QR consumer: '+path);
-    if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
+    if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','./poster-art.js','<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
   }
   if(result.warnings.length || result.outputFiles.length!==1) throw Error('Review bundle');
   const code = result.outputFiles[0].text;
@@ -193,24 +260,25 @@ async function compile(surface,entry,direct=false) {
         result.metafile.inputs[enabled?'transactions/client-mini.js':'transactions/client.js'])
       throw Error('Unexpected checkout surface');
   }
-  return entry === 'transactions/wallet.js' ? compactWalletShaders(code) : code;
+  return entry === 'transactions/wallet.js' ? compactWalletStyles(compactWalletShaders(code)) : code;
 }
-export async function transactions({surface,out,direct=false}) {
+export async function transactions({surface,out,direct=false,standalone=false}) {
+  if (typeof standalone !== 'boolean') throw Error('Expected boolean standalone flag');
   if (typeof direct !== 'boolean') throw Error('Expected boolean direct flag');
-  if (surface!=='both') return buildSurface(surface,out,direct);
+  if (surface!=='both') return buildSurface(surface,out,direct,undefined,standalone);
   if (!out?.trim()) throw Error('Expected a new directory');
   const dir=resolve(out);
   await mkdir(dir);
   try {
     // Share static inputs only. Client compilation and the unused-selector
     // check still run separately for each surface.
-    const [assets,wallet,css,webClient,miniClient]=await Promise.all([
-      commonAssetsFor('mainnet'),compile('web','transactions/wallet.js'),transactionStyles(),
+    const [assets,wallet,art,css,webClient,miniClient]=await Promise.all([
+      commonAssetsFor('mainnet'),compile('web','transactions/wallet.js'),compile('web','transactions/poster-art.js'),transactionStyles(),
       compile('web','js/live.js',direct),compile('mini','js/live.js'),
     ]);
-    const shared={assets,wallet,css,styles:{},web:webClient,mini:miniClient};
-    const web=await buildSurface('web',resolve(dir,'web'),direct,shared);
-    const mini=await buildSurface('mini',resolve(dir,'mini'),false,shared);
+    const shared={assets,wallet,art,css,styles:{},web:webClient,mini:miniClient};
+    const web=await buildSurface('web',resolve(dir,'web'),direct,shared,standalone);
+    const mini=await buildSurface('mini',resolve(dir,'mini'),false,shared,standalone);
     return {web,mini};
   } catch(error) {
     await rm(dir,{recursive:true,force:true});
@@ -222,6 +290,7 @@ async function transactionStyles() {
   const [quest,details,pages,wide,...common] = await Promise.all([
     'quest-mini.css','mini-details.css','mini-pages.css','mini-wide.css',
     'transactions/style.css','transactions/dashboard.css','transactions/flagship.css','transactions/motion.css',
+    'transactions/visual/base.css','transactions/visual/phone.css',
   ].map(path=>readFile(resolve(root,path),'utf8')));
   // Both releases share a sheet. At fractional widths above 760px only Mini
   // keeps the sheet controls. :where preserves the original selector weights.
@@ -230,17 +299,43 @@ async function transactionStyles() {
   return compactStyle([quest,phone,desktop,...common].join('\n'));
 }
 
-async function buildSurface(surface,out,direct,shared) {
+import {boxFilmAssets} from './box-film-assets.mjs';
+// The transaction Worker already serves the four public document routes.
+// Keep one stamped copy per language. Only the two light requests use this
+// pure transform. The generated HTML must equal the original in every byte.
+function lightPaper(html,en) {
+  const page=html.replace('class=""','class="light"').replaceAll('theme=dark','theme=light');
+  return en ? page
+    .replace('href="/greenpaper/">中文','href="/greenpaper/light/">中文')
+    .replace('href="/greenpaper/en-light/">Light','href="/greenpaper/en/">Dark')
+    .replace('href="/terms/en/"','href="/terms/en-light/"')
+    .replace('href="/privacy/en/"','href="/privacy/en-light/"')
+    : page
+    .replace('href="/greenpaper/en/">English','href="/greenpaper/en-light/">English')
+    .replace('href="/greenpaper/light/">浅色','href="/greenpaper/">深色')
+    .replace('href="/terms.html"','href="/terms/light/"')
+    .replace('href="/privacy.html"','href="/privacy/light/"');
+}
+
+// An independent PWA host serves these assets. Keep the normal Web and Mini builders unchanged.
+export function collectPwaWeb() {
+  return buildSurface('web','pwa-memory',true,undefined,true,true);
+}
+async function buildSurface(surface,out,direct,shared,standalone,collectOnly=false) {
   const network='mainnet';
-  const [files,wallet,css]=await Promise.all([
+  const [files,wallet,art,css]=await Promise.all([
     collectAssets({network,surface,out},()=>shared?.[surface] ?? compile(surface,'js/live.js',direct),shared?.assets),
     shared?.wallet ?? compile(surface,'transactions/wallet.js',direct),
+    shared?.art ?? compile(surface,'transactions/poster-art.js'),
     shared?.css ?? transactionStyles(),
   ]);
   const compiled=files.get('live.js');
   if (!compiled.includes('/api/wallet/signing-review') || !compiled.includes('/api/auth/ton-proof/verify')) throw Error('Missing client');
   files.set('wallet.js',wallet);
-  // Only local visual layers. No extra public paths, imports or CSP sources.
+  files.set('poster-art.js',art);
+  // No film assets on read-only pages. Keep the payment and initial page bundles independent.
+  for (const name of boxFilmAssets) files.set(name,shared?.previous?.files.get(name) ?? await readFile(resolve(root,name)));
+  const filmPaths=boxFilmAssets.map(name=>JSON.stringify('/'+name)).join(',')+',';
   const web = surface==='web';
   files.set('live.css',files.get('live.css')+css);
   if (web) {
@@ -249,23 +344,40 @@ async function buildSurface(surface,out,direct,shared) {
     files.set('tonconnect-manifest.json',JSON.stringify({...manifest,url,termsOfUseUrl:url+'/terms.html',privacyPolicyUrl:url+'/privacy.html'}));
   }
   const connect="connect-src 'self' https://api.a9.lat https://config.ton.org https://raw.githubusercontent.com https://bridge.tonapi.io https://bridge.ton.space https://bridge.tonkeeper.com";
-  const policy = s=>s.replace("connect-src 'self'",connect).replace("img-src 'self' data:", "img-src 'self' data: https:");
+  const policy = s=>s.replace("connect-src 'self'",connect+"; media-src 'self'").replace("img-src 'self' data:", "img-src 'self' data: https:");
   // Render the transaction shell before the first module, using the same geometry as the live view.
   const {questFrame}=await import('./transactions/dashboard.js');
   const recoveryFrame = web && direct ? '<p id="direct-recovery" class="direct-recovery" role="status" hidden></p>' : '';
   files.set('index.html',policy(files.get('index.html')).replace('<html ',web?'<html ':'<html data-mini ').replace('<head>', '<head><style>html{background:#03090c}</style>')
     .replace(/<main id="app"[^>]*>.*?<\/main>/,'<main id="app" tabindex="-1">'+questFrame(zh=>zh)+recoveryFrame+'</main>'));
 
-  const versions = await versionAssets(files,shared?.styles);
-  const [settings,handler]=workerParts(network,surface,versions);
+  // The theme toggle disables the accent sheet in light mode. Keep the shared
+  // grid, focus treatment and reader typography active in both themes.
+  const styles=shared?.styles ?? {};
+  styles.readability ??= await compactStyle(await readFile(resolve(root,'transactions/visual/reader.css'),'utf8'));
+  const finish=await compactStyle(await readFile(resolve(root,'transactions/visual/finish.css'),'utf8'));
+  const fingerprint=createHash('sha256').update(finish).digest('hex').slice(0,16);
+  const versions = await versionAssets(files,styles);
+  versions['/finish.css']=fingerprint;
+  files.set('finish.css',finish);
+  files.set('index.html',files.get('index.html').replace('</head>',
+    '<link rel="stylesheet" data-finish href="./finish.css?v='+fingerprint+'">\n</head>'));
+  for (const en of [false,true]) {
+    const src=en?'greenpaper/en/index.html':'greenpaper/index.html';
+    const target=en?'greenpaper/en-light/index.html':'greenpaper/light/index.html';
+    if (lightPaper(files.get(src),en)!==files.get(target)) throw Error('Review paper variant: '+target);
+    if (!standalone) files.delete(target);
+  }
+  const [settings,handler]=workerParts(network,surface,versions,standalone?null:lightPaper);
   const worker=policy(settings)
-    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/wallet.js",'+(web?'"/tonconnect-manifest.json",':''))
+    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/finish.css","/wallet.js","/poster-art.js",'+filmPaths+(web?'"/tonconnect-manifest.json",':''))
     .replace("object-src 'none'", "object-src 'none'; frame-ancestors "+(web?"'none'":"https://web.telegram.org https://*.telegram.org"));
   if(!worker.includes('"/wallet.js"') || !worker.includes('frame-ancestors') || !worker.includes(connect)) throw Error('Review Pages policy');
   const resultCode = await transform(handler,{format:'esm',minify:true,charset:'utf8',target:'es2022',
     define:web ? {} : {CANONICAL:'null'}});
   if (resultCode.warnings.length) throw Error('Review Pages handler');
   files.set('_worker.js',worker + resultCode.code);
+  if (collectOnly) return files;
   const result = await writeTree(files,out,network,surface,shared?.previous);
   if (shared && web) shared.previous={dir:out,files};
   // D-02: deterministic per-package version/hash manifest next to (not inside) the tree.
@@ -273,6 +385,6 @@ async function buildSurface(surface,out,direct,shared) {
   return { ...result, version: manifest.version, treeSha256: manifest.treeSha256, manifest: manifestPath };
 }
 if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const {values}=parseArgs({options:{surface:{type:'string'},out:{type:'string'},direct:{type:'boolean',default:false}}});
+  const {values}=parseArgs({options:{surface:{type:'string'},out:{type:'string'},direct:{type:'boolean',default:false},standalone:{type:'boolean',default:false}}});
   console.log(await transactions(values));
 }

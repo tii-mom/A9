@@ -283,7 +283,8 @@ export class PresalePayoutRunner {
       if (!reconcileOnly) {
         gapPending = false;
         if (typeof this.engine.releaseExpiredOrRefundedReservations === 'function') {
-          summary.reservationsReleased = await this.engine.releaseExpiredOrRefundedReservations(nowSec, {
+          // Scans that cross a deadline do not prove coverage past their start.
+          summary.reservationsReleased = await this.engine.releaseExpiredOrRefundedReservations(baseSec, {
             budgetLedger: this.engine.budgetLedger || null,
           });
           if (canUseCursor) {

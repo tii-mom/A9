@@ -1,12 +1,15 @@
 import {experience} from './experience.js';
 import './route-metadata.js';
+import {installFinish} from '../transactions/visual/finish.js';
 import {installGuide} from './install.js';
 import {loadPublicData,samePublicRows} from './public-data.js';
 import {a9Line, a9Markup, scale, usd} from './money.js';
 import {bindSheet, captureNavigation, enterView, cardFace, icon, paperLink, paperPath, policyLinks, questHeading, ticketArt} from './primitives.js';
 import {roundGuide} from './round-guide.js';
+import {bindBoxTabs} from './box-offer.js';
 import {market, chestDetail, updateTrade} from './live-market.js';
 
+if (__A9_TRANSACTION_UI__) installFinish();
 const app = document.querySelector('#app');
 const header = document.querySelector('#header');
 const modal = document.querySelector('#modal');
@@ -44,7 +47,7 @@ const refundNote = () => t('有效本金可申请全额退回。','You can claim
 const isActive = r => ['STAKING_OPEN','OBSERVING','UNOPENED'].includes(r.state);
 const now = () => data.serverTime + performance.now() - received;
 
-let headerStyle, guestButton;
+let headerStyle, walletMarkup;
 function head(tab) {
   const selected = navItems.findIndex(item => item[0] === tab);
   const name = selected < 0 ? t('战队','Squad') : navItems[selected][2]();
@@ -64,7 +67,13 @@ function head(tab) {
     }
     if (__A9_TRANSACTION_UI__) {
       const button = header.querySelector('[data-wallet]');
-      if (account !== guestButton || button.matches('[data-linked],[aria-busy]')) button.outerHTML = account;
+      // Only the short label is rendered. Clicks read the current session
+      // through the header. Keep keyboard focus on unchanged controls,
+      // but replace a changed account or a transient login state.
+      if (account !== walletMarkup || button.hasAttribute('aria-busy')) {
+        button.outerHTML = account;
+        walletMarkup = account;
+      }
     }
     return name;
   }
@@ -80,7 +89,7 @@ function head(tab) {
       ${__A9_TRANSACTION_UI__ ? account : `<button data-action="network" class="account">${net}${t('只读','Read only')}</button>`}
     </div></div>`;
   headerStyle = style;
-  if (__A9_TRANSACTION_UI__) guestButton = header.querySelector('[data-wallet]:not([data-linked],[aria-busy])') ? account : undefined;
+  if (__A9_TRANSACTION_UI__) walletMarkup = account;
   return name;
 }
 
@@ -295,8 +304,8 @@ function errorView(code) {
     details:t('服务暂未响应，请稍后重试。','The service did not respond. Please retry later.')};
   if (code === 'NETWORK_MISMATCH' || code === 'PROTOCOL_MISMATCH') return {title:t('数据与规则不符','Data does not match the rules'),
     details:t('已停止展示与当前规则不一致的数据，请稍后重试。','Data that does not match the current rules is not shown. Please retry later.')};
-  if (code === 'STALE_ROUND' || code === 'STALE_CONFIG') return {prep:true, title:t('数据已过期','Data expired'),
-    details:t('正在重新核对最新数据，过期数值已清除。','Re-checking the latest data. Expired values have been cleared.')};
+  if (code === 'STALE_ROUND' || code === 'STALE_CONFIG') return {prep:true, title:location.hash.startsWith('#/market')?t('市场报价已过期','Quotes expired'):t('本轮数据已过期','Round data expired'),
+    details:location.hash.startsWith('#/market')?t('已清除旧报价，正在核对最新挂单。','Old quotes cleared. Rechecking listings.'):t('已清除过期数据，正在重新核对。本轮结果以核对后为准。','Re-checking the latest data. Expired values have been cleared.')};
   if (code === 'ROUND_MISMATCH') return {title:t('轮次正在切换','Round changing'),
     details:t('轮次正在同步，请稍后重试。','The round is changing. Please retry.')};
   return {title:t('服务暂不可用','Service unavailable'),
@@ -336,7 +345,7 @@ function showReadStatus() {
   app.prepend(hint);
 }
 
-let paintedHash, sheetReturn;
+let paintedHash, sheetReturn, sheetActive = false;
 function render(repaint = false, match = route(), previous) {
   // The empty Quest skeleton has no draft or focus target. Reading scrollY
   // here would force a layout of the placeholder just before replacing it.
@@ -396,6 +405,7 @@ modal.addEventListener('close',()=>{
   if (modal.open) return;
   const target = sheetReturn;
   sheetReturn = null;
+  sheetActive = false;
   resetSheet();
   modal.replaceChildren();
   // Let native focus restoration and any later focus choice win.
@@ -413,7 +423,10 @@ function show(title,html,back='',opener) {
         .find(selector=>opener.closest(selector));
     sheetReturn = section && {hash:location.hash, selector:section+' [data-action='+opener.dataset.action+']'};
   }
-  resetSheet();
+  // Skip the synchronous animation query on a fresh sheet. Reset when
+  // replacing a sheet, even before its queued close event has run.
+  if (sheetActive) resetSheet();
+  sheetActive = true;
   modal.innerHTML = `<div class="sheet"><div class="sheet-head">
     ${back ? `<button class="circle return" data-action="history" data-restore="${back}" aria-label="${t('返回往期战报','Back to past rounds')}">${icon('arrowLeft',19)}</button>` : ''}
     <h2 id="modal-title">${title}</h2>
@@ -461,14 +474,16 @@ function report(r,fromList) {
     `</div><section class="round-times"><h3 class="between">${t('轮次时间线','Timeline')}<small>UTC+8</small></h3>
     ${events.map(([name,ms])=>`<div class="between${ms && ms<=at?' elapsed':''}"><span>${name}</span><b>${date(ms)}</b></div>`).join('')}</section>
     <p class="live-note">${t('开轮基准价仅供对照，暂无实时行情。','The opening price is a reference. Live pricing is unavailable.')}</p>`,fromList ? r.roundId : '');
+  experience?.teamReturn(modal.querySelector('.sheet'));
 }
 
 // A launch or login return can only open this read-only detail sheet.
-function openChest(id) {
-  const sku = data?.skus.find(s=>s.skuId === id);
+function openChest(id,recover=false,quantity) {
+  const sku = data?.skus.find(s=>s.skuId === id) || (recover && data?.legacySkus?.find(s=>s.skuId===id));
   if (!sku) return;
-  show(t(sku.zh,sku.en),chestDetail(sku,t,experience && data.config));
-  experience?.chest({sku,t,modal,data,render});
+  show(t(sku.zh,sku.en),chestDetail(sku,t,(experience || sku.blindRewards) && data.config));
+  experience?.chest({sku,t,modal,data,render,quantity});
+  bindBoxTabs(modal);
 }
 
 document.addEventListener('click',e=>{
@@ -533,7 +548,18 @@ document.addEventListener('click',e=>{
   if (action === 'refresh') { modal.close(); refresh(true); }
   if (!data) return;
   if (__A9_TRANSACTION_UI__ && action === 'round-info') show(t('冲关详情','Round details'),quest(true));
-  if (__A9_TRANSACTION_UI__ && action === 'chest-info') show(t('宝箱详情','Chest details'),experience.catalogSummary(data.skus,t));
+  if (__A9_TRANSACTION_UI__ && action === 'chest-info') {
+    const blind=data.skus.some(s=>s.blindRewards);
+    const stock=blind && data.config?.network==='mainnet'
+      ? `<button type="button" class="btn wide bo-supply-link" data-action="box-supply">${t('查看冲关卡库存','View card supply')} ${icon('chevronRight',16)}</button>` : '';
+    return show(blind?t('秘境详情','Realm details'):t('宝箱详情','Chest details'),experience.catalogSummary(data.skus,t)+stock);
+  }
+  if (__A9_TRANSACTION_UI__ && action === 'box-supply' && data.config?.network==='mainnet') {
+    show(t('冲关卡库存','Card supply'),`<div class="bo-supply"><p>${t('库存数据暂未获取','Supply data unavailable')}</p></div>
+      <button type="button" class="btn wide" data-action="chest-info">${icon('arrowLeft',16)} ${t('返回秘境详情','Back to realm details')}</button>`);
+    experience.supplyPanel(modal.querySelector('.bo-supply'),t);
+    return;
+  }
   if (mode && mode !== chartMode) {
     chartMode = mode;
     button.closest('.public-chart').outerHTML=chart(data);
@@ -607,7 +633,8 @@ async function refresh(reset = false, manual = false) {
     const changed = !data || (experience && transactionView(data) !== transactionView(update)) ||
       data.roundId !== update.roundId || data.state !== update.state ||
       data.poolRemainingRaw !== update.poolRemainingRaw ||
-      !samePublicRows(data.rounds,update.rounds) || !samePublicRows(data.skus,update.skus);
+      !samePublicRows(data.rounds,update.rounds) || !samePublicRows(data.skus,update.skus) ||
+      !samePublicRows(data.legacySkus,update.legacySkus);
     retries = 0;
     retryUntil = 0;
     retrying = false;
@@ -674,6 +701,9 @@ header.addEventListener('mousedown',event=>{
 });
 window.addEventListener('hashchange',()=>{
   if (paintedHash === location.hash) return;
+  // Read the old position before changing the DOM. A no-op scroll after
+  // mount would synchronously lay out the entire loading view.
+  const scrolled = window.scrollY || window.scrollX;
   const glide = captureNavigation();
   const match = route();
   const withinMarket = match.route.tab === 'market' && app.querySelector('.m-live');
@@ -699,7 +729,7 @@ window.addEventListener('hashchange',()=>{
   render(false,match);
   glide?.();
   if (!withinMarket) enterView(app);
-  window.scrollTo(0,0);
+  if (scrolled) window.scrollTo(0,0);
 });
 document.addEventListener('visibilitychange',()=>document.hidden ? stop() : refresh(true));
 window.addEventListener('offline',()=>{ stop(); clear('OFFLINE'); });

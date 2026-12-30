@@ -185,7 +185,9 @@ export function demoBuildVaultTickets(state, nowSec = Math.floor(Date.now() / 10
     let claimableRewardRaw = 0n;
 
     if (!forfeited) {
-      const elapsed = Math.max(0, Math.min(vestingSeconds, curNowSec - vestingStartAt));
+      // In the isolated cycle lab one completed round advances the release schedule by seven days.
+      const age=c.cycleVesting&&Number.isSafeInteger(state.simSettled)?(state.simSettled-c.round)*604800:curNowSec-vestingStartAt;
+      const elapsed = Math.max(0, Math.min(vestingSeconds, age));
       vestedNow = vestingPrincipalRaw > 0n
         ? (vestingPrincipalRaw * BigInt(elapsed)) / BigInt(vestingSeconds)
         : 0n;
@@ -245,7 +247,7 @@ export function demoTicket(state, at, address) {
   return tickets.find(t=>t.canClaim) ?? tickets.find(t=>t.pending) ?? tickets[0];
 }
 
-function syncDemoVaultSummary(state, nowSec = Math.floor(Date.now() / 1000)) {
+export function syncDemoVaultSummary(state, nowSec = Math.floor(Date.now() / 1000)) {
   const tickets = demoBuildVaultTickets(state, nowSec);
   let claimable = 0n;
   let locked = 0n;
@@ -578,7 +580,7 @@ export function demoConsumeStakeCards(cardIds = [], roundId = 3, state = null, e
   if (targets.length !== ids.length) throw new Error('所选冲关卡状态已变更，请重新选卡');
   const addNewbie = targets.filter((c) => c.sourceKind === 'NEWBIE_FREE').length;
   if (usedNewbie + addNewbie > 1) {
-    throw new Error('每轮最多使用 1 张新人卡，其余卡槽请使用可交易冲关卡');
+    throw new Error('每轮最多使用 1 张新人卡，其余卡槽请使用其他类型的冲关卡');
   }
   const now = Math.floor(Date.now() / 1000);
   const totalFaceRaw = targets.reduce((sum, card) => sum + BigInt(card.faceValueRaw), 0n);
@@ -614,4 +616,10 @@ export function demoConsumeStakeCards(cardIds = [], roundId = 3, state = null, e
 }
 
 export { DEMO_A9_SCALE, setDemoAvailableRaw, movement, ensureDemoQuestCards };
-export { FIXED_CHEST_REWARDS, fixedChestDetails } from '../../../backend/src/paid-chest-rewards.mjs';
+export { BLIND_CHEST_TIERS, BLIND_CHEST_VERSION, blindRewardAt } from '../../../backend/src/paid-chest-rewards.mjs';
+
+// Available to this isolated demo adapter only. No production stores or credentials.
+export {makeDemoQuestCard};
+export function loadDemoCards(cards){
+  Object.assign(demoQuestCardsStore,cards);
+}

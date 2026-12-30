@@ -38,10 +38,11 @@ export function chart(mini=false) {
       <button data-action="chart-type" class="chart-type" aria-label="${typeLabel()}" title="${typeLabel()}">${icon(state.chartType==='line'?'chart':'line',18)}</button>
       </div>
     </div>
+    <div class="compact-price">${t('模拟现价','Demo price')} <b>${usd(priceUsdE8)}</b></div>
     <div id="plot" class="plot" aria-label="${t('演示价格，UTC+8。拖动或按方向键逐点回看，按 Esc 返回最新价','Demo prices, UTC+8. Drag or use arrow keys to explore. Escape returns to the latest price.')}"></div>
     <div class="bounds"></div>
-    <div class="pass-goal"><div>${t('冲价 12 小时，至少 <b>8 个小时</b>均价达标','<b>8</b> of <b>12</b> hourly averages to pass')}</div>
-      <div class="chart-source"><span>${t('演示行情','Demo')}</span>
+    <div class="pass-goal"><div>${t('12 小时内，至少 <b>8 小时</b>均价达标','<b>8</b> of <b>12</b> hourly averages to pass')}</div>
+      <div class="chart-source"><span>${t('模拟行情','Demo')}</span>
         <button hidden title="${t('返回最新价','Return to latest price')}" aria-label="${t('返回最新价','Return to latest price')}">${icon('x',15)}</button>
       </div></div>
   </section>`;
@@ -122,7 +123,7 @@ export function draw(animate=false) {
     const badge=plot.parentElement.querySelector('.growth');
     const readout=badge.querySelector('span');
     const source=plot.parentElement.querySelector('.pass-goal span');
-    source.textContent=t('演示行情','Demo');
+    source.textContent=t('模拟行情','Demo');
     source.nextElementSibling.hidden=true;
     source.nextElementSibling.onclick=null;
     badge.classList.remove('comparing','reading');

@@ -6,8 +6,10 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CHEST_MALL_CATALOG } from '../backend/src/chest-engine.mjs';
+import { CHEST_MALL_CATALOG, ALL_CHEST_CATALOG, BLIND_CHEST_CATALOG } from '../backend/src/chest-engine.mjs';
 import { FIXED_CHEST_REWARDS } from '../backend/src/paid-chest-rewards.mjs';
+import { listVault, openVault } from '../backend/src/blind-vault.mjs';
+import { upgradeVault } from '../backend/db/drafts/direct-upgrade.mjs';
 import { initLocal } from '../backend/db/init-local.mjs';
 import { createSqliteFileD1 } from '../backend/src/d1-http-client.mjs';
 import { createPayoutDaemon } from '../backend/src/payout-daemon.mjs';
@@ -37,8 +39,9 @@ function syntheticReceipt(payout, hot, master) {
 }
 
 export async function runSimulatedFlow({ workDir = null, keep = false, skuId = 'chest_bronze' } = {}) {
-  const pack = CHEST_MALL_CATALOG[skuId];
-  const expectedTiers = FIXED_CHEST_REWARDS[skuId].guaranteed.flatMap(({tier, count}) => Array(count).fill(tier)).sort();
+  const pack = ALL_CHEST_CATALOG[skuId];
+  const reward = pack.blindRewards?.at(-1);
+  const expectedTiers = (reward?.cards ?? FIXED_CHEST_REWARDS[skuId].guaranteed).flatMap(({tier, count}) => Array(count).fill(tier)).sort();
   const dir = workDir ? resolve(workDir) : await mkdtemp(join(tmpdir(), 'a9-drill-'));
   if (workDir) await mkdir(dir, { recursive: true });
   const dbFile = join(dir, 'ledger.sqlite');
@@ -54,6 +57,7 @@ export async function runSimulatedFlow({ workDir = null, keep = false, skuId = '
   try {
     initLocal(dbFile);
     DB = createSqliteFileD1(dbFile);
+    if (reward) await upgradeVault(DB);
     const state = { transfers: [], sends: 0, confirmed: false, outage: false };
     const tc = {
       async fetchInboundTransfersSince() {
@@ -67,6 +71,7 @@ export async function runSimulatedFlow({ workDir = null, keep = false, skuId = '
       fetchHotWalletPayoutDebitLt: async () => '99',
     };
     const env = {
+      A9_CHEST_REWARD_VERSION: pack.chestRewardVersion,
       A9_SQLITE_PATH: ':memory:', A9_NETWORK: 'testnet', A9_PROTOCOL_VERSION: 'v17.5',
       TONCENTER_API_BASE: 'https://offline.invalid/api/v2',
       A9_PRESALE_OPEN: '1', A9_PRESALE_HOT_WALLET_NAME: 'drill',
@@ -88,7 +93,9 @@ export async function runSimulatedFlow({ workDir = null, keep = false, skuId = '
 
     // 1) 模拟下单 + 付款。
     const daemon = makeDaemon();
-    const intent = { skuId, idempotencyKey: 'drill-flow-' + skuId };
+    if (reward) daemon.presaleEngine.randomFn = () => 0.9999;
+    const owner = {walletKey:BUYER,network:'testnet',accountId:'offline-buyer'};
+    const intent = { skuId, ...(reward ? {quantity:1,tgUserId:owner.accountId} : {}), idempotencyKey: 'drill-flow-' + skuId };
     const order = await daemon.presaleEngine.createOrderIntent(BUYER, null, now, intent);
     const retry = await daemon.presaleEngine.createOrderIntent(BUYER, null, now, intent);
     if (retry.orderId !== order.orderId || retry.payTonNano !== pack.totalPayNano) fail('intent_replay', skuId);
@@ -104,8 +111,21 @@ export async function runSimulatedFlow({ workDir = null, keep = false, skuId = '
     };
     state.transfers = [inboundTx];
     const tick1 = await daemon.runOnce(now + 2);
-    if (tick1.presale.errors.length || tick1.presale.paid !== 1 || state.sends !== 1) {
-      fail('order-payment-delivery', JSON.stringify({ errors: tick1.presale.errors, paid: tick1.presale.paid, sends: state.sends }));
+    let delivery = tick1.presale;
+    if (reward) {
+      const engine = daemon.presaleEngine;
+      const item = (await listVault(engine.repo,owner))[0];
+      if (state.sends || item?.status!=='SEALED' || item.reward!==null) fail('sealed',skuId);
+      const args = [engine,owner,[{orderId:order.orderId,number:1}],'drill-opening',now+2];
+      const {openingId} = await openVault(...args);
+      if ((await openVault(...args)).openingId!==openingId) fail('opening_replay',skuId);
+      stages.push('sealed','single_opening');
+      const opened = await daemon.runOnce(now + 3);
+      delivery = opened.presale;
+      if (opened.presale.errors.length) fail('opening',JSON.stringify(opened.presale.errors));
+    }
+    if (tick1.presale.errors.length || delivery.paid !== 1 || state.sends !== 1) {
+      fail('order-payment-delivery', JSON.stringify({ errors: tick1.presale.errors, paid: delivery.paid, sends: state.sends }));
     }
     stages.push('order_created', 'payment_confirmed', 'a9_payout_broadcast');
 
@@ -116,10 +136,11 @@ export async function runSimulatedFlow({ workDir = null, keep = false, skuId = '
     // Keep re-presenting the same transfer across both restarts.
     state.confirmed = true;
     const interrupted = makeDaemon();
-    const originalMint = interrupted.presaleEngine.questCardEngine.mintChestCards;
-    interrupted.presaleEngine.questCardEngine.mintChestCards = async () => { throw new Error('offline interrupted job'); };
+    const mintMethod = reward ? 'mintCard' : 'mintChestCards';
+    const originalMint = interrupted.presaleEngine.questCardEngine[mintMethod];
+    interrupted.presaleEngine.questCardEngine[mintMethod] = async () => { throw new Error('offline interrupted job'); };
     await interrupted.runOnce(now + 20);
-    interrupted.presaleEngine.questCardEngine.mintChestCards = originalMint;
+    interrupted.presaleEngine.questCardEngine[mintMethod] = originalMint;
     const afterFail = await interrupted.presaleEngine.getOrder(order.orderId);
     if (afterFail.status !== 'COMPLETED' || afterFail.cardDeliveryStatus !== 'PENDING') {
       fail('card_failure_injection', JSON.stringify({ status: afterFail.status, cardDeliveryStatus: afterFail.cardDeliveryStatus }));
@@ -136,12 +157,16 @@ export async function runSimulatedFlow({ workDir = null, keep = false, skuId = '
     const doneOrder = await recovered.presaleEngine.getOrder(order.orderId);
     const cards = (await DB.prepare('SELECT tier, face_value_raw, owner_wallet_key, source_ref FROM quest_cards ORDER BY tier').all()).results;
     const quota = cards.reduce((n,c) => n + BigInt(c.face_value_raw), 0n);
-    if (cards.some((c, i) => c.tier !== expectedTiers[i] || c.source_ref !== order.orderId || c.owner_wallet_key !== BUYER)
-        || quota !== 2n * BigInt(pack.baseA9Raw)) fail('card_quota', skuId);
+    const delivered = reward && (await listVault(recovered.presaleEngine.repo,owner))[0];
+    const expectedQuota = expectedTiers.reduce((total,t)=>total+10n**BigInt(10+Number(t[1])),0n);
+    if (cards.length!==expectedTiers.length || cards.some((c, i) => c.tier !== expectedTiers[i] || c.source_ref !== order.orderId || c.owner_wallet_key !== BUYER)
+        || quota !== (reward ? expectedQuota : 2n * BigInt(pack.baseA9Raw))
+        || (reward && (delivered.status!=='DELIVERED' || delivered.reward?.a9Raw !== reward.a9Raw ||
+          delivered.reward?.rewardId !== reward.rewardId || doneOrder.status!=='COMPLETED'))) fail('card_quota', skuId);
     const inbound = (await DB.prepare('SELECT value_nano FROM presale_inbound_txs').all()).results;
     const payouts = (await DB.prepare('SELECT status, recipient, amount FROM presale_payouts').all()).results;
     if (inbound.length !== 1 || inbound[0].value_nano !== quote.payTonNano || payouts.length !== 1 ||
-        payouts[0].status !== 'CONFIRMED' || payouts[0].recipient !== BUYER || payouts[0].amount !== quote.baseA9Raw) fail('ledger', skuId);
+        payouts[0].status !== 'CONFIRMED' || payouts[0].recipient !== BUYER || payouts[0].amount !== (reward?.a9Raw ?? quote.baseA9Raw)) fail('ledger', skuId);
     if (doneOrder.cardDeliveryStatus !== 'DONE' || cards.length !== expectedTiers.length || state.sends !== 1) {
       fail('recovery', JSON.stringify({ cardDeliveryStatus: doneOrder.cardDeliveryStatus, cards: cards.length, sends: state.sends }));
     }
@@ -204,9 +229,9 @@ export async function runSimulatedFlow({ workDir = null, keep = false, skuId = '
   }
 }
 
-export async function runAllSkuFlows() {
+export async function runAllSkuFlows(catalog = CHEST_MALL_CATALOG) {
   const results = [];
-  for (const skuId of Object.keys(CHEST_MALL_CATALOG)) {
+  for (const skuId of Object.keys(catalog)) {
     const { principalNano, deliveryFeeNano, refundFeeNano, payTonNano, deliveredA9Raw, cardQuotaA9Raw, tiers,
       stages, orderId, cards, sends, summary } = await runSimulatedFlow({ skuId });
     results.push({ skuId, principalNano, deliveryFeeNano, refundFeeNano, payTonNano, deliveredA9Raw, cardQuotaA9Raw,
@@ -218,11 +243,11 @@ export async function runAllSkuFlows() {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const arg = (name, fallback = null) => { const i = process.argv.indexOf(name); return i >= 0 ? process.argv[i + 1] : fallback; };
   if (process.argv.includes('--all-skus')) {
-    const result = await runAllSkuFlows();
+    const result = await runAllSkuFlows(process.argv.includes('--legacy') ? CHEST_MALL_CATALOG : BLIND_CHEST_CATALOG);
     console.log(JSON.stringify(result, null, 2));
     process.exitCode = 0;
   } else {
-    const result = await runSimulatedFlow({ workDir: arg('--out'), keep: process.argv.includes('--keep') });
+    const result = await runSimulatedFlow({ skuId: process.argv.includes('--legacy') ? 'chest_bronze' : 'chest_v3_bronze', workDir: arg('--out'), keep: process.argv.includes('--keep') });
     if (process.argv.includes('--json')) console.log(JSON.stringify(result, null, 2));
     else {
       console.log('A9 离线全链路演练通过:', result.stages.join(' → '));

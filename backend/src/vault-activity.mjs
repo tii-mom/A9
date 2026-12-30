@@ -1,13 +1,27 @@
 import { matchesWallet, walletForms } from './wallet-lookup.mjs';
+import { ledgerBranches, ledgerItem, visibleVaultOrder } from './vault-ledger.mjs';
 import { addressAliases } from './ton-address.mjs';
 
 // Keep the branches separate to respect the D1 compound SELECT limit, but
 // read them together so a page reflects a single database snapshot.
-function prepareBranch(db, [sql, binds, paged], beforeTime, beforeId, fetchLimit) {
+function prepareBranch(db, [sql, binds, paged, probe], beforeTime, beforeId, fetchLimit) {
+  if (typeof paged === 'string') {
+    // Sort by the stored key (not the prefixed display ID) so the existing
+    // per-user listing indexes seek directly even within a tied timestamp.
+    const nativeId = beforeId.startsWith(paged) ? beforeId.slice(paged.length)
+      : beforeId > paged ? '\uffff' : '';
+    return db.prepare(`SELECT * FROM (${sql}) WHERE (time, native_id) < (?, ?)
+      ORDER BY time DESC, native_id DESC LIMIT ?`).bind(...binds, beforeTime, nativeId, fetchLimit);
+  }
   if (paged) return db.prepare(sql).bind(...binds, beforeTime, beforeId, fetchLimit, fetchLimit);
+  // Empty promotion or reward sources can skip all alias/stream setup.
+  // A zero limit is allowed only when an indexed probe in this same query
+  // proves there are no candidates, without relying on another snapshot.
+  const [exists, ...args] = probe || [];
+  const limit = exists ? `CASE WHEN EXISTS(${exists}) THEN ? ELSE 0 END` : '?';
   const wrapped = `SELECT * FROM (${sql}) WHERE time IS NOT NULL
-    AND (time, id) < (?, ?) ORDER BY time DESC, id DESC LIMIT ?`;
-  return db.prepare(wrapped).bind(...binds, beforeTime, beforeId, fetchLimit);
+    AND (time, id) < (?, ?) ORDER BY time DESC, id DESC LIMIT ${limit}`;
+  return db.prepare(wrapped).bind(...binds, beforeTime, beforeId, ...args, fetchLimit);
 }
 
 // Both order branches have the same eleven fields. Keep one bounded D1 row
@@ -21,9 +35,9 @@ function purchases(owner, binds) {
   // refund branch runs. Both LIMITs use the same bounded fetch size.
   const sql = `SELECT * FROM (WITH page AS NOT MATERIALIZED (
     SELECT o.order_id, o.created_at, o.status, o.sku_id, o.inbound_tx_hash, o.payout_tx_hash,
-      o.a9_amount_raw, o.bonus_a9_raw, o.refund_ton_nano
+      o.a9_amount_raw, CASE WHEN o.status='BOX_STORED' THEN '0' ELSE o.bonus_a9_raw END AS bonus_a9_raw, o.refund_ton_nano
     FROM presale_orders o
-    WHERE ${owner} AND (o.created_at, 'order:' || o.order_id) < (?, ?)
+    WHERE ${owner} AND ${visibleVaultOrder('o.')} AND (o.created_at, 'order:' || o.order_id) < (?, ?)
     ORDER BY o.created_at DESC, 'order:' || o.order_id DESC LIMIT ?
   ), ids AS MATERIALIZED (SELECT order_id FROM page), recent AS MATERIALIZED (
     SELECT order_id, MAX(updated_at) AS last_at FROM (
@@ -67,10 +81,9 @@ function activityItem({ id, time, category, type, detail, purchase }) {
 }
 
 // Private, read-only activity derived from persisted user-owned records.
-export async function readVaultActivity(db, { accountId, walletKey, category = 'all', cursor = null, limit = 20 }) {
+export async function readVaultActivity(db, { accountId, walletKey, category = 'all', cursor = null, limit = 20, ledger = false, network = null }) {
   if (!['all', 'chest', 'round', 'cards', 'other'].includes(category)) throw new TypeError('invalid category');
   const pageSize = Math.min(50, Math.max(1, Number.isInteger(Number(limit)) ? Number(limit) : 20));
-  const fetchLimit = pageSize + 1;
   let beforeTime = 999999999999;
   let beforeId = '\uffff';
   if (cursor) {
@@ -80,16 +93,32 @@ export async function readVaultActivity(db, { accountId, walletKey, category = '
     beforeId = match[2];
   }
 
+  if (ledger) {
+    const readLedger = async boxes => {
+      const branches = ledgerBranches(accountId, walletKey, category, beforeTime, pageSize, typeof db.batch === 'function', boxes, network);
+      return activityPage(db, branches, null, beforeTime, beforeId, pageSize, row => ledgerItem(row, walletKey));
+    };
+    let page;
+    try { page = await readLedger(true); }
+    catch (error) {
+      if (!/no such table:\s*(?:main\.)?presale_box_(?:items|openings)\b/i.test(String(error?.message || error))) throw error;
+      const records = await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('presale_box_items','presale_box_openings')").all();
+      if (records?.success === false || records?.results?.length !== 0) throw error;
+      page = await readLedger(false);
+    }
+    return { ...page, walletKey };
+  }
+
   const branches = [];
   const aliases = ['all','chest','other'].includes(category) ? addressAliases(walletKey) : [];
   let reward = null;
   if (category === 'all' || category === 'chest') {
     // The modern and legacy ownership predicates are disjoint. Each can
     // seek to the cursor independently, with no compound query or rowid list.
-    branches.push(purchases('o.wallet_key = ?', [walletKey]));
+    branches.push(purchases('o.wallet_key = ?', [walletKey, accountId, walletKey, network]));
     branches.push(purchases(
       `o.wallet_key IS NULL AND ${matchesWallet('o.wallet_address')}`,
-      [walletForms(walletKey)],
+      [walletForms(walletKey), accountId, walletKey, network],
     ));
     branches.push([
       `SELECT 'chest:' || chest_id AS id, opened_at AS time, 'chest' AS category, 'open' AS type,
@@ -172,6 +201,11 @@ export async function readVaultActivity(db, { accountId, walletKey, category = '
     }
   }
 
+  return activityPage(db, branches, reward, beforeTime, beforeId, pageSize, activityItem);
+}
+
+async function activityPage(db, branches, reward, beforeTime, beforeId, pageSize, format) {
+  const fetchLimit = pageSize + 1;
   const read = async entries => {
     const statements = entries.map(entry => prepareBranch(db, entry, beforeTime, beforeId, fetchLimit));
     const results = typeof db.batch === 'function' && statements.length > 1
@@ -198,7 +232,7 @@ export async function readVaultActivity(db, { accountId, walletKey, category = '
     return String(b.id) > String(a.id) ? 1 : (String(b.id) < String(a.id) ? -1 : 0);
   });
 
-  const items = merged.slice(0, pageSize).map(activityItem);
+  const items = merged.slice(0, pageSize).map(format);
   const last = items.at(-1);
   return { items, nextCursor: merged.length > pageSize && last ? `${last.time}:${last.id}` : null };
 }

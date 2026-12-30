@@ -1,0 +1,28 @@
+<!doctype html><html lang="zh-CN"><meta charset=utf-8><style>
+@font-face{font-family:Rubik;src:url('../../../packages/pulse/fonts/rubik-ui.woff2')}
+*{box-sizing:border-box}
+body{margin:0;background:#03090c;color:#f5fbf7;font-family:"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+main{width:1200px;height:630px;position:relative;overflow:hidden;background:radial-gradient(ellipse 530px 470px at 5% 0%,#143923,transparent),radial-gradient(ellipse 400px 470px at 79% 50%,#122127,#040a0d00),#04090c}
+header,footer{display:flex;align-items:center;position:absolute;left:64px}
+header{top:54px;gap:15px;font:750 52px Rubik;letter-spacing:-2px}
+header img{width:66px;height:66px;mix-blend-mode:lighten}
+header span{font:500 17px Rubik;letter-spacing:2px;color:#a4b5ae;border-left:1px solid #476052;padding:4px 0 4px 23px;margin-left:10px}
+h1{position:absolute;top:160px;left:64px;margin:0;font-size:55px;line-height:1.33;font-weight:800;letter-spacing:-1.6px}
+h1 span{color:#72f586}
+p{position:absolute;top:345px;margin:0;left:65px;font-size:26px;font-weight:500;line-height:1.6;color:#d1dcd9}
+aside{position:absolute;top:460px;left:65px;font-size:22px;line-height:1.46;color:#b7c5c3}
+footer{bottom:45px;font:500 24px Rubik;color:#e2ede5;gap:25px}
+footer span{font:500 19px "PingFang SC";color:#9ab1a8}
+section{position:absolute;right:39px;top:65px;display:grid;grid-template-columns:repeat(2,246px);gap:16px 8px}
+figure{margin:0;text-align:center;font-size:24px;font-weight:600;letter-spacing:1px}
+figure img{display:block;width:246px;height:205px;margin-bottom:-6px}
+</style><main>
+<header><img src="../../../packages/pulse/pwa/192.png">A9<span>PRICE-UNLOCK ON TON</span></header>
+<h1>锁仓 24H · 冲价 12H<br><span>12 段中至少 8 段达标</span></h1>
+<p>通关后可申请本金与 20% 奖金，<br>其余 80% 奖金在 14 天内逐步解锁。</p>
+<aside>未通关损失本金 5% 或 10%，提前解锁损失 15%。</aside>
+<footer>a9.lat<span>规则 · 风险 · 绿皮书</span></footer>
+<section></section></main><script>
+const names=['脉冲秘境','共振秘境','跃迁秘境','奇点秘境']
+document.querySelector('section').innerHTML=names.map((n,i)=>'<figure><img src="../../../packages/pulse/chests/realm-'+i+'.webp"><figcaption>'+n+'</figcaption></figure>').join('')
+</script>

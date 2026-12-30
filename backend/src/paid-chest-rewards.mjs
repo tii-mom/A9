@@ -29,3 +29,116 @@ export function fixedChestDetails(skuId, baseA9Raw, tiers) {
     guaranteedCardsEn: label,
   };
 }
+
+export const BLIND_CHEST_VERSION = 'blind-box-v3';
+const scale = 1_000_000_000n;
+
+// Each versioned SKU is immutable. Original orders identify the outcome by
+// amount alone. The expanded tiers pin a one-based ID as well, even when a
+// particular amount is currently unique within the tier.
+export const REALM_V10_SKUS = Object.freeze(['chest_v3_resonance','chest_v3_shift','chest_v3_prism']);
+export const hasRewardIds = skuId => REALM_V10_SKUS.includes(skuId);
+function blindTier(tier, zh, en, priceGram, referral, rows, skuId = 'chest_v3_' + tier) {
+  let last = 0;
+  const identified = hasRewardIds(skuId);
+  const blindRewards = rows.map(([weightBps, amount, counts], index) => {
+    if (!Number.isInteger(weightBps) || weightBps <= 0 || !Number.isSafeInteger(amount) || amount < last || (!identified && amount === last) ||
+        !Object.keys(counts).length || !Object.entries(counts).every(([t, q]) =>
+          /^T[1-5]$/.test(t) && Number.isSafeInteger(q) && q > 0)) throw new Error('Invalid realm row');
+    last = amount;
+    return Object.freeze({ ...(identified ? { rewardId: index + 1 } : {}), weightBps, a9Raw: String(BigInt(amount) * scale), cards: fixedCards(counts).guaranteed });
+  });
+  if (blindRewards.reduce((n, row) => n + row.weightBps, 0) !== 10_000) throw new Error('Incomplete probabilities');
+  return Object.freeze({
+    skuId, tier, zh, en, priceGram, baseA9: String(rows[0][1]), maxA9: String(last),
+    blindRewards: Object.freeze(blindRewards), referralCards: fixedCards(referral).guaranteed,
+  });
+}
+
+const originalTiers = Object.freeze([
+  blindTier('bronze', '脉冲秘境', 'Pulse Realm', '1.99', { T1: 2 }, [
+    [2500, 2000, { T2: 2 }],
+    [5000, 2500, { T2: 3 }],
+    [2000, 3000, { T2: 3, T1: 5 }],
+    [400, 4000, { T2: 5 }],
+    [100, 12500, { T3: 1 }],
+  ]),
+  blindTier('diamond', '共振秘境', 'Resonance Realm', '9.99', { T2: 2 }, [
+    [2500, 11000, { T3: 1, T2: 1 }],
+    [5000, 12000, { T3: 1, T2: 3 }],
+    [2000, 20000, { T3: 2, T2: 1 }],
+    [400, 30000, { T3: 2, T2: 10 }],
+    [100, 60000, { T3: 4, T2: 10 }],
+  ]),
+  blindTier('gold', '跃迁秘境', 'Shift Realm', '49.99', { T3: 1 }, [
+    [3000, 70000, { T3: 4, T2: 10 }],
+    [2000, 75000, { T3: 5, T2: 20 }],
+    [4000, 100000, { T4: 1 }],
+    [700, 110000, { T4: 1, T3: 1 }],
+    [200, 150000, { T4: 1, T3: 5 }],
+    [100, 500000, { T4: 1, T3: 10 }],
+  ]),
+  blindTier('legendary', '奇点秘境', 'Singularity Realm', '99.99', { T3: 2 }, [
+    [2500, 150000, { T4: 1, T3: 2, T2: 10 }],
+    [2500, 155000, { T4: 1, T3: 4, T2: 10 }],
+    [1500, 165000, { T4: 1, T3: 7, T2: 10 }],
+    [3000, 205000, { T4: 1, T3: 9, T2: 10 }],
+    [400, 350000, { T4: 2, T3: 5, T2: 10 }],
+    [100, 1100000, { T4: 2, T3: 20, T2: 10 }],
+  ]),
+]);
+
+// A sealed box stores the SKU and the award amount. Never reinterpret either
+// an old 1,100,000 receipt or the 32-slot blocks already assigned to it.
+export const SINGULARITY_SKU = 'chest_v3_singularity';
+const previous = originalTiers[3];
+const singularity = blindTier(previous.tier, previous.zh, previous.en, previous.priceGram, {T3:2},
+  previous.blindRewards.map(({weightBps,a9Raw,cards})=>[
+    weightBps, Number(BigInt(a9Raw)/scale),
+    {...(weightBps===100 ? {T5:1} : {}), ...Object.fromEntries(cards.map(c=>[c.tier,c.count]))},
+  ]), SINGULARITY_SKU);
+// Split a single existing row. Price, bonus, cards, referrals and all other
+// rows stay fixed. The original 1% Singularity jackpot already includes T5.
+const expanded = [originalTiers[1],originalTiers[2],singularity].map((pack,i) => {
+  const [target, share] = [[60000,10],[500000,50],[350000,200]][i];
+  const rows = pack.blindRewards.flatMap(({weightBps,a9Raw,cards})=>{
+    const amount = Number(BigInt(a9Raw)/scale);
+    const counts = Object.fromEntries(cards.map(c=>[c.tier,c.count]));
+    return amount === target ? [
+      [weightBps-share,amount,counts],
+      [share,amount,{T5:1,...counts}],
+    ] : [[weightBps,amount,counts]];
+  });
+  const referral = Object.fromEntries(pack.referralCards.map(c=>[c.tier,c.count]));
+  return blindTier(pack.tier,pack.zh,pack.en,pack.priceGram,referral,rows,REALM_V10_SKUS[i]);
+});
+export const BLIND_CHEST_TIERS = Object.freeze([originalTiers[0],...expanded]);
+export const BLIND_CHEST_HISTORY = Object.freeze([...originalTiers,singularity,...expanded]);
+export const vaultCardSlots = skuId => skuId===SINGULARITY_SKU || skuId===REALM_V10_SKUS[2] ? 33 : 32;
+
+export function blindChestSpec(skuId) {
+  return BLIND_CHEST_HISTORY.find(pack => pack.skuId === skuId) ?? null;
+}
+
+export function sealedReward(skuId, amount, rewardId) {
+  const rows = blindChestSpec(skuId)?.blindRewards;
+  if (!rows || hasRewardIds(skuId) !== (rewardId != null)) return null;
+  return rows.find(row=>row.a9Raw===amount && row.rewardId===(rewardId ?? undefined)) ?? null;
+}
+
+export function blindRewardForBonus(skuId, bonusA9Raw, rewardId) {
+  const spec = blindChestSpec(skuId);
+  if (!spec || !/^(0|[1-9]\d{0,35})$/.test(String(bonusA9Raw))) return null;
+  const amount = String(BigInt(spec.baseA9) * scale + BigInt(bonusA9Raw));
+  return sealedReward(skuId,amount,rewardId);
+}
+
+export function blindRewardAt(skuId, ticketBps) {
+  const spec = blindChestSpec(skuId);
+  if (!spec || !Number.isInteger(ticketBps) || ticketBps < 0 || ticketBps >= 10_000) throw new RangeError('Invalid realm ticket');
+  for (const row of spec.blindRewards) {
+    ticketBps -= row.weightBps;
+    if (ticketBps < 0) return row;
+  }
+  throw new Error('Invalid realm rewards');
+}

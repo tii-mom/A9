@@ -1,4 +1,5 @@
 import { icon as originalIcon } from './icons.js';
+import {views} from '../box-film/plate.js';
 import { a9Markup } from './money.js';
 const custom = {
   book: '<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>',
@@ -39,7 +40,82 @@ export function cardFace(tier, valueRaw, fan = false) {
   if (!rank) return '';
   const stamp = fan === 'back' ? '' : '<span class="stamp"></span>';
   const amount = fan ? '' : ` <b>${a9Markup(valueRaw)} A9</b>`;
-  return `<span class="pass ${rank}"><i></i><span class="pass-tier">${tier}</span>${stamp}<span class="emblem"></span>${amount}</span>`;
+  return `<span class="pass ${rank}"><span class="emblem" style="${views[tier[1]]}" aria-hidden="true"></span><span class="pass-tier">${tier}</span>${stamp}${amount}</span>`;
+}
+
+// Read the versioned URL already resolved by the stylesheet. The large
+// specimen and both crystal lenses share the same decoded pixels.
+let atlas;
+function crystalPrint(face){
+  const layer=face.querySelector('.emblem');
+  if(!layer)return;
+  const url=/url\("([^"]+)"\)/.exec(getComputedStyle(layer).backgroundImage)?.[1];
+  if(!url)return;
+  if(!atlas||atlas.src!==url){
+    atlas=new Image();
+    atlas.src=url;
+  }
+  return atlas;
+}
+
+// A single animated overlay for the enlarged specimen. Grids, piles and
+// lists use the shared static sheet, even if the user owns thousands of cards.
+export async function illuminate(host,tier,{swipe=false}={}) {
+  const face=host?.querySelector('.pass');
+  if(!face||!/^T[1-5]$/.test(tier))return;
+  const level=Number(tier[1]),motion=matchMedia('(prefers-reduced-motion: reduce)');
+  if(motion.matches)return;
+  const dialog=host.closest('dialog');
+  const visible=()=>face.isConnected&&(!dialog||dialog.open);
+  let draw;
+  try {
+    ({drawCrystal:draw}=await import(new URL('./box-film/crystal.js',document.baseURI).href));
+  } catch {return} // The printed card and amount work offline without the lens.
+  if(!visible()||motion.matches||face.querySelector('canvas'))return;
+  const plate=level>=4?crystalPrint(face):null;
+  const glass=document.createElement('canvas');
+  // Occlusion in the arch or eclipse must be able to darken the scene.
+  if(plate)glass.style.mixBlendMode='normal';
+  glass.setAttribute('aria-hidden','true');
+  glass.width=432;glass.height=600;
+  const c=glass.getContext('2d');
+  if(!c)return;
+  face.append(glass);
+  let aim=0,tilt=0;
+  const move=e=>{
+    if(!e.isPrimary||motion.matches)return;
+    const box=host.getBoundingClientRect();
+    aim=Math.max(-1,Math.min(1,2*(e.clientX-box.left)/box.width-1));
+    if(!swipe){
+      host.style.setProperty('--rx',(0.5-(e.clientY-box.top)/box.height)*21+'deg');
+      host.style.setProperty('--ry',aim*13+'deg');
+    }
+  };
+  const rest=()=>{
+    aim=0;
+    if(!swipe){host.style.removeProperty('--rx');host.style.removeProperty('--ry')}
+  };
+  const events=new AbortController();
+  const on=(type,handler)=>host.addEventListener(type,handler,{passive:true,signal:events.signal});
+  on('pointerdown',move);on('pointermove',move);
+  for(const event of ['pointerup','pointerleave','pointercancel'])on(event,rest);
+  let start,last;
+  function frame(ms){
+    if(!visible()||motion.matches){
+      events.abort();glass.remove();glass.width=glass.height=0;
+      if(!swipe&&host.contains(face))rest();
+      return;
+    }
+    requestAnimationFrame(frame);
+    if(document.hidden||ms-last<15)return;
+    start??=ms;
+    const dt=ms-(last??ms-16);
+    last=ms;
+    tilt+=(1-Math.exp(-dt/72))*(aim-tilt);
+    c.clearRect(0,0,432,600);
+    draw(c,level,(ms-start)/1000,tilt,1,plate?.naturalWidth?plate:null);
+  }
+  requestAnimationFrame(frame);
 }
 
 // Reading preferences travel with the link. No account data is included.

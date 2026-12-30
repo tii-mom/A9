@@ -11,10 +11,12 @@ export const state = {
   round: {}, market: { records: [] }, user: {}, settings: { language: 'zh-CN' },
   range: 120, chartType: 'line', seen: false
 };
-demo.applyDemoInitialState(state);
+import {initJoint} from './joint.js';
+initJoint(state);
 const params=new URLSearchParams(location.search);
 if(params.get('lang')==='en') state.settings.language='en-US';
 export const fixture = demo.demoFixture('early');
+Object.assign(fixture.detail,state.shared.detail,{roundId:state.shared.round});
 export const t = (zh,en) => state.settings.language === 'en-US' ? en : zh;
 export const phoneLayout = () => document.documentElement.dataset.surface==='mini' && matchMedia('(max-width:760px)').matches;
 export function infoButton(action,symbol,title,hint) {
@@ -75,7 +77,7 @@ export function applyTheme(theme,save=false){
 const requestedTheme=params.get('theme');
 if(requestedTheme==='dark'||requestedTheme==='light')applyTheme(requestedTheme);
 else if(initialPrefs?.pulseTheme==='light')applyTheme('light');
-state.settings.pulseAvatar=validFace(saved)?saved:1;
+state.settings.pulseAvatar=state.shared.avatar;
 export function saveFace(id){
   if(!validFace(id)) return;
   state.settings.pulseAvatar=id;
@@ -87,7 +89,7 @@ export function face(id=state.settings.pulseAvatar,size=44) {
   return `<img width="${size}" height="${size}" alt="" class="portrait" src="${facePath(id)}">`;
 }
 export const row = (label,value) => `<div class="bill-row"><span>${label}</span><strong>${value}</strong></div>`;
-export const total = () => BigInt(fixture.detail.totalAcceptedStakeRaw) +
+export const total = () => BigInt(fixture.detail.totalAcceptedStakeRaw) + BigInt(state.shared.peerStake) +
   (entry()?.status === 'observation' ? BigInt(entry().amountRaw) : 0n);
 export const balance = () => demo.demoParseA9ToRaw(state.user.tonBalance);
 export const stakeReserve = BigInt(DEMO_GAS.STAKE_TOTAL_NANO);
@@ -164,10 +166,18 @@ export function toast(message) {
   clearTimeout(hide);
   hide = setTimeout(() => el.classList.remove('show'), 2900);
 }
-export const reports = [2,1].map(demo.demoRoundReport);
+export const reports = state.shared.history??[];
 export const nameOf = tier => t(demo.DEMO_QC_TIERS[tier].zh, demo.DEMO_QC_TIERS[tier].en);
 export const priceOf = tier => raw(demo.DEMO_QC_TIERS[tier].faceValueRaw);
 export const countdown = (end=state.round.stakeCloseAt) => {
+  const sim=state.shared.world?.sim;
+  if(sim?.clock?.auto&&end===state.round.stakeCloseAt){
+    if(!sim.rate)return sim.fault?t('已中断','Stopped'):t('已暂停','Paused');
+    sim.syncedAt??=Date.now();
+    const passed=Math.max(0,Math.floor((Date.now()-sim.syncedAt)*sim.rate/1000));
+    return Math.max(0,sim.clock.left-passed)+t(' 模拟秒',' sim s');
+  }
+  if(['wait','warmup'].includes(state.shared.stage))return t('待开启','Ready');
   const time = Math.max(0,end - now());
   return [time/3600,time/60%60,time%60].map(n=>pad(Math.floor(n))).join(':');
 };

@@ -247,6 +247,17 @@ export function buildReadiness({
   const alertDeliveryDegraded = ops.alertDeliveryDegraded || alertState?.unavailable === true || alertState?.stuckClaims > 0;
   const refundReserve = latestRefundReserveState(heartbeats);
   const publicBlockers = [...reasons];
+  // An older healthy sender can still service existing orders. New V3 sales
+  // require every live sender to understand the joint reward format.
+  if (env.A9_PRESALE_OPEN === '1' && env.A9_CHEST_REWARD_VERSION === 'blind-box-v3') {
+    const runners = heartbeats.map(row => evaluateRunnerHeartbeat(row, {
+      roles: ['payout_daemon'], expectedNetwork: network, nowSec, maxAgeSec,
+    })).filter(h => h.ok || h.reason === 'STATUS_NOT_OK');
+    if (!heartbeatOk || runners.some(h=>h.meta?.singularityT5 !== true)) publicBlockers.push('SINGULARITY_T5_RUNNER_UNAVAILABLE');
+    if (!heartbeatOk || runners.some(h=>h.meta?.realmRewardsV10 !== true)) publicBlockers.push('REALM_V10_RUNNER_UNAVAILABLE');
+    if (!heartbeatOk || runners.some(h=>h.meta?.blindBoxVaultV1 !== true)) publicBlockers.push('BLIND_BOX_VAULT_RUNNER_UNAVAILABLE');
+    if (!heartbeatOk || runners.some(h => h.meta?.blindBoxV3 !== true)) publicBlockers.push('BLIND_BOX_RUNNER_UNAVAILABLE');
+  }
   if (!ops.alertsConfigured) publicBlockers.push('ALERTS_NOT_CONFIGURED');
   if (alertDeliveryDegraded) publicBlockers.push('ALERT_DELIVERY_DEGRADED');
   if (!ops.webhookConfigured) publicBlockers.push('WEBHOOK_NOT_CONFIGURED');

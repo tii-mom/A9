@@ -5,7 +5,7 @@ const titles = {
   terms: [
     ['钱包与资产','Wallet and assets','钱包','Wallet'],
     ['冲关与本金风险','Quest and principal risk','风险','Risk'],
-    ['冲关卡、市场与宝箱','Cards, market and chests','市场','Market'],
+    ['冲关卡、市场与秘境','Cards, market and Realms','市场','Market'],
     ['合规与风险','Compliance and risk','合规','Use']
   ],
   privacy: [

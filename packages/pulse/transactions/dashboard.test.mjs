@@ -61,18 +61,22 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   const find=selector=>page.locator(selector);
   const fits=async()=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth && document.body.scrollWidth<=innerWidth),true);
   await page.goto(origin+'/#/round');
-  await find('.price-wait').waitFor();
+  await find('.price-wait').waitFor({state:'attached'});
+  if(mini) {
+    assert.match(await find('.phone-goal').innerText(),/\$0.00174[\s\S]*\$0.00116/);
+    assert.equal(await find('.target-scale').isVisible(),false);
+  }
   assert.equal(await find('#timer,.history-item,.public-bars,.growth,canvas,[data-round]').count(),0);
   assert.equal(await find('.hour-track i').count(),12);
   assert.match(await find('.target-scale').innerText(),/\$0.00116[\s\S]*\$0.00174/);
   assert.equal(await find('main .start-guide, main .verify-project, main footer, [data-practice]').count(),0);
   await find('[data-action=round-info]').click();
-  assert.match(await find('.quest-facts').textContent(),/未分配奖池[\s\S]*≈1,234,567,890\.12 A9/);
+  assert.match(await find('.quest-facts').textContent(),/尚未分配的奖池[\s\S]*≈1,234,567,890\.12 A9/);
   assert.ok(await find('.quest-facts [title="1,234,567,890.123456789 A9"]').count());
   await page.keyboard.press('Escape');
   await find('[data-action=guide]').click();
   assert.equal(await find('.start-guide li').count(),3);
-  assert.match(await find('.start-guide article').innerText(),/好友绑定邀请并完成订单，你可得卡，送完为止/);
+  assert.match(await find('.start-guide article').innerText(),/好友绑定邀请并完成整单后，你按购买数量得卡，送完为止/);
   assert.equal(await find('.start-guide [aria-labelledby="guide-pool"]').count(),0);
   await find('[data-guide="1"]').focus();
   await page.keyboard.press('Enter');
@@ -111,7 +115,8 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
         fixed:getComputedStyle(document.querySelector('header nav')).position};
     });
     assert.ok(bounds.risk.height>=44 && bounds.riskVisible, surface+' '+width+' risk target');
-    assert.ok(bounds.links.bottom<=bounds.risk.top, surface+' '+width+' separate tap areas');
+    assert.ok(width<=760 ? bounds.risk.bottom<=bounds.links.top : bounds.links.bottom<=bounds.risk.top, surface+' '+width+' separate tap areas');
+    if(width<=760)assert.ok(bounds.risk.top>=bounds.entry.bottom-1);
     if(width<=760) {
       assert.ok(bounds.risk.bottom<=bounds.nav.top);
       assert.equal(bounds.fixed,'fixed');
@@ -130,9 +135,9 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   await page.evaluate(()=>document.fonts.ready);
   assert.equal(await find('link[rel=modulepreload]').getAttribute('href'),await find('script[type=module]').getAttribute('src'));
   const preload=await find('link[rel=preload][as=style]').getAttribute('href');
-  assert.equal(preload,await find('link[rel=stylesheet]').getAttribute('href'));
+  assert.equal(preload,await find('link[rel=stylesheet]:not([data-finish])').getAttribute('href'));
   assert.equal(await find('link[rel=preload][as=image]').getAttribute('fetchpriority'),'high');
-  for (const path of ['/live.js','/live.css','/fonts/rubik-ui.woff2','/foil/round.avif']) {
+  for (const path of ['/live.js','/live.css','/fonts/rubik-ui.woff2','/foil/crystal.webp']) {
     assert.equal(requests.filter(p=>p===path).length,1,path);
   }
   // The decorative fan keeps its front stamp and all three emblems. It
@@ -140,6 +145,7 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   assert.equal(await find('.tx-quest .fan .pass .emblem').count(),3);
   assert.equal(await find('.tx-quest .fan .pass:last-child .stamp').count(),1);
   assert.equal(await find('.tx-quest .fan :is(.pass b,.pass:not(:last-child) .stamp)').count(),0);
+  assert.equal(requests.filter(p=>p==='/finish.css').length,1,'finish.css');
   const baseline=[...requests];
   await find('[data-action=guide]').click();
   assert.equal(await find('.start-guide article:visible').getAttribute('aria-labelledby'),'guide-cards');
@@ -186,7 +192,7 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   assert.equal(await find('.quest-caution button').getByText('15%',{exact:true}).count(),1);
   assert.equal(await find('.price-wait,.growth,canvas').count(),0);
   await find('[data-action=guide]').click();
-  assert.match(await find('.start-guide article:visible').innerText(),/link your invite first.*after their order completes, while supplies last/);
+  assert.match(await find('.start-guide article:visible').innerText(),/link your invite.*Earn cards per realm after the entire order completes, while supplies last/);
   await find('[data-guide="1"]').click();
   assert.match(await find('.start-guide article:visible').innerText(),/hourly average[\s\S]*Any 8[\s\S]*20% of the bonus at settlement[\s\S]*80%[\s\S]*every second over 14 days/);
   await fits();

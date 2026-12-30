@@ -17,6 +17,8 @@ node backend/db/init-local.mjs --prepare
 
 ## 生产及未来升级
 
+[秘境 V10.0 本地候选](../../docs/blind-box-v3.md)按购买时的商品编号和版本识别奖表。普通金库订单采用 [0051 金库表](../migrations/0051_presale_box_vault.sql)和 [0052 奖表行号](../migrations/0052_presale_box_reward_id.sql)，对应独立 D1 序列的 0008 和 0011。共振、跃迁及奇点三个新商品在封存时固定 `presale_box_items.reward_id`。相同 A9 金额可能对应不同卡片，履约和对账须按原商品、行号、金额一起核验。脉冲及历史订单不补写行号。未开启前不向客户端返回奖励。直购的 [0012 兼容视图](drafts/0012_direct_realms.sql)仅供[隔离演练](drafts/direct-cutover.md)。
+
 生产配置来自 `backend/wrangler.toml` 的私有副本 `backend/wrangler.production.toml`。Worker、D1 名称和 ID、合约与钱包地址都必须按批准值核对。生产 D1 绑定 `DB` 使用 `migrations_dir = "db/release"`。未获得单独批准时，只在本地生成和校验文件。
 
 `backend/migrations/0001..0049` 仅作生成基线和结构对照的历史来源。生产首迁移一经采用，保留其原文和哈希。后续升级先新增独立序号的迁移文件，再同步更新生成器、迁移记录清单、就绪检查、结构对照和升级还原测试。过渡版只允许四份或五份完整序列，遇到任意其他版本会拒绝就绪。

@@ -282,7 +282,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
         const [text,exact]=a9Line(short);
         const gap=element('strong','',t('还差 ','Short by ')+text);
         gap.title=exact;
-        const link=element('a','inline',t('去宝箱商城补齐 ↗','Get A9 in the shop ↗'));
+        const link=element('a','inline',t('去秘境商城补齐 ↗','Get A9 in the shop ↗'));
         link.href='#/market';
         info.append(gap,link);
       }

@@ -1,0 +1,27 @@
+<!doctype html><html lang="zh-CN"><meta charset=utf-8>
+<style>
+@font-face{font-family:Rubik;src:url('../../../packages/pulse/fonts/rubik-ui.woff2')}
+*{box-sizing:border-box}
+body{margin:0;background:transparent;color:#f3f8f6;font-family:Rubik,"PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+#tiles{display:grid;grid-template-columns:repeat(2,480px);width:960px}
+.object{width:480px;height:400px;position:relative;overflow:hidden;isolation:isolate}
+.object:before{content:"";position:absolute;inset:0;background:radial-gradient(ellipse 45% 42% at 50% 59%,rgb(var(--light)/.42),rgb(var(--light)/.13) 54%,transparent 100%)}
+.halo,.track{position:absolute;left:11%;bottom:17%;width:78%;height:27%;border-radius:50%;border:2px solid rgb(var(--light)/.47);box-shadow:0 0 14px rgb(var(--light)/.32),inset 0 0 10px rgb(var(--light)/.22)}
+.halo{background:radial-gradient(closest-side,#000d,transparent 90%);border-bottom:3px solid rgb(var(--light)/.8)}
+.track{left:5%;width:90%;bottom:13%;height:34%;border:1px solid rgb(var(--light)/.54);box-shadow:none}
+.track:before,.track:after{content:"";position:absolute;width:10px;height:5px;background:white;box-shadow:0 0 10px 4px rgb(var(--light));left:27%;bottom:4%;border-radius:50%}
+.track:after{left:81%;bottom:9%}
+.case{position:absolute;top:-16%;left:-2%;width:104%;aspect-ratio:1;background-size:800% 600%;background-repeat:no-repeat;filter:drop-shadow(0 5px 10px #0009)}
+.star{position:absolute;border-radius:100%;background:rgb(var(--light));box-shadow:0 0 9px 1px rgb(var(--light)/.7)}
+</style><body><main id="tiles"></main>
+<script>
+const lights=['249 144 85','102 204 255','255 205 82','61 253 135']
+for(let n=0;n<4;n++){
+ const node=document.createElement('div');node.className='object';node.style.setProperty('--light',lights[n])
+ node.innerHTML='<i class="track"></i><i class="halo"></i><i class="case" style="background-image:url(../../../packages/pulse/box-film/fallback'+n+'.webp)"></i>'
+ for(let i=0;i<44;i++){let x=(Math.sin(i*853+n*3)+1)/2,y=(i*101%47)/47,a=(i%4)*.6+1
+ let el=document.createElement('span');el.className='star';el.style.cssText='left:'+(10+80*x)+'%;top:'+(13+66*y)+'%;width:'+a+'px;height:'+a+'px;opacity:'+(0.17+(i*5%13)*.048)
+ node.append(el)}
+ tiles.append(node)
+}
+</script>

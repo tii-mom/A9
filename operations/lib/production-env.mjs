@@ -66,6 +66,7 @@ export const REQUIRED_CLOSED_GATES = REQUIRED_GATE_OFF;
 export const EXPECTED_PRODUCTION_VARS = Object.freeze({
   A9_ENVIRONMENT: 'production',
   A9_PROTOCOL_VERSION: 'v17.5',
+  A9_CHEST_REWARD_VERSION: 'blind-box-v3',
   A9_NETWORK: 'mainnet',
   A9_LAUNCH_STAGE: 'closed',
   A9_LIVE_FUNDS_ENABLED: '0',

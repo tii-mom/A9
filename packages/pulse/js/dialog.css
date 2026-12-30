@@ -1,8 +1,3 @@
-.slot .pass-tier{font-size:33cqw;left:50%;top:50%;transform:translate(-50%,-50%) skewX(-10deg)}
-.slot .pass-tier:after{margin:7cqw auto 0;height:6cqw}
-.thumb .pass-tier{font-size:23cqw;left:12%;top:10%}
-.thumb .emblem{width:78%;left:11%;top:34%}
-.thumb .pass-tier:after{display:none}
 @media (prefers-reduced-motion:no-preference){
   .big-card{animation:lift .38s cubic-bezier(.15,.7,.22,1.06)}
 }
@@ -11,7 +6,7 @@
 .display-card{transition:transform .24s ease-out;position:relative;cursor:grab}
 .display-card:active{cursor:grabbing}
 .display-card:before{content:"";position:absolute;inset:12% -9%;z-index:-1;background:radial-gradient(var(--edge) .95px,transparent 1px) center/11px 11px;mask:radial-gradient(ellipse closest-side,black 55%,transparent 100%)}
-.big-card{width:min(98%,clamp(142px,23vh,184px));margin:0 auto;pointer-events:none}
+.big-card{width:min(98%,clamp(142px,28dvh,220px));margin:0 auto;pointer-events:none}
 .big-card .pass{box-shadow:0 14px 24px #0004,inset 0 1px 2px #fff8,inset 0 -2px 2px #0003}
 .choice{padding:10px 8px;margin-inline:-8px;border-radius:16px;border:1px solid transparent}
 .choice+.choice{margin-top:3px}
@@ -407,8 +402,8 @@ label.card-source:after{content:"";position:absolute;right:12px;top:calc(50% - 6
 #picked .filled{z-index:1}
 .step .circle{width:44px;height:44px}
 .inspection{display:grid;grid-template-columns:auto 1fr auto;align-items:center;touch-action:pan-y;user-select:none;margin:5px 0 14px;isolation:isolate;border-radius:24px;overflow:hidden;padding:17px 12px 21px;gap:3px;background:radial-gradient(ellipse 72% 87% at 50% 30%,var(--shine,#b7c5e452),transparent),var(--well);position:relative}
-.inspection[data-rank=T2]{--shine:#45eb3861}
-.inspection[data-rank=T3]{--shine:#c5c9d642}
+.inspection[data-rank=T2]{--shine:#aacc2d55}
+.inspection[data-rank=T3]{--shine:#53a5f14a}
 .inspection[data-rank=T4]{--shine:#22cc9373}
 .inspection[data-rank=T5]{--shine:#a995fa87}
 .inspection .circle{background:var(--panel);border:1px solid var(--rim);z-index:1}
@@ -493,4 +488,45 @@ label.card-source:after{content:"";position:absolute;right:12px;top:calc(50% - 6
  .sheet:has(.pool-guide){padding-bottom:0}
  .sheet .pool-guide+.pair{position:sticky;z-index:1;bottom:0;margin-top:0;background:var(--panel);
    padding:12px 0 calc(15px + env(safe-area-inset-bottom));box-shadow:0 -8px 8px -5px var(--panel)}
+}
+
+/* Filters belong to the account movements only, not to the pass history below. */
+.ledger-filters{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 7px;border-bottom:1px solid var(--rim)}
+.ledger-filters button{min-height:44px;flex:1;padding:0 5px;font-size:14px;font-weight:550;color:var(--muted);position:relative}
+.ledger-filters [aria-pressed=true]{color:var(--accent)}
+.ledger-filters [aria-pressed=true]::after{content:"";position:absolute;height:2px;bottom:-1px;left:14%;right:14%;border-radius:4px;background:currentColor}
+.sheet .ledger,.sheet .account-links{background:transparent;padding-inline:0}
+.sheet .ledger{padding-block:6px;line-height:1.45}
+.sheet .ledger .move[hidden]{display:none}
+.sheet .ledger .move{grid-template-columns:auto minmax(0,1fr) minmax(0,max-content);column-gap:12px;overflow-wrap:anywhere}
+.ledger .move svg{color:var(--muted)}
+.ledger .move time{white-space:nowrap}
+.sheet .ledger .move>div:nth-child(2){min-width:0}
+.sheet .ledger .move>div:last-child{justify-self:end;max-width:15em;text-align:right}
+.sheet .ledger .move small{color:var(--muted);font-size:12px;line-height:1.45}
+.sheet .identity{background:var(--well);border:1px solid var(--rim);color:var(--ink);padding-inline:16px;border-radius:18px}
+.sheet .identity::before{color:var(--accent);background:repeating-radial-gradient(circle at 90% 25%,transparent 0 9px,currentColor 9.4px,transparent 10px);mask:linear-gradient(90deg,transparent 44%,#000);opacity:.18}
+.identity>span:nth-child(2){min-width:0;overflow-wrap:anywhere}
+.identity small{display:block;color:var(--muted);line-height:1.45}
+.identity .pocket{font-variant-numeric:tabular-nums;font-size:13px;font-weight:500;color:var(--accent);margin:2px 0 5px}
+.identity .portrait-edit{flex:none}
+.identity>svg{flex:none;color:var(--accent)}
+.sheet .account-links>:is(a,button){min-height:54px;padding-inline:4px;gap:13px}
+.sheet .account-links svg{flex:none}
+.sheet .account-links svg:last-child{color:var(--muted)}
+.sheet :is(.fine,.hint,.footnote,.gas small,.valuation-note){text-wrap:pretty}
+.sheet .keyline b{font-variant-numeric:tabular-nums}
+@media(hover:hover){
+ .sheet .account-links>:is(a,button):hover svg:last-child,.ledger-filters button:hover{color:var(--accent)}
+}
+@media(prefers-reduced-motion:no-preference){
+ .sheet .account-links svg:last-child{transition:transform .18s var(--ease)}
+ .sheet .account-links>:is(a,button):is(:hover,:focus-visible) svg:last-child{transform:translateX(3px)}
+}
+@media(max-width:460px){
+ .sheet .ledger .move{grid-template-columns:minmax(0,1fr) auto;gap:6px 10px}
+ .sheet .ledger .move>svg{display:none}
+ .sheet .ledger .move>div:nth-child(2){display:block}
+ .sheet .ledger .move>div:last-child{grid-column:2;max-width:43vw}
+ .ledger-filters button{font-size:13px;min-width:42px}
 }

@@ -6,8 +6,7 @@
 //                   -> Platinum Community (40,000 A9, 60 assists, >=300 GRAM, >=50 TG members)
 //                   -> Diamond Captain (200,000 A9, 300 assists, >=2,000 GRAM, >=200 TG members).
 //                   Paid friend acceleration: 1 completed paid chest order by a direct invitee = +3 assists.
-//   2) SHOP_BOOST : 6 Paid Chest Mall SKUs (0.99 / 4.99 / 9.99 / 19.99 / 99.99 / 500 GRAM).
-//                   New orders deliver fixed A9 to the wallet and fixed double entry capacity to the Vault.
+//   2) Paid orders use versioned SKUs. SHOP_BOOST is only for historical orders.
 //
 // Anti-sybil guardrails on assistChest():
 //   - Authenticated Telegram user + bound TON wallet (ton_proof)
@@ -19,7 +18,7 @@
 
 import { parseDecimalUnits, formatUnits } from './money.mjs';
 import { addressKey } from './ton-address.mjs';
-import { fixedChestDetails } from './paid-chest-rewards.mjs';
+import { fixedChestDetails, BLIND_CHEST_TIERS, BLIND_CHEST_HISTORY, BLIND_CHEST_VERSION, FIXED_CHEST_VERSION } from './paid-chest-rewards.mjs';
 import { randomHex } from './auth.mjs';
 import { utcDayFromSec } from './growth-engine.mjs';
 import {
@@ -152,6 +151,30 @@ export const CHEST_MALL_NANO_TO_SKU = Object.freeze(Object.fromEntries(
   [...shopTiers.values()].map(sku => [sku.priceNano, sku.skuId]),
 ));
 
+// Never infer a V3 SKU from the principal. Two prices overlap with the old catalog.
+export const BLIND_CHEST_ARCHIVE = Object.freeze(Object.fromEntries(BLIND_CHEST_HISTORY.map(spec => {
+  const price = parseDecimalUnits(spec.priceGram);
+  const total = price + BigInt(CHEST_DELIVERY_GAS_NANO);
+  const base = parseDecimalUnits(spec.baseA9);
+  const cap = parseDecimalUnits(spec.maxA9) - base;
+  return [spec.skuId, Object.freeze({
+    ...spec, chestRewardVersion: BLIND_CHEST_VERSION,
+    priceNano: String(price), deliveryFeeGram: CHEST_DELIVERY_GAS_GRAM, deliveryFeeNano: CHEST_DELIVERY_GAS_NANO,
+    totalPayGram: formatUnits(total), totalPayNano: String(total),
+    baseA9Raw: String(base), maxA9Raw: String(base + cap), maxBoostA9: formatUnits(cap), maxBoostA9Raw: String(cap),
+    requiredAssists: 0, initBoostBps: 0, maxBoostBps: 0, maxSupply: null, cardQuotaA9Raw: null,
+    guaranteedCardsZh: '见完整概率表', guaranteedCardsEn: 'See all outcomes',
+  })];
+})));
+export const BLIND_CHEST_CATALOG = Object.freeze(Object.fromEntries(
+  BLIND_CHEST_TIERS.map(({skuId})=>[skuId,BLIND_CHEST_ARCHIVE[skuId]])));
+export const ALL_CHEST_CATALOG = Object.freeze({ ...CHEST_MALL_CATALOG, ...BLIND_CHEST_ARCHIVE });
+export function getChestCatalog(version = FIXED_CHEST_VERSION) {
+  if (version === BLIND_CHEST_VERSION) return BLIND_CHEST_CATALOG;
+  if (version === FIXED_CHEST_VERSION) return CHEST_MALL_CATALOG;
+  throw new Error('Unknown paid chest reward version');
+}
+
 function freeChest(tier, zh, en, reward, { assists, volume = 0n, members = 0, pending = false }) {
   return {
     key: tier + ':1', tier, slotIndex: 1, zh, en, rewardA9Raw: String(reward * A9_RAW),
@@ -208,7 +231,7 @@ export function summarizeUserChestHoldings({ freeChests = [], shopChests = [], c
     const oid = o?.orderId ? String(o.orderId) : null;
     if (oid && seenOrderIds.has(oid)) continue;
     const skuId = o?.skuId || CHEST_MALL_NANO_TO_SKU[String(o?.tonNano ?? '')] || null;
-    const tier = String(o?.tier || (skuId ? CHEST_MALL_CATALOG[skuId]?.tier : '') || '').toLowerCase();
+    const tier = String(o?.tier || (skuId ? ALL_CHEST_CATALOG[skuId]?.tier : '') || '').toLowerCase();
     if (Object.prototype.hasOwnProperty.call(counts, tier)) {
       if (oid) seenOrderIds.add(oid);
       counts[tier] += o.orderId === 0 ? (o.quantity ?? 1) : 1;
@@ -312,7 +335,7 @@ export function checkAssistTarget(chest, hUid, hWallet) {
     throw new ChestError('ASSIST_NOT_ALLOWED', '预热宝箱仅可通过邀请好友预约并绑定活跃钱包解锁');
   }
   if (chest.source === 'SHOP_BOOST') {
-    throw new ChestError('ASSIST_NOT_ALLOWED', '付费宝箱无需好友助力。固定 A9 发到钱包，冲关卡发到金库。');
+    throw new ChestError('ASSIST_NOT_ALLOWED', '商城订单无需好友助力。A9 发到钱包，冲关卡发到金库。');
   }
   if (chest.status === 'LOCKED') throw new ChestError('CHEST_LOCKED', '该宝箱尚未解锁，请先开启上一个宝箱');
   if (chest.status === 'OPENED' || chest.status === 'EXPIRED') {

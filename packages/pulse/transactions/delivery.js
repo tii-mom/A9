@@ -1,4 +1,7 @@
+import {markRealm} from '../js/realm-art.js';
 // Read-only by construction. No wallet provider, create, retry-payment or signing capability.
+import {realmCards,realmReward} from '../js/realm-rewards.js';
+import {isBlind,validQuantity,boxQuote,blindResult,orderSku} from '../js/blind-box.js';
 import {deliveryPath, ordersPath, orderState} from './checkout.js';
 import {mainnetKey, requireThat} from './client.js';
 import {creditSku, cardsMatch, receiptCards, stage} from './milestones.js';
@@ -15,9 +18,38 @@ export function deliveryState(o, purchase) {
   if (['CANCELLED','EXPIRED','REFUNDED'].includes(o.status)) return 'closed';
   if (['REFUND_PENDING','REFUND_SENT'].includes(o.status)) return 'refund';
   if (o.refundTonNano!=='0' || o.memo!=='buy:'+o.orderId || o.quoteState!=='LOCKED' ||
-      ['payTo','payTonNano','totalA9Raw','expiresAt'].some(k=>order[k]!==o[k])) return 'review';
+      ['payTo','payTonNano','expiresAt'].some(k=>order[k]!==o[k])) return 'review';
+  if (o.quantity!==order.quantity) return 'review';
+  if (o.quantity!==undefined) {
+    if (!isBlind(sku) || !validQuantity(o.quantity)) return 'review';
+    const quote=boxQuote(sku,o.quantity);
+    if (o.chestRewardVersion!==sku.chestRewardVersion || o.blindReward!=null ||
+        o.baseA9Raw!==String(BigInt(sku.baseA9Raw)*BigInt(o.quantity)) ||
+        o.tonNano!==String(quote.priceNano) || o.deliveryFeeNano!==String(sku.deliveryFeeNano) ||
+        o.payTonNano!==String(quote.totalPayNano) ||
+        o.openedCount!==o.quantity && (o.totalA9Raw!==o.baseA9Raw || o.bonusA9Raw!=='0')) return 'review';
+  } else if (isBlind(sku)) {
+    // A pending snapshot carries the floor. Only the verified draw may change
+    // it, and a later response may never replace an already observed result.
+    if (o.chestRewardVersion!==sku.chestRewardVersion || o.baseA9Raw!==String(sku.baseA9Raw) ||
+        o.tonNano!==String(sku.priceNano) || o.deliveryFeeNano!==String(sku.deliveryFeeNano) ||
+        o.payTonNano!==String(sku.totalPayNano) ||
+        order.blindReward && (!blindResult(order,sku) || order.totalA9Raw!==o.totalA9Raw || !o.blindReward ||
+          order.blindReward.rewardId!==o.blindReward.rewardId) ||
+        (o.blindReward ? o.status==='PENDING_PAYMENT' || !blindResult(o,sku) :
+          o.bonusRolled!==false || o.blindReward!==null || o.totalA9Raw!==o.baseA9Raw || o.bonusA9Raw!=='0' || o.cardQuotaA9Raw!==null)) return 'review';
+  } else if (order.totalA9Raw!==o.totalA9Raw) return 'review';
   if (o.status==='PENDING_PAYMENT' && !o.inboundTxHash) return 'checking';
   if (!/^(?:[a-f\d]{64}|[a-z\d+/_-]{43}=?)$/i.test(o.inboundTxHash||'')) return 'review';
+  if (o.quantity!==undefined) {
+    // The batch receipt proves storage only. Actual amounts and delivery
+    // confirmations come exclusively from the authenticated boxes endpoint.
+    if (!['BOX_STORED','COMPLETED'].includes(o.status) || o.bonusRolled!==true ||
+        o.paymentAvailable!==false || !Number.isInteger(o.openedCount) || o.openedCount<0 ||
+        !Number.isInteger(o.sealedCount) || o.sealedCount<0 || o.sealedCount+o.openedCount!==o.quantity ||
+        (o.status==='COMPLETED' && o.sealedCount)) return 'review';
+    return 'stored';
+  }
   if (o.status==='PAYMENT_CONFIRMED') return 'paid';
   if (['PAYOUT_PENDING','PAYOUT_SENT'].includes(o.status)) return 'sending';
   const credited=creditSku(o,wallet,{config,skus:[sku]});
@@ -220,7 +252,7 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
           order=batch[matches.indexOf(p.match)];
         }
         if (!order) return close();
-        const sku = p.config.chestMall.skus.find(s => s.skuId === order.skuId);
+        const sku = orderSku(p.config,order.skuId);
         if (!sku) return close();
         b.orderId = order.orderId;
         b.key = businessKey(b.wallet, order.orderId, null);
@@ -229,6 +261,7 @@ export function deliveryObserver({read, owner, session, active, changed, invalid
       const item = await read(deliveryPath(b.orderId));
       if (!renderValid(b, v)) return;
       const state = deliveryState(item, p);
+      if (['paid','sending','credit','done'].includes(state) && item.blindReward && !p.order.blindReward) p.order=item;
       const recovered = b.failures || b.retryAt;
       b.failures = 0;
       b.retryAt = 0;
@@ -397,12 +430,12 @@ export function expandDelivery(panel) {
 export function renderDelivery(panel,p,t,close,animate,offline) {
   const {sku,state,item:o}=p;
   const labels={
-    checking:t('正在确认付款','Verifying payment'),paid:t('付款已确认','Payment confirmed'),
+    stored:t('秘境已入库','Realms in Vault'),checking:t('正在确认付款','Verifying payment'),paid:t('付款已确认','Payment confirmed'),
     sending:t('A9 发放中','Sending A9'),credit:t('A9 已到账','A9 received'),
     done:t('冲关卡已入库','Cards in Vault'),review:t('等待确认','Under review'),
   };
   const label=labels[state]||orderState(o,t);
-  const done=state==='done', credit=done||state==='credit';
+  const stored=state==='stored', done=state==='done', credit=done||state==='credit';
   const make=(tag,cls,text)=>element(tag,cls,text||null);
   const remainSec = p?.retryAt > Date.now() ? Math.ceil((p.retryAt - Date.now()) / 1000) : 0;
   const note=(offline || remainSec > 0)
@@ -410,8 +443,8 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
         ? t('查询太频繁，约 '+remainSec+' 秒后自动查询原订单。请勿重复付款。','Too many requests. Rechecking this order in '+remainSec+'s. Do not pay again.')
         : t('正在重新连接，稍后自动查询原订单。请勿重复付款。','Reconnecting to this order. Do not pay again.')) :
     state==='credit' ? t('正在确认赠卡是否已放入金库。','Checking for your cards in the Vault.') :
-    done ? '' : t('请勿重复付款。','Do not pay again.');
-  const signature=[state,!!(offline || remainSec > 0),remainSec > 0 ? 'wait:'+remainSec : '',t('zh','en'),o?.status,o?.inboundTxHash,o?.payoutTxHash].join('/');
+    stored ? t('可随时在金库开启，不再收取发货费。','Open anytime in your Vault at no extra charge.') : done ? '' : t('请勿重复付款。','Do not pay again.');
+  const signature=[state,!!(offline || remainSec > 0),remainSec > 0 ? 'wait:'+remainSec : '',t('zh','en'),o?.status,o?.openedCount,o?.inboundTxHash,o?.payoutTxHash].join('/');
   if (panel.dataset.state===state && panel.signature===signature) return;
   stopFold(panel);
   panel.signature=signature;
@@ -426,34 +459,56 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
   const art=make('div','instant-sku');
   if (sku) {
     art.dataset.metal=sku.tier;
+    markRealm(art,sku.skuId);
     art.innerHTML='<i class="m-chest-art"></i>';
   }
   const info=make('div','');
-  info.append(make('small','',sku?t(sku.zh,sku.en):t('宝箱订单','Chest order')),title);
+  info.append(make('small','',sku?t(sku.zh,sku.en):t('购买订单','Purchase order')),title);
   header.append(art,info,dismiss);
   const focused=panel.contains(document.activeElement) ? document.activeElement : null;
   panel.replaceChildren(header);
-  if (animate) panel.append(stage(o.issuedCards.slice(0,3).map(c=>c.tier),sku.tier));
+  if (animate) {
+    const faces=isBlind(sku) ? receiptCards(o).map(([tier])=>tier).sort() : o.issuedCards.slice(0,3).map(c=>c.tier);
+    panel.append(stage(faces,sku.tier,sku.skuId));
+  }
   const assets=make('dl','instant-assets');
   function asset(label,value,ok){
     assets.append(make('dt','',label),make('dd',ok?'received':'',value));
   }
   const waiting=t('待确认','Pending');
-  asset(t('A9 实收','A9 received'),credit ? a9Display(o.totalA9Raw).text+' A9' : waiting,credit);
-  asset(t('冲关卡','Cards'),done?receiptCards(o).map(([tier,n])=>tier+' × '+n).join(' · '):waiting,done);
+  const result=credit && blindResult(o,sku);
+  if (stored) {
+    asset(t('本单未开 / 总数','Sealed / total'),o.sealedCount+' / '+o.quantity,true);
+  } else if (done && result) {
+    panel.insertAdjacentHTML('beforeend',realmReward(t,result.reward.a9Raw,result.reward.cards));
+  } else {
+    asset(t('A9 实收','A9 received'),credit ? a9Display(o.totalA9Raw).text+' A9' : waiting,credit);
+    if (done) {
+      const summary=make('dd','received');
+      summary.innerHTML=realmCards(receiptCards(o).map(([tier,count])=>({tier,count})));
+      assets.append(make('dt','',t('冲关卡','Cards')),summary);
+    } else asset(t('冲关卡','Cards'),waiting,false);
+  }
+  if (result) {
+    asset(t('保底 + 加赠','Min + bonus'),a9Display(o.baseA9Raw).text+' + '+a9Display(o.bonusA9Raw).text+' A9');
+    if (done) {
+      asset(t('卡面合计','Card value'),a9Display(o.cardQuotaA9Raw).text+' A9');
+      asset(t('本次奖励单轮可锁','Max stake from this realm'),a9Display(result.stakeRaw).text+' A9');
+    }
+  }
   panel.append(assets);
   if (note) panel.append(make('p','instant-note',note));
-  if (o?.inboundTxHash && ['paid','sending','credit','done'].includes(state))
+  if (o?.inboundTxHash && ['stored','paid','sending','credit','done'].includes(state))
     panel.insertAdjacentHTML('beforeend',reference(t,t('付款记录','Payment'),'tx',o.inboundTxHash));
   if (credit) panel.insertAdjacentHTML('beforeend',reference(t,t('到账记录','A9 receipt'),'tx',o.payoutTxHash));
   const vault=make('a','btn '+(done?'primary':''),t('查看金库','View Vault'));
-  vault.href='#/rewards?view=orders';
+  vault.href=stored?'#/rewards?view=boxes':'#/rewards?view=orders';
   panel.append(vault);
   const fold=make('button','instant-fold',t('收起或展开','Collapse or expand'));
-  vault.onclick=()=>{if(done)close();else setCompact(panel,true);};
+  vault.onclick=()=>{if(done || stored)close();else setCompact(panel,true);};
   fold.onclick=()=>setCompact(panel,!panel.classList.contains('compact'));
   header.append(fold);
-  if (done) panel.classList.remove('compact');
+  if (done || stored) panel.classList.remove('compact');
   fold.setAttribute('aria-expanded',String(!panel.classList.contains('compact')));
   // Keep keyboard navigation stable when a delivery poll replaces the controls.
   if (focused?.matches('.instant-fold')) fold.focus({preventScroll:true});

@@ -16,7 +16,8 @@ import {pinnedWalletAddress} from '../../src/v175/address.mjs';
 import {reconcile} from '../../../operations/reconcile.mjs';
 import {openReadOnly} from '../../../operations/lib/db.mjs';
 
-export async function isolatedCheckout(t,{simulatedBlockTime,formatTransfer=tx=>tx,teamAddress}={}) {
+export async function isolatedCheckout(t,{simulatedBlockTime,formatTransfer=tx=>tx,teamAddress,
+  chestRewardVersion='fixed-2x-v1'}={}) {
   const time = Math.floor(Date.now()/1000);
   const dir=mkdtempSync(join(tmpdir(),'a9-checkout-'));
   const file=join(dir,'db.sqlite');
@@ -36,6 +37,8 @@ export async function isolatedCheckout(t,{simulatedBlockTime,formatTransfer=tx=>
   delete prodVars.A9_LAUNCH_STAGE;
   delete prodVars.A9_LIVE_FUNDS_ENABLED;
   const env={...prodVars,DB,
+    // Keep six-tier migration fixtures independent from the live catalog.
+    A9_CHEST_REWARD_VERSION:chestRewardVersion,
     // The production template defaults to read-only; this isolated harness explicitly tests live checkout.
     A9_PUBLIC_READ_ONLY:'0',
     A9_PRESALE_HOT_WALLET_ADDRESS:hot,A9_TEAM_WALLET_ADDRESS:addr('4'),A9_PILOT_ALLOWLIST_WALLETS:wallet,
@@ -60,7 +63,7 @@ export async function isolatedCheckout(t,{simulatedBlockTime,formatTransfer=tx=>
     a9Raw:'9000000000000000',a9AvailableRaw:'9000000000000000',gramNano:'600000000000',gramAvailableNano:'600000000000',fetchedAt:time}};
   await DB.prepare('INSERT INTO runner_heartbeats(runner_id,role,network,last_seen_at,meta_json) VALUES(?,?,?,?,?)')
     .bind('isolated','payout_daemon','mainnet',time,JSON.stringify({status:'ok',executeLive:true,inventory,
-      signerReady:true,walletMatched:true,broadcastEnabled:true,
+      signerReady:true,walletMatched:true,broadcastEnabled:true,blindBoxV3:true,blindBoxVaultV1:true,singularityT5:true,realmRewardsV10:true,
       checkoutRunnerVersion:'a9-v175-r4-lease-v1',checkoutLeaseEpoch:1})).run();
   // A synthetic, independent lease in the private fixture. Production has no test exception.
   await DB.prepare("INSERT INTO runner_leases VALUES('container:isolated','local-only',?,?,1)")
@@ -101,11 +104,12 @@ export async function isolatedCheckout(t,{simulatedBlockTime,formatTransfer=tx=>
   const account={address:wallet,chain:'-239',publicKey:buyer.pubHex,walletStateInit:buyer.stateInit};
   const connect=origin=>async payload=>({account,connectItems:{tonProof:{proof:await signTonProof(buyer,
     {payload,domain:new URL(origin).host,timestamp:Math.floor(Date.now()/1000)})}}});
-  let sends=0;
+  let sends=0, deliver, payments=0;
+  const trace = (label,n) => label.repeat(30) + n.toString(16).padStart(4,'0');
   async function settle(order) {
     const tick=Math.floor(Date.now()/1000);
     // D-03: new orders pay teamWallet (the order quote's payTo), not the hot wallet.
-    const transfer=formatTransfer({txHash:'bc'.repeat(32),from:wallet,to:order.payTo,valueNano:order.payTonNano,
+    const transfer=formatTransfer({txHash:order.quantity ? trace('bc',++payments) : 'bc'.repeat(32),from:wallet,to:order.payTo,valueNano:order.payTonNano,
       utime:tick,finality:'finalized',mcBlockSeqno:2,memo:order.memo});
     const tc={fetchInboundTransfersSince:async()=>({transfers:[transfer],scanComplete:true,reachedCursor:true}),
       fetchAccountBalanceNano:async()=>600000000000n,fetchHotWalletInventoryState:async()=>({
@@ -114,13 +118,35 @@ export async function isolatedCheckout(t,{simulatedBlockTime,formatTransfer=tx=>
     const daemon=createPayoutDaemon({db:DB,env:{...env,TONCENTER_API_BASE:'https://rpc.invalid',CLOUDFLARE_ACCOUNT_ID:'isolated',
       CLOUDFLARE_D1_DATABASE_ID:'isolated',CLOUDFLARE_API_TOKEN:'isolated',A9_PRESALE_HOT_WALLET_NAME:'isolated',
       OPS_EXECUTE:'1',OPS_CONFIRM:'YES',OPS_CONFIRM_MAINNET:'YES'},tonCenter:tc,executeFlag:true,
-      presaleA9Broadcaster:async()=>{assert.equal(++sends,1);return {txHash:'ab'.repeat(32)};},
+      presaleA9Broadcaster:async()=>{sends++; if (!order.quantity) assert.equal(sends,1);
+        return {txHash:order.quantity ? trace('ab',sends) : 'ab'.repeat(32)};},
       presaleRefundBroadcaster:async()=>assert.fail('unexpected refund'),
-      payoutVerifier:async(p,opts)=>confirmed ? {state:'CONFIRMED',scanComplete:true,matchedQueryId:String(p.queryId),txHash:'de'.repeat(32),
+      payoutVerifier:async(p,opts)=>confirmed ? {state:'CONFIRMED',scanComplete:true,matchedQueryId:String(p.queryId),txHash:order.quantity ? trace('de',sends) : 'de'.repeat(32),
         a9Receipt:{chainId:'-239',master,senderOwner:hot,recipientOwner:wallet,senderWallet:jettonWallet,recipientWallet,
-          queryId:String(p.queryId),amountRaw:p.amount.toString(),messageHash:'34'.repeat(32),senderTxHash:'ab'.repeat(32),recipientTxHash:'de'.repeat(32)}}
+          queryId:String(p.queryId),amountRaw:p.amount.toString(),messageHash:order.quantity ? trace('34',sends) : '34'.repeat(32),senderTxHash:order.quantity ? trace('ab',sends) : 'ab'.repeat(32),recipientTxHash:order.quantity ? trace('de',sends) : 'de'.repeat(32)}}
         : opts?.preflight ? {state:'NOT_FOUND',scanComplete:true}:{state:'PENDING'}});
+    const before = sends;
     const first=await daemon.runOnce(tick+2);
+    if (order.quantity) {
+      assert.equal(sends,before,'sealed purchase sent funds');
+      const saved=await DB.prepare('SELECT status,last_error FROM presale_orders WHERE order_id=?').bind(order.orderId).first();
+      assert.equal(saved?.status,'BOX_STORED',JSON.stringify([saved,first.presale.errors]));
+      let clock=tick+5;
+      deliver=async()=>{
+        const start=sends;
+        confirmed=false;
+        const sent=await daemon.runOnce(clock);
+        assert.equal(sends,start+1,JSON.stringify(sent.presale));
+        confirmed=true;
+        const done=await daemon.runOnce(clock+20);
+        await daemon.runOnce(clock+40);
+        assert.equal(sends,start+1,JSON.stringify(done.presale));
+        clock+=50;
+        await DB.prepare("UPDATE runner_heartbeats SET last_seen_at=1 WHERE runner_id<>'isolated'").run();
+        return done;
+      };
+      return;
+    }
     assert.equal(sends,1,JSON.stringify(first.presale.errors));
     confirmed=true;
     await daemon.runOnce(tick+20);
@@ -132,5 +158,5 @@ export async function isolatedCheckout(t,{simulatedBlockTime,formatTransfer=tx=>
       assert.deepEqual(result.anomalies,[]);
     } finally { db.close(); }
   }
-  return {file,DB,env,wallet,account,connect,http,transport,settle};
+  return {file,DB,env,wallet,account,connect,http,transport,settle,deliverBoxes:()=>deliver()};
 }

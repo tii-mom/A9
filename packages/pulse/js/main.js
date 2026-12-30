@@ -1,3 +1,4 @@
+import {joint,preOpen,clean} from './joint.js';
 import { t, state, face, icon, toggleLanguage, modal, closeModal, toast, isEarly, now, countdown, ticket, reports } from './ui.js';
 import {captureNavigation,enterView,paperLink,paperPath,reduce as reduced} from './primitives.js';
 import {dashboard,draw,switchChart,openRoundInfo} from './views.js';
@@ -7,10 +8,10 @@ function head() {
     <nav aria-label="${t('主导航','Main')}">${[
       ['round','flag',t('冲关','Quest')],['rewards','vault',t('金库','Vault')],['market','bag',t('市场','Market')]
     ].map(([page,key,title])=>`<a href="#/${page}">${icon(key,19)} ${title}</a>`).join('')}</nav>
-    <div class="tools">
+    <div class="tools"><a class="t9-switch" href="/" aria-label="T9 双人红包">T9</a>
       <button class="locale" data-action="language" aria-label="${t('Switch to English','切换中文')}">${icon('globe',18)}${t('EN','中文')}</button>
       <button data-action="inbox" class="circle bell ${!state.seen?'unread':''}" aria-label="${t('通知','Notifications')}">${icon('bell',20)}</button>
-      <button data-action="profile" class="account">${t('演示<span class="suffix">账户</span>','Demo')}${face(undefined,35)}</button>
+      <button data-action="profile" class="account">${t('模拟','Demo')}${face(undefined,35)}</button>
     </div>
   </div>`;
 }
@@ -160,6 +161,7 @@ function paint(navigate=false,keepView=false) {
   document.title='A9 · '+app.querySelector('h1').textContent+' · '+t('演示','Demo');
   if(app.querySelector('.vault')) privacy(!!state.masked);
   if(tab==='market')page.pageMarket(0,marketView);
+  if(tab==='rewards')page.paintBoxes(app.querySelector('.box-shelf'),navigate && query.view==='boxes');
   page.draw?.();
   tick(true);
   if (!navigate) {
@@ -290,8 +292,20 @@ export function start(match, fetchView) {
     if(app.querySelector('.plot'))resize=requestAnimationFrame(()=>pages.round.draw());
   });
   window.addEventListener('pulse:render',e=>paint(false,e.detail?.keepView));
-  if(document.documentElement.dataset.surface==='mini'){
-    matchMedia('(max-width:760px)').addEventListener('change',()=>paint(false,true));
+  // The adaptive Web shell ships both existing styles, selected by this same media query.
+  // Keep the current route, account, and pending sheet when crossing the breakpoint.
+  const root=document.documentElement;
+  const adaptive=root.dataset.layout==='adaptive';
+  if(adaptive || root.dataset.surface==='mini'){
+    const phone=matchMedia('(max-width:760px)');
+    const selectSurface=()=>{
+      if(adaptive) root.dataset.surface=phone.matches?'mini':'web';
+    };
+    selectSurface();
+    phone.addEventListener('change',()=>{
+      selectSurface();
+      paint(false,true);
+    });
   }
   paint(true);
 }

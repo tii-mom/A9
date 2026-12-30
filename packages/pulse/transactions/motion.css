@@ -59,6 +59,8 @@ dialog.workbench .sheet-head,.wallet-menu .sheet-head{
 @supports selector(:has(>button)){
   .segments:has(>button[aria-pressed=true]){position:relative;isolation:isolate;--parts:3;--at:0}
   .segments:has(>button:nth-child(2):last-child){--parts:2}
+  .segments:has(>button:nth-child(4):last-child){--parts:4}
+  .segments:has(>button:nth-child(4)[aria-pressed=true]){--at:3}
   .segments:has(>button:nth-child(2)[aria-pressed=true]){--at:1}
   .segments:has(>button:nth-child(3)[aria-pressed=true]){--at:2}
   .segments:has(>button[aria-pressed=true]):before{

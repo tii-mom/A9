@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {greenpaper, readerView, compactStyle, policies, shellStyles} from './release.mjs';
 import {buildDemo} from './build.mjs';
 import {withReadingLinks} from './reader.mjs';
+import {boxFilmAssets} from './box-film-assets.mjs';
 import {demoDocument} from './demo-docs.mjs';
 
 const [, , surface, target] = process.argv;
@@ -39,6 +40,9 @@ for(const file of outputFiles){
   if(!rel.startsWith('bundle/'))throw Error('Unexpected demo output');
   await writeFile(join(out,bundle,rel.slice('bundle/'.length)),file.contents);
 }
+await mkdir(join(out,'box-film'));
+await mkdir(join(out,'realm-clips'));
+for (const asset of boxFilmAssets) await cp(join(root,asset),join(out,asset));
 await mkdir(join(out,'pwa'));
 for (const name of installImages) await cp(join(root,name),join(out,name));
 await writeFile(join(out,'a9.webmanifest'),manifest('demo'));

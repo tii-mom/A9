@@ -6,6 +6,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {verifyOrder} from './transactions/checkout.js';
 import {wallet, team, card, fixture, payableOrder, openCandidate, activeChest} from './candidate-fixture.mjs';
+function markUnpaid(state) {
+  const serverNow=Math.floor(Date.now()/1000);
+  Object.assign(state.orders.find(o=>o.status==='PENDING_PAYMENT'),{
+    canCancel:true,serverNow,expiresAt:serverNow+600,actionReason:'READY',checkoutQuoteVersion:2
+  });
+}
 async function waitUntil(check,label,timeout=5000) {
   const deadline=Date.now()+timeout;
   while(Date.now()<deadline) {
@@ -82,6 +88,14 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await page.locator('.m-tabs a[href$="fusion"]').click();
   await button('Fuse now').click();
   await button('Review fusion').click();
+  const cardsToFuse=page.locator('.tx-dialog .review-cards');
+  assert.equal(await cardsToFuse.locator('summary strong').innerText(),'T1 × 10');
+  await cardsToFuse.locator('summary').click();
+  const consumed=await cardsToFuse.locator('li').allInnerTexts();
+  assert.equal(consumed.length,10);
+  assert.equal(new Set(consumed).size,10);
+  for (const id of consumed) assert.match(id,/^qc_[a-f0-9]{12}$/);
+  await cardsToFuse.locator('summary').click();
   assert.match(await page.locator('.tx-dialog').innerText(),/5 A9/);
   await page.locator('.tx-dialog').getByRole('button',{name:'Verify and open wallet',exact:true}).click();
   try {await page.locator('.tx-status').filter({hasText:'Verified and issued T2'}).waitFor();}
@@ -109,11 +123,14 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await button('Confirm cancellation').click();
   await page.getByText('Cancelled',{exact:true}).waitFor();
 
+  markUnpaid(state);
   await page.locator('header nav a[href="#/rewards"]').click();
   await page.getByRole('heading',{name:'My vault'}).waitFor();
   const issued=page.locator('.tx-vault .tx-item').filter({has:page.locator('.order-status',{hasText:'Received · Cards issued'})});
   await issued.locator('details.refs > summary').click();
   assert.match(await issued.locator('details.refs').innerText(),/1,500 A9/);
+  await button('Cancel order').click();
+  assert.equal(state.requests.filter(item=>item.path.startsWith('/api/presale/orders/')&&item.method==='POST').length,0);
   await button('I have not paid · Cancel').click();
   await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
 
@@ -228,7 +245,10 @@ test('candidate mini keeps new payments read-only when the mini channel is close
   assert.equal(await button('Review fusion').count(),0);
   assert.equal(await button('Fuse now').count(),0);
 
+  markUnpaid(state);
   await page.locator('header nav a[href="#/rewards"]').click();
+  await button('Cancel order').click();
+  assert.equal(state.requests.filter(item=>item.path.startsWith('/api/presale/orders/')&&item.method==='POST').length,0);
   await button('I have not paid · Cancel').click();
   await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
 
@@ -279,7 +299,10 @@ test('candidate web cannot borrow an open mini channel and keeps records, cancel
   assert.equal(await button('Review fusion').count(),0);
   assert.equal(await button('Fuse now').count(),0);
 
+  markUnpaid(state);
   await page.locator('header nav a[href="#/rewards"]').click();
+  await button('Cancel order').click();
+  assert.equal(state.requests.filter(item=>item.path.startsWith('/api/presale/orders/')&&item.method==='POST').length,0);
   await button('I have not paid · Cancel').click();
   await page.getByRole('heading',{name:'Closed',exact:true}).waitFor();
   await expectNoOverflow('disabled candidate vault');
@@ -491,7 +514,6 @@ test('Mini vault · localized free chest progress and a single missing Telegram 
     const alerts=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'设置与通知':'Alerts & settings'})});
     await free.locator('.tx-item').last().waitFor();
 
-    await alerts.locator('p').filter({hasText:/Loading|正在读取/}).waitFor({state:'detached'});
     const labels=zh?['进行中','待解锁','可开启','已开启','已关闭','状态待核实']:
       ['In progress','Locked','Ready to open','Opened','Closed','Status unavailable'];
     assert.deepEqual(await free.locator('.tx-item .bill-row:first-child strong').allTextContents(),
@@ -499,6 +521,7 @@ test('Mini vault · localized free chest progress and a single missing Telegram 
     assert.equal(await free.locator('.tx-item .share-action').count(),1);
     assert.equal(await free.getByRole('button',{name:zh?'箱子已入库 · 暂未开放':'In Vault · Opening paused',exact:true}).count(),1);
     await page.locator('[data-view=settings]').click();
+    await alerts.locator('p').filter({hasText:/Loading|正在读取/}).waitFor({state:'detached'});
     await alerts.locator('p').filter({hasText:'a9.lat'}).waitFor();
     assert.deepEqual(await alerts.locator('p').allTextContents(),[zh?
       '请在 Telegram 内重新打开 A9 以开启通知与支付，或改用网页版 a9.lat。':
@@ -539,13 +562,18 @@ for(const surface of ['web','mini']) test('V4 · '+surface+' · verified receipt
   const poster=page.locator('dialog.poster[open]');
   await popup.locator('.make-poster').click();
   await poster.waitFor({timeout:15000});
-  assert.deepEqual(await poster.locator('canvas').evaluate(c=>[c.width,c.height]),[1080,1440]);
-  await poster.locator('button.btn').click();
+  assert.deepEqual(await poster.locator('img').evaluate(i=>[i.naturalWidth,i.naturalHeight]),[1080,1440]);
+  await poster.getByRole('button',{name:'Share poster'}).click();
   assert.equal(await page.evaluate(()=>window.sharedPNG),'image/png');
-  const [download]=await Promise.all([page.waitForEvent('download'),poster.locator('a[download]').click()]);
-  const png=await readFile(await download.path());
-  assert.equal(download.suggestedFilename(),'A9-bronze-CAND01.png');
-  assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[1080,1440]);
+  if(surface==='web'){
+    const [download]=await Promise.all([page.waitForEvent('download'),poster.locator('a[download]').click()]);
+    const png=await readFile(await download.path());
+    assert.equal(download.suggestedFilename(),'A9-bronze-CAND01.png');
+    assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[1080,1440]);
+  }else{
+    await poster.getByRole('button',{name:'Save to Photos'}).tap();
+    assert.equal(await poster.locator('[role=status]').innerText(),'Check your photos.');
+  }
   await poster.locator('.moment-close').click();
   await popup.locator('.moment-close').click();
   await button('Refresh records').click();

@@ -237,7 +237,7 @@ ${[
 <div class="row">
 <a class="cta" href="${home}#/rewards">${t('查看 20 张新人卡','Check 20 starter cards')} ↗</a>
 <a class="cta" href="${home}#/round">${t('查看冲关','View Quest')}</a>
-<a class="cta" href="${home}#/market">${t('宝箱商城','Chest shop')}</a>
+<a class="cta" href="${home}#/market">${t('秘境','Realms')}</a>
 </div></div>
 </section></article></div><footer><a href="#paper-main">↑ A9</a><a href="${home}#/rules">${t('帮助','Help')}</a><a href="${link('terms')}">${t('条款','Terms')}</a><a href="${link('privacy')}">${t('隐私','Privacy')}</a></footer></main>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">${symbols}</svg>

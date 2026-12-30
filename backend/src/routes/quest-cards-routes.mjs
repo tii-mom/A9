@@ -1,3 +1,5 @@
+import {businessNetwork} from '../v175/business.mjs';
+import {ensureOpeningBalance} from '../business-balance.mjs';
 import { readTransparency } from '../card-supply-transparency.mjs';
 // A9 Protocol v17.3 — 冲关卡 (/api/cards/*) 与二级交易市场 (/api/market/*) 路由模块。
 export async function handleQuestCardsRoutes(ctx) {
@@ -9,6 +11,19 @@ export async function handleQuestCardsRoutes(ctx) {
   } = ctx;
   if (!pathname.startsWith('/api/cards/') && !pathname.startsWith('/api/market/')) {
     return null;
+  }
+
+  async function starterReady(identity,cardId,listingId){
+    const network=businessNetwork(env);
+    if(!network||!questCardEngine?.db)return true;
+    const db=questCardEngine.db;
+    const card=listingId?
+      await db.prepare('SELECT c.source_kind,l.seller_wallet_key FROM quest_cards c JOIN quest_card_listings l USING(card_id) WHERE l.listing_id=?').bind(listingId).first():
+      await db.prepare('SELECT source_kind FROM quest_cards WHERE card_id=? AND owner_user_id=?').bind(cardId??null,identity.accountId).first();
+    if(card?.source_kind!=='NEWBIE_FREE')return true;
+    if(!await ensureOpeningBalance(db,env,identity.walletKey,network,nowSec))return false;
+    return !listingId||card.seller_wallet_key===identity.walletKey||
+      await ensureOpeningBalance(db,env,card.seller_wallet_key,network,nowSec);
   }
 
   // ---------------------------------------------------------------------
@@ -227,6 +242,7 @@ export async function handleQuestCardsRoutes(ctx) {
     if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡二级交易市场暂未开放', 403);
     const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
     if (!pilotAllows(env, identity.accountId)) return pilotDenied();
+    if(!await starterReady(identity,body?.cardId,null))return err('BALANCE_PENDING','可用余额待核对',409);
     return await runWithIdempotency({
       scope: 'POST:/api/market/listings',
       userId: identity.accountId,
@@ -259,6 +275,7 @@ export async function handleQuestCardsRoutes(ctx) {
     if (env.A9_CARD_MARKET_ENABLED !== '1') return err('CARD_MARKET_DISABLED', '当前冲关卡二级交易市场暂未开放', 403);
     const id = await auth.wallet();
     if (!pilotAllows(env, id.accountId)) return pilotDenied();
+    if(!await starterReady(id,null,safeDecodeParam(marketRepriceMatch[1],'listingId')))return err('BALANCE_PENDING','可用余额待核对',409);
     return ok(await questCardEngine.updateListingPrice({
       userId: id.accountId,
       listingId: safeDecodeParam(marketRepriceMatch[1], 'listingId'),
@@ -288,6 +305,7 @@ export async function handleQuestCardsRoutes(ctx) {
     const listingId = safeDecodeParam(marketLockMatch[1], 'listingId');
     const serverRoundId = Number(stateStore?.getProtocolState?.()?.currentRoundId || 0);
     const curRoundId = serverRoundId > 0 ? serverRoundId : (body?.roundId ? Number(body.roundId) : 0);
+    if(!await starterReady(identity,null,listingId))return err('BALANCE_PENDING','可用余额待核对',409);
     return await runWithIdempotency({
       scope: 'POST:/api/market/listings/lock',
       userId: identity.accountId,
@@ -312,6 +330,7 @@ export async function handleQuestCardsRoutes(ctx) {
     }
     const { identity, walletAddress } = await walletAccount(body?.walletAddress || null);
     if (!pilotAllows(env, identity.accountId)) return pilotDenied();
+    if(!await starterReady(identity,null,safeDecodeParam(paymentPrepareMatch[1],'listingId')))return err('BALANCE_PENDING','可用余额待核对',409);
     return ok(await questCardEngine.prepareListingPayment({
       listingId: safeDecodeParam(paymentPrepareMatch[1], 'listingId'),
       buyerUserId: identity.accountId,

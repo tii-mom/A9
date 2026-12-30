@@ -134,6 +134,19 @@ export function parseInviteParam(raw) {
 // startapp (when non-null) is the exact value to POST to the existing
 // `/api/referral/attribution`; otherwise `ref`/`code` is used. `code` is also
 // the `referrerId` value accepted by `/api/presale/intent`.
+// Only the listed menu destinations can change the opening page. Keep
+// explicit invite_ and ref_ codes separate from six-letter menu words.
+const destinations=Object.freeze({
+  round:'#/round', status:'#/round', warmup:'#/warmup', market:'#/market?tab=chests',
+  vault:'#/rewards', profile:'#/rewards', claim:'#/rewards', boxes:'#/rewards?view=boxes',
+  orders:'#/rewards?view=orders', trade:'#/market?tab=trade&view=buy', sell:'#/market?tab=trade&view=sell',
+  history:'#/market?tab=trade&view=orders', fusion:'#/market?tab=fusion', team:'#/team', rules:'#/rules'
+});
+export function botDestination(value) {
+  const key=text(value).replace(/^a9_/,'');
+  if (/^round_[0-9]{1,10}$/.test(key)) return destinations.round;
+  return Object.hasOwn(destinations,key) ? destinations[key] : null;
+}
 function referral(start, target, {hash, route, views}) {
   if (start && target) return {code:target.ref,ref:target.ref,startapp:null,raw:start,source:'startparam'};
   // A malformed or ambiguous chest link must not bind an unrelated first inviter.
@@ -144,7 +157,7 @@ function referral(start, target, {hash, route, views}) {
       return ref ? {code:ref,ref,startapp:null,raw:ref,source:'ref'} : null;
     }
   }
-  const parsedStart = parseInviteParam(start);
+  const parsedStart = botDestination(start) ? null : parseInviteParam(start);
   if (parsedStart) return {...parsedStart, raw: start, source: 'startparam'};
   for (const key of ['ref', 'referrerId']) {
     for (const params of views) {
@@ -173,7 +186,7 @@ export function buildInviteLinks({code, botHandle} = {}) {
 // Use a single Telegram-safe start parameter. Only the six-character referral
 // is sent to attribution. Chest targets never enter the sign-in or payment payload.
 const chestPattern = /^ch_[0-9a-f]{12}$/;
-const skuPattern = /^chest_(bronze|silver|gold|platinum|diamond|legendary)$/;
+const skuPattern = /^chest_(?:v3_(?:bronze|diamond|gold|legendary|singularity|resonance|shift|prism)|bronze|silver|gold|platinum|diamond|legendary)$/;
 const codePattern = /^[A-Za-z0-9]{6}$/;
 export function chestLink({surface,code,chestId,skuId} = {}) {
   if (!['web','mini'].includes(surface) || !codePattern.test(text(code)) ||
@@ -196,9 +209,22 @@ function chestTarget(start) {
   return null;
 }
 
+// This is the cross-app grammar only. Manual A9 squad IDs keep their existing rules.
+export const reportId = /^(?:G|T|TM|TEAM)-[A-Z0-9-]{1,32}$/;
+// null = regular visit, '' = ambiguous/invalid invitation. Inspect the raw
+// fragment before the router flattens repeated keys into a single value.
+export function teamInvite(source = browserEnv(), {hash,route,views} = launchViews(source)) {
+  if (!views.some(params=>params.has('teamId'))) return null;
+  if (!route || hash!=='#/team?teamId='+route.get('teamId') || route.size!==1 ||
+      startParam(source,views) || !reportId.test(route.get('teamId')) || views.some(params=>params!==route && params.has('teamId')) ||
+      views.some(params=>['ref','referrerId','sku','chestId','start','startapp','tgWebAppStartParam'].some(key=>params.has(key)))) return '';
+  return route.get('teamId');
+}
+
 export function readLaunch(env, initDataOverride) {
   const source = env || browserEnv();
   const launch = launchViews(source);
+  if (teamInvite(source,launch) !== null) return {target:null,pendingReferral:null};
   const start = startParam(source, launch.views, initDataOverride);
   const target = start ? chestTarget(start) : routeTarget(launch);
   return {target, pendingReferral:referral(start, target, launch)};

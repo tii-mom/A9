@@ -1,5 +1,8 @@
+import {handleT9Reward} from './routes/t9-reward.mjs';
+import { BLIND_CHEST_TIERS, hasRewardIds, SINGULARITY_SKU } from './paid-chest-rewards.mjs';
 import { healthSummary } from './health-summary.mjs';
 import { protectOrdinary, ordinaryRunnerReady } from './ordinary-checkout-guard.mjs';
+import { mainnetMenu, isMainnetPrivate, shortcut } from './mainnet-bot-menu.mjs';
 import { testnetBotMenu } from './testnet-bot-menu.mjs';
 import { WalletSessions, bearerValue, cookieValue, authCookie, allowedBrowserOrigin, isValidAttemptToken, ATTEMPT_COOKIE, SESSION_COOKIE, REFERRAL_COOKIE, LOGIN_TTL, SESSION_TTL, BEARER_TTL } from './wallet-sessions.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
@@ -13,11 +16,11 @@ import { knownStakeRaw, knownRoundScore } from './round-stake-count.mjs';
 import { PromoError } from './promo-hotwallet.mjs';
 import { checkoutPolicy, checkoutStateFresh, hasUnresolvedReceipts, newCheckout } from './v175/checkout.mjs';
 import { resolveInventoryHardStop, resolvePresaleMinA9Raw } from './live-funds.mjs';
-import { PresaleError, BRONZE_LAUNCH_ALLOWED_SKUS, validateInventorySnapshot } from './presale-hotwallet.mjs';
+import { PresaleError, validateInventorySnapshot } from './presale-hotwallet.mjs';
 import { BudgetError } from './promo-budget.mjs';
 import {
   ChestError,
-  CHEST_MALL_CATALOG,
+  CHEST_MALL_CATALOG, ALL_CHEST_CATALOG, BLIND_CHEST_ARCHIVE, getChestCatalog,
   FREE_CHEST_CHAIN,
   CAPTAIN_FOUNDING_BONUS_RAW,
   CAPTAIN_MIN_TG_MEMBERS,
@@ -61,6 +64,7 @@ import { handleChestPresaleRoutes } from './routes/chest-presale-routes.mjs';
 import { handleSocialPredictionRoutes } from './routes/social-prediction-routes.mjs';
 import { handleQuestCardsRoutes } from './routes/quest-cards-routes.mjs';
 import { readVaultActivity } from './vault-activity.mjs';
+import { chainLedger } from './vault-ledger.mjs';
 import { readVaultChainActivity } from './vault-chain-activity.mjs';
 import { TonCenterClient } from './toncenter.mjs';
 import { acquireDeliveryLease, releaseDeliveryLease } from './delivery-lease.mjs';
@@ -347,7 +351,7 @@ function resolveTicketRoundRange(query = {}, stateStore = null) {
   return { fromRound, toRound, currentRoundId, roundIds };
 }
 
-async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n, hardStopA9Raw = null } = {}) {
+async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n, hardStopA9Raw = null, blindBox = false, vault = false, prism = false, realms = false } = {}) {
   if (env?.A9_REQUIRE_RUNNER_HEARTBEAT !== '1') return { ok: true };
   if (typeof runnerHeartbeatReader !== 'function') {
     return { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'runner heartbeat reader unavailable' };
@@ -378,7 +382,9 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
     let stop = check.reason === 'STATUS_NOT_OK'
       ? { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'payout runner reported a non-ok status' }
       : null;
-    if (inv?.ok === false) {
+    if (blindBox && expectedNetwork === 'mainnet' && (meta?.blindBoxV3 !== true || (realms && meta?.realmRewardsV10 !== true) || ((prism || realms) && meta?.singularityT5 !== true) || (vault && meta?.blindBoxVaultV1 !== true))) {
+      stop = { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: '秘境发货服务尚未就绪' };
+    } else if (inv?.ok === false) {
       const low = ['LOW_GRAM_GAS', 'LOW_A9_INVENTORY', 'LOW_INVENTORY', 'A9_BELOW_MIN_THRESHOLD', 'GRAM_BELOW_MIN_THRESHOLD'].includes(inv.reason);
       stop = low ? { ok: false, code: 'HOT_WALLET_LOW_INVENTORY', reason: '热钱包库存或手续费暂不足，请稍后再试' } : unavailable;
     } else if (flow && check.ok) {
@@ -429,7 +435,7 @@ function inventoryGateMessage(code) {
 }
 
 function resolveRequestedChestSku(skuId, amount) {
-  if (skuId && CHEST_MALL_CATALOG[skuId]) return CHEST_MALL_CATALOG[skuId];
+  if (skuId) return Object.hasOwn(ALL_CHEST_CATALOG, skuId) ? ALL_CHEST_CATALOG[skuId] : null;
   if (amount !== undefined && amount !== null && amount !== '') {
     const clean = String(amount).trim();
     return Object.values(CHEST_MALL_CATALOG).find((s) => s.priceGram === clean) || null;
@@ -674,11 +680,15 @@ export function createApiRouter({
       if (!hardStop.ok) return err(hardStop.code, '库存硬停线配置无效，暂停新增交易', 503);
       const presaleMinRaw = resolvePresaleMinA9Raw(env);
       let requiredA9Raw = 0n;
+      let blindBox = false;
       if (pathname === '/api/presale/intent' || pathname === '/api/presale/direct-intent') {
         // Exact per-SKU A9 requirement (base + max boost); the hard-stop floor is an
         // additional AND condition, never a replacement for this check.
         const sku = resolveRequestedChestSku(body?.skuId, body?.tonAmount ?? body?.gramAmount);
-        requiredA9Raw = sku ? BigInt(sku.baseA9Raw) + BigInt(sku.maxBoostA9Raw || '0') : presaleMinRaw;
+        blindBox = Boolean(sku?.blindRewards);
+        if (body?.quantity !== undefined && (!blindBox || !Number.isInteger(body.quantity) || body.quantity < 1 || body.quantity > 10))
+          return err('INVALID_BOX_QUANTITY','每单可选同档 1–10 个',400);
+        requiredA9Raw = sku ? (BigInt(sku.baseA9Raw) + BigInt(sku.maxBoostA9Raw || '0')) * BigInt(body?.quantity ?? 1) : presaleMinRaw;
       } else if (directReview || (pathname === '/api/wallet/signing-review' && body?.action === 'presale')) {
         // The signing-review route verifies the exact order/SKU; keep the Runner's
         // executable floor as the minimum bound here (inventory.presale.ok uses it too).
@@ -686,7 +696,7 @@ export function createApiRouter({
       }
       const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec, {
         flow: 'presale',
-        requiredA9Raw,
+        blindBox, prism:body?.skuId===SINGULARITY_SKU, realms:hasRewardIds(body?.skuId), vault: blindBox && body?.quantity !== undefined, requiredA9Raw,
         minGramNano: BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'),
         hardStopA9Raw: hardStop.value,
       });
@@ -903,7 +913,10 @@ export function createApiRouter({
           base.estimatedTargetPriceUsdE8 = (p0 * multiplier / 10000n).toString();
         }
         const bronzeLaunchOnly = env.A9_BRONZE_LAUNCH_ONLY === '1' || presaleEngine?.bronzeLaunchOnly === true;
-        const allowedSkus = bronzeLaunchOnly ? [...BRONZE_LAUNCH_ALLOWED_SKUS] : Object.keys(CHEST_MALL_CATALOG);
+        const activeCatalog = presaleEngine?.catalog ?? getChestCatalog(env.A9_CHEST_REWARD_VERSION);
+        const activeSkus = Object.values(activeCatalog);
+        const blind = Boolean(activeSkus[0].blindRewards);
+        const allowedSkus = bronzeLaunchOnly ? [activeSkus[0].skuId] : Object.keys(activeCatalog);
         if (env.A9_PROTOCOL_VERSION === 'v17.5') base.checkoutChannels = checkoutPolicy(env);
         base.presaleHotWallet = presaleEngine
           ? {
@@ -938,7 +951,7 @@ export function createApiRouter({
               address: presaleEngine.saleWalletAddress,
               legacyHotWalletAddress: presaleEngine.hotWalletAddress,
               sameAsHotWallet: presaleEngine.saleWalletIsLegacyHotWallet === true,
-              note: 'New chest sales pay to this address (teamWallet). presaleHotWallet is kept for legacy order verification, fulfilment and refunds.',
+              note: 'New purchases pay to this address (teamWallet). presaleHotWallet is kept for legacy order verification, fulfilment and refunds.',
             }
           : { address: null, legacyHotWalletAddress: null, sameAsHotWallet: false };
         // D-08（d07-ops 只读口径统一，不改费率/额度/合约）：/api/config 暴露的箱类费用必须与
@@ -962,7 +975,7 @@ export function createApiRouter({
             return frac ? `${whole}.${frac}` : `${whole}`;
           } catch { return null; }
         };
-        const configSkus = CHEST_MALL_CATALOG_LIST.map((sku) => {
+        const configSkus = activeSkus.map((sku) => {
           if (String(sku.deliveryFeeNano) === configDeliveryFeeNano) return sku;
           const totalPayNano = (BigInt(sku.priceNano) + BigInt(configDeliveryFeeNano)).toString();
           return Object.freeze({
@@ -977,7 +990,14 @@ export function createApiRouter({
           enabled: Boolean(chestEngine),
           openEnabled: !bronzeLaunchOnly && env.A9_CHEST_OPEN_ENABLED === '1',
           bronzeOnly: bronzeLaunchOnly,
-          skus: configSkus,
+          // A cached fixed-chest client must not discard a verified round
+          // when it sees an unfamiliar realm. Never re-offer retired items.
+          skus: blind ? [] : configSkus,
+          ...(blind ? { realmSkus: configSkus } : {}),
+          // Retired products are for receipts and recovery only, even after a rollback.
+          ...(blind ? { maxQuantity:10, feePerOrder:true, storeInVault:true,
+            chestRewardVersion: activeSkus[0].chestRewardVersion, legacySkus: [...CHEST_MALL_CATALOG_LIST, ...Object.values(BLIND_CHEST_ARCHIVE).filter(old=>!activeSkus.some(s=>s.skuId===old.skuId))] }
+            : env.A9_CHEST_REWARD_VERSION ? { legacySkus: Object.values(BLIND_CHEST_ARCHIVE) } : {}),
           deliveryFeeGram: nanoToGramText(configDeliveryFeeNano) ?? CHEST_DELIVERY_GAS_GRAM,
           deliveryFeeNano: configDeliveryFeeNano,
           refundFeeGram: nanoToGramText(configRefundFeeNano) ?? CHEST_REFUND_GAS_GRAM,
@@ -994,8 +1014,8 @@ export function createApiRouter({
           officialCapEnabled: env.A9_CARD_OFFICIAL_CAP_ENABLED === '1',
           stakeEnabled: env.A9_CARD_STAKE_ENABLED === '1',
           tiers: QUEST_CARD_TIERS,
-          chestDrops: CHEST_QUEST_CARD_DROPS,
-          chestReferralDrops: CHEST_REFERRAL_CARD_REWARDS,
+          chestDrops: blind ? Object.fromEntries(activeSkus.map(sku => [sku.skuId, { blindRewards: sku.blindRewards }])) : CHEST_QUEST_CARD_DROPS,
+          chestReferralDrops: Object.fromEntries(activeSkus.map(sku => [sku.skuId, CHEST_REFERRAL_CARD_REWARDS[sku.skuId]])),
           newbieFreeCount: NEWBIE_FREE_CARD_COUNT,
           maxSlotsPerRound: MAX_SLOTS_PER_ROUND,
           maxNewbieSlotsPerRound: MAX_NEWBIE_FREE_SLOTS_PER_ROUND,
@@ -1168,7 +1188,7 @@ export function createApiRouter({
           return ok({ handled: false, ignored: true });
         }
 
-        const cmdMatch = String(msg.text).trim().match(/^\/(start|status|market|team|profile|rules|help)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
+        const cmdMatch = String(msg.text).trim().match(/^\/(start|status|market|team|profile|rules|help|vault|orders|trade|sell|history|fusion)(?:@[A-Za-z0-9_]+)?(?:\s+([\s\S]*))?$/i);
         if (!cmdMatch) {
           webhookCompleted = true;
           return ok({ handled: false, ignored: true });
@@ -1181,6 +1201,12 @@ export function createApiRouter({
         const fromUserId = msg.from?.id ? String(msg.from.id) : null;
         const replyToMessageId = msg.message_id ?? null;
         const botHandle = String(env.A9_TG_BOT_HANDLE || 'A9_TonBot').replace(/^@/, '').trim() || 'A9_TonBot';
+        const formal = isMainnetPrivate(env,msg.chat.type,botHandle);
+        const addressee = String(msg.text).trim().split(/\s/)[0].split('@')[1];
+        if ((shortcut(command) && !formal) || (formal && addressee && addressee.toLowerCase()!==botHandle.toLowerCase())) {
+          webhookCompleted = true;
+          return ok({ handled: false, ignored: true });
+        }
         const entry = (label, payload, style = null) => ({
           text: label,
           ...(chatType === 'private' && /^https:\/\//.test(String(env.A9_PUBLIC_ORIGIN || ''))
@@ -1190,6 +1216,7 @@ export function createApiRouter({
         });
 
         const isEn = /^en/i.test(String(msg.from?.language_code || ''));
+        const blindShop = (presaleEngine?.chestRewardVersion ?? env.A9_CHEST_REWARD_VERSION) === 'blind-box-v3';
         const tBot = (zh, en) => (isEn ? en : zh);
         let replyText = '';
         let buttonText = null;
@@ -1217,7 +1244,8 @@ export function createApiRouter({
             }
           }
         }
-        const menu = testnetBotMenu({ env, botHandle, chatType, command, rawArg, isEn });
+        const menu = formal ? mainnetMenu({entry,command,safePayload,isEn,blindShop})
+          : testnetBotMenu({ env, botHandle, chatType, command, rawArg, isEn });
         if (menu) {
           ({ replyText, inlineKeyboard, welcomePhoto } = menu);
         } else if (command === 'start') {
@@ -1226,17 +1254,17 @@ export function createApiRouter({
           replyText = isEn
             ? [
                 isTestnet ? 'A9  /  Testnet' : 'A9',
-                'Price-Unlock Quest · Vault · Chest Mall · Squad',
+                blindShop ? 'Price-Unlock Quest · Vault · Realms · Squad' : 'Price-Unlock Quest · Vault · Chest Mall · Squad',
                 'Tap below to open the Mini App.',
               ].join('\n\n')
             : [
                 isTestnet ? 'A9  /  测试网' : 'A9',
-                '开宝箱 · 冲关 · 与战队同行',
+                blindShop ? '开启秘境 · 冲关 · 与战队同行' : '开宝箱 · 冲关 · 与战队同行',
                 '点击下方，开始你的冒险。',
               ].join('\n\n');
           inlineKeyboard = [
             [entry(tBot('开始冒险', 'Open A9'), safePayload || 'round', 'danger')],
-            [entry(tBot('宝箱商城', 'Chest Mall'), 'market', 'primary'), entry(tBot('轮次冲关', 'Quest Round'), 'round', 'success')],
+            [entry(blindShop ? tBot('秘境', 'Realms') : tBot('宝箱商城', 'Chest Mall'), 'market', 'primary'), entry(tBot('轮次冲关', 'Quest Round'), 'round', 'success')],
             [entry(tBot('我的战队', 'My Squad'), 'team'), entry(tBot('我的资产', 'My Vault'), 'profile')],
             [entry(tBot('用户指南', 'Rules & Guide'), 'rules'), { text: tBot('A9 官网', 'A9 Website'), url: 'https://a9.lat' }],
           ];
@@ -1290,19 +1318,34 @@ export function createApiRouter({
             buttonUrl = `https://t.me/${botHandle}?startapp=${encodeURIComponent(`round_${curId}`)}`;
           }
         } else if (command === 'market') {
+          const odds = BLIND_CHEST_TIERS.map(pack => {
+            const bps = pack.blindRewards.reduce((n,r) =>
+              n + (r.cards.some(c=>c.tier==='T5') ? r.weightBps : 0), 0);
+            return (isEn ? pack.en.replace(/ Realm$/, '') : pack.zh.replace(/秘境$/, '')) + ' ' + bps/100 + '%';
+          }).join(' · ');
           replyText = isEn
             ? [
-                'A9 Chest Mall & Free Chests',
-                'Each of the 6 paid chest tiers sends a fixed amount of A9 to your wallet. Fixed Quest Cards in your Vault give you entry capacity equal to twice that amount. You supply the A9 to stake. Check the conditions for the 5 free tiers.',
+                blindShop ? 'A9 Realms & Free Chests' : 'A9 Chest Mall & Free Chests',
+                blindShop ? [
+                  '1.99–99.99 GRAM each. Buy up to 10 of one tier with one 0.06 GRAM delivery fee.',
+                  'Open one at a time in your Vault. A9 goes to your wallet and tradable Quest Cards go to your Vault.',
+                  'T5 odds per new Realm\n' + odds,
+                  'The 3% for Singularity includes the 1% jackpot. Review all odds before paying. Bring your own stake.',
+                ].join('\n\n') : 'Each of the 6 paid chest tiers sends a fixed amount of A9 to your wallet. Fixed Quest Cards in your Vault give you entry capacity equal to twice that amount. You supply the A9 to stake. Check the conditions for the 5 free tiers.',
                 'Verify live availability, pricing, and order receipts inside the Mini App.',
               ].join('\n\n')
             : [
-                'A9 宝箱商城与免费宝箱',
-                '6 档付费宝箱的固定 A9 发到钱包，金库固定收到冲关卡，累计额度为到账 A9 的 2 倍。冲关本金需自备。另有 5 阶免费箱，开启条件见市场。',
+                blindShop ? 'A9 秘境与免费宝箱' : 'A9 宝箱商城与免费宝箱',
+                blindShop ? [
+                  '秘境有 1.99、9.99、49.99、99.99 GRAM 四档。每单最多 10 个同档秘境，只收一次 0.06 GRAM 发货费。',
+                  '到账后在「金库 → 我的秘境」逐个开启。A9 到钱包，可交易冲关卡进金库。',
+                  '新版秘境每个开出 T5 的概率\n' + odds,
+                  '奇点的 3% 已包含 1% 最高奖。购买前可查看保底和全部概率。冲关本金需自备。',
+                ].join('\n\n') : '6 档付费宝箱的固定 A9 发到钱包，金库固定收到冲关卡，累计额度为到账 A9 的 2 倍。冲关本金需自备。另有 5 阶免费箱，开启条件见市场。',
                 '实际开售状态、档位与订单小票请在小程序内核验。',
               ].join('\n\n');
           inlineKeyboard = [
-            [entry(tBot('打开宝箱商城', 'Open Chest Mall'), 'market', 'primary')],
+            [entry(blindShop ? tBot('查看秘境与概率', 'View Realms & Odds') : tBot('打开宝箱商城', 'Open Chest Mall'), 'market', 'primary')],
             [entry(tBot('下轮预热', 'Next-Stage Warm-Up'), 'warmup'), entry(tBot('冲关', 'Quest'), 'round', 'success')],
           ];
         } else if (command === 'team') {
@@ -1314,12 +1357,12 @@ export function createApiRouter({
               ].join('\n\n')
             : [
                 'A9 战队与推广返佣',
-                '查看本轮战报、加入或管理战队，并查看好友购箱或通关获得的冲关卡返佣。',
+                '查看本轮战报、加入或管理战队，并查看好友购买商品或通关获得的冲关卡返佣。',
                 '群绑定与创世金库核验状态以小程序服务端返回为准。',
               ].join('\n\n');
           inlineKeyboard = [
             [entry(tBot('进入我的战队', 'Open My Squad'), 'team', 'danger')],
-            [entry(tBot('查看冲关战报', 'View Round Report'), 'round', 'success'), entry(tBot('宝箱商城', 'Chest Mall'), 'market', 'primary')],
+            [entry(tBot('查看冲关战报', 'View Round Report'), 'round', 'success'), entry(blindShop ? tBot('秘境', 'Realms') : tBot('宝箱商城', 'Chest Mall'), 'market', 'primary')],
           ];
         } else if (command === 'profile') {
           replyText = isEn
@@ -1359,7 +1402,7 @@ export function createApiRouter({
                 'A9 Bot Commands & Safety Guide',
                 '/start — Open main menu and bind referral attribution (Quest Card rebates)',
                 '/status — Check round status, staking times and challenge progress',
-                '/market — Open Chest Mall and free task chests',
+                blindShop ? '/market — Open Realms and free task chests' : '/market — Open Chest Mall and free task chests',
                 '/team — Open Squad and referral earnings',
                 '/profile — Open my assets, tickets, and Vault',
                 '/rules — Read rules and fee disclosures',
@@ -1369,9 +1412,9 @@ export function createApiRouter({
               ].join('\n')
             : [
                 'A9 Bot 命令与安全指南',
-                '/start — 打开主菜单并绑定邀请归因（好友购箱或通关获冲关卡返佣）',
+                '/start — 打开主菜单并绑定邀请归因（好友购买商品或通关获冲关卡返佣）',
                 '/status — 查看轮次、锁仓时间和冲价进度',
-                '/market — 直达宝箱商城与免费宝箱入口',
+                blindShop ? '/market — 直达秘境与免费宝箱入口' : '/market — 直达宝箱商城与免费宝箱入口',
                 '/team — 直达我的战队与推广返佣明细',
                 '/profile — 直达我的资产、凭证与领奖中心',
                 '/rules — 查看用户指南与费用说明',
@@ -1389,6 +1432,13 @@ export function createApiRouter({
             ? target.searchParams.get('startapp') : null;
           if (payload) inlineKeyboard = [[entry(buttonText, payload)]];
         }
+        if (formal && command==='market') inlineKeyboard.push([
+          entry(tBot('买卡','Buy cards'),'a9_trade'),entry(tBot('卖卡','Sell cards'),'a9_sell'),entry(tBot('合成','Fusion'),'a9_fusion')]);
+        if (formal && command==='profile') inlineKeyboard.push([
+          entry(tBot('购买订单','Purchase orders'),'a9_orders'),entry(tBot('交易订单','Trade orders'),'a9_history')]);
+        if (formal && command==='help') replyText += tBot(
+          '\n/vault 金库 · /orders 购买订单 · /history 交易订单\n/trade 买卡 · /sell 卖卡 · /fusion 合成',
+          '\n/vault Vault · /orders Purchases · /history Trades\n/trade Buy · /sell Sell · /fusion Fusion');
         const replySender =
           broadcaster && typeof broadcaster.sendBotReply === 'function'
             ? broadcaster
@@ -1778,7 +1828,8 @@ export function createApiRouter({
             maxRetries: 1,
             timeoutMs: 5000,
           });
-          return ok(await readVaultChainActivity(tc, env.A9_ROUND_CONTROLLER_ADDRESS, identity.walletAddress, query.cursor || null));
+          const page = await readVaultChainActivity(tc, env.A9_ROUND_CONTROLLER_ADDRESS, identity.walletAddress, query.cursor || null);
+          return ok(query.view === 'ledger' ? chainLedger(page, identity.walletKey) : page);
         } catch (error) {
           if (error instanceof TypeError) return err('BAD_REQUEST', 'Invalid chain activity query', 400);
           throw error;
@@ -1790,6 +1841,8 @@ export function createApiRouter({
         if (!dbHandle) return err('ACTIVITY_UNAVAILABLE', 'Activity records are unavailable', 503);
         try {
           return ok(await readVaultActivity(dbHandle, {
+            ledger: query.view === 'ledger',
+            network: identity.network === '-239' ? 'mainnet' : identity.network === '-3' ? 'testnet' : null,
             accountId: identity.accountId,
             walletKey: identity.walletKey,
             category: query.category || 'all',
@@ -1802,6 +1855,8 @@ export function createApiRouter({
         }
       }
 
+      const rewardReply=await handleT9Reward(routeCtx,dbHandle);
+      if(rewardReply)return rewardReply;
       const chestPresaleRes = await handleChestPresaleRoutes(routeCtx);
       if (chestPresaleRes) return chestPresaleRes;
       const socialPredRes = await handleSocialPredictionRoutes(routeCtx);
@@ -1962,7 +2017,7 @@ export function createApiRouter({
       if (e instanceof GrowthError && e.code === 'MIGRATION_0017_REQUIRED') {
         return err(e.code, sanitizePublicErrorMessage(e.code, e.message), 503);
       }
-      if (e instanceof PresaleError && ['HOT_WALLET_LOW_INVENTORY', 'PROMO_WALLET_LOW_INVENTORY', 'CARD_INVENTORY_RECONCILIATION_REQUIRED', 'CARD_SUPPLY_EXHAUSTED', 'INVENTORY_SNAPSHOT_UNAVAILABLE', 'INVENTORY_SNAPSHOT_STALE', 'INVENTORY_SNAPSHOT_MISMATCH', 'MIGRATION_0017_REQUIRED', 'MIGRATION_0018_REQUIRED', 'MIGRATION_0028_REQUIRED', 'MIGRATION_0038_REQUIRED'].includes(e.code)) {
+      if (e instanceof PresaleError && ['PAYOUT_RUNNER_OFFLINE', 'BUDGET_LEDGER_REQUIRED', 'HOT_WALLET_LOW_INVENTORY', 'PROMO_WALLET_LOW_INVENTORY', 'CARD_INVENTORY_RECONCILIATION_REQUIRED', 'CARD_SUPPLY_EXHAUSTED', 'INVENTORY_SNAPSHOT_UNAVAILABLE', 'INVENTORY_SNAPSHOT_STALE', 'INVENTORY_SNAPSHOT_MISMATCH', 'MIGRATION_0017_REQUIRED', 'MIGRATION_0018_REQUIRED', 'MIGRATION_0028_REQUIRED', 'MIGRATION_0038_REQUIRED'].includes(e.code)) {
         return err(e.code, sanitizePublicErrorMessage(e.code, e.message), 503);
       }
       // 幂等键冲突 -> 409（同一意图换了业务参数）；新单超出未支付上限 -> 429（可重试，读原订单）。

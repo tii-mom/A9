@@ -5,6 +5,7 @@
  * 用法：
  *   node db/check-schema.mjs                        # 核对冻结摘要和 0001..0049 的结构
  *   node db/check-schema.mjs --db path/to/file.sqlite  # 额外校验某个 SQLite 文件的结构是否等于基线
+ *   node db/check-schema.mjs --db path/to/file.sqlite --joint-candidate  # 只读核对本地 0013 候选
  *   node db/check-schema.mjs --drill                # 额外执行一次内存库备份→还原演练并打印结果
  *
  * 可编程 API：
@@ -15,6 +16,10 @@
  *   restoreSql(sql)              → 在全新内存库执行 SQL 并返回 DatabaseSync
  */
 import { DatabaseSync } from 'node:sqlite';
+import { hash } from 'node:crypto';
+import { P3 } from '../src/v175/p3-pins.mjs';
+import { reviewedScripts } from './init-local.mjs';
+import { directScripts } from './drafts/direct-scripts.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { applyMigrations, FROZEN_THROUGH, migrationFiles, reviewedBaseline } from './build-baseline.mjs';
 import { dirname, join, resolve } from 'node:path';
@@ -228,6 +233,8 @@ if (isMain) {
   try {
     const args = process.argv.slice(2);
     const dbArgIdx = args.indexOf('--db');
+    const jointCandidate = args.includes('--joint-candidate');
+    if (jointCandidate && dbArgIdx < 0) throw new Error('--joint-candidate requires --db');
     const result = { ok: true, baseline: checkBaseline() };
     if (!result.baseline.ok) result.ok = false;
     if (args.includes('--drill')) {
@@ -239,11 +246,37 @@ if (isMain) {
       if (!dbPath || !existsSync(dbPath)) throw new Error('--db requires an existing SQLite file path');
       const db = new DatabaseSync(dbPath, { readOnly: true });
       try {
+        // Check the source bytes before executing SQL in the in-memory reference.
+        if (jointCandidate) {
+          reviewedScripts(5);
+          directScripts();
+          if (hash('sha256', readFileSync(join(ROOT,'db/p3',P3.name))) !== P3.sql ||
+              hash('sha256', readFileSync(join(ROOT,'db/p3/statements.json'))) !== P3.batch ||
+              hash('sha256', readFileSync(join(ROOT,'db/drafts/vault-order-indexes.sql'))) !==
+                'e2d147cd056fed42bbddf91da975d3f556a365db93579a18a1578b5d487ae02b') throw Error('SOURCE_DRIFT');
+        }
         const { db: ref, files } = migratedReferenceDb(ROOT, FROZEN_THROUGH);
         const oracle = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='v175_round_price_samples'").get();
         if (oracle) ref.exec(readFileSync(join(ROOT,'db/drafts/0005_v175_round_oracle.sql'),'utf8'));
         const direct = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='direct_control'").get();
         if (direct) ref.exec(readFileSync(join(ROOT,'db/drafts/direct-wallet-v1.sql'),'utf8'));
+        if (direct && db.prepare("SELECT 1 FROM sqlite_master WHERE type='view' AND name='direct_order_rewards'").get())
+          ref.exec(readFileSync(join(ROOT,'db/drafts/0007_direct_blind_box.sql'),'utf8'));
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='presale_box_items'").get()) {
+          ref.exec(readFileSync(join(ROOT,'migrations/0051_presale_box_vault.sql'),'utf8'));
+          const realm = db.prepare("SELECT 1 FROM pragma_table_info('presale_box_items') WHERE name='reward_id'").get();
+          if (realm) ref.exec(readFileSync(join(ROOT,'migrations/0052_presale_box_reward_id.sql'),'utf8'));
+          if (direct) {
+            ref.exec(readFileSync(join(ROOT,'db/drafts/0009_direct_box_vault.sql'),'utf8'));
+            if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='direct_blind_rewards' AND instr(sql,'chest_v3_singularity')>0").get())
+              ref.exec(readFileSync(join(ROOT,'db/drafts/0010_direct_singularity.sql'),'utf8'));
+            if (realm) ref.exec(readFileSync(join(ROOT,'db/drafts/0012_direct_realms.sql'),'utf8'));
+          }
+        }
+        // Validate all three together. Build only the reference in memory.
+        const vault = db.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name GLOB 'idx_vault_*' LIMIT 1").get();
+        if (vault) ref.exec(readFileSync(join(ROOT,'db/drafts/vault-order-indexes.sql'),'utf8'));
+        if (jointCandidate) ref.exec(readFileSync(join(ROOT,'db/p3',P3.name),'utf8'));
         const expected = schemaSnapshot(ref);
         ref.close();
         const actual = schemaSnapshot(db);
@@ -255,14 +288,14 @@ if (isMain) {
             const stmt = db.prepare(sql);
             return { all: () => ({ results: stmt.all() }), first: () => stmt.get() };
           },
-        });
+        }, {jointCandidate});
         const foreignKeyViolations = db.prepare('PRAGMA foreign_key_check').all().length;
         const counts = {};
         for (const table of ['presale_orders', 'presale_payouts', 'presale_inbound_txs', 'quest_cards', 'rate_limit_counters', 'runner_leases']) {
           const exists = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type='table' AND name=?").get(table);
           counts[table] = exists ? db.prepare(`SELECT COUNT(*) AS n FROM ${quoteIdent(table)}`).get().n : null;
         }
-        result.file = { dbPath: resolve(dbPath), referenceMigrations: files.length, equal: diff.equal, diff,
+        result.file = { ...(jointCandidate ? {profile:'local-joint-candidate'} : {}), dbPath: resolve(dbPath), referenceMigrations: files.length, equal: diff.equal, diff,
           missing, foreignKeyViolations, counts };
         if (!diff.equal || missing.length || foreignKeyViolations) result.ok = false;
       } finally {

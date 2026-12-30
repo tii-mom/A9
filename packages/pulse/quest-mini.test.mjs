@@ -68,18 +68,18 @@ test('vault keeps review and privacy controls on the page, card tiers and masked
   assert.match(vault(),/class="collection".*?/);
 });
 
-test('all chest prices, guaranteed grants and the route to orders survive the compact layout',()=>{
+test('all blind box prices, minimums and odds and the route to orders survive the compact layout',()=>{
   phone=true;
   const page=market();
   assert.match(page,/data-action="m-chest-info"/);
   assert.match(page,/#\/market\?tab=trade&view=orders/);
   marketAction('m-chest-info',{dataset:{}});
   const products=Array.from(page.matchAll(/data-action="m-chest"[^>]*data-id="([^"]+)"\s+aria-label="([^"]+)"/g));
-  assert.equal(products.length,6);
+  assert.equal(products.length,4);
   for(const [,id,label] of products){
-    const [name,amount,grant,total]=label.split(' · ');
+    const [name,amount,maximum,grant,total]=label.split(' · ');
     const item=plain(modal.innerHTML.split('data-id="'+id+'"')[1].split('</button>')[0]);
-    for(const part of [name,amount,grant,total.replace('应付 ','')])assert.ok(item.includes(part),part);
+    for(const part of [name,amount,maximum,grant,total.replace('应付 ','')])assert.ok(item.includes(part),part);
   }
   assert.doesNotMatch(modal.innerHTML,/data-action="m-open"/);
   document.documentElement.dataset.surface='web';

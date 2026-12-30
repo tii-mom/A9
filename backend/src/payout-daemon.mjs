@@ -32,7 +32,7 @@ import { checkActonSigner, createActonPromoBroadcaster, createActonGramRefundBro
 import { directRunnerStatements } from './direct-runner-statements.mjs';
 import { addressKey, parseTonAddress, addressAliases } from './ton-address.mjs';
 import { isV174Protocol } from './v15-indexer.mjs';
-import { ledgerObligations } from './operator-overview.mjs';
+import { activeBoxSql, attachBoxes, ledgerObligations } from './operator-overview.mjs';
 import { computeRefundReserve } from './refund-reserve.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -70,7 +70,7 @@ const confirmedTotalsSql = `
 
 // Canonical obligation rows (same filters as buildOperatorOverview) so the
 // daemon's reserve and the operator dashboard count the exact same obligations.
-const RESERVE_ORDER_ROWS_SQL = `SELECT order_id, status, inbound_tx_hash, payout_tx_hash, a9_amount_raw, refund_ton_nano,
+const RESERVE_ORDER_ROWS_SQL = `SELECT order_id, status, inbound_tx_hash, payout_tx_hash, a9_amount_raw, refund_ton_nano, bonus_rolled, bonus_a9_raw,
   wallet_key, wallet_address, sku_id, open_mode, memo, created_at, expires_at, ton_nano, checkout_quote_json
   FROM presale_orders o WHERE status NOT IN ('COMPLETED','EXPIRED','CANCELLED','PENDING_PAYMENT','PENDING_TON')
     OR (status='COMPLETED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=o.order_id
@@ -357,6 +357,7 @@ export function createPayoutDaemon({
     minOrderTon: BigInt(env.A9_PRESALE_MIN_ORDER_TON || '5'),
     maxOrderTon: BigInt(env.A9_PRESALE_MAX_ORDER_TON || '500'),
     open: env.A9_PRESALE_OPEN === '1',
+    chestRewardVersion: env.A9_CHEST_REWARD_VERSION,
     bronzeLaunchOnly: env.A9_BRONZE_LAUNCH_ONLY === '1',
     deliveryFeeNano: env.A9_PRESALE_DELIVERY_FEE_NANO || undefined,
     refundFeeNano: env.A9_PRESALE_REFUND_FEE_NANO || undefined,
@@ -648,6 +649,11 @@ export function createPayoutDaemon({
           }
           throw dbErr;
         }
+        if (obOrders.some(o=>o.status==='BOX_STORED')) {
+          const boxes = reserveRows(await ledger.prepare(activeBoxSql).all());
+          attachBoxes(obOrders,boxes);
+          for (const box of boxes) if (!box.opening_id) reservedA9 += reserveAmount(box.a9_raw);
+        }
         const fatalObligations = [];
         const obligations = ledgerObligations(obOrders, obInbound, obPayouts,
           (code) => { if (FATAL_OBLIGATION_CODES.has(code)) fatalObligations.push(code); }, cfg.network);
@@ -826,6 +832,8 @@ export function createPayoutDaemon({
         directSale: addressKey(presaleEngine.saleWalletAddress),
         directHot: addressKey(presaleEngine.hotWalletAddress),
         directMaster: addressKey(presaleEngine.jettonMasterAddress),
+        // The Direct payment protocol and the reward format version are independent.
+        blindBoxV3: true, blindBoxVaultV1: true, singularityT5: true, realmRewardsV10: true,
         directV3,
         ...(Number.isSafeInteger(checkoutLeaseEpoch) && checkoutLeaseEpoch>0
           ? {checkoutRunnerVersion:'a9-v175-r4-lease-v1',checkoutLeaseEpoch} : {}),

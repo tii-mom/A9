@@ -206,23 +206,15 @@ a[download]{padding:12px 0;color:var(--lime);font-weight:550}
 /* Foil levels use the same local artwork and face units as the vault. */
 #principal-risk{scroll-margin-top:24px}
 .levels{display:flex;justify-content:center;max-width:600px;margin:42px auto 36px}
-.pass{position:relative;flex:0 0 20%;aspect-ratio:.72;display:block;border-radius:10% / 7.2%;background:var(--paper);color:var(--print);overflow:hidden;
- container-type:inline-size;box-shadow:-4px 6px 16px #0003,inset 0 1px 1px #ffffff9c,inset 0 -2px 2px #0004;
- transform-origin:50% 140%;transform:rotate(calc((var(--rank) - 3)*7deg))}
+.levels .pass{position:relative;flex:0 0 20%;aspect-ratio:.72;display:block;border-radius:5.4% / 3.9%;background:#050c12;color:#fffaf5;overflow:hidden;
+ container-type:inline-size;box-shadow:-4px 6px 16px #0003;transform-origin:50% 140%;transform:rotate(calc((var(--rank) - 3)*7deg))}
 .pass+.pass{margin-left:-4.5%}
-.pass-1{--rank:1;--paper:linear-gradient(132deg,#bcc4cd,#f9fcff 29%,#a8b2ba 67%,#f4fcff);--print:#141c20}
-.pass-2{--rank:2;--paper:linear-gradient(125deg,#98ff73,#34ef32 32%,#1fd528 68%,#78ff77);--print:#061c0a}
-.pass-3{--rank:3;--paper:linear-gradient(130deg,#292e35,#464c50 23%,#1c2124 46%,#0c0d10 74%,#333a40);--print:#e9f0ee}
-.pass-4{--rank:4;--paper:linear-gradient(125deg,#1b382b,#27895c 22%,#083e34 46%,#0a2620 75%,#247e65);--print:#b7ffda}
-.pass-5{--rank:5;--paper:linear-gradient(130deg,#ae9bf5,#a2e3fc 22%,#b8ffde 42%,#f0cfff 59%,#b2b6ff 83%,#d5fff0);--print:#181933}
-.pass i{position:absolute;inset:0;opacity:.17;background:repeating-radial-gradient(ellipse 55% 38% at 85% 52%,transparent 0 2.4cqw,currentColor 2.7cqw 3cqw,transparent 3.2cqw 4.8cqw);transform:rotate(-30deg) scale(1.6)}
-.pass:after{content:"";position:absolute;inset:4% 5%;border:1px solid currentColor;border-radius:7% / 5%;opacity:.23}
-.pass-tier{position:absolute;top:8%;left:11%;font-size:14cqw;line-height:1;font-weight:680;letter-spacing:-.065em;transform:skewX(-10deg)}
-.stamp{position:absolute;width:20%;right:8%;top:6.5%;aspect-ratio:1;background:url(/mark.svg) center/contain no-repeat}
-.emblem{position:absolute;width:75%;aspect-ratio:1;left:12.5%;top:23%;background:url(/foil/levels.webp) calc((var(--rank) - 1)*25%) 50% / 500% 100% no-repeat;
- background-image:image-set(url(/foil/levels.avif) type("image/avif"),url(/foil/levels.webp) type("image/webp"))}
-.pass b{position:absolute;bottom:8%;left:5%;width:90%;font-size:10cqw;letter-spacing:-.035em;text-align:center;font-weight:640;line-height:1.35;color:inherit}
-.pass-5 b{font-size:9cqw}
+.pass-1{--rank:1}.pass-2{--rank:2}.pass-3{--rank:3}.pass-4{--rank:4}.pass-5{--rank:5}
+.emblem{position:absolute;inset:0;background:linear-gradient(transparent 81%,#060d14 85%),url(/foil/crystal.webp) var(--view) no-repeat}
+.pass:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px #d3edff96}
+.pass-tier{position:absolute;left:0;top:0;padding:4% 9%;background:#080e14;border-radius:0 0 35% 0;font-size:19cqw;font-weight:700;font-style:italic;line-height:1}
+.stamp{position:absolute;width:18%;right:3.3%;top:2.6%;aspect-ratio:1;background:#04090c url(/mark.svg) center/contain no-repeat}
+.pass b{position:absolute;bottom:4%;left:2%;width:96%;font-size:11cqw;text-align:center;font-weight:700;color:inherit;transform:skewX(-12deg)}
 
 /* Verification and actions */
 .proof{grid-template-columns:2fr 1fr 1fr}
@@ -237,8 +229,7 @@ a[download]{padding:12px 0;color:var(--lime);font-weight:550}
 .contract a,.social a{font-size:14px;color:var(--lime);font-weight:500;min-height:42px}
 .social{font-size:14px}
 .start{position:relative;isolation:isolate;background:radial-gradient(ellipse at 98% 0%,#125b1f,transparent 62%),#07110e;border:1px solid var(--line);border-radius:24px;padding:clamp(20px,4vw,40px);margin-top:44px;color:#fff}
-.start:before{content:"";position:absolute;right:3%;top:8%;width:24%;aspect-ratio:6/5;background:url(/chests/cases.webp) right bottom /300% 200% no-repeat;z-index:-1;
- background-image:image-set(url(/chests/cases.avif) type("image/avif"),url(/chests/cases.webp) type("image/webp"))}
+.start:before{content:"";position:absolute;right:3%;top:8%;width:24%;aspect-ratio:6/5;background:url(/chests/realm-3.webp) center /contain no-repeat;z-index:-1}
 .start h3{font-size:clamp(22px,3vw,34px);margin:0;max-width:72%}
 .start p{font-size:15px;color:#c0ceca;max-width:72%;margin-bottom:24px}
 .start .cta:not(:first-child){color:white;background:#14231c;border-color:#34513d}

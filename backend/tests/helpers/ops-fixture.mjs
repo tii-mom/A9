@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
-import { CHEST_MALL_CATALOG } from '../../src/chest-engine.mjs';
+import { ALL_CHEST_CATALOG } from '../../src/chest-engine.mjs';
 import { computeRefundReserve } from '../../src/refund-reserve.mjs';
 import { makeCheckoutQuote } from '../../src/presale-checkout-quote.mjs';
 
@@ -50,7 +50,7 @@ export function fixture(t) {
   }
   function order(id, { buyer='buyer', sku='chest_bronze', at=now-1, status='COMPLETED', refund, paid=false,
     payTo=env.A9_TEAM_WALLET_ADDRESS, omitQuote=false } = {}) {
-    const item = CHEST_MALL_CATALOG[sku];
+    const item = ALL_CHEST_CATALOG[sku];
     const memo = 'buy:' + id;
     const quote = makeCheckoutQuote({ orderId: id, walletKey: buyer, skuId: sku, openMode: 'INSTANT',
       a9AmountRaw: item.baseA9Raw, memo, createdAt: at-2, expiresAt: at+900, tonNano: item.priceNano },

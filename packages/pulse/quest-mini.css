@@ -187,3 +187,18 @@
 @media(min-width:480px) and (max-width:760px) and (max-height:650px){
  .mini-round .quest-target b{font-size:43px}
 }
+@media(max-width:760px){
+ .mini-round .chart:not(.expanded) .compact-price{margin:7px auto 0;text-align:center}
+ .mini-round .chart:not(.expanded) .pass-goal{font-size:13px;margin-top:3px}
+ .mini-round .chart:not(.expanded,.public-chart){padding-top:clamp(6px,9svh - 50px,22px)}
+ .mini-round .quest-stage{margin-block:6px 2px}
+ .mini-round .ticket-info.status .ticket-phase #timer{font-size:14px;letter-spacing:-.015em}
+ .mini-round .quest-entry .entry-info .get-pass:before{inset:-9px 0}
+}
+@media(max-width:374px){
+ .mini-round .ticket-info.status .ticket-phase #timer{font-size:12px}
+ .mini-round .ticket-info.status .ticket-phase{font-size:12px;gap:4px}
+ .mini-round .entry-info strong,.mini-round .entry-limit{gap:7px}
+}
+
+.mini-round .quest-target .target-caption{white-space:nowrap;width:max-content;max-width:100%}

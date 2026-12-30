@@ -117,12 +117,23 @@ test('chain activity authenticates the wallet and ignores a caller-supplied addr
   const oldFetch = globalThis.fetch;
   globalThis.fetch = async () => Response.json({ transactions: [tx(2, [claim]), tx(1, [stranger])] });
   try {
-    const request = (cookie) => router({ method: 'GET', pathname: '/api/cards/chain-activity', query: { walletAddress: other }, headers: { cookie }, nowSec: 200 });
+    const request = (cookie, view) => router({ method: 'GET', pathname: '/api/cards/chain-activity', query: { walletAddress: other, view }, headers: { cookie }, nowSec: 200 });
     assert.equal((await request('')).status, 401);
     const response = await request(`__Host-a9_session=${token}`);
     assert.equal(response.status, 200);
     assert.equal(response.body.data.items.length, 1);
     assert.equal(response.body.data.items[0].principalRaw, '100');
+    const ledger = (await request(`__Host-a9_session=${token}`, 'ledger')).body.data;
+    assert.equal(ledger.walletKey, owner);
+    assert.equal(ledger.items.length, 1);
+    assert.equal(ledger.items[0].type, 'claim');
+    assert.equal(ledger.items[0].status, 'SUBMITTED');
+    assert.deepEqual(ledger.items[0].flows, []);
+    assert.equal(ledger.items[0].detail.rewardRaw, '20');
+    assert.equal(ledger.items[0].detail.principalRaw, '100');
+    assert.equal(ledger.items[0].detail.roundId, 4);
+    assert.equal(ledger.complete, true);
+    assert.equal(ledger.nextCursor, null);
   } finally {
     globalThis.fetch = oldFetch;
   }

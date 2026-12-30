@@ -7,6 +7,7 @@ compatibility_flags = ["nodejs_compat"]
 # 独立 A9 仓库默认采用 contracts/v17.5 的 ABI；旧值 v17/v17.4-c 仅用于历史兼容检查。
 A9_NETWORK = "mainnet"
 A9_PROTOCOL_VERSION = "v17.5"
+A9_CHEST_REWARD_VERSION = "blind-box-v3"
 A9_OBS_SECONDS = "43200"
 A9_VESTING_SECONDS = "1209600"
 A9_EARLY_WINDOW_SECONDS = "21600"
@@ -42,6 +43,7 @@ A9_PUBLIC_READ_ONLY = "1"
 A9_PILOT_ALLOWLIST_WALLETS = ""
 A9_ENVIRONMENT = "production"
 A9_PROTOCOL_VERSION = "v17.5"
+A9_CHEST_REWARD_VERSION = "blind-box-v3"
 A9_NETWORK = "mainnet"
 # 生产共享限流：绑定同一 D1 的多个 Worker 实例共享同一额度；后端不可用时关键入口 fail-closed。
 # 关键资金入口（资金/ton-proof/admin/webhook）不得退回单实例内存桶。
@@ -114,6 +116,7 @@ A9_TEAM_WALLET_ADDRESS = ""
 [env.candidate.vars]
 A9_ENVIRONMENT = "candidate"
 A9_PROTOCOL_VERSION = "v17.5"
+A9_CHEST_REWARD_VERSION = "blind-box-v3"
 A9_NETWORK = "testnet"
 # 候选环境同样启用共享限流，用于隔离环境验证两个实例共享同一额度。
 A9_SHARED_RATE_LIMIT_D1 = "1"

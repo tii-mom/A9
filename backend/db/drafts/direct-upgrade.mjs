@@ -1,7 +1,10 @@
 // Offline rehearsals only. No binding, credentials, remote client or CLI.
-import {readFileSync} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {checkStandaloneD1,DIRECT_HASH,DIRECT_MIGRATION} from '../../src/v175/database.mjs';
+import {checkStandaloneD1,DIRECT_MIGRATION,DIRECT_BLIND_MIGRATION,
+  VAULT_MIGRATION,DIRECT_VAULT_MIGRATION,SINGULARITY_MIGRATION,REALM_MIGRATION,DIRECT_REALM_MIGRATION} from '../../src/v175/database.mjs';
+import { SINGULARITY_SKU, REALM_V10_SKUS } from '../../src/paid-chest-rewards.mjs';
+import { blindBoxHeartbeatSql } from '../../src/ordinary-checkout-guard.mjs';
+import { vaultOrderGuard } from '../../src/vault-order-guard.mjs';
+import {directScripts} from './direct-scripts.mjs';
 import {normalizeHistory} from './direct-history.mjs';
 
 const snapshot=`SELECT json_group_array(json_array(type,name,sql)) FROM (
@@ -19,43 +22,94 @@ async function inspect(db){
 // Isolated cutover candidate. No bindings or credentials. Check the funding boundary
 // inside the first DDL assertion so a concurrent accepted transfer aborts the whole batch.
 // A payout queued with zero attempts is still unsettled. No repeat sending or ledger changes.
-const unsettledAtCutover=`EXISTS (SELECT 1 FROM (
+function unsettledAtCutover(vaultFirst) {
+  // An ordinary vault can precede Direct. Its confirmed payments are linked
+  // to items instead of a payout. Revalidate those exact rows at the end of
+  // the same DDL batch once the signed rewards view is available.
+  const stored="o.status IN ('BOX_STORED','COMPLETED') AND json_type(o.checkout_quote_json,'$.quantity')='integer'";
+  return `EXISTS (SELECT 1 FROM (
 SELECT
  (SELECT count(*) FROM presale_payouts
     WHERE status IS NOT 'CONFIRMED' OR ambiguous IS NOT 0 OR last_error IS NOT NULL
        OR length(trim(coalesce(tx_hash,'')))=0) AS openPayouts,
- (SELECT count(*) FROM presale_orders
-    WHERE inbound_tx_hash IS NOT NULL AND status NOT IN ('COMPLETED','REFUNDED')) AS openPaidOrders,
+ (SELECT count(*) FROM presale_orders o
+    WHERE inbound_tx_hash IS NOT NULL AND status NOT IN ('COMPLETED','REFUNDED')
+      ${vaultFirst ? `AND NOT coalesce((${stored}),0)` : ''}) AS openPaidOrders,
  (SELECT count(*) FROM presale_inbound_txs i
-    WHERE i.decision IN ('CONFIRM','REFUND') AND NOT EXISTS (
+    WHERE i.decision IN ('CONFIRM','REFUND')
+    ${vaultFirst ? `AND NOT EXISTS (SELECT 1 FROM presale_orders o
+      WHERE i.decision='CONFIRM' AND o.order_id=i.order_id AND o.inbound_tx_hash=i.tx_hash AND ${stored})` : ''}
+    AND NOT EXISTS (
       SELECT 1 FROM presale_orders o JOIN presale_payouts p ON p.order_id=o.order_id
       WHERE o.order_id=i.order_id AND o.inbound_tx_hash=i.tx_hash AND p.inbound_tx_hash=i.tx_hash
         AND p.status='CONFIRMED' AND p.ambiguous=0 AND p.last_error IS NULL
         AND ((i.decision='CONFIRM' AND o.status='COMPLETED' AND p.kind='A9')
           OR (i.decision='REFUND' AND o.status='REFUNDED' AND p.kind='REFUND')))) AS unmatchedPaidTransfers
 ) WHERE openPayouts<>0 OR openPaidOrders<>0 OR unmatchedPaidTransfers<>0)`;
-
-function upgradeStatements({state,n}){
-  const sql=readFileSync(new URL('./direct-wallet-v1.sql',import.meta.url),'utf8');
-  if(createHash('sha256').update(sql).digest('hex')!==DIRECT_HASH)throw Error('DIRECT_SOURCE_DRIFT');
-  return [
-    [`INSERT INTO d1_migrations(id,name) SELECT 1,'stale' WHERE (${snapshot}) IS NOT ? OR ${unsettledAtCutover}`,state],
-    ...sql.split('-- statement').map(s=>[s.trim()]),
-    ['INSERT INTO direct_control VALUES(1,0,0)'],
-    ['INSERT INTO d1_migrations(id,name) VALUES(?,?)',n+1,DIRECT_MIGRATION]
-  ];
 }
-export async function upgrade(db){
+
+function upgradeStatements({state,n,last}, vaultOnly=false){
+  const {original,blind,vault,guard,prism,realm,expanded}=directScripts();
+  const existingVault=last===DIRECT_VAULT_MIGRATION || last===SINGULARITY_MIGRATION;
+  const prior=existingVault || last===DIRECT_MIGRATION || last===DIRECT_BLIND_MIGRATION;
+  const vaultFirst=last===VAULT_MIGRATION || last===REALM_MIGRATION;
+  if (vaultOnly && prior) throw Error('DIRECT_UPGRADE_REQUIRED');
+  const inactive=prior ? ' OR NOT EXISTS (SELECT 1 FROM direct_control WHERE id=1 AND enabled=0)' : '';
+  const statements=[
+    [`INSERT INTO d1_migrations(id,name) SELECT 1,'stale' WHERE (${snapshot}) IS NOT ? OR ${unsettledAtCutover(vaultFirst || existingVault)}${inactive}`,state],
+  ];
+  // Register all steps in one statement inside the same guarded atomic batch.
+  const records=[];
+  const register=()=>statements.push(['INSERT INTO d1_migrations(id,name) VALUES '+records.map(()=>'(?,?)').join(','),...records.flat()]);
+  const add=(name,script)=>{
+    statements.push(...script.split('-- statement').map(s=>[s.trim()]));
+    if (name===DIRECT_MIGRATION) statements.push(['INSERT INTO direct_control VALUES(1,0,0)']);
+    records.push([++n,name]);
+  };
+  if (existingVault) {
+    if (last!==SINGULARITY_MIGRATION) add(SINGULARITY_MIGRATION,prism);
+    add(REALM_MIGRATION,realm);
+    add(DIRECT_REALM_MIGRATION,expanded);
+    register();
+    return statements;
+  }
+  if (!vaultOnly && !prior) add(DIRECT_MIGRATION,original);
+  // D1 has a 64-statement budget. The verified 0009 trigger supersedes
+  // the 0007 trigger, and the verified 0012 view supersedes the 0010 view.
+  // In one atomic upgrade, elide only the two transient DROP/CREATE pairs.
+  // Keep the original guard until 0009 and the 0007 view until 0012. No
+  // presale writes occur between these definitions. Ledger and final DDL
+  // are identical to replaying every source statement (verified by inspect).
+  if (!vaultOnly && last!==DIRECT_BLIND_MIGRATION)
+    add(DIRECT_BLIND_MIGRATION,blind.split('-- statement').slice(0,2).join('-- statement'));
+  if (!vaultFirst) add(VAULT_MIGRATION,vault);
+  if (!vaultOnly) {
+    add(DIRECT_VAULT_MIGRATION,guard);
+    records.push([++n,SINGULARITY_MIGRATION]);
+  }
+  if (last!==REALM_MIGRATION) add(REALM_MIGRATION,realm);
+  if (!vaultOnly) add(DIRECT_REALM_MIGRATION,expanded);
+  if (!vaultOnly && vaultFirst) statements.push([`INSERT INTO direct_history_assert SELECT 0 WHERE EXISTS (
+    SELECT 1 FROM presale_orders o
+    WHERE (o.status='BOX_STORED' OR (o.status='COMPLETED' AND json_type(o.checkout_quote_json,'$.quantity') IS NOT NULL))
+      AND NOT coalesce((${vaultOrderGuard(true)}),0))`]);
+  register();
+  return statements;
+}
+async function applyCandidate(db,vaultOnly){
   const schema=await inspect(db);
-  const statements=upgradeStatements(schema);
-  if(schema.last===DIRECT_MIGRATION)return false;
+  const target=vaultOnly ? REALM_MIGRATION : DIRECT_REALM_MIGRATION;
+  if(schema.last===target || schema.last===DIRECT_REALM_MIGRATION)return false;
+  const statements=upgradeStatements(schema,vaultOnly);
   await db.batch(statements.map(([sql,...args])=>{
     const stmt=db.prepare(sql);
     return args.length ? stmt.bind(...args) : stmt;
   }));
-  if((await inspect(db)).last!==DIRECT_MIGRATION)throw Error('DIRECT_SCHEMA_MISSING');
+  if((await inspect(db)).last!==target)throw Error('DIRECT_SCHEMA_MISSING');
   return true;
 }
+export const upgrade = db=>applyCandidate(db,false);
+export const upgradeVault = db=>applyCandidate(db,true);
 export async function switchDirect(db,epoch,enabled){
   if(typeof enabled!=='boolean'||!Number.isSafeInteger(epoch)||epoch<0)throw Error('INVALID_SWITCH');
   // Never require a healthy runner, history or intact catalog for emergency stop.
@@ -66,7 +120,7 @@ export async function switchDirect(db,epoch,enabled){
     return row.epoch;
   }
   const {state,last}=await inspect(db);
-  if(last!==DIRECT_MIGRATION)throw Error('DIRECT_SCHEMA_MISSING');
+  if(last!==DIRECT_REALM_MIGRATION)throw Error('DIRECT_SCHEMA_MISSING');
   if(!await db.prepare('SELECT 1 FROM direct_control WHERE id=1 AND epoch=? AND enabled=0').bind(epoch).first())
     throw Error('STALE_SWITCH');
   const assertions=await normalizeHistory(db,{verifyOnly:true});
@@ -87,6 +141,12 @@ const turnoverSql=`WITH active AS (
 SELECT (${snapshot}) IS ? AS unchanged, c.enabled,c.epoch,
   (SELECT count(*) FROM presale_orders) AS rows,
   (SELECT count(*) FROM presale_orders WHERE direct_entry=1) AS directOrders,
+  EXISTS(SELECT 1 FROM presale_orders WHERE json_type(checkout_quote_json,'$.quantity') IS NOT NULL) AS vaultOrders,
+  EXISTS(${blindBoxHeartbeatSql('mainnet',true)}) AS vaultReady,
+  EXISTS(SELECT 1 FROM presale_orders WHERE sku_id='${SINGULARITY_SKU}') AS prismOrders,
+  EXISTS(${blindBoxHeartbeatSql('mainnet',false,true)}) AS prismReady,
+  EXISTS(SELECT 1 FROM presale_orders WHERE sku_id IN ('${REALM_V10_SKUS.join("','")}')) AS realmOrders,
+  EXISTS(${blindBoxHeartbeatSql('mainnet',true,true,true)}) AS realmReady,
   (SELECT count(*) FROM direct_order_epoch) AS stamps,
   (SELECT count(*) FROM direct_authorizations) AS authorizations,
   (SELECT count(*) FROM active) AS activeLeases,
@@ -119,8 +179,9 @@ function turnover(row,expectedEpoch){
     (enabled===0 || (enabled===1 && epoch>0)) && directOrders===stamps &&
     row.invalidStamp===0 && row.orphanAuth===0 && row.orphanReview===0;
   let mode='BLOCKED';
-  if(valid && directOrders>0 && row.dispatchReady===1 && legacyLeases===0) mode='RETAIN_V3';
-  if(valid && enabled===0 && directOrders===0 && authorizations===0 && activeLeases===0 &&
+  if(valid && (directOrders>0 || row.vaultOrders || row.prismOrders) && row.dispatchReady===1 && legacyLeases===0 &&
+    (!row.realmOrders || row.realmReady) && (!row.vaultOrders || row.vaultReady) && (!row.prismOrders || row.prismReady)) mode='RETAIN_V3';
+  if(valid && !row.vaultOrders && !row.prismOrders && enabled===0 && directOrders===0 && authorizations===0 && activeLeases===0 &&
      row.scanGap===0 && row.unsettled===0) mode='LEGACY';
   return {readOnly:true,mode,oldRunnerCanWrite:mode==='LEGACY',...workerBoundary,enabled,epoch,directOrders,
     authorizations,stamps,activeLeases,legacyLeases};
@@ -149,9 +210,10 @@ async function audit(db,opts,requireUpgrade){
   try{
     const schema=await Promise.race([inspect(db),timeout]);
     elapsed();
-    const migrated=schema.last===DIRECT_MIGRATION;
+    const latest=schema.last===DIRECT_REALM_MIGRATION;
+    const migrated=latest || schema.last===SINGULARITY_MIGRATION || schema.last===DIRECT_VAULT_MIGRATION || schema.last===DIRECT_BLIND_MIGRATION || schema.last===DIRECT_MIGRATION;
     if(requireUpgrade && !migrated)throw Error('DIRECT_SCHEMA_MISSING');
-    const statements=migrated ? 0 : upgradeStatements(schema).length;
+    const statements=latest ? 0 : upgradeStatements(schema).length;
     if(statements>maxBatch)throw Error('SHADOW_BATCH_LIMIT');
     const query=migrated ? turnoverSql :
       `SELECT (${snapshot}) IS ? AS unchanged,count(*) AS rows FROM presale_orders`;

@@ -194,13 +194,63 @@ test('reject stale, future, ambiguous and inconsistent data even after a success
     [current, 'totalAcceptedStakeRaw', 9007199254740992, 'INVALID_AMOUNT'],
     [current, 'totalAcceptedStakeRaw', '1.5', 'INVALID_AMOUNT'],
     [current, 'totalAcceptedStakeRaw', null, 'INVALID_AMOUNT'],
-    [config.chestMall.skus[0], 'totalPayNano', '999', 'INVALID_CATALOG'],
   ]) {
     const prev = obj[key];
     obj[key] = value;
     await assert.rejects(loadPublicData(), { code }, key);
     obj[key] = prev;
   }
+});
+
+test('a bad fixed price blocks checkout without discarding a verified round', async t => {
+  const {config}=mockPublic(t);
+  config.chestMall.skus[0].totalPayNano='999';
+  const result=await loadPublicData();
+  assert.equal(result.roundId,2);
+  assert.equal(result.catalogError,'INVALID_CATALOG');
+  assert.deepEqual(result.skus,[]);
+  assert.deepEqual(result.config.chestMall.skus,[]);
+});
+
+test('new and cached clients see only their catalog, invalid realms cannot mask rounds or sell retired chests',async t=>{
+  const {config}=mockPublic(t);
+  const router=createApiRouter({
+    env:{A9_CHEST_REWARD_VERSION:'blind-box-v3'},
+    stateStore:{getProtocolState:()=>({currentRoundId:2}),listRounds:()=>[],getRound:()=>null,getTiming:()=>({})},
+  });
+  const {body,status}=await router({method:'GET',pathname:'/api/config',nowSec:now});
+  assert.equal(status,200);
+  const mall=config.chestMall=body.data.chestMall;
+  assert.deepEqual(mall.skus,[]);
+  const valid=await loadPublicData();
+  assert.equal(valid.roundId,2);
+  assert.equal(valid.skus.length,4);
+  assert.equal(valid.legacySkus.length,10);
+  assert.deepEqual(valid.config.chestMall.skus, mall.realmSkus);
+  assert.deepEqual(valid.skus.map(s=>s.zh),['脉冲秘境','共振秘境','跃迁秘境','奇点秘境']);
+  for (const change of [
+    m=>m.realmSkus[0].zh='旧秘境', m=>m.realmSkus[1].priceNano='1',
+    m=>m.realmSkus[0].blindRewards.pop(), m=>m.realmSkus.pop(),
+    m=>m.realmSkus[2]=m.realmSkus[1], m=>m.skus.push(m.legacySkus[0]),
+    m=>m.storeInVault=false, m=>m.feePerOrder=false, m=>m.maxQuantity=50,
+    m=>m.chestRewardVersion='unsupported',
+    m=>{m.realmSkus[1]=m.legacySkus.find(s=>s.skuId==='chest_v3_diamond'); m.legacySkus=[];},
+    m=>{delete m.realmSkus; m.skus=m.legacySkus; delete m.legacySkus;},
+  ]) {
+    change(config.chestMall=structuredClone(mall));
+    const read=await loadPublicData();
+    assert.equal(read.catalogError,'INVALID_CATALOG');
+    assert.equal(read.roundId,2);
+    assert.deepEqual(read.skus,[]);
+    assert.deepEqual(read.config.chestMall.skus,[]);
+    assert.equal(read.legacySkus.length,config.chestMall.legacySkus?.length ?? 0);
+  }
+  config.chestMall=structuredClone(mall);
+  config.chestMall.legacySkus[0].skuId='unknown';
+  const recovered=await loadPublicData();
+  assert.equal(recovered.skus.length,4);
+  assert.deepEqual(recovered.legacySkus,[]);
+  assert.deepEqual(recovered.config.chestMall.legacySkus,[]);
 });
 
 test('a demo response envelope invalidates either half of the public read', async t => {

@@ -1,13 +1,16 @@
+import { checkoutPolicy } from '../v175/checkout.mjs';
+import { hasRewardIds, SINGULARITY_SKU } from '../paid-chest-rewards.mjs';
 import { protectOrdinary } from '../ordinary-checkout-guard.mjs';
 // A9 Protocol v17.3 — 宝箱商城 (/api/presale/*)、免费/助力宝箱 (/api/chests/*) 与退役旧推广查询路由模块。
 import {
-  CHEST_MALL_CATALOG,
+  ALL_CHEST_CATALOG, getChestCatalog,
   FREE_CHEST_CHAIN,
   summarizeUserChestHoldings,
 } from '../chest-engine.mjs';
 import { FREE_CHEST_CARD_REWARDS } from '../quest-card-engine.mjs';
 import { addressKey, normalizeTonAddress, parseTonAddress } from '../ton-address.mjs';
-import { BRONZE_LAUNCH_SKU_ID, isDirectClosed } from '../presale-hotwallet.mjs';
+import { listVault, openVault } from '../blind-vault.mjs';
+import { isDirectClosed } from '../presale-hotwallet.mjs';
 
 export async function handleChestPresaleRoutes(ctx) {
   const {
@@ -28,9 +31,11 @@ export async function handleChestPresaleRoutes(ctx) {
     return null;
   }
 
+  const activeCatalog = presaleEngine?.catalog ?? getChestCatalog(env?.A9_CHEST_REWARD_VERSION);
+  const launchSkuId = Object.keys(activeCatalog)[0];
   const bronzeLaunchOnly = env?.A9_BRONZE_LAUNCH_ONLY === '1' || presaleEngine?.bronzeLaunchOnly === true;
 
-  // 青铜首发白名单门禁：只开放付费 chest_bronze + INSTANT，免费/助力宝箱等写入口一律硬拒绝。
+  // 青铜首发白名单门禁：只开放当前版本青铜档 + INSTANT，免费/助力宝箱等写入口一律硬拒绝。
   if (
     bronzeLaunchOnly &&
     (pathname === '/api/chests' || pathname.startsWith('/api/chests/')) &&
@@ -71,12 +76,27 @@ export async function handleChestPresaleRoutes(ctx) {
     return ok(await presaleEngine.getQuota(walletAddress, nowSec));
   }
 
+  const openBoxes = method === 'POST' && pathname === '/api/presale/boxes/open';
+  if (openBoxes || (method === 'GET' && pathname === '/api/presale/boxes')) {
+    if (!presaleEngine) return err('PRESALE_DISABLED', '秘境金库暂不可用', 503);
+    const {identity} = await walletAccount((openBoxes ? body : query)?.walletAddress || null);
+    const network = identity.network === '-239' ? 'mainnet' : identity.network === '-3' ? 'testnet' : null;
+    if (!network || network !== presaleEngine.network || !identity.accountId || !identity.walletKey)
+      return err('BOX_WALLET_REQUIRED','请连接购买秘境的钱包',403);
+    const owner = {network, accountId:String(identity.accountId), walletKey:identity.walletKey};
+    if (!openBoxes) return ok({boxes:await listVault(presaleEngine.repo, owner)});
+    if (!body || Object.keys(body).some(k=>!['walletAddress','items'].includes(k)))
+      return err('INVALID_BOX_SELECTION','请重新选择秘境',400);
+    return ok(await openVault(presaleEngine, owner, body.items, extractHeader(headers,'x-idempotency-key'), nowSec));
+  }
+
   const direct = pathname === '/api/presale/direct-intent';
   if (method === 'POST' && (direct || pathname === '/api/presale/intent')) {
     // 'recover' is an explicit drain mode. '0', missing and unknown values still
     // close this endpoint. Use the dispatcher's exact authenticated lookup path.
-    const drain = direct && env.A9_DIRECT_V1 === 'recover' && ctx.directRecovery === true
+    const lookup = direct && ctx.directRecovery === true
       && Object.hasOwn(body ?? {}, 'recoverOnly') && body.recoverOnly === true;
+    const drain = lookup && env.A9_DIRECT_V1 === 'recover';
     if (direct && ((!drain && env.A9_DIRECT_V1 !== '1') || env.A9_NETWORK !== 'mainnet' || env.A9_PROTOCOL_VERSION !== 'v17.5'))
       return err('CHECKOUT_CHANNEL_CLOSED', 'Direct checkout disabled', 403);
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
@@ -84,33 +104,40 @@ export async function handleChestPresaleRoutes(ctx) {
     if (!pilotAllows(env, identity.accountId)) return pilotDenied();
     const skuId = body?.skuId ? String(body.skuId).trim() : null;
     const openMode = body?.openMode ? String(body.openMode).trim().toUpperCase() : undefined;
+    const quantity = body?.quantity;
+    if (quantity !== undefined && (!Number.isInteger(quantity) || quantity < 1 || quantity > 10 || !skuId))
+      return err('INVALID_BOX_QUANTITY','每单可选同档 1–10 个',400);
     const amount = body?.tonAmount ?? body?.gramAmount;
+    // A catalog switch can retire the original bronze SKU while its order is still in flight.
+    // Only the authenticated lookup may read it, through the same terminal path as drain mode.
+    const retiredBronzeLookup = bronzeLaunchOnly && lookup && !Object.hasOwn(activeCatalog, skuId)
+      && Object.hasOwn(ALL_CHEST_CATALOG, skuId) && ALL_CHEST_CATALOG[skuId].tier === 'bronze';
     if (bronzeLaunchOnly) {
       if ((openMode || 'INSTANT') !== 'INSTANT') {
         return err('OPEN_MODE_NOT_OPEN', '青铜首发仅支持 INSTANT 模式', 403);
       }
-      if (!skuId || skuId !== BRONZE_LAUNCH_SKU_ID) {
-        return err('SKU_NOT_OPEN', `青铜首发仅开放 ${BRONZE_LAUNCH_SKU_ID}`, 403);
+      if (!skuId || (skuId !== launchSkuId && !retiredBronzeLookup)) {
+        return err('SKU_NOT_OPEN', `青铜首发仅开放 ${launchSkuId}`, 403);
       }
     }
     if (!skuId && (amount === undefined || amount === null || amount === '')) {
-      return err('SKU_REQUIRED', 'skuId is required; only the 6 valid Chest Mall SKUs are accepted', 400);
+      return err('SKU_REQUIRED', 'skuId is required', 400);
     }
     const idempotencyKey = extractHeader(headers, 'x-idempotency-key') || null;
     if (direct && (identity.purpose !== 'cookie' || !identity.sessionHash || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey || '') || !skuId || openMode !== 'INSTANT' ||
         (Object.hasOwn(body,'recoverOnly') && body.recoverOnly!==true) ||
-        Object.keys(body).some(k=>!['walletAddress','skuId','openMode','referrerId','recoverOnly'].includes(k))))
+        Object.keys(body).some(k=>!['walletAddress','skuId','openMode','referrerId','recoverOnly','quantity'].includes(k))))
       return err('INVALID_DIRECT_INTENT','Invalid purchase attempt',400);
     const ref = await resolveReferrer(body?.referrerId, identity.network);
     const previousRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
     const existing = await presaleEngine.getIdempotentOrder(walletAddress, {
-      direct, idempotencyKey, skuId, amount, openMode,
+      direct, idempotencyKey, skuId, amount, openMode, quantity, accountId:identity.accountId,
       referrerId: socialStore ? (previousRef || ref) : null,
       implicitReferral: !String(body?.referrerId ?? '').trim(),
     });
     // A lookup is terminal even on a miss. Never return a payment capability
     // or enter admission if the repository does not return a matching V3 replay.
-    if (drain) {
+    if (drain || retiredBronzeLookup) {
       if (!existing || identity.network !== '-239' || existing.network !== 'mainnet'
           || addressKey(existing.walletAddress) !== identity.walletKey || existing.skuId !== skuId
           || existing.openMode !== 'INSTANT' || existing.checkoutQuoteVersion !== 3
@@ -123,21 +150,25 @@ export async function handleChestPresaleRoutes(ctx) {
       const fields = ['orderId', 'network', 'walletAddress', 'skuId', 'openMode', 'status',
         'checkoutQuoteVersion', 'paymentAction', 'paymentAvailable', 'directClosed',
         'payTo', 'payTonNano', 'totalA9Raw', 'expiresAt'];
+      if (existing.quantity) fields.push('quantity','sealedCount','openedCount');
       return ok(Object.fromEntries(fields.map(key => [key, existing[key]])));
     }
     if (existing) return ok(existing);
     if (ctx.directRecovery || (direct && body.recoverOnly === true)) {
       return err('ORDER_NOT_FOUND','Original order unavailable',404);
     }
+    if(env.A9_BUSINESS_VERSION==='S53-v1' && (quantity===undefined || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey||'')))
+      return err('BOX_REQUEST_REQUIRED','请选择数量并保留原订单编号',400);
     let inventorySnapshot = null;
     if (presaleEngine.open) {
       const matchedSku = resolveRequestedChestSku(skuId, amount);
       const reqA9Raw = matchedSku
-        ? BigInt(matchedSku.baseA9Raw) + BigInt(matchedSku.maxBoostA9Raw || '0')
+        ? (BigInt(matchedSku.baseA9Raw) + BigInt(matchedSku.maxBoostA9Raw || '0')) * BigInt(quantity ?? 1)
         : BigInt(env.A9_PRESALE_MIN_A9_RAW || '2500000000000');
       const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000');
       const hb = await checkRunnerHeartbeatGate(['presale', 'payout_daemon', 'daemon'], env, runnerHeartbeatReader, nowSec, {
         flow: 'presale',
+        blindBox: Boolean(matchedSku?.blindRewards), prism:matchedSku?.skuId===SINGULARITY_SKU, realms:hasRewardIds(matchedSku?.skuId), vault: quantity !== undefined,
         requiredA9Raw: reqA9Raw,
         minGramNano,
       });
@@ -148,21 +179,37 @@ export async function handleChestPresaleRoutes(ctx) {
     }
     if (socialStore && ref) await socialStore.bindReferral(walletAddress, ref, nowSec);
     const effectiveRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
-    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, inventorySnapshot, idempotencyKey, direct, directSession: identity.sessionHash, guardOrdinary: !direct && protectOrdinary(env) }));
+    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, quantity, inventorySnapshot, idempotencyKey, direct, directSession: identity.sessionHash, guardOrdinary: !direct && protectOrdinary(env) }));
   }
 
   // 自助取消本人未付款订单（需钱包会话）；已入账或已过期订单拒绝。
   const cancelMatch = method === 'POST' && pathname.match(/^\/api\/presale\/orders\/([a-f0-9]{32})\/cancel$/i);
   if (cancelMatch) {
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
-    const { walletAddress } = await walletAccount(body?.walletAddress || null);
+    const { walletAddress, identity } = await walletAccount(body?.walletAddress || null);
     try {
-      return ok(await presaleEngine.cancelUnpaidOrder(walletAddress, cancelMatch[1].toLowerCase(), nowSec));
+      return ok(await presaleEngine.cancelUnpaidOrder(walletAddress, cancelMatch[1].toLowerCase(), nowSec, { live: true, ...vaultOwner(identity) }));
     } catch (e) {
       if (e?.code === 'ORDER_NOT_FOUND') return err(e.code, 'order not found', 404);
-      if (e?.code === 'ORDER_NOT_CANCELLABLE') return err(e.code, '该订单已入账或已失效，无法取消', 409);
+      if (e?.code === 'ORDER_NOT_CANCELLABLE') return err(e.code, '当前无法撤单，请刷新核对原订单，勿重复付款', 409);
       throw e;
     }
+  }
+
+  function vaultOwner(identity) {
+    const network = identity.network === '-239' ? 'mainnet' : identity.network === '-3' ? 'testnet' : null;
+    return { accountId:identity.accountId ?? null, network };
+  }
+
+  function controls(identity) {
+    const policy = checkoutPolicy(env);
+    const web = ctx.browserOrigin === 'https://a9.lat' && identity.purpose === 'cookie' && policy.web;
+    const mini = ctx.browserOrigin === 'https://app.a9.lat' && identity.purpose === 'bearer' &&
+      identity.telegramUserId && policy.mini;
+    return { ...vaultOwner(identity), walletKey: identity.walletKey, nowSec, bronzeOnly: bronzeLaunchOnly,
+      allowCancel: env.A9_PUBLIC_READ_ONLY !== '1',
+      allowPay: Boolean((web || mini) && identity.network === '-239' &&
+        env.A9_PRESALE_OPEN === '1' && pilotAllows(env, identity.accountId)) };
   }
 
   // One indexed lookup, including the persisted buyer job and MINTED drop plan.
@@ -171,7 +218,9 @@ export async function handleChestPresaleRoutes(ctx) {
   if (delivery) {
     const { identity } = await walletAccount();
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
-    const order = await presaleEngine.getOrder(delivery[1]);
+    const order = await presaleEngine.getOrder(delivery[1], {
+      ...vaultOwner(identity), ...(query?.actions === '1' ? controls(identity) : {}),
+    });
     const network = identity.network === '-239' ? 'mainnet' : identity.network === '-3' ? 'testnet' : null;
     if (!network || !order || order.network !== network || order.orderId !== delivery[1]
         || addressKey(order.walletAddress) !== identity.walletKey) {
@@ -182,6 +231,8 @@ export async function handleChestPresaleRoutes(ctx) {
       'deliveryFeeNano','refundPolicyVersion','refundFeeNano','userFaultFeeNano','refundTonNano',
       'chestRewardVersion','baseA9Raw','bonusA9Raw','totalA9Raw','cardQuotaA9Raw','inboundTxHash',
       'payoutTxHash','cardDeliveryStatus','issuedCards'];
+    if (order.quantity) fields.push('quantity','sealedCount','openedCount','bonusRolled');
+    if (Object.hasOwn(order, 'blindReward')) fields.push('blindReward', 'bonusRolled');
     const receipt=Object.fromEntries(fields.map(key => [key, order[key]]));
     if (order.checkoutQuoteVersion === 3) receipt.directClosed = await isDirectClosed(order, presaleEngine.repo);
     // The pre-review order read doubles as the intermediate session check.
@@ -206,8 +257,8 @@ export async function handleChestPresaleRoutes(ctx) {
   const poMatch = method === 'GET' && pathname.match(/^\/api\/presale\/orders\/(.+)$/);
   if (poMatch) {
     if (!presaleEngine) return err('PRESALE_DISABLED', 'presale hot wallet not configured', 503);
-    const { walletAddress } = await walletAccount(safeDecodeParam(poMatch[1], 'wallet'));
-    return ok(await presaleEngine.listOrders(walletAddress));
+    const { walletAddress, identity } = await walletAccount(safeDecodeParam(poMatch[1], 'wallet'));
+    return ok(await presaleEngine.listOrders(walletAddress, controls(identity)));
   }
 
   if (method === 'GET' && pathname === '/api/chests/me') {
@@ -238,7 +289,7 @@ export async function handleChestPresaleRoutes(ctx) {
       completedShopOrders,
     });
     return ok({
-      catalog: Object.values(CHEST_MALL_CATALOG),
+      catalog: Object.values(activeCatalog),
       freeTiers: questCardEngine ? FREE_CHEST_CHAIN.map((tier) => ({ ...tier, rewardCards: FREE_CHEST_CARD_REWARDS[tier.tier] })) : FREE_CHEST_CHAIN,
       ...lists,
       freeChests: questCardEngine ? lists.freeChests.map((chest) => ({ ...chest, rewardCards: FREE_CHEST_CARD_REWARDS[chest.tier] })) : lists.freeChests,

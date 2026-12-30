@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {directScripts} from '../db/drafts/direct-scripts.mjs';
 import {buildV15PresaleTx} from '../src/vendor/v15-tx.js';
 import {upgrade,switchDirect} from '../db/drafts/direct-upgrade.mjs';
 import {isolatedCheckout} from './helpers/checkout-worker.mjs';
 import {privateClient,friendlyWallet} from '../../packages/pulse/transactions/client.js';
 import {pinnedWalletAddress} from '../src/v175/address.mjs';
 import {normalizeFixture} from './helpers/direct-preflight.mjs';
-const ddl=readFileSync(new URL('../db/drafts/direct-wallet-v1.sql',import.meta.url),'utf8');
+const ddl=directScripts().combined;
 async function historical(t,encoded=null,registered=false){
   const target='0:'+'a9'.repeat(32);
   const f=await isolatedCheckout(t,encoded?{teamAddress:target,formatTransfer:tx=>({...tx,

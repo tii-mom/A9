@@ -1,5 +1,6 @@
 // A9 Protocol v17.3 — 预热预约 (/api/warmup/*)、战队 (/api/team/*)、预测、集章与 v17 返佣空投路由模块。
 import { createTelegramBotGroupVerifier, parseStartAppParam } from '../social-store.mjs';
+import { restrictedTeam, teamAccess } from '../team-trial.mjs';
 import { computeWarmupChestCards } from '../quest-card-engine.mjs';
 import { addressKey, normalizeTonAddress } from '../ton-address.mjs';
 import { authCookie, REFERRAL_COOKIE } from '../wallet-sessions.mjs';
@@ -339,6 +340,8 @@ export async function handleSocialPredictionRoutes(ctx) {
     if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
     const { identity, walletAddress } = await walletAccount(body?.captainWallet || null);
     if (!pilotAllows(env, identity.accountId)) return pilotDenied();
+    // Binding also enrolls the captain. Only pre-existing groups enter a trial.
+    if (restrictedTeam(env, body?.teamId)) return pilotDenied();
     // 仅提交群名时始终进入 verifying 待核验状态，必须经 /api/team/verify-tg 核验机器人入群与管理员权限后才转为 bound
     return ok(await socialStore.createOrBindTeamGroup({
       teamId: body?.teamId, name: body?.name, captainWallet: walletAddress, tgGroupHandle: body?.tgGroupHandle, tgChatId: body?.tgChatId ?? null,
@@ -362,7 +365,7 @@ export async function handleSocialPredictionRoutes(ctx) {
       nowSec,
     );
     const view = sanitizeTeamView(team, binding.walletKey);
-    if (chestEngine) {
+    if (chestEngine && !restrictedTeam(env, team.teamId)) {
       if (env.A9_CHEST_OPEN_ENABLED === '1' && !pilotAllows(env, identity.accountId)) {
         view.captainBonus = { granted: false, reason: 'PILOT_ACCESS_DENIED', amountRaw: '0' };
       } else if (env.A9_CHEST_OPEN_ENABLED === '1') {
@@ -418,6 +421,16 @@ export async function handleSocialPredictionRoutes(ctx) {
   if (method === 'POST' && pathname === '/api/team/join') {
     if (!socialStore) return err('SOCIAL_DISABLED', 'social store not configured', 503);
     const { identity, binding, walletAddress } = await walletAccount(body?.walletAddress || null);
+    if (restrictedTeam(env, body?.teamId)) {
+      if (typeof body?.teamId!=='string' || Object.keys(body).length!==1) return pilotDenied();
+      const {status,group} = await teamAccess(ctx,body.teamId,binding.walletKey);
+      if (status==='closed') return pilotDenied();
+      if (status==='missing') return err('TEAM_NOT_FOUND','战队不存在，请核对队号',404);
+      if (status==='unavailable') return err('TELEGRAM_CHECK_UNAVAILABLE','群权限暂时无法确认，请稍后重试',503);
+      if (status!=='ready') return err('GROUP_CHANGED','群权限已变化，请联系队长重新核验',409);
+      const team = await socialStore.joinTeam({teamId:body.teamId,walletAddress,verifiedGroup:group},nowSec);
+      return ok(sanitizeTeamView(team,binding.walletKey));
+    }
     if (!pilotAllows(env, identity.accountId)) return pilotDenied();
     const team = await socialStore.joinTeam({ teamId: body?.teamId, walletAddress, referrerId: await resolveReferrer(body?.referrerId, identity.network), aliases: [identity.accountId] }, nowSec);
     return ok(sanitizeTeamView(team, binding.walletKey));
@@ -446,7 +459,13 @@ export async function handleSocialPredictionRoutes(ctx) {
         captainBonusStatus = null;
       }
     }
-    return ok(sanitizeTeamView(team, binding.walletKey, captainBonusStatus));
+    const view = sanitizeTeamView(team, binding.walletKey, captainBonusStatus);
+    if (team && restrictedTeam(env, team.teamId)) {
+      view.t9Access = (await teamAccess(ctx,team.teamId,binding.walletKey,team)).status;
+      // Previously issued clients also require the public handle to show a return link.
+      if (view.t9Access!=='ready') view.tgGroupHandle = null;
+    }
+    return ok(view);
   }
 
   // 24H PASS/BURN prediction (M-3: requires bound active TON wallet; userId = verified Telegram user id).

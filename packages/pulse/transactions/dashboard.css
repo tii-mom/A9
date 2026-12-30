@@ -357,9 +357,22 @@ dialog.moment::backdrop{background:#000e;backdrop-filter:none}
 .moment-factor{display:block;color:var(--green);margin:9px 0 0;font-size:20px}
 .moment-next{font-size:14px;margin:12px 0 22px;color:#c5cbd1}
 dialog.poster{width:min(456px,94vw);padding:10px}
-.poster canvas{display:block;width:min(100%,54svh,427px);height:auto;margin:auto;border-radius:19px}
-.poster>div{display:flex;gap:10px;padding:10px 0 0}
-.poster .moment-close{top:9px;right:9px}
+.poster h3{display:flex;align-items:center;flex-wrap:wrap;gap:3px 10px;text-align:left;margin:0 48px 10px 8px;min-height:44px;font-size:16px}
+.poster h3 small{color:color-mix(in srgb,var(--green) 6%,#aeb5be);font-size:12px;font-weight:500}
+.poster img{display:block;width:min(100%,max(168px,70svh - 144px),427px);height:auto;margin:auto;border-radius:19px;-webkit-touch-callout:default;user-select:auto}
+.poster>div{display:flex;gap:8px;padding:10px 0 0}
+.poster .btn{min-width:0;overflow-wrap:anywhere;padding-inline:5px}
+.poster p{font-size:13px;line-height:1.5;color:#c5cbd1;margin:9px 6px 2px}
+.poster p:empty{display:none}
+.poster .moment-close{top:9px;right:9px;width:44px;height:44px}
+.tx-review .fusion-note{margin:2px 0 0;font-size:14px;line-height:1.5;color:var(--muted)}
+.tx-review .fusion-note~.wide{margin-top:0}
+.tx-review .fusion-note~.refs p{font-size:14px;word-break:break-word}
+@media(max-height:610px){
+ .tx-review .fusion-note{font-size:13px}
+ .tx-review:has(.fusion-note){max-height:96dvh}
+ .tx-review .sheet:has(.fusion-note){gap:5px;padding-block:14px}
+}
 .btn.make-poster{display:inline-flex;gap:6px;align-items:center;justify-content:center}
 dialog .referral-strip .make-poster{width:100%;font-size:14px}
 @keyframes case-land{0%{transform:translateY(-12%) scale(.6);opacity:0}25%,72%{opacity:1;transform:none}100%{opacity:0;transform:translateY(22%) scale(.72)}}
@@ -458,7 +471,8 @@ dialog .supply>div{grid-template-columns:1fr}
 .buy-total strong{font-size:clamp(19px,5.65vw,26px);font-weight:650;color:var(--accent);letter-spacing:-.035em;line-height:1.25}
 .buy-total small{font-size:12px;color:var(--muted)}
 .buy-line{display:flex;gap:10px;align-items:baseline;justify-content:space-between;margin-top:9px}
-.buy-line strong{color:var(--ink);font-weight:600;text-align:right;text-wrap:balance}
+/* Use the free row width before wrapping amounts and short wallets in WebKit. */
+.buy-line strong{flex:1;overflow-wrap:anywhere;color:var(--ink);font-weight:600;text-align:right;text-wrap:wrap}
 .sheet .buy-summary p{margin:12px 0 0;border-top:1px solid var(--line);padding-top:10px;color:var(--muted);font-size:13px;line-height:1.5;text-wrap:pretty}
 .buy-summary p span{display:block;color:var(--ink);margin-top:3px;text-wrap:pretty}
 .sheet .buy-breakdown .bill-row{padding:7px 0;min-height:0;font-size:14px}
@@ -509,19 +523,19 @@ button.btn.disconnect{color:#ff8383}
 :is(.start-guide,.start-guide :is(a,button),#modal:has(.start-guide) .sheet-head,.quest-tools>*,.quest-entry>.btn,.quest-status button,header nav a):lang(zh){
  font-family:"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:normal
 }
-.start-guide{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
+.start-guide{display:flex;flex-direction:column;gap:10px}
 .start-guide article{display:block;background:transparent;box-shadow:none;padding:0}
 .start-guide ol{list-style:none;margin:10px 0 20px;padding:0}
 .start-guide li+li{margin-top:18px}
 .start-guide li>div{flex:1;min-width:0}
 .start-guide li{display:flex;gap:12px;line-height:1.4;position:relative}
 .start-guide li:not(:last-child)::before{content:"";position:absolute;top:32px;bottom:-14px;left:14px;width:1px;background:var(--line)}
-.start-guide li>span{flex:none;border-radius:50%;background:var(--limebg);color:var(--accent);font-weight:650;width:29px;height:29px;display:grid;place-items:center;font-size:14px}
+.start-guide li>span{flex:none;border-radius:50%;background:var(--limebg);color:var(--accent);font-weight:650;width:29px;height:29px;display:flex;align-items:center;justify-content:center;font-size:14px}
 .start-guide strong{display:block;font-size:16px;padding-top:2px;letter-spacing:-.02em;font-weight:600}
 .start-guide small{display:block;color:var(--muted);font-size:14px;margin-top:3px;line-height:1.5}
-.guide-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.guide-actions .btn{padding-inline:8px;white-space:nowrap}
-.guide-risk{grid-column:1/-1;justify-content:center;color:var(--muted);min-height:44px;font-size:14px;text-align:left}
+.guide-actions{display:flex;gap:10px}
+.guide-actions .btn{flex:1;padding-inline:8px}
+.guide-risk{justify-content:center;color:var(--muted);min-height:44px;font-size:14px;text-align:left}
 .guide-risk svg{flex:none}
 .ledger-status{font-size:13px;color:var(--muted);margin-top:8px}
 .ledger-status[data-match=true]{color:var(--accent)}
@@ -650,4 +664,15 @@ button.btn.disconnect{color:#ff8383}
  #modal .public-chart:has(.verified-prices) .public-figure{grid-row:3}
  #modal .public-chart:has(.verified-prices) .public-bars{grid-row:3}
  #modal .public-chart:has(.public-bars button:nth-child(4),[data-chart=stake][aria-pressed=true]) .public-bars{grid-row:4}
+}
+
+.realm-invite{display:flex;align-items:center;justify-content:center;gap:10px;margin-block:10px;font-size:13px}
+.moment .realm-amount{color:var(--green)}
+.moment .realm-card{color:#fff;background:#202429}
+.moment-receipt .realm-cards{width:100%}
+.referral-strip .realm-card,.drop-row .realm-card{padding:0;gap:4px;background:none;box-shadow:none;font-size:13px}
+.referral-strip .realm-tier,.drop-row .realm-tier{height:23px;width:22px;gap:2px;font-size:12px}
+@media(max-width:760px){
+ .chest-offer .referral-strip .realm-tier{height:17px;border-radius:4px;font-size:11px}
+ .chest-offer .referral-strip .realm-tier:after{display:none}
 }

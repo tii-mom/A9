@@ -212,8 +212,6 @@
  .collectible{grid-column:span 2;border-radius:18px;padding:13px 8px}
  .collectible:nth-child(4){grid-column-start:2;grid-column-end:4}
  .preview-card{width:85%;margin:0 auto 11px}
- .preview-card .pass b{font-size:clamp(10px,10cqw,13px)}
- .preview-card .pass-5 b{font-size:10.3cqw}
  .collectible .between{justify-content:center}
  .collectible svg{display:none}
  .linked{grid-template-columns:1fr .85fr 1.18fr;gap:0;padding:10px;font-size:clamp(12px,3.3vw,14px);text-align:center}
@@ -252,3 +250,89 @@
  .ranking .record{padding-block:8px}
  .squad+.section-head{margin-block:14px 10px}
 }
+
+/* The linked account sits above a compact inventory rail. Keep the summary
+   immediately before Mini's disclosure button so the short-screen layout applies. */
+.vault-identity.joint-strip{gap:4px 14px;margin:-10px 0 5px}
+.vault-identity.joint-strip a{display:flex;align-items:center;gap:7px;min-height:44px;min-width:0;font-weight:500;overflow-wrap:anywhere;padding-block:4px}
+.vault-identity.joint-strip a:first-child{color:var(--ink)}
+.vault-identity span,.squad-self span{color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.vault-tools{display:grid;grid-template-columns:minmax(0,1.24fr) minmax(0,1fr);margin-bottom:var(--space);border-block:1px solid var(--rim);gap:var(--space)}
+.vault-tools>a{position:relative;display:flex;align-items:center;gap:13px;flex-wrap:nowrap;min-width:0;color:var(--ink);font-size:15px;margin:0;border:none;background:none;padding:14px 4px;line-height:1.35;border-radius:0}
+.vault-tools>a>svg{flex-shrink:0;color:var(--muted)}
+.vault-tools>a+ a{padding-left:18px}
+.vault-tools>a+ a:before{content:"";position:absolute;inset:22% auto 22% 0;width:1px;background:var(--line)}
+.vault-tools a span{min-width:0;overflow-wrap:anywhere}
+.vault-tools small{display:block;color:var(--muted);font-size:13px;margin-top:4px}
+.vault-tools b{display:flex;align-items:center;justify-content:flex-end;gap:2px;font-size:14px;color:var(--accent);font-weight:550;margin-left:auto}
+.vault-tools b svg{flex:none}
+.vault-tools a strong{font-weight:550}
+.vault a.btn,.vault-tools b{line-height:1.35}
+.vault .funds{--footer:66px;background:radial-gradient(ellipse 55% 135% at 90% 15%,color-mix(in srgb,var(--accent) 13%,transparent),transparent),linear-gradient(113deg,color-mix(in srgb,var(--accent) 4%,var(--panel)),var(--panel));color:var(--ink);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 13%,var(--rim))}
+.vault .funds:before{color:var(--accent);opacity:.115}
+.vault .funds-top{gap:6px;padding-bottom:12px}
+.vault .funds-top h2,.vault .valuation,.vault .joint-exact,.vault .address{color:var(--muted)}
+.vault .balance-number .fraction,.vault .wallet-line b,.vault .valuation [data-private]{color:var(--ink)}
+.vault .valuation>span+span{border-color:var(--line)}
+.vault .funds .inspect-amount em,.vault .funds .inspect-amount svg,.vault .wallet-line svg{color:var(--accent)}
+.vault .funds :focus-visible{outline-color:var(--accent)}
+.vault .funds .privacy{color:var(--muted)}
+.vault .funds .privacy:is(:hover,:focus-visible){color:var(--accent);background:var(--quiet)}
+.vault .wallet-line{border-color:var(--rim);font-variant-numeric:tabular-nums}
+.vault .joint-exact{margin:0 0 14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.vault .vault-message,.vault .claim{background:var(--panel)}
+.vault-message .btn{gap:9px;align-self:flex-start;border-radius:12px}
+.vault .mint{filter:drop-shadow(0 8px 9px #0003)}
+.collection .collectible{background:linear-gradient(165deg,color-mix(in srgb,var(--tint) 7%,var(--panel)),var(--panel) 80%);border-radius:clamp(14px,1.5vw,21px)}
+.collection .collectible .between{font-variant-numeric:tabular-nums}
+.squad-invitation{display:flow-root;padding:4px 0 19px;border-bottom:1px solid var(--rim)}
+.squad-invitation img{display:block;float:right;width:28%;height:auto;max-width:114px;margin-left:13px}
+.squad-invitation small{font-size:13px;color:var(--accent);letter-spacing:.05em}
+.joint-squad .squad-invitation h2{margin:7px 0;font-size:clamp(25px,6vw,33px)}
+.squad-self{display:flex;align-items:center;gap:10px;margin:18px 0 8px}
+.squad-self b{overflow-wrap:anywhere;font-size:15px}
+.squad-self span{flex:none;margin-left:auto}
+.joint-squad p{font-size:14px;color:var(--muted);line-height:1.55;text-wrap:pretty}
+.joint-squad .joint-link{display:flex;justify-content:center;align-items:center;min-height:44px}
+.joint-squad .primary{min-height:48px}
+.squad .linked button{background:var(--quiet);color:var(--ink);box-shadow:inset 0 0 0 1px var(--rim);border-radius:14px}
+.squad .linked button b{color:var(--accent)}
+.squad .linked b,.squad .squad-funds .amount,.ranking strong{font-variant-numeric:tabular-nums}
+.ranking .record>b,.captain span,.squad-self b{min-width:0;overflow-wrap:anywhere}
+@media(hover:hover){
+ .vault-tools>a:hover,.vault-tools>a:hover>svg,.vault-identity.joint-strip a:hover{color:var(--accent)}
+ .squad .linked button:hover{background:var(--limebg)}
+}
+@media(max-width:760px){
+ .vault-tools{grid-template-columns:minmax(0,1.22fr) minmax(0,1fr);gap:0}
+ .vault-tools>a{display:grid;grid-template-rows:1fr auto;gap:5px;justify-content:unset;padding:10px 4px;font-size:14px}
+ .vault-tools>a+a{padding-left:14px}
+ .vault-tools>a>svg{display:none}
+ .vault-tools b{margin:0;justify-self:start;font-size:13px}
+ .vault-tools small{font-size:12px}
+ .vault-identity.joint-strip a{font-size:13px;gap:5px}
+ .vault .funds{--footer:50px}
+ .vault .joint-exact{margin-bottom:10px}
+ .vault:has(+.mini-info) .funds-top{padding-bottom:6px}
+ .vault:has(+.mini-info) .vault-message .btn{grid-column:2;justify-self:start}
+ .joint-squad.panel{padding:20px;margin:0 auto}
+ .ranking .record{grid-template-columns:3ch auto minmax(0,1fr) auto}
+}
+@media(max-width:359px){
+ .vault-identity.joint-strip a{font-size:12px;gap:4px}
+ .vault-identity.joint-strip a>svg{display:none}
+ .vault-tools>a{font-size:13px}
+ .vault-tools>a+a{padding-left:10px}
+}
+
+@media(max-width:760px){
+ .vault .vault-message{display:grid;grid-template-columns:24px 1fr;gap:8px 12px;align-items:center}
+ .vault .vault-message>svg{width:22px;align-self:start}
+ .vault .vault-message>:is(.btn,p){grid-column:2;justify-self:start}
+ .vault .vault-message .btn{margin-top:2px}
+}
+.a9-receipts{font-size:13px;line-height:1.5;margin:8px 0;color:#bbc9c3}
+.a9-receipts summary{cursor:pointer;padding:11px 2px}
+.a9-receipts>div{padding:12px 0;border-top:1px solid #82918d38;display:grid;grid-template-columns:1fr auto;gap:5px}
+.a9-receipts strong{font-variant-numeric:tabular-nums;color:#a4fa81}
+.a9-receipts small{grid-column:1/-1;overflow-wrap:anywhere}

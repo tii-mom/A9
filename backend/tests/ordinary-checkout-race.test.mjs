@@ -124,16 +124,25 @@ test('ordinary no-key retry and amount-only request on same wallet+SKU remain gu
   assert.deepEqual(attempts.map(r=>r.reason?.code),['DIRECT_ORDER_UNRESOLVED','DIRECT_ORDER_UNRESOLVED']);
   await counts(1,0);
 });
-for(const signed of [false,true]) test('ordinary explicit legacy cancellation respects GRAM release and strict grace boundary, priorReview='+signed,async t=>{
+for(const signed of [false,true]) test('ordinary cancellation or scan-only expiry respects GRAM release and strict grace boundary, priorReview='+signed,async t=>{
   const {create,prepare,review,DB,tabs,wallet}=await fixture(t,'ordinary');
   const one=await create(0,'reserve-001');
   if(signed)await review(0,await prepare(0,one));
   const repo=new D1PresaleRepo({db:DB});
   const status=async()=>(await DB.prepare('SELECT status FROM presale_gram_reservations WHERE order_id=?').bind(one.orderId).first()).status;
   assert.equal(await status(),'RESERVED');
-  const cancelled=await tabs[0].post('/api/presale/orders/'+one.orderId+'/cancel',{walletAddress:wallet});
-  assert.equal(cancelled.status,'EXPIRED');
-  const until=cancelled.expiresAt+LATE_PAYMENT_RESERVE_GRACE_SEC;
+  const cancel=()=>tabs[0].post('/api/presale/orders/'+one.orderId+'/cancel',{walletAddress:wallet});
+  if (signed) {
+    // A wallet review is payment evidence. Only the scanner may expire it.
+    await assert.rejects(cancel(),{code:'ORDER_NOT_CANCELLABLE'});
+    assert.equal((await repo.getOrder(one.orderId)).status,'PENDING_PAYMENT');
+    assert.equal(await status(),'RESERVED');
+    await repo.releaseExpiredOrRefundedReservations(one.expiresAt+1);
+  } else assert.equal((await cancel()).status,'EXPIRED');
+  const expired=await repo.getOrder(one.orderId);
+  assert.equal(expired.status,'EXPIRED');
+  if (signed) assert.equal(expired.expiresAt,one.expiresAt);
+  const until=expired.expiresAt+LATE_PAYMENT_RESERVE_GRACE_SEC;
   assert.equal(await repo.releaseExpiredGramReservations(until),0);
   assert.equal(await status(),'RESERVED');
   await assert.rejects(create(1,'reserve-002'),{code:'DIRECT_ORDER_UNRESOLVED'});

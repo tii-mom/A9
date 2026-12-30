@@ -305,3 +305,14 @@ dd,.paper-outcome>strong{white-space:nowrap;font-weight:550;font-variant-numeric
  .paper-chapter-head{break-after:avoid}
  .paper-outcome,figure,.distribution,.risk-row{break-inside:avoid}
 }
+@media screen{
+ .paper-chapter :is(p,li,dd){text-wrap:pretty}
+ .paper-chapter :is(table,dl){font-variant-numeric:tabular-nums}
+ .paper-body summary{padding-block:8px;touch-action:manipulation}
+ .paper-body summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+ .paper-body details[open]>summary{border-bottom:1px solid var(--line);margin-bottom:12px}
+}
+@media screen and (min-width:801px){
+ .paper-toc{max-height:calc(100dvh - var(--head) - 55px - env(safe-area-inset-top));overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--edge) transparent;padding:3px}
+ .paper-chapter>.paper-body p{max-width:68ch}
+}

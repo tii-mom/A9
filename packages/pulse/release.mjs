@@ -18,7 +18,7 @@ const upstreams = {
   testnet: 'https://a9-readonly-20261212-62e4e24.pages.dev',
   mainnet: 'https://api.a9.lat',
 };
-const modules = new Set(['experience', 'live', 'live-market', 'install', 'round-guide', 'public-data', 'route-metadata', 'money', 'icons', 'primitives'].map(name => 'js/' + name + '.js'));
+const modules = new Set(['realm-art','blind-box','box-offer','realm-rewards','entry-cost','experience', 'live', 'live-market', 'install', 'round-guide', 'public-data', 'route-metadata', 'money', 'icons', 'primitives'].map(name => 'js/' + name + '.js'));
 // One cascade order for the read-only links and the transaction bundle.
 const shellSheets = ['style.css', 'market.css', 'account.css', 'live.css', 'live-market.css'];
 const stylesheet = path => '<link rel="stylesheet" href="' + path + '">';
@@ -29,7 +29,8 @@ const resources = [
   ...installImages,
   'style.css', 'market.css', 'live.css', 'live-market.css', 'mark.svg', 'favicon.ico', 'avatar.svg',
   'fonts/Rubik-OFL.txt', 'fonts/rubik-ui.woff2',
-  ...['foil/levels', 'foil/round', 'foil/crest', 'foil/mint', 'chests/cases'].flatMap(base => [base + '.avif', base + '.webp']),
+  ...[0,1,2,3].map(i=>'chests/realm-'+i+'.webp'),
+  'foil/crystal.webp', ...['foil/round', 'foil/crest', 'foil/mint', 'chests/cases'].flatMap(base => [base + '.avif', base + '.webp']),
 ];
 const commonAssets = [...resources, 'a9.webmanifest', 'account.css', 'live.js', 'index.html',
   'terms.html', 'privacy.html', '404.html', 'robots.txt'];
@@ -115,9 +116,24 @@ export async function compactStyle(css) {
   return result.code;
 }
 
+// Export only public outcome data to the live bundles. Client code must
+// never contain the demo price list, draw routine or order defaults.
+export const publicRewards = {name:'public-blind-rewards',setup(b){
+  b.onLoad({filter:/\/backend\/src\/paid-chest-rewards\.mjs$/},async()=>{
+    const {BLIND_CHEST_VERSION,BLIND_CHEST_HISTORY,BLIND_CHEST_TIERS}=await import('../../backend/src/paid-chest-rewards.mjs');
+    const specs=BLIND_CHEST_HISTORY.map(({skuId,tier,zh,en,blindRewards})=>({skuId,tier,zh,en,blindRewards}));
+    return {contents:'export const BLIND_CHEST_VERSION='+JSON.stringify(BLIND_CHEST_VERSION)+
+      ',BLIND_CHEST_HISTORY='+JSON.stringify(specs)+
+      ',BLIND_CHEST_TIERS='+JSON.stringify(BLIND_CHEST_TIERS.map(({skuId})=>({skuId})))+';',loader:'js'};
+  });
+}};
+modules.add('box-film/plate.js');
+modules.add('transactions/visual/finish.js');
+modules.add('../../backend/src/paid-chest-rewards.mjs');
+
 async function bundle(network, surface) {
   const result = await build({
-    absWorkingDir: root, entryPoints: ['js/live.js'], bundle: true, minify: true, write: false,
+    absWorkingDir: root, plugins:[publicRewards], entryPoints: ['js/live.js'], bundle: true, minify: true, write: false,
     format: 'esm', target: 'es2022', charset: 'utf8', metafile: true,
     define: { __A9_NETWORK__: JSON.stringify(network), __A9_TRANSACTION_UI__: 'false', __A9_SURFACE__: JSON.stringify(surface) },
   });
@@ -375,13 +391,40 @@ async function serve(request, env) {
     if (path.startsWith('/api/') || !request.headers.get('accept')?.includes('text/html')) return fail(404);
     return new Response(NOT_FOUND, {status: 404, headers: {...headers, 'content-type':'text/html; charset=utf-8', 'cache-control':'no-store, no-transform'}});
   }
-  const asset = await env.ASSETS.fetch(new Request(url.origin + page));
+  // Only the illustrated transaction bundle shares light and dark sources.
+  // Keep the public URL and CSP, fetch a fixed path without client headers,
+  // and never copy the dark asset's length, encoding or validators.
+  const light = fixedPaper && LIGHT_PAPER && variant.endsWith('light');
+  const en = variant === 'en-light';
+  const source = light ? (en ? '/greenpaper/en/' : '/greenpaper/') : page;
+  // Only allowlisted, public MP4s support seeking. No cookies, tokens,
+  // arbitrary headers or query parameters are forwarded to asset storage.
+  const clip = page.startsWith('/realm-clips/') && page.endsWith('.mp4');
+  const range = clip && request.headers.get('range');
+  const seek = range && /^bytes=(?:[0-9]{1,10}-[0-9]{0,10}|-[0-9]{1,10})$/.test(range);
+  const asset = await env.ASSETS.fetch(new Request(url.origin + source,seek ? {headers:{range}} : {}));
+  if (light) {
+    if (asset.status !== 200 || asset.headers.get('content-type')?.split(';')[0] !== 'text/html') return fail(502);
+    const html = await asset.text();
+    if (!html.startsWith('<!doctype html><html lang="' + (en ? 'en' : 'zh-CN') + '" class="">')) return fail(502);
+    return new Response(LIGHT_PAPER(html,en), {headers: {...headers,
+      'content-type':'text/html; charset=utf-8', 'cache-control':assetCache(path,'text/html',url.search,200),
+      'strict-transport-security':'max-age=31536000',
+      'permissions-policy':'camera=(), microphone=(), geolocation=(), payment=()'}});
+  }
   if (variant && !fixedPaper && asset.status === 200) {
     const html = readerView(await asset.text(),variant);
     return new Response(html,{headers:{...headers,'content-type':'text/html; charset=utf-8',
       'cache-control':'public, max-age=0, must-revalidate, no-transform'}});
   }
   const response = new Response(asset.body, asset);
+  if (clip && (asset.status===200 || asset.status===206)) {
+    response.headers.set('content-type','video/mp4');
+    if (url.search==='?download=1') {
+      response.headers.set('content-disposition','attachment; filename="A9-'+page.split('/').pop()+'"');
+      response.headers.set('access-control-allow-origin','https://web.telegram.org');
+    }
+  }
   for (const key of ['content-security-policy', 'referrer-policy', 'x-content-type-options']) {
     response.headers.set(key, headers[key]);
   }
@@ -507,7 +550,7 @@ export async function versionAssets(files, cache = {}) {
     versions['/'+name] = createHash('sha256').update(files.get(name)).digest('hex').slice(0,16);
   };
   for (const name of files.keys()) {
-    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|wallet\.js|greenpaper\/reader\.js)$/.test(name)) record(name);
+    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|wallet\.js|poster-art\.js|greenpaper\/reader\.js)$/.test(name)) record(name);
   }
   // Keep external metadata and URLs with their own query strings untouched.
   const stamp = text => text.replace(/(url\(["']?|(?:src|srcset|href|data-art)=["']|import\(["'])(\.\/|\/)?([\w./-]+)(?=["')])/g,
@@ -523,12 +566,19 @@ export async function versionAssets(files, cache = {}) {
   }
   for (const name of shellSheets) if (name !== 'live.css') files.delete(name);
   files.set('live.css',shell);
-  files.set(readerSheet,reader);
+  files.set(readerSheet,reader + (cache.readability || ''));
   // Terms and privacy use one root-relative cascade, including their translated
   // and light variants. Keep standalone documents inline on read-only builds.
   const legal = files.get('terms.html').match(/<style>([^]*?)<\/style>/);
   if (!legal?.[1] || !files.get('privacy.html').includes(legal[0])) throw Error('Review policy stylesheet');
-  files.set(policySheet,legal[1]);
+  files.set(policySheet,legal[1] + (cache.readability || ''));
+  // Bind the literal import and its retry path to the same reviewed bytes.
+  if (files.has('poster-art.js')) {
+    const url='./poster-art.js?v='+versions['/poster-art.js'];
+    const parts=files.get('live.js').split('"./poster-art.js"');
+    if (parts.length!==3 || !versions['/poster-art.js']) throw Error('Review poster module URLs');
+    files.set('live.js',parts.join('"'+url+'"'));
+  }
   for (const name of ['live.css',readerSheet,policySheet,'live.js']) {
     files.set(name,stamp(String(files.get(name))));
     record(name);
@@ -543,7 +593,7 @@ export async function versionAssets(files, cache = {}) {
       if (!html.includes(shellLinks)) throw Error('Review shell stylesheets');
       // Let the early public requests start before the larger JS transfer.
       // The async controller sits below all the nodes it needs.
-      html = html.replace('<script>', '<link rel="preload" href="./live.css" as="style">\n<script data-art="./foil/round.avif">')
+      html = html.replace('<script>', '<link rel="preload" href="./live.css" as="style">\n<script data-art="./foil/crystal.webp">')
         .replace(shellLinks, '')
         .replace('</script>', '</script>\n'+stylesheet('./live.css')+'\n<link rel="modulepreload" href="./live.js">')
         .replace('<script type="module" src="./live.js"', '<script async type="module" src="./live.js"');
@@ -564,7 +614,7 @@ export function releaseWorker(network, surface = 'web', versions = {}) {
 }
 
 // Keep the policy and URL declarations as auditable JSON on their own lines.
-export function workerParts(network, surface, versions) {
+export function workerParts(network, surface, versions, lightPaper = null) {
   if (!Object.hasOwn(upstreams, network)) throw new Error('Unknown release network');
   if (!['mini', 'web'].includes(surface)) throw new Error('Unknown release surface');
   const assets = assetsFor(network, surface);
@@ -581,7 +631,8 @@ export function workerParts(network, surface, versions) {
     + ';\nconst VERSIONS = ' + JSON.stringify(versions)
     + ';\nconst PUBLIC = new Set(' + JSON.stringify(paths) + ');\nconst CSP = ' + JSON.stringify(policy)
     + ';\nconst UPSTREAM = ' + JSON.stringify(upstreams[network]) + ';\n';
-  return [settings, readerView.toString() + '\n' + assetCache.toString() + '\n' + handler];
+  const paper = 'const LIGHT_PAPER = ' + (lightPaper ? lightPaper.toString() : 'null') + ';\n';
+  return [settings, paper + readerView.toString() + '\n' + assetCache.toString() + '\n' + handler];
 }
 
 // Bound file operations and preserve input order. Finish every in-flight

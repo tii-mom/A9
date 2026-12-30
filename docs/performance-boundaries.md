@@ -30,7 +30,9 @@
 | 统计失败 | 无法读取时禁止将未定价的完成数报成零 | [异常测试](../backend/tests/operator-overview.test.mjs) |
 | 盘点读取 | 正常历史按时间及编号逐条读取，无须一次性保留全部原始事件 | [逐条读取](../operations/tests/card-liability.test.mjs) |
 | 异常时间 | 非整数时间保持待核验，参考金额和复核记录与旧版排序一致 | [异常排序](../operations/tests/card-liability.test.mjs) |
-| 宝箱定价 | 旧订单按本金匹配商品，不得按含手续费总额匹配。卡片额度保持固定双倍 | [定价测试](../backend/tests/catalog-consistency.test.mjs) |
+| 历史宝箱定价 | 旧订单按原报价核对，历史固定版沿用双倍卡面。四档秘境按商品编号和奖表版本核对。新共振、跃迁、奇点还需核对奖表行号，禁止仅按金额识别 | [定价测试](../backend/tests/catalog-consistency.test.mjs)及[秘境测试](../backend/tests/blind-box-v3.test.mjs) |
+| 秘境金库 | 同档每单 1–10 个，只收一次发货费。存入不触发出账，每次只开启一个编号。「开启下一个」仅选同单未开项。保留旧版合开记录，重试不增发 | [金库测试](../backend/tests/box-vault.test.mjs)及[经营中心](../backend/tests/ops-dashboard.test.mjs) |
+| 开启展示 | 动画按需加载，按已核对的奖表行播放。跳过、手动揭晓、回看、静音和减少动态效果均不影响发货。保存和分享使用标准回放，不提交开启请求 | [浏览器测试](../packages/pulse/box-film/player.test.mjs) |
 | 卡片合成 | 五档面值、四条新配方与两档价格上限按整数计算。既有付费订单沿用原配方 | [配方测试](../backend/tests/catalog-consistency.test.mjs) |
 | 补建判断 | 只有查询成功且确认本钱包没有待补订单时才复用持仓。旧库、失败、缺箱和归属冲突走原幂等路径 | [补建判断](../backend/tests/chest-holdings-read.test.mjs) |
 | 海报二维码 | 只移除邀请海报不调用的输出方法，校验每个二维码单元与原库一致 | [二维码测试](../packages/pulse/release.test.mjs) |

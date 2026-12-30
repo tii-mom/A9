@@ -1,10 +1,13 @@
+import {realmAttr} from './realm-art.js';
+import {boxOffer} from './box-offer.js';
+import {isBlind,blindCard,blindLabel,blindDescription,blindFee} from './blind-box.js';
 import { icon } from './primitives.js';
 import { raw,a9Line,a9Display } from './money.js';
 
 export const html = text => String(text).replaceAll('&','&amp;').replaceAll('<','&lt;')
   .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const tradeRoute = '#/market?tab=trade&amp;view=';
-const chestArt = sku => `<span class="m-chest-art" data-metal="${html(sku.tier)}" aria-hidden="true"></span>`;
+const chestArt = sku => `<span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${html(sku.tier)}" aria-hidden="true"></span>`;
 const row = (label, text, exact) => `<div class="bill-row"><span>${label}</span><strong${exact ? ' title="'+html(exact)+'"' : ''}>${html(text)}</strong></div>`;
 const gram = value => raw(value) + ' GRAM';
 const guaranteed = (sku, t) => t(sku.guaranteedCardsZh, sku.guaranteedCardsEn);
@@ -18,14 +21,17 @@ function readOnly(text, t, showCatalog = true) {
   return `<div class="m-empty m-live-empty">
     ${icon('eye', 28)}
     <p>${text}</p>
-    ${showCatalog ? `<a class="btn" href="#/market?tab=chests">${t('浏览宝箱','Browse chests')} ${icon('arrowRight',16)}</a>` : ''}
+    ${showCatalog ? `<a class="btn" href="#/market?tab=chests">${t('浏览秘境','Browse realms')} ${icon('arrowRight',16)}</a>` : ''}
   </div>`;
 }
 
 function chestCard(sku, t) {
+  if (isBlind(sku)) return `<button type="button" class="m-sku" data-chest="${html(sku.skuId)}" data-metal="${html(sku.tier)}"
+    aria-haspopup="dialog" aria-label="${html(blindDescription(sku,t))}">${blindCard(sku,t)}</button>`;
   const name = html(t(sku.zh, sku.en));
   const total = gram(sku.totalPayNano);
   const cards = guaranteed(sku,t);
+
   const amount = a9Display(sku.baseA9Raw);
   return `<button type="button" class="m-sku" data-chest="${html(sku.skuId)}" data-metal="${html(sku.tier)}" aria-haspopup="dialog">
     <strong class="m-title">${name}</strong>
@@ -41,12 +47,14 @@ function chestCard(sku, t) {
 }
 
 function chests(skus, t) {
-  if (!skus.length) return readOnly(t('暂时无法获取宝箱和价格。', 'Chests and prices are unavailable.'), t, false);
+  if (!skus.length) return readOnly(t('暂时无法获取秘境和价格。', 'Realms and prices are unavailable.'), t, false);
+  const blind=skus.some(isBlind);
   return `<div class="m-caption">
-    <p>${t('A9 到钱包，冲关卡入金库。','A9 to wallet · Cards to Vault')}</p>
-    <p>${t('含配送费，钱包网络费另计。','Delivery included. Network fees extra.')}</p>
+    <p>${blind?t('同档最多 10 个 · 每单只收一次发货费','Up to 10 of a kind · One delivery fee'):t('A9 到钱包，冲关卡入金库。','A9 to wallet · Cards to Vault')}</p>
+    ${blind && __A9_TRANSACTION_UI__ ? `<a href="#/rewards?view=boxes">${icon('vault',16)}${t('我的秘境','My realms')}</a>` : `<p>${blind?t('钱包网络费另计。','Wallet fees extra.'):t('含配送费，钱包网络费另计。','Delivery included. Network fees extra.')}</p>`}
   </div>
-  <div class="m-grid">${skus.map(sku => chestCard(sku,t)).join('')}</div>`;
+  <div class="m-grid${blind?' blind-grid':''}">${skus.map(sku => chestCard(sku,t)).join('')}</div>
+  ${blind?blindFee(skus,t):''}`;
 }
 
 const tradeLabel = t => t('交易选项','Trading options');
@@ -82,7 +90,7 @@ function trade(view,t) {
 
 export function market(data, t, query = {}, experience = null) {
   const tab = query.tab === 'trade' ? 'trade' : ['fuse','fusion'].includes(query.tab) ? 'fusion' : 'chests';
-  const tabs = [['chests',t('宝箱','Chests')],['trade',t('交易','Trade')],['fusion',t('合成','Fusion')]];
+  const tabs = [['chests',data.skus.some(isBlind)?t('秘境','Realms'):t('宝箱','Chests')],['trade',t('交易','Trade')],['fusion',t('合成','Fusion')]];
   return `<section class="m-page m-live">
     <div class="m-top">
       <h1>${t('市场','Market')}</h1>
@@ -97,6 +105,7 @@ export function market(data, t, query = {}, experience = null) {
 
 // Shared by the offer and the verified payment review. Never derive a quote from display text.
 export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.baseA9Raw) {
+  const blind = isBlind(sku);
   const amount = a9Display(received);
   const beforeLaunch = config.network==='mainnet' && config.poolState?.currentRoundId===0;
   const notice = beforeLaunch
@@ -105,24 +114,39 @@ export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.base
     : t('A9 价格会波动，也可能卖不出去。','The price of A9 can change, and you may have trouble selling it.');
   return `<section class="buy-summary" aria-label="${t('购买说明','Purchase summary')}" data-metal="${html(sku.tier)}">
     <div class="buy-total">${chestArt(sku)}<div>
-      <span>${t('实付（含配送费）','Total incl. delivery')}</span>
+      <span>${blind?t('实付（含发货费）','Total incl. delivery'):t('实付（含配送费）','Total incl. delivery')}</span>
       <strong>${html(gram(total))}</strong>
       <small>${t('钱包网络费另计','Wallet network fee extra')}</small>
     </div></div>
-    <div class="buy-line"><span>${t('钱包实收','To wallet')}</span>
+    ${blind?`<div class="buy-line"><span>${t('单个保底 · 最高','Per realm · Min / max')}</span>
+      <strong>${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} A9</strong></div>
+    <div class="buy-line"><span>${t('冲关卡','Cards')}</span><strong>${blindLabel(sku,t)}</strong></div>
+    <p>${notice}</p>`:`<div class="buy-line"><span>${t('钱包实收','To wallet')}</span>
       <strong title="${html(amount.exact)}">${html(amount.text)} A9</strong></div>
     <div class="buy-line"><span>${t('金库固定赠卡','Fixed Vault cards')}</span>
       <strong>${html(guaranteed(sku,t))}</strong></div>
     <p>${t('冲关时需另备与卡面总额相同的 A9。','Entering a round requires A9 equal to the cards’ face value.')}
-      <span>${notice}</span></p>
+      <span>${notice}</span></p>`}
   </section>`;
+}
+
+export function boxRisk(config,t) {
+  const beforeLaunch=config?.network==='mainnet' && config.poolState?.currentRoundId===0;
+  return `<p class="bo-risk">${beforeLaunch
+    ? t('首轮尚未开始，暂无公开交易池，A9 可能卖不出。','Before round 1 there is no public pool. A9 may not sell.')
+    : t('A9 价格会波动，可能卖不出。','A9 can change in price and may not sell.')}
+    ${t('钱包网络费另计。','Wallet fees extra.')}</p>`;
 }
 
 export function chestDetail(sku,t,config) {
   const cards = guaranteed(sku,t);
+  if (isBlind(sku)) return boxOffer(sku,t,config?.questCards?.tiers,{
+    notice:boxRisk(config,t),
+    action:`<p class="m-final">${icon('shieldAlert',17)}${t('暂不能下单，请勿转账。','Ordering unavailable. Do not send funds.')}</p>`,
+  });
   if (config && sku.chestRewardVersion==='fixed-2x-v1' && cards) {
     return `<div class="m-live-detail">
-      ${buySummary(sku,t,config)}
+      ${buySummary(sku,t,config||{})}
       <div class="buy-breakdown">
         ${row(t('箱价','Chest'),gram(sku.priceNano))}
         ${row(t('配送费','Delivery'),gram(sku.deliveryFeeNano))}

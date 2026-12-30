@@ -1,3 +1,5 @@
+import {realmAttr} from '../js/realm-art.js';
+import {isBlind,blindLabel} from '../js/blind-box.js';
 import {cardFace, icon} from '../js/primitives.js';
 import {scale,raw,a9Markup} from '../js/money.js';
 import {detailButton} from './dashboard.js';
@@ -89,10 +91,10 @@ function vaultGuide(t) {
       <div><strong>80%</strong>${t('14 天逐秒解锁','Over 14 days')}</div></div>
     <p>${t('本金另计，通关后可与首笔奖金一起领取。','On a pass, claim your principal with the first reward payment.')}</p>
   </section>
-  <section class="guide-tiers"><div class="between"><h2>${t('冲关卡图鉴','Card guide')}</h2>
-    <a class="inline" href="#/market">${t('宝箱商城','Chests')} ${icon('chevronRight',16)}</a></div>
+  <section class="guide-tiers"><div class="between"><h2>${t('卡片图鉴 · 非持仓','Card guide')}</h2>
+    <a class="inline" href="#/market">${t('秘境商城','Realms')} ${icon('chevronRight',16)}</a></div>
     <div class="tier-gallery">${faces.map((value,i)=>`<div class="panel">${face('T'+(i+1))}</div>`).join('')}</div>
-    <p>${t('卡面数字是需要锁住的 A9 数量。每轮最多用 3 张卡，A9 要自己准备。','Each card shows how much A9 to lock. Use up to 3 per round and supply the A9 yourself.')}</p>
+    <p>${t('卡面数字是锁仓额度，本金需自备。每轮最多用 3 张卡。','Each card shows how much A9 to lock. Use up to 3 per round and supply the A9 yourself.')}</p>
   </section>`;
 }
 
@@ -114,8 +116,8 @@ export function privateView(t, team, connected) {
   const content = connected ? '' : `<section class="panel guest-card ${team?'squad-funds':'funds'}">
       ${walletArt(team)}
       <h2>${icon(team?'team':'wallet',22)} ${team?t('战队与邀请','Squad and invites'):t('钱包资产','Wallet assets')}</h2>
-      <strong>${team?t('邀请好友一起冲关','Quest with friends'):t('查看我的资产','View my assets')}</strong>
-      <p>${team?t('连接后查看成员、邀请记录和绑定状态。','Connect to see members, referrals and link status.'):t('连接后查看余额、冲关卡与宝箱订单。','Connect to see your balance, cards and orders.')}</p>
+      <strong>${team?t('邀请好友一起冲关','Quest with friends'):t('连接后查看资产','View my assets')}</strong>
+      <p>${team?t('连接后查看成员、邀请记录和绑定状态。','Connect to see members, referrals and link status.'):t('余额、卡片、秘境和订单都在这里。','Connect to see your balance, cards, unopened realms and orders.')}</p>
       <button class="btn primary" data-connect>${icon('wallet',18)} ${t('连接钱包','Connect wallet')}</button>
     </section>${team?teamGuide(t):vaultGuide(t)}`;
   return `<div class="page-head"><div class="title">${back}<h1>${title}</h1></div>
@@ -124,7 +126,7 @@ export function privateView(t, team, connected) {
 }
 
 export function marketTools(t) {
-  return `<div class="m-wallet"><a href="#/rewards?view=orders" class="m-balance" aria-label="${t('宝箱订单','Chest orders')}">${icon('receipt',20)}</a></div>`;
+  return `<div class="m-wallet"><a href="#/rewards?view=orders" class="m-balance" aria-label="${t('秘境订单','Realm orders')}">${icon('receipt',20)}</a></div>`;
 }
 
 let atlas;
@@ -144,9 +146,9 @@ export function decodeChests() {
 // chest action so that the same quote and ordering checks always run.
 export function catalogSummary(skus,t) {
   return `<div class="chest-info">${skus.map(sku=>`<button data-chest="${html(sku.skuId)}" data-metal="${html(sku.tier)}">
-    <span class="m-chest-art" data-metal="${html(sku.tier)}"></span>
-    <span>${html(t(sku.zh,sku.en))} · ${a9Markup(sku.baseA9Raw)} A9<br><small>${html(t(sku.guaranteedCardsZh,sku.guaranteedCardsEn) || t('赠卡待核实','Cards unverified'))}</small></span>
-    <b>${html(raw(sku.totalPayNano))} GRAM</b>${icon('chevronRight',15)}</button>`).join('')}</div>`;
+    <span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${html(sku.tier)}"></span>
+    <span><strong>${html(t(sku.zh,sku.en))}</strong><small>${html(isBlind(sku)?blindLabel(sku,t):t(sku.guaranteedCardsZh,sku.guaranteedCardsEn) || t('赠卡待核实','Cards unverified'))}</small><small>${isBlind(sku)?t('单个应付 ','One incl. fee '):''}${html(raw(sku.totalPayNano))} GRAM</small></span>
+    <span><strong>${isBlind(sku)?t('保底 ','Min '):''}${a9Markup(sku.baseA9Raw)} A9</strong>${isBlind(sku)?`<small>${t('最高 ','Max ')}${a9Markup(sku.maxA9Raw)} A9</small>`:''}</span>${icon('chevronRight',15)}</button>`).join('')}</div>`;
 }
 
 export function mountCatalog(app, t, skus) {
@@ -155,14 +157,16 @@ export function mountCatalog(app, t, skus) {
   page.classList.add('m-phone');
   const grid = page.querySelector('.m-grid');
   if (!grid) return;
-  grid.insertAdjacentHTML('afterend',detailButton('chest-info','bag',t('宝箱详情','Chest details')));
-  void decodeChests();
-  const tiers = ['T2','T3','T4'].filter(tier=>skus.some(s=>s.guaranteedCardsZh?.includes(tier)));
+  const blind=skus.some(isBlind);
+  grid.insertAdjacentHTML('afterend',detailButton('chest-info','bag',blind?t('秘境详情','Details'):t('宝箱详情','Chest details')));
+  if(!blind) void decodeChests();
+  const includes=(s,tier)=>s?.blindRewards?.some(r=>r.cards.some(c=>c.tier===tier)) || s?.guaranteedCardsZh?.includes(tier);
+  const tiers = ['T1','T2','T3','T4','T5'].filter(tier=>skus.some(s=>includes(s,tier)));
   if (!tiers.length) return;
   const filters = document.createElement('div');
   filters.className='catalog-filter';
   filters.setAttribute('role','group');
-  filters.setAttribute('aria-label',t('按赠卡筛选','Filter by included card'));
+  filters.setAttribute('aria-label',blind?t('按可能开出的卡筛选','Filter by possible card'):t('按赠卡筛选','Filter by included card'));
   for (const tier of ['',...tiers]) {
     const button=document.createElement('button');
     button.textContent=tier || t('全部','All');
@@ -171,7 +175,7 @@ export function mountCatalog(app, t, skus) {
       for (const choice of filters.children) choice.setAttribute('aria-pressed',String(choice===button));
       for (const card of grid.children) {
         const sku=skus.find(s=>s.skuId===(card.dataset.sku || card.dataset.chest));
-        card.hidden=!!tier && !sku?.guaranteedCardsZh?.includes(tier);
+        card.hidden=!!tier && !includes(sku,tier);
       }
     };
     filters.append(button);

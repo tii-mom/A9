@@ -1,3 +1,5 @@
+import {isBlind} from './blind-box.js';
+import {BLIND_CHEST_TIERS,BLIND_CHEST_VERSION} from '../../../backend/src/paid-chest-rewards.mjs';
 // Public reads only. Amounts use A9 raw units, GRAM nano or USD E8. Dates use milliseconds.
 const terminal = new Set(['SUCCEEDED', 'FAILED_PERMANENT', 'TECHNICAL_ABORTED']);
 const minimumHits = 8;
@@ -56,7 +58,8 @@ function catalog(items) {
   requireField(Array.isArray(items), 'INVALID_CATALOG');
   const seen = new Set();
   return items.map(item => {
-    requireField(tiers.has(item?.tier) && item.skuId === 'chest_' + item.tier && !seen.has(item.skuId)
+    const blind = isBlind(item);
+    requireField(tiers.has(item?.tier) && (blind || item.skuId === 'chest_' + item.tier) && !seen.has(item.skuId)
       && [item.zh, item.en].every(v => typeof v === 'string' && /^[\p{L} ]{1,64}$/u.test(v)), 'INVALID_CATALOG');
     const { skuId, tier, zh, en } = item;
     seen.add(skuId);
@@ -66,6 +69,9 @@ function catalog(items) {
     const baseA9Raw = amount(item.baseA9Raw);
     const maxBoostA9Raw = amount(item.maxBoostA9Raw);
     requireField(priceNano > 0n && baseA9Raw > 0n && priceNano + deliveryFeeNano === totalPayNano, 'INVALID_CATALOG');
+    if (blind) return {skuId,tier,zh,en,priceNano,deliveryFeeNano,totalPayNano,baseA9Raw,maxBoostA9Raw,
+      maxA9Raw:amount(item.maxA9Raw),blindRewards:item.blindRewards,chestRewardVersion:item.chestRewardVersion,
+      cardQuotaA9Raw:null,guaranteedCardsZh:null,guaranteedCardsEn:null};
     // Older or inconsistent configuration must not be advertised as a double offer.
     const cards = item.guaranteedCardsZh;
     const quota = price(item.cardQuotaA9Raw);
@@ -80,6 +86,39 @@ function catalog(items) {
       chestRewardVersion: fixed ? item.chestRewardVersion : null, cardQuotaA9Raw: fixed ? quota : null,
       guaranteedCardsZh: fixed ? cards : null, guaranteedCardsEn: fixed ? cards : null };
   });
+}
+
+// A catalog error must not invalidate an independently verified round.
+// Keep the normalized offer list and the raw checkout configuration in
+// sync. A retired catalog is for recovery only and can never enable sales.
+function readShop(config) {
+  const mall = config.chestMall;
+  if (mall == null) return {config, skus:[], legacySkus:[]};
+  const retired = mall.legacySkus;
+  let legacySkus = [];
+  try { legacySkus = catalog(retired); } catch { /* no trusted receipt metadata */ }
+  const legacy = legacySkus.length ? retired : [];
+  const {realmSkus, ...fields} = mall;
+  try {
+    const versioned = Object.hasOwn(mall,'realmSkus');
+    const active = versioned ? realmSkus : mall.skus;
+    const skus = catalog(active);
+    if (versioned || mall.chestRewardVersion === BLIND_CHEST_VERSION || skus.some(isBlind)) {
+      // A pre-release V3 server may still use the original skus field.
+      requireField(skus.length === BLIND_CHEST_TIERS.length && skus.every(isBlind) &&
+        BLIND_CHEST_TIERS.every(pack=>skus.some(s=>s.skuId===pack.skuId)), 'INVALID_CATALOG');
+    }
+    if (versioned) {
+      requireField(Array.isArray(mall.skus) && mall.skus.length === 0 &&
+        mall.chestRewardVersion === BLIND_CHEST_VERSION && mall.storeInVault === true &&
+        mall.feePerOrder === true && mall.maxQuantity === 10, 'INVALID_CATALOG');
+    }
+    requireField(!skus.some(s=>legacySkus.some(l=>s.skuId===l.skuId)), 'INVALID_CATALOG');
+    return {config:{...config,chestMall:{...fields, skus:active ?? [], legacySkus:legacy}}, skus, legacySkus};
+  } catch {
+    return {config:{...config,chestMall:{...fields, skus:[], legacySkus:legacy}},
+      skus:[], legacySkus, catalogError:'INVALID_CATALOG'};
+  }
 }
 
 function roundView(item, config) {
@@ -266,7 +305,7 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal, onPe
       network, protocolVersion, syncedAt, roundAgeMs, poolRemainingRaw: amount(poolState.poolRemainingRaw),
       // History renders from verified rows. Staking only reads the unmodified
       // current round, or the verified empty list before the first round.
-      config, rawRounds: list.data.slice(-1), rounds, skus: catalog(config.chestMall?.skus), ...(rounds.at(-1) ?? noRound),
+      ...readShop(config), rawRounds: list.data.slice(-1), rounds, ...(rounds.at(-1) ?? noRound),
     };
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -280,7 +319,7 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal, onPe
 }
 
 // Compare normalized rows, not raw responses. All values are scalars except
-// testnet timing. Read timestamps update the clock and expiry independently.
+// testnet timing and the validated reward rows. Read timestamps update the clock and expiry independently.
 export function samePublicRows(before,after) {
   if (before.length !== after.length) return false;
   for (let i=0; i<before.length; i++) {
@@ -289,7 +328,7 @@ export function samePublicRows(before,after) {
     if (keys.length !== Object.keys(b).length) return false;
     for (const key of keys) {
       if (a[key] === b[key] || key === 'serverTime' || key === 'chainReadAt' || key === 'secondsRemaining') continue;
-      if (key !== 'timing' || JSON.stringify(a.timing) !== JSON.stringify(b.timing)) return false;
+      if ((key !== 'timing' && key!=='blindRewards') || JSON.stringify(a[key]) !== JSON.stringify(b[key])) return false;
     }
   }
   return true;

@@ -166,63 +166,51 @@ export function createTelegramBotGroupVerifier(botToken, fetchImpl = globalThis.
   const baseUrl = `https://api.telegram.org/bot${token}`;
   let cachedBotId = null;
 
+  // A transport failure says nothing about membership. Only explicit Telegram
+  // statuses may revoke a previously verified group.
+  async function lookup(path) {
+    const response = await doFetch(baseUrl + '/' + path);
+    if (response.ok === false || response.status >= 400) throw new Error('Telegram unavailable');
+    const data = await response.json();
+    if (data?.ok !== true || !data.result) throw new Error('Telegram unavailable');
+    return data.result;
+  }
+
+  async function member(chatId, userId) {
+    const result = await lookup(`getChatMember?chat_id=${encodeURIComponent(chatId)}&user_id=${encodeURIComponent(userId)}`);
+    if (!['administrator', 'creator', 'member', 'restricted', 'left', 'kicked'].includes(result.status)) {
+      throw new Error('Unknown Telegram role');
+    }
+    return result;
+  }
+
   return async function verifyWithTelegram({ tgGroupHandle, tgChatId, telegramUserId }) {
     const chatRef = tgChatId || tgGroupHandle;
     if (!chatRef) {
       return { botInGroup: false, operatorIsAdmin: false, chatId: null, reason: 'MISSING_CHAT_REF' };
     }
-    if (!cachedBotId) {
-      const meRes = await doFetch(`${baseUrl}/getMe`);
-      const meJson = await meRes.json().catch(() => null);
-      if (!meJson?.ok || !meJson?.result?.id) {
-        return { botInGroup: false, operatorIsAdmin: false, chatId: null, reason: 'BOT_IDENTITY_UNAVAILABLE' };
-      }
-      cachedBotId = String(meJson.result.id);
-    }
-    const chatRes = await doFetch(`${baseUrl}/getChat?chat_id=${encodeURIComponent(chatRef)}`);
-    const chatJson = await chatRes.json().catch(() => null);
-    if (!chatJson?.ok || !chatJson?.result?.id) {
-      return { botInGroup: false, operatorIsAdmin: false, chatId: null, reason: 'CHAT_NOT_ACCESSIBLE' };
-    }
-    const chat = chatJson.result;
+    if (!cachedBotId) cachedBotId = (await lookup('getMe')).id;
+    const chat = await lookup('getChat?chat_id=' + encodeURIComponent(chatRef));
+    if (!cachedBotId || !chat.id || !chat.type) throw new Error('Invalid Telegram response');
+    if (tgChatId && String(chat.id) !== String(tgChatId)) throw new Error('Group identity changed');
     if (chat.type !== 'group' && chat.type !== 'supergroup') {
       return { botInGroup: false, operatorIsAdmin: false, chatId: null, reason: 'NOT_A_GROUP' };
     }
     const canonicalChatId = String(chat.id);
-    const canonicalHandle = chat.username ? `@${chat.username}` : (tgGroupHandle || null);
+    const canonicalHandle = chat.username ? `@${chat.username}` : null;
 
-    // 核验 Bot 自身已真实入群且未被踢出或禁言（防公开超级群未拉 Bot 套领 5,000 A9）
-    const botMemRes = await doFetch(
-      `${baseUrl}/getChatMember?chat_id=${encodeURIComponent(canonicalChatId)}&user_id=${encodeURIComponent(cachedBotId)}`,
-    );
-    const botMemJson = await botMemRes.json().catch(() => null);
-    const botStatus = botMemJson?.ok ? String(botMemJson?.result?.status || '') : '';
-    const botCanSend = botStatus === 'administrator' || botStatus === 'creator' || botStatus === 'member'
-      || (botStatus === 'restricted' && botMemJson?.result?.is_member === true && botMemJson?.result?.can_send_messages !== false);
+    const bot = await member(canonicalChatId, cachedBotId);
+    const botCanSend = bot.status === 'administrator' || bot.status === 'creator'
+      || (bot.status === 'member' && chat.permissions?.can_send_messages !== false)
+      || (bot.status === 'restricted' && bot.is_member === true && bot.can_send_messages === true);
     if (!botCanSend) {
       return { botInGroup: false, operatorIsAdmin: false, chatId: canonicalChatId, groupHandle: canonicalHandle, reason: 'BOT_NOT_IN_GROUP' };
     }
 
-    // 核验操作者在目标群内的管理员权限
-    const memRes = await doFetch(
-      `${baseUrl}/getChatMember?chat_id=${encodeURIComponent(canonicalChatId)}&user_id=${encodeURIComponent(String(telegramUserId))}`,
-    );
-    const memJson = await memRes.json().catch(() => null);
-    if (!memJson?.ok || !memJson?.result?.status) {
-      return { botInGroup: false, operatorIsAdmin: false, chatId: canonicalChatId, groupHandle: canonicalHandle, reason: 'MEMBER_CHECK_FAILED' };
-    }
-    const status = memJson.result.status;
+    const { status } = await member(canonicalChatId, telegramUserId);
     const operatorIsAdmin = status === 'creator' || status === 'administrator';
-    let tgMemberCount = 0;
-    try {
-      const cntRes = await doFetch(`${baseUrl}/getChatMemberCount?chat_id=${encodeURIComponent(canonicalChatId)}`);
-      const cntJson = await cntRes.json().catch(() => null);
-      if (cntJson?.ok && Number.isFinite(Number(cntJson.result))) {
-        tgMemberCount = Number(cntJson.result);
-      }
-    } catch {
-      tgMemberCount = 0;
-    }
+    const tgMemberCount = operatorIsAdmin ? await lookup('getChatMemberCount?chat_id=' + encodeURIComponent(canonicalChatId)) : 0;
+    if (!Number.isSafeInteger(tgMemberCount) || tgMemberCount < 0) throw new Error('Invalid Telegram member count');
     return {
       botInGroup: true,
       operatorIsAdmin,
@@ -232,6 +220,32 @@ export function createTelegramBotGroupVerifier(botToken, fetchImpl = globalThis.
       reason: operatorIsAdmin ? 'OK' : 'NOT_GROUP_ADMIN',
     };
   };
+}
+
+// A failed lookup must not reach the existing captain bonus path.
+export async function checkTeamGroup(verifier, request) {
+  if (typeof verifier === 'function') {
+    try {
+      const check = await verifier(request);
+      if (typeof check?.botInGroup === 'boolean' && typeof check.operatorIsAdmin === 'boolean') return check;
+    } catch {
+      // Never expose a Bot API URL (it includes the token) in an error.
+    }
+  }
+  throw new SocialError('TELEGRAM_CHECK_UNAVAILABLE', '暂时无法核验 Telegram 群，请稍后重试');
+}
+
+// A server-side snapshot pins the public group checked before a restricted join.
+// Missing or private groups must never be accepted as an unguarded join.
+export function assertTeamBinding(teamId, expected, current) {
+  if ((expected.teamId !== undefined && expected.teamId !== teamId) ||
+      !expected.captainWallet || typeof expected.tgChatId !== 'string' || !expected.tgChatId ||
+      typeof expected.tgGroupHandle !== 'string' || !/^@[A-Za-z0-9_]+$/.test(expected.tgGroupHandle) ||
+      (current !== undefined && (current?.bindStatus !== 'bound' ||
+        current.tgChatId !== expected.tgChatId || current.tgGroupHandle !== expected.tgGroupHandle ||
+        addressKey(current.captainWallet) !== addressKey(expected.captainWallet)))) {
+    throw new SocialError('GROUP_CHANGED', '目标群已更改，请刷新后重试');
+  }
 }
 
 export class SocialStore {
@@ -402,8 +416,8 @@ export class SocialStore {
       tgGroupHandle: null,
       tgChatId: null,
       bindStatus: 'unbound',
-      members: new Set([addressKey(captainWallet)]),
-      memberJoinedAt: new Map([[addressKey(captainWallet), nowSec]]),
+      members: new Set(),
+      memberJoinedAt: new Map(),
       createdAt: nowSec,
       updatedAt: nowSec,
     };
@@ -412,10 +426,11 @@ export class SocialStore {
     }
     this._enroll(cur, captainWallet, nowSec);
     if (name) cur.name = name;
-    if (tgGroupHandle) {
-      cur.tgGroupHandle = tgGroupHandle;
-      cur.tgChatId = tgChatId;
-      // 仅输入 @群名 绝不标记为已绑定，必须经 verifyTeamGroupBinding 核验机器人与管理员权限后才转为 bound
+    const alreadyBound = cur.bindStatus === 'bound' && cur.tgChatId === String(tgChatId)
+      && cur.tgGroupHandle === (tgGroupHandle || null);
+    if (!alreadyBound && (tgGroupHandle || tgChatId)) {
+      cur.tgGroupHandle = tgGroupHandle || null;
+      cur.tgChatId = tgChatId ? String(tgChatId) : null;
       cur.bindStatus = 'verifying';
     }
     cur.updatedAt = nowSec;
@@ -441,19 +456,15 @@ export class SocialStore {
     if (!cur.tgGroupHandle && !cur.tgChatId) {
       throw new SocialError('BAD_REQUEST', 'no Telegram group handle submitted for verification');
     }
-    if (typeof telegramVerifier !== 'function') {
-      return this.formatTeam(cur);
+    const { tgGroupHandle, tgChatId, bindStatus } = cur;
+    const check = await checkTeamGroup(telegramVerifier, { teamId, tgGroupHandle, tgChatId, telegramUserId });
+    if (cur.tgGroupHandle !== tgGroupHandle || cur.tgChatId !== tgChatId ||
+        (cur.bindStatus === 'expired' && bindStatus !== 'expired')) {
+      throw new SocialError('GROUP_CHANGED', '目标群已更改，请刷新后重试');
     }
 
-    const check = await telegramVerifier({
-      teamId,
-      tgGroupHandle: cur.tgGroupHandle,
-      tgChatId: cur.tgChatId,
-      telegramUserId,
-    });
-
     if (!check?.botInGroup || !check?.chatId) {
-      cur.bindStatus = cur.bindStatus === 'bound' ? 'expired' : 'verifying';
+      if (cur.bindStatus === 'bound') cur.bindStatus = 'expired';
       cur.updatedAt = nowSec;
       throw new SocialError('BOT_NOT_IN_GROUP', '机器人尚未加入该群组或无访问权限');
     }
@@ -475,16 +486,17 @@ export class SocialStore {
     }
 
     cur.tgChatId = canonicalChatId;
-    if (check.groupHandle) cur.tgGroupHandle = String(check.groupHandle);
+    if (Object.hasOwn(check, 'groupHandle')) cur.tgGroupHandle = check.groupHandle || null;
     if (Number.isFinite(Number(check.tgMemberCount))) cur.tgMemberCount = Number(check.tgMemberCount);
     cur.bindStatus = 'bound';
     cur.updatedAt = nowSec;
     return this.formatTeam(cur);
   }
 
-  joinTeam({ teamId, walletAddress, referrerId = null, aliases = [] }, nowSec = Math.floor(Date.now() / 1000)) {
+  joinTeam({ teamId, walletAddress, referrerId = null, aliases = [], verifiedGroup = null }, nowSec = Math.floor(Date.now() / 1000)) {
     const team = this.teams.get(teamId);
-    if (!team) throw new Error(`team ${teamId} not found`);
+    if (verifiedGroup !== null) assertTeamBinding(teamId, verifiedGroup, team ?? null);
+    if (!team) throw new SocialError('TEAM_NOT_FOUND', '战队不存在，请核对队号');
     this._enroll(team, walletAddress, nowSec, referrerId, aliases);
     return this.formatTeam(team);
   }
@@ -502,7 +514,9 @@ export class SocialStore {
     if (referrerId) {
       this.bindReferral(walletAddress, referrerId, nowSec, { aliases });
     }
-    if (prevTeamId && prevTeamId !== teamId) {
+    if (prevTeamId === teamId) return;
+    if (prevTeamId) {
+      for (const alias of addressAliases(walletAddress)) this.memberTeam.delete(alias);
       const prevTeam = this.teams.get(prevTeamId);
       if (prevTeam) {
         for (const m of prevTeam.members) {
@@ -528,7 +542,10 @@ export class SocialStore {
 
   getTeamByWallet(walletAddress) {
     const teamId = this._teamIdByWallet(walletAddress);
-    if (!teamId) return null;
+    return teamId ? this.getTeamById(teamId) : null;
+  }
+
+  getTeamById(teamId) {
     const team = this.teams.get(teamId);
     return team ? this.formatTeam(team) : null;
   }

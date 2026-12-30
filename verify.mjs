@@ -56,7 +56,7 @@ if (!existsSync(join(ROOT, 'packages/pulse/bundle'))) {
   results.push(run('pulse demo build', 'node', ['packages/pulse/build.mjs']));
 }
 results.push(run('pulse build --check', 'node', ['packages/pulse/build.mjs', '--check']));
-results.push(suite('pulse tests (dual-end)', 'packages/pulse', 'packages/pulse/transactions'));
+results.push(suite('pulse tests (dual-end)', 'packages/pulse', 'packages/pulse/transactions', 'packages/pulse/box-film'));
 if (!args.has('--skip-backend')) results.push(suite('backend tests', 'backend/tests'));
 if (!args.has('--skip-contracts')) {
   const verify = ['contracts/v17.5/verify.sh', ...(args.has('--long') ? ['--long'] : [])];

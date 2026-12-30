@@ -22,7 +22,7 @@ export function checkoutStateFresh(stateStore, nowSec) {
     && syncedAt <= nowSec * 1000 + 5000 && nowSec * 1000 - syncedAt <= 60000;
 }
 export function newCheckout(path, action) {
-  return path === '/api/presale/intent' || path === '/api/presale/direct-intent' || path === '/api/cards/payment-intents'
+  return path === '/api/t9/rewards/claim' || path === '/api/presale/intent' || path === '/api/presale/direct-intent' || path === '/api/cards/payment-intents'
     || path === '/api/cards/fuse' || path === '/api/market/official-cap'
     || path === '/api/cards/stake-intent'
     || /^\/api\/cards\/stake-intent\/[^/]+\/signing-prepare$/.test(path)
@@ -42,7 +42,7 @@ export async function hasUnresolvedReceipts(db, network = null) {
        OR i.decision NOT IN ('CONFIRM','REFUND','IGNORE_DUST','OTHER_FLOW','ANOMALY')
        OR (i.decision='CONFIRM' AND (
          o.order_id IS NULL OR o.status NOT IN (
-           'PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT',
+           'BOX_STORED','PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT',
            'PAYOUT_NEEDS_REVIEW','PAYOUT_FAILED','NEEDS_REVIEW','COMPLETED','PAID_A9'
          )
        ))

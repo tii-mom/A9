@@ -222,7 +222,8 @@ export async function readTransparency(engine, roundId, { persistCache = true, p
     const count = Number(row.n || 0);
     const isTradable = Boolean(row.tradable);
     const isFusion = row.sourceKind === 'FUSION';
-    const pKey = supplyPoolKey(row.tier, isTradable, row.sourceKind);
+    // The campaign consumes one card from the original pool and then binds it.
+    const pKey = supplyPoolKey(row.tier, isTradable || row.sourceKind === 'T9', row.sourceKind);
     if (!pKey) {
       if (isFusion) otherBound.fusionMintedCount += count;
       else otherBound.originalMintedCount += count;

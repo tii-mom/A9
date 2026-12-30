@@ -175,6 +175,8 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
           user.balanceAvailable === true && address(user.jettonWallet) && address(user.jettonWallet) !== wallet &&
           typeof user.a9BalanceRaw === 'string' && /^(0|[1-9]\d{0,36})$/.test(user.a9BalanceRaw), 'SIGNING_STATE_UNAVAILABLE');
         check(BigInt(user.a9BalanceRaw) >= BigInt(total), 'INSUFFICIENT_A9');
+        if(gate==='fuseEnabled' && user.gramBalanceAvailable===true && /^\d+$/.test(user.gramNano))
+          check(BigInt(user.gramNano)>BigInt(V15_GAS.A9_JETTON_TRANSFER_NANO),'INSUFFICIENT_GRAM');
         const queryId = randomId();
         const result = await prepare({ userJettonWallet:user.jettonWallet, userAddress:wallet, network:'mainnet', queryId:BigInt(queryId) });
         allowed(gate);
@@ -217,19 +219,29 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     return t('已确认并发卡 ','Verified and issued ') + card.tier;
   }
 
-  function cardReview({ title, tier, total, ids, bound }) {
+  function cardReview({ title, tier, total, ids, bound, trigger }) {
     const kind = ids ? 'FUSE' : 'OFFICIAL_CAP';
     const output = ids ? settings.fusionRecipes[tier].toTier : tier;
     return review({
-      title, total, gate:ids ? 'fuseEnabled' : 'officialCapEnabled',
+      title:ids ? tier+' × '+ids.length+' → '+output+' × 1' : title, total, gate:ids ? 'fuseEnabled' : 'officialCapEnabled',
       rows: [
-        ...(ids ? [[t('将消耗的卡片','Cards to consume'), ids.join(' · ')]] : []),
-        [t('获得','Receive'),output + (bound ? t(' · 绑定，不可交易',' · Bound, non-tradable') : t(' · 可交易',' · Tradable'))],
+        ...(ids ? [[t('将消耗的卡片','Cards to consume'), tier+' × '+ids.length,null,'card-list',ids.slice()]] : []),
+        [t('获得','Receive'),output + (ids?' × 1':'') + (bound ? t(' · 绑定，不可交易',' · Bound, non-tradable') : t(' · 可交易',' · Tradable'))],
         [ids ? t('合成费','Fusion fee') : t('购卡总额','Card price'), ...a9(total)],
         [t('团队收款地址','Team wallet'), settings.teamWalletAddress,null,'wallet'],
         [networkFee,gas(1n)],
+        ...(ids ? [
+          [t('卡片由 A9 记账，合成费在链上转给团队。转账附带的 GRAM 若有剩余，可能退回。余额不足请先补足所缺币种。',
+            'A9 records the cards. The fee goes to the team on-chain. Unused GRAM from the transfer may return. If short, top up A9 or GRAM first.'),null,null,'hint'],
+        ] : []),
       ],
       async prepare(shared) {
+        // Once a request may have reached the server, re-read before any new selection.
+        if(ids){
+          const checkOrder=node('a','btn',t('查看订单','View orders'));
+          checkOrder.href='#/market/history';
+          trigger.replaceWith(checkOrder);
+        }
         const order = await client.post(intents, { walletAddress:wallet, kind, tier, ...(ids ? { cardIds:ids } : {}) });
         const id = order?.intentId;
         check(intentId.test(id) && order.kind === kind && order.tier === tier && order.amountRaw === total &&
@@ -612,7 +624,8 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         const name=node('b','',title);
         name.append(node('small','',bound?t('新人绑定','Starter'):t('可交易','Tradable')));
         const [cost,exact]=a9(total);
-        const sub=node('small','',group.length+'/10 · '+t('费 ','Fee ')+cost);
+        const sub=node('small','forge-cost');
+        sub.append(node('span','',group.length+'/'+requiredCount),node('span','',t('合成费 ','Fee ')+cost));
         sub.title=exact;
         desc.append(name,track,sub);
         const face=art(settings.tiers[tier]);
@@ -629,7 +642,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
           continue;
         }
         if(!enabled('fuseEnabled')){block.append(note(t('未开放','Paused')));continue;}
-        block.append(button(t('立即合成','Fuse now'),()=>{
+        block.append(button(t('立即合成','Fuse now'),trigger=>{
         const sheet=workbench(root,t,title);
         const preview=node('div','forge-preview');
         const source=art(settings.tiers[tier]);
@@ -639,7 +652,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         const arrow=node('span','recipe-arrow');
         arrow.innerHTML=icon('arrowRight',22);
         preview.append(source,arrow,art(settings.tiers[toTier]));
-        sheet.append(preview,row(t('合成费','Fusion fee'),...a9(total)),
+        sheet.append(preview,row(t('合成费','Fusion fee'),...a9(total)),row(networkFee,gas(1n)),
           note(bound?t('新人绑定卡合成后仍为绑定卡。','Fused starter cards stay bound.'):t('消耗 10 张可交易卡。','Consumes 10 tradable cards.')));
         const details = node('details');
         const summary = node('summary');
@@ -649,7 +662,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
           const ids = selected();
           check(ids.length === requiredCount && new Set(ids).size === requiredCount);
           sheet.closest('dialog').close();
-          return cardReview({ title,tier,total,ids,bound });
+          return cardReview({ title,tier,total,ids,bound,trigger });
         },true);
         function update() {
           const count = selected().length;
@@ -874,7 +887,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
       else groups.push(block);
     }
     if(!groups.length){
-      const link=node('a','btn',t('暂无可交易卡 · 去开宝箱','No tradable cards · Browse chests'));
+      const link=node('a','btn',t('暂无可交易卡 · 去开启秘境','No tradable cards · Browse realms'));
       link.href='#/market';
       return [link];
     }

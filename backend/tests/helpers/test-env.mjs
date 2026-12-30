@@ -19,8 +19,7 @@ export const TEST_BOT_TOKEN = '123456:TEST_BOT_TOKEN_FOR_UNIT_TESTS';
 const norm = (args) => args.map((a) => (a === undefined ? null : typeof a === 'boolean' ? (a ? 1 : 0) : a));
 const plain = (row) => (row ? { ...row } : null);
 
-export function createSqliteD1(sqlFiles = []) {
-  const db = new DatabaseSync(':memory:');
+export function createSqliteD1(sqlFiles = [], db = new DatabaseSync(':memory:')) {
   for (const f of sqlFiles) db.exec(fixtureSql(f));
   const prepare = (sql) => {
     let args = [];
@@ -67,7 +66,7 @@ function fixtureSql(file) {
   return file === freshSchema ? freshSchema() : readFileSync(new URL(file, import.meta.url), 'utf8');
 }
 
-export const FRESH_SCHEMA = [freshSchema,'../../migrations/0050_v175_round_oracle.sql'];
+export const FRESH_SCHEMA = [freshSchema,'../../migrations/0050_v175_round_oracle.sql', '../../migrations/0051_presale_box_vault.sql', '../../migrations/0052_presale_box_reward_id.sql'];
 export const MIGRATIONS = [
   '../../migrations/0001_baseline_v15.sql',
   '../../migrations/0002_p0_identity_presale_state.sql',
@@ -119,6 +118,7 @@ export const MIGRATIONS = [
   '../../migrations/0048_auth_session_tg_user_id.sql',
   '../../migrations/0049_presale_gram_and_card_a9_reserves.sql',
   '../../migrations/0050_v175_round_oracle.sql',
+  '../../migrations/0051_presale_box_vault.sql', '../../migrations/0052_presale_box_reward_id.sql',
 ];
 export async function createMigratedSqliteD1() {
   const db = createSqliteD1(MIGRATIONS);

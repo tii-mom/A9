@@ -172,7 +172,7 @@ for (const surface of ['web', 'mini']) {
     assert.deepEqual(await find('#modal .bill-row strong').allTextContents(), ['5%','10%','15%']);
     assert.equal(await find('#modal .loss-guide [aria-current]').count(),0,'public data cannot choose a personal risk rate');
     assert.match(await find('#modal').textContent(), /不足 6 小时入账5%.*满 6 小时起入账10%.*提前解押.*15%/s);
-    assert.match(await find('#modal').textContent(), /从开轮算起，看每笔本金何时到账。不到 6 小时损失 5%，刚好满 6 小时及之后损失 10%。同一笔锁仓分两段到账，各段分别计算/s);
+    assert.match(await find('#modal').textContent(), /未通关时，按每笔本金的到账时间计算损失。[\s\S]*分两段到账怎么算？[\s\S]*每段单独算。开轮后不足 6 小时到账的部分扣 5%，满 6 小时起到账的部分扣 10%。/s);
     await close();
     await click('a[href="#/team"]');
     await visible('#app .public-info');
@@ -820,13 +820,14 @@ for (const surface of ['mini','web']) {
     await page.clock.fastForward(30000);
     assert.equal(await squad.evaluate(node=>node.isConnected),true);
     assert.deepEqual(state.reads,[]);
-    assert.equal(assets.some(path=>path.startsWith('/foil/round.')),false);
+    assert.equal(assets.some(path=>path.startsWith('/foil/round.') || path.startsWith('/foil/crystal.')),false);
     state.responses = snapshot(initial+30000,'testnet',3);
     await click('#app [href="#/round"]');
     await visible('.status[data-round="3"]');
     await visible('.participate .fan');
     assert.deepEqual(state.reads.slice().sort(),endpoints);
-    assert.ok(assets.includes('/foil/round.avif'));
+    assert.equal(assets.filter(path=>path==='/foil/crystal.webp').length,1);
+    assert.match(await find('.participate .fan .emblem').first().evaluate(el=>getComputedStyle(el).backgroundImage),/crystal\.webp/);
     await page.goBack();
     await visible('.public-squad');
     await page.clock.fastForward(9000);
@@ -940,6 +941,8 @@ test('mainnet preparation and rules state the round-open six-hour boundary and m
   assert.match(await find('.prep-facts').innerText(), /Principal credited less than 6 hours after the round opens loses 5%[\s\S]*credited at hour 6 or later loses 10%[\s\S]*Early exit during staking loses 15%\./i);
   await click('#app .public-info [data-action=rules]');
   await visible('#modal .public-copy');
+  assert.deepEqual(await find('#modal .loss-guide strong').allTextContents(),['5%','10%','15%']);
+  await click('#modal .loss-timing summary');
   const rules = await find('#modal').innerText();
   assert.match(rules, /If the round fails, count from the moment it opened\. Deposits credited before hour 6 lose 5%\. At exactly hour 6 or later, they lose 10%\. If a stake spans both periods, each part is calculated separately\./i);
   assert.match(rules, /Credited before hour 6[\s\S]*Credited at hour 6 or later/);
@@ -947,8 +950,10 @@ test('mainnet preparation and rules state the round-open six-hour boundary and m
   await click('.locale');
   await click('#app .public-info [data-action=rules]');
   await visible('#modal .public-copy');
+  assert.deepEqual(await find('#modal .loss-guide strong').allTextContents(),['5%','10%','15%']);
+  await click('#modal .loss-timing summary');
   const zh = await find('#modal').innerText();
-  assert.match(zh, /从开轮算起，看每笔本金何时到账。不到 6 小时损失 5%，刚好满 6 小时及之后损失 10%。同一笔锁仓分两段到账，各段分别计算。/);
+  assert.match(zh, /未通关时，按每笔本金的到账时间计算损失。[\s\S]*分两段到账怎么算？[\s\S]*每段单独算。开轮后不足 6 小时到账的部分扣 5%，满 6 小时起到账的部分扣 10%。/);
   assert.match(zh, /开轮后不足 6 小时入账[\s\S]*开轮满 6 小时起入账/);
 });
 

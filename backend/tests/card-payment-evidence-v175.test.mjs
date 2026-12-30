@@ -231,3 +231,25 @@ test('v17.5: even a verifier reporting only the receipt conflict reason protects
   assert.equal((await f.reconcile(100))[0].status, 'ONCHAIN_TX_PENDING');
   assert.equal(f.checks(), 0);
 });
+
+test('fusion · a missing receipt, two concurrent confirmations and a replay issue one upgrade', async () => {
+  const f = fixture(), store = f.engine();
+  const cardIds = [];
+  for (let i=0; i<10; i++) cardIds.push((await store.mintCard({ ...actor, tier:'T1' },now)).cardId);
+  const order = await store.createPaidCardIntent({ ...actor, kind:'FUSE', tier:'T1', cardIds }, now + 1);
+  assert.equal(order.amountRaw,'5000000000');
+  const confirm = () => f.engine().confirmPaidCardIntent({ ...actor, intentId:order.intentId }, now + 8);
+  f.rows.push(f.transfer(1,order.memo,team,order.amountRaw));
+  await assert.rejects(confirm(), {code:'ONCHAIN_TX_PENDING'});
+  const count = async clause => (await f.db.prepare('SELECT COUNT(*) AS n FROM quest_cards WHERE '+clause).first()).n;
+  assert.equal(await count("status='LOCKED_FOR_FUSION'"),10);
+  assert.equal(await count("tier='T2'"),0);
+  f.received.add(hex(1));
+  const results = await Promise.all([confirm(),confirm()]);
+  const again = await confirm();
+  assert.ok(again.alreadyCompleted);
+  assert.ok(results.every(r=>r.outputCard.cardId===again.outputCard.cardId));
+  assert.equal(await count("status='FUSED_BURNED'"),10);
+  assert.equal(await count("tier='T2' AND status='OWNED'"),1);
+  assert.equal((await f.db.prepare('SELECT COUNT(*) AS n FROM quest_card_used_tx_hashes').first()).n,1);
+});
