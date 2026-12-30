@@ -20,7 +20,24 @@ const readTables = new Set([...tables, 'debits','json_each','referrals','wallet_
 const event = 'single_case_refund_approval_event';
 const probe = 'SELECT COUNT(*) AS n FROM runner_heartbeats WHERE network = ?';
 
-function allowed({sql,params}, mode, network) {
+// Pin the existing container's two S53 operations without exposing p0_orders
+// for general reads or accepting a standalone connection-level changes() call.
+const openingUpdate = `UPDATE presale_box_openings SET recipient_tx_hash=?,message_hash=?,delivered_at=?
+      WHERE opening_id=? AND recipient_tx_hash IS NULL AND changes()=1`;
+const supplyHold = `UPDATE quest_card_supply_reservations
+      SET reserved_count=reserved_count-?, status=CASE WHEN reserved_count=? THEN 'CONSUMED' ELSE 'RESERVED' END, updated_at=?
+      WHERE batch_id='batch_1' AND pool_key=? AND owner_type=? AND owner_ref=?
+        AND status='RESERVED' AND reserved_count>=?`;
+const supplyEvent = `INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
+      VALUES (?,NULL,CASE WHEN changes() = 1 THEN 'SUPPLY_CONSUME' ELSE NULL END,NULL,?,?)`;
+const seasonDebit = `UPDATE quest_card_batch_caps SET minted_count=minted_count+?, updated_at=?
+        WHERE batch_id='batch_1' AND pool_key=? AND minted_count+?+COALESCE((
+          SELECT SUM(r.reserved_count) FROM quest_card_supply_reservations r
+          WHERE r.batch_id=quest_card_batch_caps.batch_id AND r.pool_key=quest_card_batch_caps.pool_key
+            AND r.status='RESERVED'
+        ),0)<=max_supply AND EXISTS(SELECT 1 FROM p0_orders z WHERE z.order_id=? AND z.round=? AND z.released=0 AND z.version='S53-v1')`;
+
+function allowed({sql,params}, mode, network, items, index) {
   if (typeof sql !== 'string' || sql.length > 100000 || !Array.isArray(params) || params.length > 100
     || params.some(x => x !== null && typeof x !== 'string' && !Number.isFinite(x))) return false;
   if (mode === 'probe') {
@@ -30,6 +47,20 @@ function allowed({sql,params}, mode, network) {
       || sql === 'UPDATE runner_leases SET lease_until = lease_until WHERE 0');
   }
   if (mode !== 'live') return false;
+  if (sql === 'SELECT changes() AS affected') {
+    return params.length === 0 && index === 2 && items.length === 7 &&
+      items[1].sql === openingUpdate && items[1].params.length === 4;
+  }
+  if (sql === seasonDebit) {
+    const hold = items[index - 2];
+    return params.length === 6 && Number.isSafeInteger(params[5]) && params[5] >= 11 && params[5] <= 53 &&
+      Number.isSafeInteger(params[0]) && params[0] > 0 && params[0] === params[3] &&
+      hold?.sql === supplyHold && hold.params.length === 7 &&
+      hold.params[1] === params[0] && hold.params[6] === params[0] && hold.params[2] === params[1] &&
+      hold.params[0] === params[0] && hold.params[3] === params[2] && hold.params[4] === 'CHEST' &&
+      (hold.params[5] === params[4] || hold.params[5] === params[4] + ':ref') &&
+      items[index - 1].sql === supplyEvent && items[index - 1].params.length === 3;
+  }
   // Only exhausted-job reconciliation may read transfer and fusion evidence.
   // Keep arbitrary CTEs, listings and paid intents outside the general allowlist.
   if (recoveryQueries.has(sql)) return params.length === 26;
@@ -80,7 +111,7 @@ export async function bridge(request, db, mode, network = 'testnet', onShortfall
     if (text.length > 2000000) return error(413,'REQUEST_TOO_LARGE');
     const body = JSON.parse(text);
     items = body.batch ?? [body];
-    if (!Array.isArray(items) || !items.length || items.length > 100 || items.some(s => !s || !allowed(s,mode,network)))
+    if (!Array.isArray(items) || !items.length || items.length > 100 || items.some((s,i) => !s || !allowed(s,mode,network,items,i)))
       return error(403,'STATEMENT_DENIED');
   } catch { return error(400,'BAD_REQUEST'); }
   try {

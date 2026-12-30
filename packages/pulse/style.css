@@ -264,7 +264,6 @@ h2{font-size:20px}
 .actions a{font-size:13px;gap:5px;padding:0 11px;height:auto}
 .actions a svg:last-child{display:none}
 .dashboard{grid-template-columns:1fr}
-.suffix{display:none}
 .page-head,.status,.actions a{white-space:nowrap}
 .participate{grid-row:3}
 .chart{grid-row:1;min-height:unset;height:300px;padding-block:16px;position:relative}

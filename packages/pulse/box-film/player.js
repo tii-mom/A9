@@ -64,8 +64,7 @@ const numerals=new Intl.NumberFormat('en-US');
 const format=n=>numerals.format(n);
 let prism=false,mintAmount,mintWidth,mintTotal,mintInk;
 let tier,row,degree,look,extra,top,pack,prize,openAt,materials;
-const foil=new Image();
-let caseImage=new Image(),realmFallback=false;
+let foil=new Image(),caseImage,realmFallback=false;
 const coinBand=n=>n<10000?0:n<50000?1:n<150000?2:n<500000?3:n<1000000?4:5;
 function configure(t,j,hasPrism,probability){
  prism=hasPrism;
@@ -549,7 +548,7 @@ function loadAtlas(id=tier){
  }
  return atlas[id]
 }
-studioSurface.addEventListener('webglcontextlost',e=>{e.preventDefault();if(active)loadAtlas()});
+studioSurface.addEventListener('webglcontextlost',e=>{e.preventDefault();if(caseImage)loadAtlas()});
 studioSurface.addEventListener('webglcontextrestored',()=>{drawObject=null;caseFail=false});
 // Baked from the same meshes. Denser sampling near the release preserves
 // the change of direction when WebGL is unavailable.
@@ -1066,12 +1065,19 @@ function silverEdge(size,s,c){
  ellipse(0,0,w,r,'#e5fff8',size*.038,.92,a,a+1.13);
  ellipse(0,0,w,r,'#a8ffd9',size*.031,.78,a+PI,a+3.90);
 }
-function primeMint(){
- if(mintSheet)return;
+function primeMint(reduced){
+ if(mintSheet || (reduced && landedDie))return;
  mintInk=grad(0,-34,0,35,'#fefefe',[.48,'#ffffff'],'#d2dfd9');
  for(const hue of ['#dcfff9','#021b16','#48ef9f','#dafff1','#d5fff5','#7affac'])mintLights.set(hue,glowRamp(hue));
  const old=ctx;
  try{
+  // A static result still needs the face and the landed stacks, never flight.
+  if(!landedDie){
+   ctx=ticketLayer(mintCell,mintCell);
+   drawA9Coin(64,64,mintCell-4,-1.203,1);
+   landedDie=ctx.canvas;
+  }
+  if(reduced)return;
   ctx=ticketLayer(mintCell*8,mintCell*8);
   for(let i=0;i<64;i++){
    const yaw=PI*i/64;
@@ -1090,9 +1096,6 @@ function primeMint(){
    }
    flightSheet=ctx.canvas
   }
-  ctx=ticketLayer(mintCell,mintCell);
-  drawA9Coin(64,64,mintCell-4,-1.203,1);
-  landedDie=ctx.canvas;
   ctx=ticketLayer(112,56);
   ctx.fillStyle=grad(0,0,112,0,'#a8dfef00','#bbf1ff15','#b6fff640');
   shape([[0,9],[106,0],[112,56],[0,47]],ctx.fillStyle);
@@ -1939,15 +1942,28 @@ function decode(image,src) {
   return image.decode().catch(()=>{});
 }
 
-async function prepareScene(mode) {
+async function prepareCase(signal) {
+  const image=caseImage=new Image();
+  const src=realmFallback?'../chests/realm-'+tier+'.webp':'../chests/cases.webp';
+  // A live WebGL context can fail mid-frame, so keep its instant backup.
+  if (studioGL && !caseFail && !studioGL.isContextLost()) return decode(image,src);
+  for(const id of atlas.keys())if(id!==tier)delete atlas[id];
+  const sheet=loadAtlas(tier);
+  // Give a slow atlas a head start while keeping the original 1.8s deadline.
+  let backup;
+  const reserve=()=>!signal.aborted && (backup??=decode(image,src));
+  const timer=setTimeout(reserve,300);
+  try { await sheet.decode() }
+  catch { await reserve() }
+  finally { clearTimeout(timer) }
+}
+
+async function prepareScene(mode,reduced,signal) {
   const queue=[];
   if (mode!=='collect') {
+    // Keep the same capability-based screen size even on a static board.
     studioGL??=graphics(studioSurface);
-    if (!studioGL || caseFail || studioGL.isContextLost()) {
-      for(const id of atlas.keys())if(id!==tier)delete atlas[id];
-      queue.push(loadAtlas(tier).decode().catch(()=>{}));
-    }
-    queue.push(decode(caseImage,realmFallback?'../chests/realm-'+tier+'.webp':'../chests/cases.webp'));
+    if (!reduced) queue.push(prepareCase(signal));
   }
   if (mode==='reveal' && !studioGL && !economySky) {
     economySky=true;canvas.width=540;
@@ -1957,7 +1973,7 @@ async function prepareScene(mode) {
   await Promise.all(queue);
 }
 
-function prewarm(mode,data) {
+function prewarm(mode,data,reduced) {
   if (mode==='store') {
     const thumb=document.createElement('canvas');
     thumb.width=240;thumb.height=200;
@@ -1974,8 +1990,8 @@ function prewarm(mode,data) {
     ctx.save();ctx.font='610 '+(prize[1]>=1000000?61:prize[1]>=100000?67:71)+'px Rubik';
     ctx.letterSpacing='-2px';mintWidth=ctx.measureText(mintAmount).width;ctx.restore();
     prepareGlow();
-    primeMint();
-    mint.prepare(prize[1]);
+    primeMint(reduced);
+    if(!reduced)mint.prepare(prize[1]);
     preparePiles(coinBand(prize[1]));
   } else {
     for (const [id] of data.inventory) ticketImage(Number(id));
@@ -1983,6 +1999,19 @@ function prewarm(mode,data) {
 }
 
 let soundEnabled=true, active=null;
+let idleTimer;
+// Reuse prints on an immediate replay, then release the player's own surfaces.
+function releasePrints() {
+  if(active)return;
+  atlas.length=0;
+  foil=new Image();
+  for(const sheet of [...ticketCache.values(),mintSheet,flightSheet,landedDie,coinTrail,drawA9Coin.die,coinPiles?.sheet]){
+    if(sheet)sheet.width=sheet.height=1;
+  }
+  ticketCache.clear();
+  mintLights.clear();
+  mintSheet=flightSheet=landedDie=coinTrail=drawA9Coin.die=coinPiles=mintInk=undefined;
+}
 
 // No network calls to a content service, no third-party codecs or tracking.
 // Only an unmuted reveal needs the lazy MP3 module. The latch uses five transients.
@@ -2230,9 +2259,9 @@ function present(initial,options) {
   if (!data || data.index<0 || !Number.isInteger(data.quantity) || data.quantity<1 || (initial==='store' && data.quantity>10)) return 'fallback';
 
   active?.('abort');
+  clearTimeout(idleTimer);
   const artSku=initial==='store'?options.skuId:options.items?.[0]?.skuId;
   realmFallback=artSku===skuIds[0] || revised.includes(artSku);
-  caseImage=new Image();
   if (english!==(options.lang==='en')) {
     ticketCache.clear();
     english=options.lang==='en';
@@ -2292,6 +2321,8 @@ function present(initial,options) {
         if(swatches)swatches.sheet.width=swatches.sheet.height=1;
         swatches=lockerLayer=null;
       } finally {
+        caseImage=null;
+        idleTimer=setTimeout(releasePrints,10000);
         host.remove();
         resolve(initial==='reveal' && mode==='collect' && result==='skip'?'done':result);
       }
@@ -2348,7 +2379,7 @@ function present(initial,options) {
         opening(position);
       }
       const age=staticMode&&Number.isFinite(board.finish)?1.57:position-board.finish-1.2;
-      const glow=scene.draw(position,touch,age>=-.46?()=>mint.draw(age,false):null);
+      const glow=scene.draw(position,touch,!staticMode && age>=-.46?()=>mint.draw(age,false):null);
       if(touch&&!staticMode&&!touch.latched && position-touch.since>.19){
         touch.latched=true;
         try {navigator.vibrate?.(touch.slot.level===5?14:8)} catch {}
@@ -2359,7 +2390,7 @@ function present(initial,options) {
         edge=glow;
       }
       if(age>=-.46){
-        mint.draw(age,true);
+        if(!staticMode)mint.draw(age,true);
         summary(age);
       }
       for(const shot of board.shots) {
@@ -2452,7 +2483,7 @@ function present(initial,options) {
         fallback();return;
       }
       fitStage();
-      thumb=prewarm(mode,data);
+      thumb=prewarm(mode,data,staticMode);
       if(board)scene=tableScene(ctx,board,packSlots(),ticketImage,staticMode,bounds,tier);
       ready=true;
       status.className='off';
@@ -2552,7 +2583,11 @@ function present(initial,options) {
       events=staticMode?[]:fx.load(mode,board);
       timeout=setTimeout(guarded(begin),1800);
       const cap=new Promise(resolve=>setTimeout(resolve,150));
-      Promise.all([prepareScene(mode),Promise.race([fx.prepared(),cap])]).then(guarded(begin),fallback);
+      Promise.all([prepareScene(mode,staticMode,controller.signal),Promise.race([fx.prepared(),cap])]).then(guarded(begin),fallback);
+      // The coin plates need no images or fonts. Warm them while those decode.
+      if(mode==='reveal'&&!staticMode&&!mintSheet){
+        setTimeout(guarded(()=>{if(!ready)primeMint(false)}),0);
+      }
     }catch{fallback()}
   });
 }

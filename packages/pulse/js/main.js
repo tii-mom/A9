@@ -8,7 +8,7 @@ function head() {
     <nav aria-label="${t('主导航','Main')}">${[
       ['round','flag',t('冲关','Quest')],['rewards','vault',t('金库','Vault')],['market','bag',t('市场','Market')]
     ].map(([page,key,title])=>`<a href="#/${page}">${icon(key,19)} ${title}</a>`).join('')}</nav>
-    <div class="tools"><a class="t9-switch" href="/" aria-label="T9 双人红包">T9</a>
+    <div class="tools">${state.shared.standalone?'':'<a class="t9-switch" href="/" aria-label="T9 双人红包">T9</a>'}
       <button class="locale" data-action="language" aria-label="${t('Switch to English','切换中文')}">${icon('globe',18)}${t('EN','中文')}</button>
       <button data-action="inbox" class="circle bell ${!state.seen?'unread':''}" aria-label="${t('通知','Notifications')}">${icon('bell',20)}</button>
       <button data-action="profile" class="account">${t('模拟','Demo')}${face(undefined,35)}</button>

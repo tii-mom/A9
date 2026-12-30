@@ -212,7 +212,7 @@ test('interactive demo', async t => {
     await click('[data-action=claim-now]');
     await find('[data-mode=receipt]').waitFor();
     assert.equal(await find('.figure').textContent(),'+110 A9');
-    assert.match(await find('dialog').textContent(),/R01-000001.*钱包实收.*待确认/s);
+    assert.match(await find('dialog').textContent(),/A9-DEMO-R01-000001.*本次本金100 A9.*本次奖金10 A9.*当前模拟余额48,310 A9.*待解锁奖金40 A9.*真实钱包未转账.*仅更新本机模拟余额，未向真实钱包转账。/s);
     await back();
     assert.equal(await find('.balance-number').textContent(),'48,310.00');
     assert.equal(await find('.reward-number').textContent(),'3,200.00');
@@ -360,10 +360,10 @@ test('interactive demo', async t => {
     assert.deepEqual(await receipt.locator('.realm-grade b').allTextContents(),['1张','2张','20张','10张']);
     assert.equal(await receipt.locator('.realm-thumb .pass .emblem').count(),4);
     await receipt.getByRole('button',{name:'放大查看 T5 冲关卡'}).click();
-    assert.match(await find('.realm-inspect p').textContent(),/单张冲关额度 · 1,000,000 A9/);
+    assert.equal(await find('.realm-inspect p').textContent(),'每张锁仓额度 · 需自备本金 · 1,000,000 A9');
     await click('.realm-inspect .circle');
     await receipt.getByRole('button',{name:'放大查看 T3 冲关卡'}).click();
-    assert.equal(await find('.realm-inspect strong').textContent(),'本次获得 20 张');
+    assert.equal(await find('.realm-inspect strong').textContent(),'本次获得 20 张 T3 卡');
     await page.keyboard.press('Escape');
     await find('.realm-inspect').waitFor({state:'detached'});
     assert.equal(await receipt.locator('.realm-tally b').textContent(),'33');

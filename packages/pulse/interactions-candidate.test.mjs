@@ -510,7 +510,7 @@ test('Mini vault · localized free chest progress and a single missing Telegram 
   for (const zh of [false,true]) {
     if (zh) await page.locator('[data-action=language]').click();
     await page.locator('[data-view=benefits]').click();
-    const free=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'免费宝箱与助力':'Free chests & assists'})});
+    const free=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'输入助力码帮好友':'Free chests & assists',exact:true})});
     const alerts=page.locator('.tx-block').filter({has:page.getByRole('heading',{name:zh?'设置与通知':'Alerts & settings'})});
     await free.locator('.tx-item').last().waitFor();
 

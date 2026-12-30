@@ -689,12 +689,14 @@ async function applyAction(key, el, hour) {
       if (el.dataset.early!==String(isEarly())) return review(true);
       if (!mayStake(cards) || el.hasAttribute('data-recheck')) return review();
       // Preserve the rate the user reviewed, even if the clock crosses the cutoff during this click.
-      const cert=await joint('stake',{amount:stake(cards).toString(),ids:chosen,early:reviewedEarly});
+      const cert=state.shared.standalone
+        ? demo.demoFundsStake(state,null,{amountRaw:stake(cards).toString(),cardIds:chosen,inFirst6h:reviewedEarly})
+        : await joint('stake',{amount:stake(cards).toString(),ids:chosen,early:reviewedEarly});
       if (!cert) return reviewedEarly!==isEarly() ? review(true) : choose();
       chosen=[]; render();
       return openModal(t('模拟锁仓成功','Demo stake complete'),passStub(cert)+
         note(t('已参加本轮，冲价结束并结算后才有结果。','Entry recorded. Waiting for observation and settlement.'))+
-        submit('details',t('查看锁仓记录','View stake'))+'<a class="joint-link" href="/#team">'+t('返回 T9 查看首冲榜','View T9 leaderboard')+'</a>');
+        submit('details',t('查看锁仓记录','View stake'))+(state.shared.standalone?'':'<a class="joint-link" href="/#team">'+t('返回 T9 查看首冲榜','View T9 leaderboard')+'</a>'));
     }
     case 'exit-now':
       if(!from?.isConnected || from.dataset.ticket!==entry()?.id ||

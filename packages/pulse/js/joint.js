@@ -1,8 +1,24 @@
 // Only imported by the isolated Pulse demo bundle.
-import {loadDemoCards} from './demo-data.js';
-import {setDemoShelf} from './demo-market.js';
-let model,pending=false;
-const board=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('a9-t9-simulation'):null;
+import {loadDemoCards,applyDemoInitialState,demoRoundReport,demoEarlyExit,demoFundsClaim} from './demo-data.js';
+import {setDemoShelf,demoBuyChest,demoOpenBoxes,demoBuyQuestCardListing,demoListQuestCard,demoCancelQuestCardListing,demoFuseQuestCards} from './demo-market.js';
+let model,pending=false,board;
+
+// The exported static demo has no joint host. Keep its state in memory and
+// never fall back to it after a malformed snapshot or a failed shared action.
+function localAction(action,data){
+ switch(action){
+  case 'exit':return demoEarlyExit(model,data.round);
+  case 'claim':return demoFundsClaim(model,data.address,data.cutoff);
+  case 'buy':return demoBuyChest(model,data.sku,data.qty);
+  case 'open':return demoOpenBoxes(model,[data]);
+  case 'purchase':return demoBuyQuestCardListing(data.id,model);
+  case 'list':return demoListQuestCard(data.id,data.ask);
+  case 'cancel':return demoCancelQuestCardListing(data.id);
+  case 'fuse':return demoFuseQuestCards(model,data.ids);
+  case 'avatar':model.shared.avatar=data.id;return;
+  default:throw Error('Unsupported standalone demo action');
+ }
+}
 function hydrate(snapshot){
  const {settings,...ledger}=snapshot.state;
  Object.assign(model,ledger,{shared:snapshot.profile});
@@ -14,7 +30,16 @@ function hydrate(snapshot){
 export function initJoint(state){
  model=state;
  const initial=document.getElementById('joint-data');
+ if(!initial){
+  applyDemoInitialState(state);
+  const {team,user,round}=state;
+  state.shared={standalone:true,stage:'lock',round:round.currentRound,peerStake:'0',name:'A9',account:user.shortAddress,
+   avatar:1,starter:{owned:0,listed:0},history:[2,1].map(demoRoundReport),board:[],assists:team.directInvites,
+   team:{name:team.name,id:team.id,members:team.membersActive},members:team.topMembers,squadStake:team.teamStakedTon};
+  return;
+ }
  hydrate(JSON.parse(initial.textContent));initial.remove();
+ board=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('a9-t9-simulation'):null;
  let checking=false;
  const sync=async()=>{
   if(document.hidden||pending||checking||document.querySelector('dialog[open],[data-a9-film]'))return;
@@ -55,6 +80,7 @@ export async function joint(action,data={}){
  if(pending)throw Error('正在核对，请稍候');
  pending=true;
  try{
+  if(model.shared.standalone)return localAction(action,data);
   const res=await fetch('/api/demo/'+(action==='start'?'start':'action'),{
     method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({version:model.shared.version,tradeVersion:model.shared.tradeVersion,action,data}),signal:AbortSignal.timeout(8000)

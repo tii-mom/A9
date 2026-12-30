@@ -12,17 +12,26 @@ import {openVault,listVault} from '../../../backend/src/blind-vault.mjs';
 import {confirmedA9Fixture} from '../../../backend/tests/helpers/a9-receipt.mjs';
 import {bridge} from '../d1-bridge.mjs';
 
+import {reviewedScripts} from '../../../backend/db/init-local.mjs';
+import {upgrade} from '../../../backend/db/drafts/direct-upgrade.mjs';
+import {upgradeOperating} from '../../../backend/db/business/operating.mjs';
+import {checkStandaloneD1} from '../../../backend/src/v175/database.mjs';
+
 function setup(t) {
   const db=createSqliteFileD1(':memory:');
   t.after(()=>db.close());
   db.exec(freshSchema());
   db.exec(readFileSync(new URL('../../../backend/migrations/0051_presale_box_vault.sql',import.meta.url),'utf8'));
   db.exec(readFileSync(new URL('../../../backend/migrations/0052_presale_box_reward_id.sql',import.meta.url),'utf8'));
-  const network='testnet', seller='0:'+'22'.repeat(32), buyer='0:'+'33'.repeat(32);
-  const owner={walletKey:buyer,network,accountId:'buyer'};
+  return stores(db, 'testnet', 'buyer');
+}
+
+function stores(db, network, accountId, businessNetwork = null) {
+  const seller='0:'+'22'.repeat(32), buyer='0:'+'33'.repeat(32);
+  const owner={walletKey:buyer,network,accountId:accountId ?? buyer};
   const client=createRunnerD1Client((url,init)=>bridge(new Request(url,init),db,'live',network),network);
   const master='0:'+'a2'.repeat(32);
-  const engine=store=>new D1PresaleStore({db:store,hotWalletAddress:seller,open:true,network,
+  const engine=store=>new D1PresaleStore({db:store,hotWalletAddress:seller,open:true,network,businessNetwork,
     jettonMasterAddress:master,chestRewardVersion:BLIND_CHEST_VERSION,
     budgetLedger:new D1PromoBudgetLedger({db:store}),randomFn:()=>0.995});
   return {db,client,buyer,seller,owner,sales:engine(db),runner:engine(client)};
@@ -138,4 +147,57 @@ test('a previously quoted Singularity still settles out of order with its origin
   }
   assert.equal((await db.prepare("SELECT count(*) n FROM quest_cards WHERE tier='T5'").first()).n,0);
   assert.equal((await listVault(sales.repo,owner)).filter(i=>i.status==='DELIVERED').length,2);
+});
+
+// Offline, synthetic mainnet profile. No wallet, broadcast or external service.
+for (const round of [10, 11, 27, 53]) test('S53 receipt, card and retry in round ' + round, async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('No network'));
+  const db = createSqliteFileD1(':memory:');
+  t.after(() => db.close());
+  const network = 'mainnet';
+  db.exec('CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT UNIQUE)');
+  for (const {name, sql} of reviewedScripts(4)) {
+    db.exec(sql);
+    await db.prepare('INSERT INTO d1_migrations(name) VALUES(?)').bind(name).run();
+  }
+  await upgrade(db);
+  await upgradeOperating(db);
+  const check = () => checkStandaloneD1(db, {businessNetwork: network});
+  assert.deepEqual(await check(), []);
+  const {buyer, seller, owner, client, sales, runner} = stores(db, network, null, network);
+  const existing = round === 11 || round === 27;
+  if (existing) await db.prepare("INSERT INTO p0_balances(account,wallet,available) VALUES(?,?,'0')").bind(buyer,buyer).run();
+  await db.prepare("INSERT INTO rounds_cache(round_id,status,target_price_usd_e8,twap_24h_usd_e8,stake_open_at,stake_close_at,updated_at) VALUES(?,'OPEN','1','1',1,5000,1)").bind(round).run();
+  db.exec('UPDATE p0_season SET accepting=1');
+  const {orderId,payTonNano,memo} = await sales.createOrderIntent(buyer,null,100,{
+    skuId: 'chest_v3_bronze', tgUserId: buyer, quantity: 1, idempotencyKey: 'offline-receipt',
+    referrerId: '0:' + '56'.repeat(32),
+  });
+  db.exec('UPDATE p0_season SET accepting=0');
+  await runner.ingestInbound({txHash:'ab'.repeat(32),finality:'finalized',from:buyer,to:seller,valueNano:payTonNano,memo},101);
+  await runner.queueConfirmedPayouts(102);
+  const opened = await openVault(sales,owner,[{orderId,number:1}],'offline-opening',103);
+  const payout = await runner.repo.getPayout('a9:' + opened.openingId);
+  const receipt = confirmedA9Fixture(payout,seller,{chainId:'-239'});
+  const confirm = () => runner._markConfirmed(payout,receipt.txHash,104,null,null,receipt.a9Receipt);
+  await confirm();
+  await assert.rejects(confirm(), {code:'BOX_REVIEW_REQUIRED'});
+  const cards = new D1QuestCardEngine({db:client});
+  for (const nowSec of [110, 210]) await retryPaidChestCardJobs({db:client,questCardEngine:cards,nowSec});
+  assert.equal((await listVault(sales.repo,owner))[0].status,'DELIVERED');
+  assert.equal((await cards.processPendingPromoJobs({nowSec:220})).completed,1);
+  assert.equal((await cards.processPendingPromoJobs({nowSec:221})).completed,0);
+  const result = await db.prepare(`SELECT
+    (SELECT round FROM p0_orders) AS round,
+    (SELECT count(*) FROM presale_payouts) AS payouts,
+    (SELECT count(*) FROM presale_payouts WHERE status='CONFIRMED') AS confirmed,
+    (SELECT count(*) FROM presale_box_openings WHERE recipient_tx_hash IS NOT NULL) AS openings,
+    (SELECT count(*) FROM p0_box_credits) AS credits,
+    (SELECT count(*) FROM p1_deferred_credit WHERE posted=0) AS deferred,
+    (SELECT count(*) FROM quest_cards WHERE source_kind='CHEST') AS buyer,
+    (SELECT count(*) FROM quest_cards WHERE source_kind='CHEST_REFERRAL') AS referral`).first();
+  assert.deepEqual(result,{round,payouts:1,confirmed:1,openings:1,credits:+existing,deferred:+!existing,buyer:1,referral:2});
+  assert.deepEqual(await check(), []);
+  await assert.rejects(client.prepare('SELECT changes() AS affected').first(), /STATEMENT_DENIED/);
+  await assert.rejects(client.prepare('SELECT round FROM p0_orders').first(), /STATEMENT_DENIED/);
 });

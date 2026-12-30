@@ -14,8 +14,8 @@ for (const [surface,motion] of [['web','no-preference'],['mini','reduce']]) {
     const wallet=page.locator('[data-wallet]');
     const connect=page.locator('[data-connect]');
     await connect.waitFor();
-    const btn=page.locator('.quest-stage .pass').first();
-    assert.equal(await btn.evaluate(el=>getComputedStyle(el).animationName),reduced?'none':'deal-cards');
+    const deal=await page.locator('.quest-stage .pass').evaluateAll(cards=>cards.map(card=>getComputedStyle(card).animationName));
+    assert.deepEqual(deal,reduced?['none','none','none']:['deal1','deal2','deal3']);
     const sweepCount=()=>page.locator('.quest-stage .pass').evaluateAll(cards=>
       cards.filter(card=>getComputedStyle(card,'::before').content!=='none').length);
     assert.equal(await sweepCount(),reduced?0:3);

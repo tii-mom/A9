@@ -372,7 +372,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
         const initial=reads;
         phase='PAYOUT_PENDING';
         const priorSingles=singles;
-        await orders.getByRole('button',{name:web?'查看交付':'Track delivery'}).click();
+        await orders.getByRole('button',{name:web?'查看原单交付进度':'Track delivery',exact:true}).click();
         await stage(2);
         await page.locator('.instant-panel .instant-fold').click();
         assert.equal(singles,priorSingles+1);

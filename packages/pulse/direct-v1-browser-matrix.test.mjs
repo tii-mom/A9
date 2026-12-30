@@ -207,7 +207,7 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
 
       // 断连再重连钱包测试
       await account.click();
-      await page.getByRole('button', { name: '断开连接' }).click();
+      await page.getByRole('button', { name: '断开当前连接', exact: true }).click();
       await account.filter({ hasText: '连接钱包' }).waitFor();
       await account.click();
       await account.filter({ hasText: /UQ[\w-]{2}…[\w-]{4}/ }).waitFor();

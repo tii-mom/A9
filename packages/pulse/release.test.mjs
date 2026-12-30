@@ -533,16 +533,19 @@ async function checkTransactionStyles(files, html, surface, version, worker, sta
   const extra = [await read('quest-mini.css'),`@media(max-width:760px){${detail}${pages}}`,
     `:where([data-mini]){@media not all and (max-width:760px){${detail}}${wide}}`,
     ...await Promise.all(['transactions/style.css','transactions/dashboard.css',
-      'transactions/flagship.css','transactions/motion.css'].map(read))];
+      'transactions/flagship.css','transactions/motion.css',
+      'transactions/visual/base.css','transactions/visual/phone.css'].map(read))];
   const client = [html,files.get('live.js'),files.get('wallet.js')].join('\n');
   assert.doesNotMatch(client,/<img crossorigin [^>]*src="mark\.svg"/);
   const source = async names => (await Promise.all(names.map(n=>read('js/'+n+'.js')))).join('\n');
   const marketDemo = await source(['market','actions','demo-market']);
-  const shellDemo = await source(['account','views','panels','chart','chart-detail','actions','main','ui','identity']);
+  const shellDemo = await source(['account','views','panels','chart','chart-detail','actions','main','ui','identity','activity','market','joint']);
   // Independently account for every omitted selector and rebuild the cascade.
   function audit(css, kept, demo, pattern) {
+    // A suffix of another selector is not proof that this entire rule survived.
+    const exactRules=new Set(Array.from(kept.matchAll(/([^{}]+)\{[^{}]*\}/g), m=>m[0]));
     const rebuilt = css.replace(/([^{}]+)\{[^{}]*\}/g, (rule,selectors) => {
-      if (kept.includes(rule)) return rule;
+      if (exactRules.has(rule)) return rule;
       const list=selectors.replace(/\([^()]*\)/g, part=>part.replaceAll(',', ' '));
       for (const selector of list.split(',')) {
         // Produce independent evidence outside all functional pseudo-classes
@@ -589,22 +592,24 @@ async function checkTransactionStyles(files, html, surface, version, worker, sta
   const expected = audit(layers,transactionShellStyles(layers,client,true),demo+'\n'+previews.join(' '));
   assert.ok(layers.length - expected.length > 13000);
   const sheets = [...files.keys()].filter(name => name.endsWith('.css'));
-  assert.deepEqual(sheets.sort(), ['greenpaper/reader.css','legal.css','live.css']);
-  const links = page => [...page.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map(m=>m[1]);
-  assert.deepEqual(links(html), ['./live.css?v='+version('live.css')]);
+  assert.deepEqual(sheets.sort(), ['finish.css','greenpaper/reader.css','legal.css','live.css']);
+  const links = page => [...page.matchAll(/<link rel="stylesheet"(?: data-finish)? href="([^"]+)">/g)].map(m=>m[1]);
+  assert.deepEqual(links(html), ['./live.css?v='+version('live.css'),'./finish.css?v='+version('finish.css')]);
+  assert.equal(String(files.get('finish.css')),await compact(['transactions/visual/finish.css']));
   const unstamp = name => String(files.get(name)).replace(/url\(([^)]+)\?v=([a-f0-9]{16})\)/g, (_,path,hash) => {
     if (name !== 'live.css') assert.ok(path.startsWith('/'),path);
     assert.equal(hash,version(path.replace(/^\.?\//,'')));
     return 'url('+path+')';
   });
   assert.ok(unstamp('live.css')===await compactStyle(expected), 'entire ordered shell cascade');
-  assert.equal(unstamp('legal.css'),await compact(['reader.css','policy.css']));
+  const readability=await compact(['transactions/visual/reader.css']);
+  assert.equal(unstamp('legal.css'),await compact(['reader.css','policy.css']) + readability);
   for (const doc of ['terms.html','privacy.html']) {
     const page = String(files.get(doc));
     assert.deepEqual(links(page), ['/legal.css?v='+version('legal.css')]);
     assert.doesNotMatch(page,/<style\b/i);
   }
-  assert.ok(unstamp('greenpaper/reader.css')===await compact(['illustrated/style.css']));
+  assert.ok(unstamp('greenpaper/reader.css')===await compact(['illustrated/style.css']) + readability);
   // Independently reconstruct all four original pages and check the
   // HTTP output of the compiled Worker, including the two shared variants.
   const {commonAssetsFor}=await import('./release.mjs');

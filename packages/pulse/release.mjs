@@ -464,14 +464,20 @@ const demoShell = new Set((
   'ticket-info ticket-phase ticket-stub entry-info entry-limit quest-target chart-label funds-top inspect-amount balance-number ' +
   'funds-figure valuation vesting-top claim-caption reward-number agenda payline figures stacked ' +
   'vault-passes vault-message empty-passes dim-label vault-sample guest-round guest-tag guest-copy ' +
-  'guest-next ranking rank-count leader-bar pass-hour pass-goal suffix'
+  'guest-next ranking rank-count leader-bar pass-hour pass-goal'
 ).split(' '));
 
 // Match only reviewed, literal class names. Consume the rest of each token
 // as well so a shorter prefix (m-order) cannot hide m-order-group.
 const demoPhone = [...demoMarket,...demoShell,...(
   'm-pager chart-type chart-guide mini-source entry-detail credit-tag pool-guide account-links ' +
-  'big-card target-caption round-timing vault-info fusion-view replot stub'
+  'big-card target-caption round-timing vault-info fusion-view replot stub ' +
+  // The simulation board, its order book and linked demo account panels.
+  // As above, keep any class used by the client, including dynamic prefixes.
+  'world-desk world-panel world-links world-nav world-meta world-metrics world-offer world-line ' +
+  'world-owner world-meter world-back world-book starter-info flow-bar flow-live flow-data ' +
+  'flow-switch flow-figures flow-news flow-own flow-recent flow-trend joint-limits joint-link ' +
+  'joint-strip joint-exact joint-squad vault-identity vault-tools squad-invitation'
 ).split(' ')];
 // Only js/live.js's public quest, squad and vault or testnet timing
 // templates create these classes. Keep each one if a client uses it again.
@@ -577,7 +583,13 @@ export async function versionAssets(files, cache = {}) {
     const url='./poster-art.js?v='+versions['/poster-art.js'];
     const parts=files.get('live.js').split('"./poster-art.js"');
     if (parts.length!==3 || !versions['/poster-art.js']) throw Error('Review poster module URLs');
-    files.set('live.js',parts.join('"'+url+'"'));
+    // Match the image cache keys used by live.css and the quest preload.
+    // Only literal local artwork is eligible. Preserve URLs with queries.
+    const code=parts.join('"'+url+'"').replace(/"(\/(?:foil\/crystal|chests\/(?:cases|realm-\d+))\.webp)"/g,(_,path)=>{
+      if (!versions[path]) throw Error('Missing poster image: '+path);
+      return '"'+path+'?v='+versions[path]+'"';
+    });
+    files.set('live.js',code);
   }
   for (const name of ['live.css',readerSheet,policySheet,'live.js']) {
     files.set(name,stamp(String(files.get(name))));
@@ -699,7 +711,12 @@ export async function collectAssets({out, network, surface}, buildClient, shared
   }
   if (assets === mainnetMiniAssets) await addMainnetMetadata(files);
   if (files.size !== assets.length || !assets.every(name => files.has(name))) throw new Error('Unexpected release assets');
-  if (!buildClient) files.set('_worker.js', releaseWorker(network, surface));
+  if (!buildClient) {
+    // The read-only network button has text only. Avatar-only compact rules would hide it.
+    files.set('live.css', files.get('live.css') +
+      '#header .top .locale{min-width:44px}@media(max-width:380px){#header .top .account{font-size:11px;padding-inline:6px;min-width:44px}}\n');
+    files.set('_worker.js', releaseWorker(network, surface));
+  }
   return files;
 }
 

@@ -8,7 +8,7 @@ const modal=Object.assign(new EventTarget(),{
   style:{removeProperty(){}},getAnimations:()=>[],showModal(){},querySelector:()=>({focus(){}})
 });
 globalThis.document=Object.assign(new EventTarget(),{
-  documentElement:{dataset:{surface:'mini'}},querySelector:()=>modal,head:{append(){}},createElement:()=>({})
+  getElementById:()=>null,documentElement:{dataset:{surface:'mini'}},querySelector:()=>modal,head:{append(){}},createElement:()=>({})
 });
 globalThis.location={search:'',hash:'#/round'};
 let phone=false;
@@ -21,7 +21,7 @@ const styleHook=registerHooks({load(url,context,next){
   if(url.endsWith('/js/account.css'))return {format:'module',source:"export default ''",shortCircuit:true};
   return next(url,context);
 }});
-const {vault,openVaultInfo}=await import('./js/account.js');
+const {vault,openVaultInfo,team}=await import('./js/account.js');
 styleHook.deregister();
 const initial=structuredClone(state);
 const plain=markup=>markup.replace(/<[^>]+>/g,'').replace(/\s+/g,' ').trim();
@@ -36,7 +36,7 @@ test.beforeEach(()=>{
 test('phone keeps the goal and losses in view and opens all six secondary entries in one sheet',()=>{
   phone=true;
   const home=dashboard();
-  assert.match(plain(home),/A9 目标价\$0\.00597400.*8 个小时.*选择冲关卡.*锁仓后卡不退.*5%.*15%.*本轮详情/);
+  assert.match(plain(home),/A9 目标价\$0\.00597400.*12 小时内，至少 8 小时均价达标.*选择冲关卡.*锁仓后不退卡.*未通关扣 5%.*提前解押扣 15%.*本轮详情/);
   assert.equal(home.match(/data-action="round-info"/g).length,1);
   assert.doesNotMatch(home,/quest-facts|history-item|30 秒试玩|#\/team/);
   openRoundInfo();
@@ -142,8 +142,8 @@ test('mini shows the goal, picker and adjacent costs before shortcuts, figures a
   assert.equal(page.match(/data-hour="/g).length,24);
   assert.equal(page.match(/data-action="report"/g).length,2);
   const text=plain(page);
-  assert.match(text,/第 03 轮 锁仓剩余 \d\d:\d\d:\d\d.*A9 目标价\$0\.00597400.*冲价 12 小时，至少 8 个小时均价达标/);
-  assert.match(text,/可用 16 张卡 每轮限一次 选择冲关卡 自备等额 A9 和 GRAM 网络费 · 锁仓后卡不退 未通关扣 5% 提前解押扣 15% .*30 秒试玩 规则 战队/);
+  assert.match(text,/第 03 轮 锁仓中 \d\d:\d\d:\d\d.*A9 目标价\$0\.00597400.*12 小时内，至少 8 小时均价达标/);
+  assert.match(text,/可用 16 张卡 每轮 1 次 · 选 1–3 张 选择冲关卡 自备等额 A9 和 GRAM 网络费 · 锁仓后不退卡 未通关扣 5% 提前解押扣 15% .*30 秒试玩 规则 战队/);
   assert.match(page,/data-action="choose" aria-describedby="entry-terms"/);
   assert.match(page,/id="entry-terms">[\s\S]*?GRAM[\s\S]*?data-action="rules"[\s\S]*?data-rate>5%[\s\S]*?15%<\/b>/);
   assert.match(text,/本轮预算 3,249,486\.652977412 A9 本轮锁仓 386,200,000 A9 往期战报/);
@@ -155,11 +155,11 @@ test('the English mini uses the current rate and retains the closed-round action
   state.round.earlyCloseAt=now()-1;
   const text=plain(dashboard());
   assert.match(text,/A9 target price\$0\.00597400.*8 of 12 hourly averages to pass/);
-  assert.match(text,/16 cards available Once per round Choose cards Match in A9 \+ GRAM for fees · No card returns Failure loss 10% Early exit loss 15% .*Try 30s Rules Squad Round budget/);
+  assert.match(text,/16 cards available Once per round Choose cards Match A9 \+ GRAM fees · No card returns Failure loss 10% Early exit loss 15% .*Try 30s Rules Squad Round budget/);
   state.round.stakeCloseAt=now()-1;
   const page=dashboard();
   assert.doesNotMatch(page,/data-action="choose"/);
-  assert.match(plain(page),/Pending 00:00:00.*Staking ended.*Staking closed\. Awaiting results\./);
+  assert.match(plain(page),/Closed 00:00:00.*Staking ended.*Staking closed\. Awaiting results\./);
   assert.match(page,/class="btn primary"[^>]*data-action="metrics"[^>]*>\s*Staking ended/);
 });
 
@@ -171,9 +171,17 @@ test('private tickets stay masked, preserve the original rate, and only active s
   const page=dashboard();
   assert.match(page,/data-action="details"/);
   assert.doesNotMatch(page,/123\.456789001 A9|TEST-PASS|data-action="choose"/);
-  assert.match(plain(page),/查看记录.*未通关扣 5%.*本轮锁仓 386,200,123\.456789001 A9/);
+  assert.match(plain(page),/查看锁仓记录.*未通关扣 5%.*本轮锁仓 386,200,123\.456789001 A9/);
   pass.status='exited';
-  assert.match(plain(dashboard()),/查看记录.*无法再次参与.*本轮锁仓 386,200,000 A9/);
+  assert.match(plain(dashboard()),/查看解押记录.*无法再次参与.*本轮锁仓 386,200,000 A9/);
+});
+
+test('standalone squad shows its sample captain and invites without joint-only counts',()=>{
+  const page=team();
+  assert.doesNotMatch(page,/undefined|NaN|首冲|本轮助力|T9/);
+  assert.match(plain(page),/A9 冒险战队.*Lv\. 4 · 队长.*成员 \/ 上限412\/500.*直接邀请18/);
+  state.settings.language='en-US';
+  assert.match(plain(team()),/A9 Quest Squad.*Lv\. 4 · Captain.*Members \/ cap412\/500.*Invited18/);
 });
 
 test('standalone web demo retains its earlier structure and controls',()=>{

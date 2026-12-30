@@ -2,8 +2,9 @@
 import {readFileSync as read,writeFileSync as write,readdirSync,mkdirSync,existsSync} from 'node:fs'
 import {hash} from 'node:crypto'
 import assert from 'node:assert/strict'
-import {join,resolve,dirname} from 'node:path'
-import {transactions} from '../../packages/pulse/transactions.mjs'
+import {join,resolve} from 'node:path'
+import {writeTree} from '../../packages/pulse/release.mjs'
+import {collectProductionPair} from '../../packages/pulse/transactions.mjs'
 const sha=b=>hash('sha256',b),id=b=>sha(b).slice(0,12),json=JSON.stringify
 const asset=key=>read(join(import.meta.dirname,key))
 const source=key=>asset(key).toString()
@@ -12,9 +13,7 @@ function put(f,k,v){if(f.has(k))throw Error('duplicate '+k);f.set(k,v)}
 export function sums(files){
  return Object.fromEntries(Array.from(files.keys()).sort().map(k=>[k,digest(files.get(k))]))
 }
-async function a9(){
- const {collectPwaWeb}=await import('../../packages/pulse/transactions.mjs')
- const files=await collectPwaWeb()
+function addPwa(files){
  if(!files.has('_worker.js')||!files.get('live.js').includes('/api/presale/direct-intent')||
    !files.get('live.js').includes('directCheck='))throw Error('Review direct Web package')
  let page=String(files.get('index.html'))
@@ -49,13 +48,15 @@ assert(dest && !existsSync(dest), 'Supply a new output directory')
 mkdirSync(dest,{recursive:true})
 process.chdir(resolve(dest))
 mkdirSync('evidence')
-const files=await a9()
-for (const [path,data] of files){
- const out=resolve('publish/A9-first',path)
- mkdirSync(dirname(out),{recursive:true})
- write(out,data,{flag:'wx'})
+mkdirSync('publish')
+// writeTree checks file independence and contents after copy-on-write cloning.
+async function publish() {
+ const {web,mini}=await collectProductionPair()
+ const dir=resolve('publish/A9-first')
+ await writeTree(addPwa(web),dir,'mainnet','web')
+ await writeTree(mini,resolve('publish/Mini'),'mainnet','mini',{dir,files:web})
 }
-await transactions({surface:'mini',out:resolve('publish/Mini'),direct:false})
+await publish()
 
 // Snapshot original entry points before adapting icons. Large media is never copied twice.
 const expected={},summary={}

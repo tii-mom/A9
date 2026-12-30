@@ -12,6 +12,8 @@ async function localImage(path) {
 }
 
 const metals=['bronze','silver','gold','platinum','diamond','legendary'];
+// Literal paths let the release build reuse the catalog's exact image URLs.
+const realmArt=['/chests/realm-0.webp','/chests/realm-1.webp','/chests/realm-2.webp','/chests/realm-3.webp'];
 export function posterOffer(t,sku) {
   const index=metals.indexOf(sku?.tier);
   const blind=isBlind(sku);
@@ -33,7 +35,7 @@ export async function invitePoster(t,code,link,sku,valid) {
   // that retain failed imports. Fragments do not change the HTTP request.
   const realm=realmIndex(sku?.skuId);
   const [{drawPoster},mark,foil]=await Promise.all([
-    artwork(),localImage('/mark.svg'),localImage(realm>=0?'/chests/realm-'+realm+'.webp':offer?'/chests/cases.webp':'/foil/crystal.webp')
+    artwork(),localImage('/mark.svg'),localImage(realm>=0?realmArt[realm]:offer?'/chests/cases.webp':'/foil/crystal.webp')
   ]);
   if (valid && !valid())return;
   return drawPoster(t,code,link,offer,mark,foil,realm>=0);
