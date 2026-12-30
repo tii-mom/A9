@@ -57,6 +57,9 @@ for (const surface of ['web','mini']) {
     assert.match(await heading.innerText(),/Payment stopped/i);
     order.directClosed=true;
     await check.tap();
+    const summary=page.locator('#chest-orders article').first().locator('summary');
+    await summary.locator('.order-outcome b').filter({hasText:/^Closed$/}).waitFor();
+    await summary.tap();
     await heading.filter({hasText:/^Closed$/}).waitFor();
     assert.deepEqual(writes(state),['/api/presale/orders/'+order.orderId+'/cancel']);
     assert.equal(state.signingActions.length+state.submissions.length,0);

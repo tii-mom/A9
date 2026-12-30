@@ -176,7 +176,7 @@ for(const problem of ['refusal','timeout','pending']) {
       });
       await page.route(path,lowGram);
       await send();
-      await page.locator('.tx-status').filter({hasText:/Top up GRAM/}).waitFor();
+      await page.locator('.tx-status').filter({hasText:/Add GRAM for the transfer and network fees/}).waitFor();
       assert.equal(state.submissions.length+state.signingActions.length+state.pendingIntents.length,0);
       await page.unroute(path,lowGram);
     }

@@ -107,7 +107,9 @@ test('each blind box delivers the exact joint reward with or without an early ro
     assert.equal(order.boxes[0].reward,null);
     const result=db.demoOpenBoxes(state,order.boxes);
     assert.equal(db.demoParseA9ToRaw(state.user.tonBalance),gramBefore-cost);
-    const reward=item.blindRewards.find(r=>BigInt(r.a9Raw)===amount()-before);
+    // Equal A9 amounts may have different card bundles. Verify the exact reward.
+    const reward=item.blindRewards.find(r=>BigInt(r.a9Raw)===amount()-before && r.rewardId===result.boxes[0].reward.rewardId);
+    assert.ok(reward);
     assert.deepEqual(result.boxes[0].reward,reward);
     assert.equal(BigInt(result.boxes[0].reward.a9Raw),amount()-before);
     assert.equal(BigInt(state.market.records[0].cardQuotaA9Raw),result.issuedCards.reduce((n,c)=>n+BigInt(c.faceValueRaw),0n));

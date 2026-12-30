@@ -202,7 +202,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
           const reconnect = page.getByRole('button',{name:'连接钱包，继续购买 · '+(blind?'19.96':'1.05')+' GRAM',exact:true});
           assert.equal(await reconnect.count(),1);
           assert.equal(await page.getByRole('button',{name:/立即购买/}).count(),0);
-          assert.match(await page.locator('.direct-detail .m-final').innerText(),/网站已登录，钱包未连接.*本人确认付款/);
+          assert.match(await page.locator('.direct-detail .m-final').innerText(),/已登录。连接钱包后仍须本人确认付款/);
           assert.equal(proofs,1);
           assert.equal(submissions,0);
           await reconnect.click();
@@ -246,7 +246,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
           await review.waitFor();
           assert.ok((await review.innerText()).includes(blind?'2.05 GRAM':'1.05 GRAM'));
           const summary=await review.innerText();
-          assert.match(summary,/若已付款或结果不明，请勿再次付款/);
+          assert.match(summary,/核对金额和收款方。已付或不确定时请勿再付/);
           if (blind) {
             assert.doesNotMatch(summary,/冲关所需 A9/);
             assert.equal(summary.split('收款确认后存入金库').length,2);
@@ -298,7 +298,8 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
               await page.locator('.realm-next').click();
               await finishReveal();
               await page.locator('.box-dialog .box-winnings').waitFor();
-              assert.ok((await page.locator('.realm-receipt h2').innerText()).includes('第 '+(quantity-remaining)+' 个'));
+              assert.equal(await page.locator('.realm-receipt h2').innerText(),'本次收获');
+              assert.ok((await page.locator('.realm-receipt').getAttribute('aria-label')).endsWith('第 '+(quantity-remaining)+' 个'));
               await api.deliverBoxes();
             }
             assert.equal(await page.locator('.realm-next').count(),0);
@@ -349,6 +350,10 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
           await page.close();
           continue;
         }
+        const compact=page.locator('#chest-orders .order-compact details.refs');
+        const summary=compact.locator('summary');
+        await summary.locator('.order-outcome b').filter({hasText:web?'已到账':'Received'}).waitFor();
+        await summary.click();
         await page.getByText(web?'已收到 A9 和冲关卡':'Received · Cards issued').waitFor();
         await page.locator('[title="1,000.000000001 A9"]').filter({hasText:'≈1,000 A9'}).first().waitFor();
         await snap('vault');
@@ -426,7 +431,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
         assert.equal(reads,paused+1);
         phase=null;
         await page.clock.fastForward(9100);
-        await stage(3);
+        await summary.waitFor();
         const delivery=page.locator('.instant-panel[data-state=done]');
         await delivery.waitFor();
         assert.match(await delivery.innerText(),/1,500/);
@@ -434,6 +439,8 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
         assert.deepEqual(await delivery.locator('.realm-card .realm-count').allTextContents(),['× 3']);
         assert.equal(await delivery.locator('.moment-art').count(),0);
         await delivery.locator('.moment-close').click();
+        if (!await compact.evaluate(el=>el.open)) await summary.click();
+        await stage(3);
         const completed=reads;
         // The virtual payment clock has outrun the active round's 15s TTL.
         // No catalog sharing until public data passes verification again.

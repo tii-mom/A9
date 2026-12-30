@@ -135,20 +135,20 @@ body,button,a,input,select{font-variant-numeric:tabular-nums}
 .tx-private[inert]{visibility:hidden}
 .tx-list.tx-vault.tx-member{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin:0}
 .tx-vault.tx-member>.panel{box-shadow:var(--panel-rim);padding:17px;gap:12px}
-/* Polished green metal. Two passes of reflected light, engraved rings behind the coin. */
+/* Vault reflections follow the active A9 palette. */
 .tx-vault.tx-member>.member-wallet{
  position:relative;isolation:isolate;overflow:hidden;display:grid;align-content:stretch;container-type:inline-size;
  grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(34px,auto) 1fr minmax(51px,auto);min-height:155px;gap:0;padding:10px 17px 5px
 }
 .tx-vault.tx-member>.member-wallet,.tx-private .guest-card.funds{
  color:var(--on-green);
- background:linear-gradient(112deg,var(--green) 8%,color-mix(in srgb,var(--green) 46%,#94ffdb));
+ background:linear-gradient(112deg,var(--green) 8%,color-mix(in srgb,var(--green) 46%,#94faff));
  box-shadow:inset 0 0 0 1px #ffffff4a
 }
 .tx-vault .member-wallet:before{
  content:"";position:absolute;pointer-events:none;z-index:-1;inset:0 0 57px 47%;
- background:linear-gradient(126deg,transparent 38%,#004d3324 38.3%,#ffffff42 38.8%,transparent 63%),
-   linear-gradient(126deg,transparent 52%,#004d3338 52.3%,#ffffff6b 52.8%,transparent 85%);
+ background:linear-gradient(126deg,transparent 38%,color-mix(in srgb,var(--on-green) 11%,transparent) 38.3%,#ffffff42 38.8%,transparent 63%),
+   linear-gradient(126deg,transparent 52%,color-mix(in srgb,var(--on-green) 16%,transparent) 52.3%,#ffffff6b 52.8%,transparent 85%);
  mask-image:linear-gradient(#000 0% 40%,transparent 100%)
 }
 .tx-vault .member-wallet h2{color:inherit;letter-spacing:0;font-size:14px;font-weight:600;gap:6px}

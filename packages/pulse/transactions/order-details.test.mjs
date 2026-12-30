@@ -101,6 +101,10 @@ for (const surface of ['web','mini']) {
     });
     const host=page.locator('#chest-orders');
     const shares=host.locator('.share-action');
+    await shares.first().waitFor({state:'attached'});
+    const summaries=host.locator('.order-compact details.refs > summary');
+    assert.equal(await summaries.count(),4,'only verified deliveries should collapse');
+    for (const summary of await summaries.all()) await summary.click();
     await shares.first().waitFor();
     assert.equal(await shares.count(),4);
     assert.equal(await host.locator('.make-poster').count(),4);

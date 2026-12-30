@@ -129,6 +129,7 @@ async function checkLoginEdges(page,origin,state) {
   await connected.waitFor();
   assert.equal(await detail.count(),0);
   await page.locator('.m-balance').click();
+  await page.locator('#chest-orders .order-compact summary').click();
   await page.locator('.order-share a[href="#/team"]').waitFor();
   assert.equal(await page.locator('.order-share button').count(),0);
   state.loggedIn=false;
@@ -274,7 +275,12 @@ async function scenario(browser,out,surface,width,lang,theme) {
     await page.keyboard.press('Escape');
     await loc('.m-balance').click();
     await loc('#chest-orders .tx-item').waitFor();
+    const details=loc('#chest-orders .order-compact details.refs');
+    await details.locator('summary').click();
     await loc('#chest-orders .order-share .make-poster').waitFor();
+    // Expanded payment references can be taller than a phone screen.
+    // Scroll as a user would and still require both actions to pass the hit test.
+    await loc('#chest-orders .order-share').evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
     await capture('orders');
     const tools=loc('#chest-orders .order-share');
     await tools.locator('.share-action').click();

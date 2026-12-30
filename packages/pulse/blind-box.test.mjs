@@ -370,7 +370,7 @@ for(const [surface,lang,width,height] of [['web','zh',1380,1000],['mini','zh',39
     }
     assert.match((await order.innerText()).replace(/\s+/g,' '),/150,000 A9[\s\S]*55,000 A9[\s\S]*205,000 A9[\s\S]*200,000 A9[\s\S]*120,000 A9/);
     assert.deepEqual(await order.locator('.realm-card').allTextContents(),['T4 × 1','T3 × 9','T2 × 10']);
-    await order.locator('.refs .btn').last().click();
+    await order.getByRole('button',{name:lang==='en'?'View receipt':'查看收据',exact:true}).click();
     await page.locator('dialog.delivery[open]').waitFor();
     assert.deepEqual(await page.locator('dialog.delivery .moment-receipt .realm-card').allTextContents(),['T4 × 1','T3 × 9','T2 × 10']);
     await capture('receipt');

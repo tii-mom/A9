@@ -158,7 +158,7 @@ async function run(browser,dir,side,mode) {
       if(mode==='wrong network') assert.match(notice,/TON testnet/);
       if(mode==='cancel') assert.match(notice,/cancel/i);
       if(mode==='expired'||mode==='proof mismatch') assert.match(notice,/not be verified/);
-      if(mode==='stale session') assert.match(notice,/session expired/);
+      if(mode==='stale session') assert.match(notice,/session expired/i);
       assert.equal(attempts,mode==='wrong origin'?0:mode==='expired'?2:1);
       assert.equal(connections,['wrong origin','expired','offline','bad manifest'].includes(mode)?0:1);
       assert.equal(verified,mode==='stale session'?1:0);

@@ -578,7 +578,12 @@ for(const surface of ['web','mini']) test('V4 · '+surface+' · verified receipt
   }
   await poster.locator('.moment-close').click();
   await popup.locator('.moment-close').click();
+  const refreshed=page.waitForResponse(r=>new URL(r.url()).pathname.startsWith('/api/presale/orders/')&&r.ok());
   await button('Refresh records').click();
+  await refreshed;
+  await receiptSummary.waitFor();
+  // A refreshed completed row is compact. Open its receipt before checking the final step.
+  if (!await receiptSummary.evaluate(s=>s.closest('details').open)) await receiptSummary.click();
   await page.locator('.delivery-steps li:nth-child(3)[aria-current=step]').first().waitFor();
   assert.equal(await page.locator('dialog.moment[open]').count(),0);
   await go('team');
