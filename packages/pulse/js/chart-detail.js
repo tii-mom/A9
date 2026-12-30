@@ -26,12 +26,15 @@ export function drawDetail(plot, data, change, animate) {
   badge.classList.toggle('comparing',compare);
   const summary=compare?gap(data[count]):change;
   const lowIndex=data.indexOf(low), highIndex=data.lastIndexOf(high);
-  const time = i => clock(state.round.stakeOpenAt + 7200 - state.range * 60 * (1-i/count));
+  // Flat pre-opening quotes are a snapshot, not a two-hour forecast.
+  const preOpen=state.shared?.stage==='wait'||state.shared?.stage==='warmup';
+  const endTime=preOpen?state.round.stakeOpenAt:state.round.stakeOpenAt+7200;
+  const time = i => clock(endTime - state.range * 60 * (1-i/count));
   // Keep the buttons (and keyboard focus) in place across viewport changes.
   if(!bounds.children.length || bounds.dataset.range!==String(state.range)){
     bounds.dataset.range=state.range;
-    bounds.innerHTML=`<button data-idx="${lowIndex}" title="${time(lowIndex)} · UTC+8">${t('低','Low')} <b>${usd(low)}</b></button>
-      <button data-idx="${highIndex}" title="${time(highIndex)} · UTC+8">${t('高','High')} <b>${usd(high)}</b></button>`;
+    bounds.innerHTML=`<button data-idx="${lowIndex}" title="${time(lowIndex)} · UTC+8">${low===high?t('起点','Start'):t('低','Low')} <b>${usd(low)}</b></button>
+      <button data-idx="${highIndex}" title="${time(highIndex)} · UTC+8">${low===high?t('当前','Now'):t('高','High')} <b>${usd(high)}</b></button>`;
   }
   plot.setAttribute('role','slider');
   plot.removeAttribute('aria-busy');

@@ -1,7 +1,7 @@
-import {readFileSync} from 'node:fs';
+import {directScripts} from '../../db/drafts/direct-scripts.mjs';
 import {createRequire} from 'node:module';
 import {isolatedCheckout} from './checkout-worker.mjs';
-const sql=readFileSync(new URL('../../db/drafts/direct-wallet-v1.sql',import.meta.url),'utf8');
+const sql=directScripts().combined;
 export async function guardedCheckout(t,workerd=false,baseline=false,registered=false,fixtureOptions={}){
   let mf;
   if(workerd){

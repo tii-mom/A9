@@ -1,3 +1,4 @@
+import {joint,clean} from './joint.js';
 import { t, state, icon, modal, toast, closeModal, openModal, face, facePath, saveFace, balance, available, pad } from './ui.js';
 import { overview } from './money.js';
 import {installGuide} from './install.js';
@@ -14,18 +15,20 @@ const btn=(key,svg,text,cls='')=>`<button class="btn ${cls}" data-action="${key}
 export function profile(){
   const dark=document.documentElement.dataset.theme==='dark';
   const id=state.settings.pulseAvatar;
-  openModal(t('演示账户','Demo account'),`
+  openModal(t('模拟账户','Demo account'),`
     <button class="identity" data-action="avatars">
       <span class="portrait-edit">${face(id,74)}${icon('edit',18)}</span>
-      <span><b>${label(id)}</b><small>${t('更换头像','Change avatar')} <span class="pocket">· ${pad(id)} / 20</span></small></span>${icon('chevronRight')}
+      <span><b>${clean(state.shared.name)}</b><span class="pocket">${clean(state.shared.account)}</span><small>${t('更换头像','Change avatar')} · ${label(id)}</small></span>${icon('chevronRight')}
     </button>
     <div class="account-links">
+      <a href="/#me">${icon('team')}<span>T9 · ${t('奖励','Rewards')}<small>${t('起步奖、红包和新人卡','Starter grant, envelopes and cards')}</small></span>${icon('chevronRight',17)}</a>
+      <a href="#/team">${icon('flag')}<span>${t('我的战队','My squad')}<small>${clean(state.shared.team?.name||t('尚未加入','No squad'))}</small></span>${icon('chevronRight',17)}</a>
       <a href="#/rewards">${icon('vault')}<span>${t('我的金库','My vault')}<small>${state.masked?'••••••':'<span class="pocket">'+overview(available()).text+' A9</span> · <span class="pocket">'+overview(balance()).text+' GRAM</span>'}</small></span>${icon('chevronRight',17)}</a>
-      <button data-action="poster">${icon('share')}<span>${t('我的邀请卡','My invite card')}<small>${t('存海报或分享战队链接','Save poster or share link')}</small></span>${icon('chevronRight',17)}</button>
+      <button data-action="poster">${icon('share')}<span>${state.shared.team?t('我的战队邀请卡','My team invitation'):t('我的邀请卡','My invite card')}<small>${t('保存海报或复制链接','Save poster or copy link')}</small></span>${icon('chevronRight',17)}</button>
       ${installGuide(t)}
     </div>
     <div class="pair">${btn('lang','globe',t('English','中文'))}${btn('theme',dark?'sun':'moon',dark?t('浅色','Light'):t('深色','Dark'))}</div>
-    <p class="hint">${t('演示钱包','Demo wallet')} · ${state.masked?'••••••':state.user.shortAddress}<br>${t('头像存本机，刷新重置模拟资产。','Avatar stays here. Reload resets demo funds.')}</p>
+    <p class="hint">${t('本机模拟钱包','Demo wallet')} · ${state.masked?'••••••':state.user.shortAddress}<br>${t('A9 与 T9 共用此模拟身份，刷新会保留进度。','Shared with T9 on this browser. Progress is saved.')}</p>
     <nav class="legal-links" aria-label="${t('条款与隐私','Terms and privacy')}">${policyLinks(t)}</nav>`);
 }
 const current = id=>`${face(id,94)}<strong>${label(id)}</strong><small>${pad(id)} / 20</small>`;
@@ -37,7 +40,7 @@ export function chooseFace(){
     <div class="face-grid" aria-label="${t('头像','Avatars')}">
       ${names.map((n,i)=>`<button type="button" aria-pressed="${id===i+1}" aria-label="${t(...n)}" data-face="${i+1}">${face(i+1,60)}${icon('check',13)}</button>`).join('')}
     </div>
-    <div class="pair">${btn('face-image','download',t('保存图片','Save PNG'))}${btn('face-confirm','check',t('使用头像','Use avatar'),'primary')}</div>`,back?'profile':'');
+    <div class="pair">${btn('face-image','download',t('下载图片','Save PNG'))}${btn('face-confirm','check',t('设为我的头像','Use avatar'),'primary')}</div>`,back?'profile':'');
   const grid=modal.querySelector('.face-grid');
   const options=[...grid.children];
   function select(button){
@@ -55,7 +58,8 @@ export function chooseFace(){
     b.focus();select(b);
   };
   const ok=modal.querySelector('[data-action="face-confirm"]');
-  ok.onclick=()=>{
+  ok.onclick=async()=>{
+    try{await joint('avatar',{id})}catch(e){toast(e.message);return}
     const saved=saveFace(id);
     if(back)profile();else closeModal();
     toast(saved?t('头像已更新','Avatar updated'):t('仅本次浏览有效','Saved for this visit only'));
@@ -75,12 +79,10 @@ function download(canvas,name){
 async function picture(path){
   const img=new Image();img.src=path;await img.decode();return img;
 }
-function inviteURL(id){
-  const url=new URL(location.pathname,location.origin);
-  url.searchParams.set('lang',t('zh','en'));
-  url.searchParams.set('ref',state.user.referralCode);
-  url.searchParams.set('from',id);
-  url.hash='/team';
+function inviteURL(){
+  const url=new URL('/',location.origin);
+  url.searchParams.set('invite',state.shared.invite);
+  if(state.shared.team)url.searchParams.set('view','team');
   return url.href;
 }
 export async function copyText(text){
@@ -101,8 +103,8 @@ export function poster(back){
     <div class="print-wrap"><canvas class="print-card" width="1080" height="1260" role="img" aria-label="${label(id)} · A9 · ${code}"></canvas></div>
     <div class="print-themes">${[t('荧光','Lime'),t('夜幕','Night'),t('银箔','Silver')].map((txt,i)=>`<button data-design="${i}" aria-pressed="${i===0}" disabled><i></i>${txt}</button>`).join('')}</div>
     <button data-action="copy" class="copy-code">${t('演示邀请码','Demo code')}<b>${code}</b>${icon('copy',17)}</button>
-    <div class="pair">${btn('export','download',t('保存海报','Save poster'))}${btn('spread',navigator.share?'share':'link',navigator.share?t('分享邀请','Share invite'):t('复制链接','Copy link'),'primary')}</div>
-    <p class="fine">${location.hostname==='127.0.0.1'||location.hostname==='localhost'?t('本机预览生成本机链接。请在公网版保存可转发海报。','Local preview. Use the public site to make a shareable poster.'):t('分享头像与演示邀请，不含资产或钱包地址。','Only your avatar and demo invitation are shared.')}</p>`,back);
+    <div class="pair">${btn('export','download',t('保存海报','Save poster'))}${btn('spread','link',t('复制本机链接','Copy local link'),'primary')}</div>
+    <p class="fine">${location.hostname==='127.0.0.1'||location.hostname==='localhost'?t('仅供本机体验。用无痕窗口打开链接，可模拟好友进入 T9。','Open the local invite in a fresh private window to try T9 as a friend.'):t('分享头像与演示邀请，不含资产或钱包地址。','Only your avatar and demo invitation are shared.')}</p>`,back);
   const canvas=modal.querySelector('canvas');
   const save=modal.querySelector('[data-action=export]');
   save.disabled=true;
@@ -122,10 +124,6 @@ export function poster(back){
   });
   save.onclick=()=>download(canvas,'A9-invite-'+pad(id));
   modal.querySelector('[data-action=spread]').onclick=async()=>{
-    if(navigator.share) {
-      try {await navigator.share({title:'A9',text:t('最后一格，能过吗？来猜一轮，无需钱包。','Can the last hour save the round? Try it without a wallet.'),url});return}
-      catch(e){if(e.name==='AbortError')return}
-    }
     copyText(url);
   };
 }

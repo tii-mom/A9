@@ -22,7 +22,7 @@
 | `v175-mainnet-exec.mjs`（第三轮修复） | 五步主网逐笔：status / prepare / sign（离线）/ authorize / submit --broadcast / receipt / recover / reconstruct；真实交易证据链（发送+目标+步骤 2/5 下游 hop+postconditions）；严格 journal/guard/锁与状态机；CLI `--json` + 退出码 0/2/3/4/5/6；`expired-safe-to-reprepare` 需完整无效果证明 | 见 `docs/81-主网五步执行与签名手册-v175.md`（§2.5–2.9） |
 | `ops-console.mjs` | D-07：只读 health/overview/reviews/alerts-status/webhook-plan/webhook-status；写命令（alert-test/session-issue/session-revoke-self）必须 `--confirm`；token 仅 env 或仓库外 600 文件 | 见 `docs/94-D07-D13-D15-运营入口渠道与定时化.md` |
 | `ops-scheduler.mjs` + `lib/ops-scheduler.mjs` | D-15：打印/安装（`--install --confirm`，只写 plist，不调用 launchctl）monitor/daily-report/reconcile/backup 定时任务；`--run-job` 带 O_EXCL 锁防重、日志轮转/退出码记录；默认只打印计划 | 见 `docs/94` §4 |
-| `refund-reserve.mjs` + `card-liability.mjs` | D-03/D-10：退款准备金/卡类 A9 责任只读核算（DB/链快照/JSON），六档建议表仅建议；不自动补款/退款/划转 | 见 `docs/93-D03-D10-退款准备金与卡类责任.md` |
+| `refund-reserve.mjs` + `card-liability.mjs` | D-03/D-10：退款准备金/卡类 A9 责任只读核算（DB/链快照/JSON），按在售版本生成建议表；不自动补款/退款/划转 | 见 `docs/93-D03-D10-退款准备金与卡类责任.md` |
 | `open-round.mjs` + `lib/market-oracle.mjs` | D-04：真实/隔离行情两源核对、池深度、可复算开轮预计算单、人工复核 HTML/MD/JSON 与 OpenRound 提案包（只读/离线，零网络；默认不发送/不自动开轮；真实无池时阻断） | 见 `docs/95-D04-真实数据核实与开轮复核入口.md` |
 | `cloudflare-inventory.mjs` + `cloudflare-cleanup.mjs` | Cloudflare 第三轮只读盘点（232 资源分类/在途/书签/大小）与备份/清理授权单生成；cleanup 仍 preview-only、门禁拒绝在途/受保护资源；不写/不删 | 见 `docs/91-Cloudflare第三轮盘点与授权清单.md` |
 | `lib/v175-economics.mjs` | canonical 参数 + 测试网逐笔实测账目（唯一预算来源） | 由预算/计划/验收器引用 |

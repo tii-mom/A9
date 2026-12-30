@@ -360,8 +360,9 @@ test('Direct Checkout V1 browser matrix: WebKit(iOS Safari UA), Chromium(iOS Chr
       assert.equal(counts.submits, 1, 'double click must produce exactly 1 wallet submission');
       await api.settle(lastOrder);
       await page.locator('.instant-panel[data-state=done]').waitFor({ timeout: 10000 });
-      const panelText = await page.locator('.instant-panel').innerText();
-      assert.match(panelText, /T2 × 3/);
+      const received = page.locator('.instant-panel[data-state=done] .realm-card');
+      assert.deepEqual(await received.locator('.realm-tier').allTextContents(), ['T2']);
+      assert.deepEqual(await received.locator('.realm-count').allTextContents(), ['× 3']);
       await page.reload();
       await page.locator('[data-chest="chest_bronze"]').waitFor();
       assert.equal(await page.locator('.instant-panel').count(), 0, 'completed order must not leak panel on reload');

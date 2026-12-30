@@ -207,7 +207,10 @@ test('direct session comparison is per-nonce, per-login, web only, never a login
 
 for (const d1 of [false, true]) {
   test('R1 recover permits only authenticated, read-only V3 replay while new checkout is off, D1=' + d1, async t => {
-    const api = await guardedCheckout(t, d1, false, true);
+    // A loaded Miniflare suite can outlive the original active-round block.
+    // Serve successive simulated blocks while retaining the real age checks.
+    const api = await guardedCheckout(t, d1, false, true,
+      d1 ? {simulatedBlockTime:()=>Math.floor(Date.now()/1000)} : {});
     const { DB, env, wallet } = api;
     const owner = await login(t, api);
     const body = { walletAddress: wallet, skuId: 'chest_bronze', openMode: 'INSTANT' };

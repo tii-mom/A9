@@ -48,3 +48,37 @@ for(const surface of ['web','mini']){
     assert.deepEqual(errors,[]);
   });
 }
+
+for(const surface of ['mini','web'])test(surface+' · Crystal cards use the same print, reveal a single lens on demand and release it on close',async t=>{
+  const {page,state,login,errors}=await openCandidate(t,surface,{motion:'no-preference'});
+  await login();
+  await page.evaluate(()=>location.hash='/rewards');
+  await page.locator('.member-tier:enabled').first().waitFor();
+  const cards=page.locator('.member-tier .pass');
+  assert.equal(await cards.count(),5);
+  assert.equal(await cards.locator('canvas').count(),0);
+  const info=await cards.evaluateAll(nodes=>nodes.map(el=>{
+    const image=getComputedStyle(el.querySelector('.emblem'));
+    return [el.querySelector('.pass-tier').textContent,image.backgroundImage,image.backgroundPosition];
+  }));
+  assert.equal(new Set(info.map(a=>a[2])).size,5);
+  for(const [i,[grade,image]] of info.entries()){
+    assert.equal(grade,'T'+(i+1));assert.match(image,/foil\/crystal\.webp/);
+  }
+  for(const tier of [5,4,3,2,1]){
+    await page.locator('.member-tier[data-tier=T'+tier+']').click();
+    const face=page.locator('.detail-face .pass');
+    await face.locator('canvas').waitFor();
+    const label=(10**(tier+1)).toLocaleString('en-US')+' A9';
+    assert.equal(await face.locator('b').innerText(),label);
+    await face.evaluate(el=>{window.currentLens=el.querySelector('canvas')});
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(()=>!currentLens.isConnected && !currentLens.width);
+  }
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await page.locator('.member-tier[data-tier=T5]').click();
+  await page.locator('.detail-face .pass').waitFor();
+  assert.equal(await page.locator('.detail-face canvas').count(),0);
+  assert.equal(state.signingActions.length+state.submissions.length,0);
+  assert.deepEqual(errors,[]);
+});

@@ -48,7 +48,8 @@ test('restore rejects wrong digest, drift, missing migrations, bad seeds and fil
 
 test('production public template pins mainnet timing, end-to-end gates and gas-only limits without actual release approval',()=>{
   const {vars,toml,cfg}=preparePublic();
-  assert.equal(Object.keys(vars).length,56);
+  assert.equal(Object.keys(vars).length,57);
+  assert.equal(vars.A9_CHEST_REWARD_VERSION,'blind-box-v3');
   const sections = [...toml.matchAll(/^\[env\.production\.observability(\.logs|\.traces)?\]\n([^[]*)/gm)];
   assert.equal(sections.length,3);
   const diagnostics = Object.fromEntries(sections.map(([,name,block])=>[name || 'root',

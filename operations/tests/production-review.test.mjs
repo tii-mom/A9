@@ -169,7 +169,7 @@ test('init-local creates a new SQLite baseline once and --prepare writes baselin
   for (const [, sourceName] of incrementalSources) {
     await cp(join(REPO, 'backend/migrations', sourceName), join(copyRoot, 'backend/migrations', sourceName));
   }
-  await cp(join(REPO, 'backend/src/v175/database.mjs'), join(copyRoot, 'backend/src/v175/database.mjs'));
+  await cp(join(REPO, 'backend/src/v175'), join(copyRoot, 'backend/src/v175'), { recursive: true });
   const [BASELINE_MIGRATION] = STANDALONE_RELEASE_MIGRATIONS;
   await mkdir(join(copyRoot,'backend/db/release'));
   const frozen = join(REPO,'backend/db/release',BASELINE_MIGRATION);

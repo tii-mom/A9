@@ -153,3 +153,32 @@ test('worker declarations must serve the SDK and enforce the matching surface, r
     assert.equal(await inspect(frames+'; frame-ancestors *'),false);
   }
 });
+
+test('rebuilding the manifest cannot hide a missing poster route, mismatched retry or stale poster bytes',async t=>{
+  const {transactions}=await import('./transactions.mjs');
+  const root=await mkdtemp(join(tmpdir(),'poster-release-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  const dir=join(root,'web');
+  await transactions({surface:'web',out:dir,direct:true});
+  const verify=async()=>{
+    const manifest=await buildReleaseManifest({dir,kind:'transactions-web',network:'mainnet',surface:'web'});
+    return verifyReleaseTree({dir,manifest});
+  };
+  assert.equal((await verify()).ok,true);
+  for(const [name,change] of [
+    ['_worker.js',s=>s.replace('"/poster-art.js",','')],
+    ['live.js',s=>s.replace(/poster-art\.js\?v=[a-f0-9]{16}/,'poster-art.js?v=stale')],
+    ['poster-art.js',s=>s+' '],
+    ['poster-art.js',()=>null],
+  ]){
+    const path=join(dir,name),data=await readFile(path,'utf8');
+    const next=change(data);
+    assert.notEqual(next,data);
+    if(next===null)await rm(path);else await writeFile(path,next);
+    const result=await verify();
+    assert.equal(result.ok,false);
+    assert.ok(result.problems.includes('transaction poster module is missing or unbound'));
+    await writeFile(path,data);
+  }
+  assert.equal((await verify()).ok,true);
+});

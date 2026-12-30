@@ -12,11 +12,8 @@
  content:"";position:absolute;inset:0;border-radius:5px;border:1px dashed var(--edge);
  background:linear-gradient(140deg,var(--tile),transparent)
 }
-.tx-list .slot-face .pass,.tx-list .slot-face .pass-tier{color:var(--print)}
 .slot-face .pass{box-shadow:0 3px 8px #0002,inset 0 1px #fff7}
-.slot-face .pass :is(b,.stamp,.emblem){display:none}
-.slot-face .pass-tier{font-size:36cqw;left:50%;top:50%;transform:translate(-50%,-50%) skewX(-10deg)}
-.slot-face .pass-tier::after{margin:8cqw auto 0;height:6cqw}
+.slot-face .pass :is(b,.stamp){display:none}
 .tx-list .stake-slot select{
  appearance:none;flex:auto;max-width:362px;min-height:46px;padding-inline:7px 22px;
  font-size:15px;font-weight:500;text-align:center;text-align-last:center

@@ -20,6 +20,8 @@ import { reviewedBaseline, migrationFiles, FROZEN_THROUGH } from '../db/build-ba
 
 const baselineSql = reviewedBaseline();
 const MIGRATIONS_DIR = fileURLToPath(new URL('../migrations/', import.meta.url));
+const vault = readFileSync(join(MIGRATIONS_DIR,'0051_presale_box_vault.sql'), 'utf8') +
+    readFileSync(join(MIGRATIONS_DIR,'0052_presale_box_reward_id.sql'), 'utf8');
 const extension = readFileSync(join(MIGRATIONS_DIR,'0050_v175_round_oracle.sql'), 'utf8');
 
 function applySql(db, sql) {
@@ -27,7 +29,7 @@ function applySql(db, sql) {
 }
 
 test('baseline.sql is in sync with migrations and migrations are a contiguous 0001..0049 sequence', () => {
-  assert.deepEqual(migrationFiles().slice(49), ['0050_v175_round_oracle.sql']);
+  assert.deepEqual(migrationFiles().slice(49), ['0050_v175_round_oracle.sql','0051_presale_box_vault.sql','0052_presale_box_reward_id.sql']);
   const files = migrationFiles().slice(0,FROZEN_THROUGH);
   assert.equal(files.length, 49);
   assert.equal(files[0], '0001_baseline_v15.sql');
@@ -98,6 +100,7 @@ test('empty DB + baseline equals empty DB + migrations 0001..0049 (tables, colum
   const { db: latest } = migratedReferenceDb();
   fromBaseline.exec(extension);
   fromBaseline.exec(extension);
+  fromBaseline.exec(vault);
   assert.deepEqual(schemaSnapshot(fromBaseline),schemaSnapshot(latest));
   latest.close();
 
@@ -187,7 +190,7 @@ test('backup and restore drill: export SQL -> restore into new DB -> same schema
   restored.close();
 
   // 新库先执行 baseline，再只灌入数据 SQL：结构仍一致、抽样数据一致。
-  const rebuilt = restoreSql(`${baselineSql}\n${extension}\n${exported.dataSql}`);
+  const rebuilt = restoreSql(`${baselineSql}\n${extension}\n${vault}\n${exported.dataSql}`);
   assert.deepEqual(compareSnapshots(sourceSnapshot, schemaSnapshot(rebuilt)), { equal: true, missing: [], unexpected: [], mismatched: [] });
   assert.deepEqual(rebuilt.prepare('SELECT * FROM rate_limit_counters ORDER BY rowid').all(), sampleBefore.rate_limit_counters);
   rebuilt.close();

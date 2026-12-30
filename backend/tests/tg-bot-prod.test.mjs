@@ -443,7 +443,7 @@ await test('TelegramBroadcaster uses apiOrigin for /c/img/*.png and Quest Card r
   assert.equal(calls[2].body.photo, 'https://api.a9.lat/c/img/burn/5.png');
   assert.ok(!JSON.stringify(calls).includes('https://app.a9.lat/c/img/'));
   assert.match(calls[3].body.text, /冲关卡返佣/);
-  assert.match(calls[4].body.text, /1×T2（可交易）/);
+  assert.match(calls[4].body.text, /返佣冲关卡已存入金库\nT2   1 张（可交易）/);
   assert.doesNotMatch(calls[3].body.text + calls[4].body.text, /6%|12%/);
 });
 
@@ -680,5 +680,25 @@ test('sendPersonalRoundSettleReminders skips >24h old settled rounds and post-se
     assert.equal(freshRes.sentCount, 1, mode);
     assert.equal(calls.length, 1, mode);
     assert.equal(calls[0].body.chat_id, '201', mode);
+  }
+});
+
+test('V10 /market explains current T5 rates, one fee and manual Vault openings in both languages',async()=>{
+  const {fetchImpl}=makeRecorderFetch();
+  const socialStore=new SocialStore();
+  const broadcaster=new TelegramBroadcaster({enabled:false,botToken:TEST_BOT_TOKEN,botHandle:'A9_TonBot',socialStore,fetchImpl,delayMs:0});
+  const router=createApiRouter({
+    env:{A9_CHEST_REWARD_VERSION:'blind-box-v3',A9_BOT_TOKEN:TEST_BOT_TOKEN,A9_TG_WEBHOOK_SECRET:WEBHOOK_SECRET},
+    stateStore:createRoundStateStore(null),socialStore,broadcaster,
+  });
+  for(const [lang,id] of [['zh',901],['en',902]]) {
+    const response=await router({method:'POST',pathname:'/api/telegram/webhook',nowSec:1000,
+      headers:{'x-telegram-bot-api-secret-token':WEBHOOK_SECRET},
+      body:{message:{message_id:id,chat:{id,type:'private'},from:{id,language_code:lang},text:'/market'}}});
+    const text=response.body.data.replyText;
+    assert.match(text,lang==='zh'?/脉冲 0% · 共振 0\.1% · 跃迁 0\.5% · 奇点 3%/:/Pulse 0% · Resonance 0\.1% · Shift 0\.5% · Singularity 3%/);
+    assert.match(text,lang==='zh'?/逐个开启/:/one at a time/);
+    assert.match(text,/0\.06 GRAM/);
+    assert.match(text,/1%/);
   }
 });

@@ -48,7 +48,7 @@ for (const surface of ['web','mini']) test(surface+' · verified totals keep Que
   await page.keyboard.press('Escape');
   round.targetPriceUsdE8='185600';
   await refresh();
-  await page.locator('.scale-values b').filter({hasText:'$0.001856'}).waitFor();
+  await page.locator('.scale-values b:visible,.phone-goal strong:visible').filter({hasText:'$0.001856'}).waitFor();
   assert.equal(await card.evaluate(node=>node.isConnected),false);
   round.chainReadStale=true;
   await refresh();

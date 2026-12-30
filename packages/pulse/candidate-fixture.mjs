@@ -100,10 +100,11 @@ function payableOrder(state,sku) {
   const now=Math.floor(Date.now()/1000);
   return {...state.orderTemplate,orderId:state.orderId,skuId:sku.skuId,memo:'buy:'+state.orderId,
     payTonNano:String(sku.totalPayNano),totalA9Raw:String(sku.baseA9Raw),baseA9Raw:String(sku.baseA9Raw),
-    cardQuotaA9Raw:String(sku.cardQuotaA9Raw),tonNano:String(sku.priceNano),
+    cardQuotaA9Raw:sku.blindRewards?null:String(sku.cardQuotaA9Raw),tonNano:String(sku.priceNano),
     deliveryFeeNano:String(sku.deliveryFeeNano),refundPolicyVersion:'return-gas-minimum-v1',
     refundFeeNano:'30000000',userFaultFeeNano:null,openMode:'INSTANT',quoteState:'LOCKED',
     paymentAvailable:true,checkoutQuoteVersion:2,chestRewardVersion:sku.chestRewardVersion,
+    ...(sku.blindRewards?{blindReward:null,bonusRolled:false}:{}),
     bonusA9Raw:'0',payTo:hot,expiresAt:now+600,cardDeliveryStatus:'PENDING'};
 }
 
@@ -123,7 +124,7 @@ function apiResponse(route,data,status=200) {
     body:JSON.stringify(status<400?{ok:true,data}:{ok:false,error:data})});
 }
 
-async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},embedded=false,deferNavigation=false,supply,source,motion='reduce',density=1,engine=chromium}={}) {
+async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},embedded=false,deferNavigation=false,supply,source,motion='reduce',density=1,hasTouch=surface==='mini',engine=chromium}={}) {
   const dir=await mkdtemp(join(tmpdir(),'a9-candidate-ui-'));
   const out=join(dir,surface);
   const browser=await engine.launch(engine.name()==='chromium'?{
@@ -135,7 +136,7 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
   const origin=surface==='web'?'https://a9.lat':'https://app.a9.lat';
   const page=await browser.newPage({
     viewport:viewport||(surface==='web'?{width:1280,height:900}:{width:320,height:568}),
-    hasTouch:surface==='mini',serviceWorkers:'block',reducedMotion:motion,deviceScaleFactor:density,
+    hasTouch,serviceWorkers:'block',reducedMotion:motion,deviceScaleFactor:density,
   });
   page.setDefaultTimeout(5000);
   const state=fixture({surface,writeEnabled,channels});
@@ -202,6 +203,8 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
         tickets:structuredClone(state.tickets.filter(item=>item.roundId>=from&&item.roundId<=to)),
       });
     }
+    if (method==='GET' && ['/api/cards/activity','/api/cards/chain-activity'].includes(path) && url.searchParams.get('view')==='ledger')
+      return apiResponse(route,{walletKey:wallet,items:state.ledger||[],nextCursor:null});
     if (method==='GET'&&path==='/api/cards/mine') return apiResponse(route,publicMine(state));
     if (method==='POST'&&path==='/api/cards/stake-intent') {
       const chosen=state.cards.filter(item=>body.cardIds.includes(item.cardId));
@@ -238,7 +241,7 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
       return apiResponse(route,order);
     }
     if (method==='POST'&&path==='/api/presale/intent') {
-      const sku=skus.find(item=>item.skuId===body.skuId);
+      const sku=state.config.chestMall.skus.find(item=>item.skuId===body.skuId);
       const order=payableOrder(state,sku);
       state.orders.unshift(order);
       return apiResponse(route,order);

@@ -1,4 +1,5 @@
 // Read-only rendering. No eligibility, payout or status mutations belong here.
+import { blindChestSpec, blindRewardForBonus } from './paid-chest-rewards.mjs';
 import { FAST_TIMING } from './isolated-fast.mjs';
 import { formatUnits } from './money.mjs';
 import { readCheckoutQuote } from './presale-checkout-quote.mjs';
@@ -150,7 +151,21 @@ export function purchaseNotice(order) {
   const quote = readCheckoutQuote(order);
   const price = exactAmount(order.tonNano);
   const base = exactAmount(order.a9AmountRaw);
+  const blind = blindChestSpec(order.skuId);
+  if (blind && quote?.quantity) {
+    const progress = order.status === 'COMPLETED' ? '本单 A9 已确认到账，冲关卡进度请在金库查看' :
+      order.status === 'BOX_STORED' ? '已存入金库，开启和到账进度请在「我的秘境」查看' : '订单进度请在「我的订单」查看';
+    return [`${blind.zh} ${quote.quantity} 个，小计 ${price} GRAM`,
+      `发货费 ${exactAmount(quote.deliveryFeeNano)} GRAM（每单一次），合计 ${exactAmount(quote.payTonNano)} GRAM`,
+      progress].join('\n');
+  }
+  const result = quote && order.bonusRolled && blindRewardForBonus(order.skuId, order.bonusA9Raw);
   return [price === null ? '' : `标价 ${price} GRAM`,
     quote ? `配送费 ${exactAmount(quote.deliveryFeeNano)} GRAM，订单合计 ${exactAmount(quote.payTonNano)} GRAM` : '订单合计待核验',
+    blind ? (result ? [
+      '开出 ' + exactAmount(result.a9Raw) + ' A9',
+      '冲关卡共 ' + result.cards.reduce((n,c)=>n+c.count,0) + ' 张',
+      ...result.cards.map(c => '  ' + c.tier + '   ' + c.count + ' 张'),
+    ].join('\n') : '秘境结果待核验') :
     base === null ? '' : '订单固定数量 ' + base + ' A9，到账以钱包记录为准。'].filter(Boolean).join('\n');
 }

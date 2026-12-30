@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {createRunnerD1Client,createSqliteFileD1} from '../../../backend/src/d1-http-client.mjs';
 import {D1PresaleRepo} from '../../../backend/src/d1-presale-repo.mjs';
 import {PresaleEngine} from '../../../backend/src/presale-hotwallet.mjs';
+import {D1PromoBudgetLedger} from '../../../backend/src/promo-budget.mjs';
+import {BLIND_CHEST_VERSION,blindRewardForBonus} from '../../../backend/src/paid-chest-rewards.mjs';
 import {bridge} from '../d1-bridge.mjs';
 import {checkStandaloneD1} from '../../../backend/src/v175/database.mjs';
 import {reviewedScripts} from '../../../backend/db/init-local.mjs';
@@ -15,7 +17,7 @@ import {pinnedWalletAddress} from '../../../backend/src/v175/address.mjs';
 const raw = n=>'0:'+n.repeat(64);
 const friendly = n=>formatTonAddress(0,Buffer.from(n.repeat(64),'hex'),{bounceable:n==='5'});
 const wallet=raw('3'), session='a'.repeat(64);
-async function fixture(t,{migrate=true,alias=false,denied=false}={}) {
+async function fixture(t,{migrate=true,alias=false,denied=false,blind=false}={}) {
   const db=createSqliteFileD1(':memory:');
   t.after(()=>db.close());
   t.mock.method(globalThis,'fetch',()=>assert.fail('external IO forbidden'));
@@ -38,6 +40,7 @@ async function fixture(t,{migrate=true,alias=false,denied=false}={}) {
   const sale=addr('4'),master=addr('5'),hot=addr('7'),now=Math.floor(Date.now()/1000);
   const direct=new D1PresaleRepo({db});
   const engine=new PresaleEngine({network:'mainnet',open:true,hotWalletAddress:hot,
+    ...(blind?{chestRewardVersion:BLIND_CHEST_VERSION,budgetLedger:new D1PromoBudgetLedger({db})}:{}),
     saleWalletAddress:sale,jettonMasterAddress:master,repo:direct});
   await db.prepare("INSERT INTO auth_wallet_sessions(token_hash,wallet_address,wallet_key,network,created_at,expires_at) VALUES(?,?,?,'-239',?,?)")
     .bind(session,wallet,wallet,now,now+500).run();
@@ -122,6 +125,31 @@ test('private bridge denies arbitrary direct reads, evidence edits and control c
     'UPDATE direct_scan_proofs SET through_sec=123','INSERT INTO direct_refunds DEFAULT VALUES',
     'INSERT INTO direct_receipts DEFAULT VALUES','SELECT * FROM direct_closures'])
     await assert.rejects(client.prepare(sql).all(),/STATEMENT_DENIED/);
+});
+
+test('private bridge honors a paid realm with referral after Direct and new sales stop',async t=>{
+  const f=await fixture(t,{blind:true});
+  await f.tick(0);
+  const o=await f.engine.createOrderIntent(wallet,null,f.now,{skuId:'chest_v3_bronze',openMode:'INSTANT',
+    idempotencyKey:'blind-001',direct:true,directSession:session,referrerId:raw('6')});
+  await switchDirect(f.db,1,false);
+  f.txs.push({txHash:'bc'.repeat(32),from:wallet,to:raw('4'),valueNano:o.payTonNano,utime:f.now,lt:'20',
+    finality:'finalized',mcBlockSeqno:2,memo:o.memo});
+  for(const at of [1,21,41]){
+    const result=await f.tick(at);
+    assert.deepEqual(f.failures,[]);
+    assert.deepEqual(result.errors,[]);
+    f.txs.length=0;
+  }
+  assert.equal(f.sends.length,1);
+  const drawn=await f.db.prepare("SELECT * FROM presale_orders WHERE status='COMPLETED' AND bonus_rolled=1").first();
+  const award=blindRewardForBonus(drawn.sku_id,drawn.bonus_a9_raw);
+  assert.equal((await f.db.prepare('SELECT amount FROM direct_receipts').first()).amount,award.a9Raw);
+  assert.equal((await f.db.prepare("SELECT spent_raw FROM promo_budget_ledger WHERE bucket_key='presale_promo'").first()).spent_raw,
+    drawn.bonus_a9_raw);
+  assert.equal((await f.db.prepare('SELECT status FROM quest_card_chest_jobs').first()).status,'DONE');
+  const referral=await f.db.prepare("SELECT cards_json FROM quest_card_promo_jobs WHERE channel='CHEST_REFERRAL'").first();
+  assert.deepEqual(JSON.parse(referral.cards_json),[{tier:'T1',count:2,tradable:true,fusable:true}]);
 });
 
 test('existing ordinary friendly quotes remain reviewable with V3, wrong destinations remain blocked',async t=>{

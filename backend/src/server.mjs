@@ -98,6 +98,7 @@ const broadcaster = new TelegramBroadcaster({
 });
 
 // 兑换业务须独立配置 A9_PRESALE_HOT_WALLET_ADDRESS 且默认关闭（A9_PRESALE_OPEN=1 显式开启）。
+const localChestVersion = process.env.A9_CHEST_REWARD_VERSION || 'blind-box-v3';
 const presaleHotAddr = process.env.A9_PRESALE_HOT_WALLET_ADDRESS || null;
 const presaleEngine = presaleHotAddr
   ? new PresaleHotWalletEngine({
@@ -108,6 +109,7 @@ const presaleEngine = presaleHotAddr
       minOrderTon: BigInt(process.env.A9_PRESALE_MIN_ORDER_TON || '5'),
       maxOrderTon: BigInt(process.env.A9_PRESALE_MAX_ORDER_TON || '500'),
       open: process.env.A9_PRESALE_OPEN === '1',
+      chestRewardVersion: localChestVersion,
       bronzeLaunchOnly: process.env.A9_BRONZE_LAUNCH_ONLY === '1',
       deliveryFeeNano: process.env.A9_PRESALE_DELIVERY_FEE_NANO || undefined,
       refundFeeNano: process.env.A9_PRESALE_REFUND_FEE_NANO || undefined,
@@ -246,7 +248,9 @@ if (process.env.TONCENTER_API_BASE && process.env.A9_ROUND_CONTROLLER_ADDRESS) {
   }
 }
 
-const router = createApiRouter({ env: process.env, stateStore, promoEngine, presaleEngine, socialStore, predictionEngine, progressionEngine, chestEngine, budgetLedger, questCardEngine, v17RewardEngine, userReader, identityStore, publicKeyResolver, walletStateResolver, broadcaster });
+const router = createApiRouter({
+  env: { ...process.env, A9_CHEST_REWARD_VERSION: localChestVersion },
+  stateStore, promoEngine, presaleEngine, socialStore, predictionEngine, progressionEngine, chestEngine, budgetLedger, questCardEngine, v17RewardEngine, userReader, identityStore, publicKeyResolver, walletStateResolver, broadcaster });
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${host}:${port}`);

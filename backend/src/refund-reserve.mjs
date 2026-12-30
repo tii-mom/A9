@@ -25,7 +25,7 @@
 // a production rule and no wallet is topped up automatically. Card A9
 // liabilities (D-10) are tracked separately and are NOT part of this GRAM
 // reserve.
-import { CHEST_MALL_CATALOG, CHEST_REFUND_GAS_NANO } from './chest-engine.mjs';
+import { getChestCatalog, CHEST_REFUND_GAS_NANO } from './chest-engine.mjs';
 import { JETTON_TRANSFER_GAS_NANO } from './presale-hotwallet.mjs';
 
 export const REFUND_RESERVE_BUFFER_ENV = 'A9_REFUND_RESERVE_BUFFER_NANO';
@@ -238,13 +238,13 @@ export function reserveCoverage(hotGramNano, reserveNano) {
 
 /**
  * Advisory per-tier table: "one refund pending + one delivery pending + safety
- * buffer" for each of the six fixed chest SKUs. NOT a production hard-coded
+ * buffer" for each active SKU. NOT a production hard-coded
  * rule; the real reserve is always computed from live obligations.
  */
 export function buildReserveSuggestionTable({ env = {}, config = null } = {}) {
   const cfg = config || resolveRefundReserveConfig(env);
   const tiers = [];
-  for (const [skuId, sku] of Object.entries(CHEST_MALL_CATALOG)) {
+  for (const [skuId, sku] of Object.entries(getChestCatalog(env.A9_CHEST_REWARD_VERSION))) {
     const priceNano = BigInt(sku.priceNano);
     const deliveryFeeNano = BigInt(sku.deliveryFeeNano);
     const totalPayNano = priceNano + deliveryFeeNano;

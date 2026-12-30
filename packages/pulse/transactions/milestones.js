@@ -1,8 +1,11 @@
+import {markRealm} from '../js/realm-art.js';
 // Display-only receipts. A first read of a historical order is never a transition.
+import {realmCards} from '../js/realm-rewards.js';
+import {isBlind,blindResult,cardLabel} from '../js/blind-box.js';
 import {deliveryStep} from './checkout.js';
 import {mainnetKey} from './client.js';
 import {a9Display} from '../js/money.js';
-import {icon} from '../js/primitives.js';
+import {icon,illuminate} from '../js/primitives.js';
 import {element as node} from './workbench.js';
 import {face} from './panels.js';
 
@@ -21,14 +24,16 @@ export function creditSku(o,wallet,data) {
       !hash(o.inboundTxHash) || !hash(o.payoutTxHash) || o.inboundTxHash===o.payoutTxHash || o.refundTonNano!=='0' ||
       typeof o.orderId!=='string' || !/^[a-f0-9]{32}$/.test(o.orderId) || o.memo!=='buy:'+o.orderId ||
       o.quoteState!=='LOCKED' || o.paymentAvailable!==false || ![2,3].includes(o.checkoutQuoteVersion) ||
-      o.chestRewardVersion!=='fixed-2x-v1' || o.openMode!=='INSTANT' ||
-      !Array.isArray(data.skus) || !Array.isArray(config.presaleHotWallet?.allowedSkus) ||
-      !config.presaleHotWallet.allowedSkus.includes(o.skuId)) return null;
-  const sku=data.skus.find(s=>s?.skuId===o.skuId);
-  if (!sku || sku.chestRewardVersion!==o.chestRewardVersion || o.totalA9Raw!==String(sku.baseA9Raw) ||
-      o.baseA9Raw!==o.totalA9Raw || o.bonusA9Raw!=='0' || o.tonNano!==String(sku.priceNano) ||
+      o.openMode!=='INSTANT' || !Array.isArray(data.skus) || !Array.isArray(config.presaleHotWallet?.allowedSkus)) return null;
+  const retired=config.chestMall?.legacySkus?.find(s=>s?.skuId===o.skuId);
+  const sku=retired || data.skus.find(s=>s?.skuId===o.skuId);
+  if (!sku || sku.chestRewardVersion!==o.chestRewardVersion ||
+      (!retired && !isBlind(sku) && !config.presaleHotWallet.allowedSkus.includes(o.skuId)) ||
+      o.tonNano!==String(sku.priceNano) ||
       o.deliveryFeeNano!==String(sku.deliveryFeeNano) || o.payTonNano!==String(sku.totalPayNano) ||
-      o.cardQuotaA9Raw!==String(sku.cardQuotaA9Raw)) return null;
+      (isBlind(sku) ? !blindResult(o,sku) :
+        o.chestRewardVersion!=='fixed-2x-v1' || o.totalA9Raw!==String(sku.baseA9Raw) ||
+        o.baseA9Raw!==o.totalA9Raw || o.bonusA9Raw!=='0' || o.cardQuotaA9Raw!==String(sku.cardQuotaA9Raw))) return null;
   try {
     const payee=mainnetKey(o.payTo);
     const sale=config.presaleSaleWallet;
@@ -46,11 +51,19 @@ export function receiptCards(o) {
 export function cardsMatch(o,sku) {
   if (!sku || !delivered(o)) return false;
   const cards=receiptCards(o).sort(([a],[b])=>b.localeCompare(a)).map(([tier,n])=>n+'×'+tier).join(' + ');
+  if (isBlind(sku)) {
+    const result=blindResult(o,sku);
+    return !!result && cards===cardLabel(result.reward.cards);
+  }
   return cards===sku.guaranteedCardsZh && cards===sku.guaranteedCardsEn;
 }
-export function shareableSku(o,wallet,data) {
+export function receiptSku(o,wallet,data) {
   const sku=creditSku(o,wallet,data);
   return cardsMatch(o,sku) ? sku : null;
+}
+export function shareableSku(o,wallet,data) {
+  const sku=receiptSku(o,wallet,data);
+  return sku && data.skus.includes(sku) && data.config.presaleHotWallet.allowedSkus.includes(sku.skuId) ? sku : null;
 }
 export function receiptTracker() {
   const pending = new Map(), shown = new Set();
@@ -112,11 +125,12 @@ function momentArt() {
   return art;
 }
 
-export function stage(tiers,metal) {
+export function stage(tiers,metal,skuId) {
   const art=momentArt();
   if (metal) {
     const chest=node('div','moment-case');
     chest.dataset.metal=metal;
+    markRealm(chest,skuId);
     chest.innerHTML='<i class="m-chest-art lid"></i><i class="m-chest-art base"></i><i class="seam"></i>';
     art.append(chest);
   }
@@ -139,14 +153,17 @@ export function stage(tiers,metal) {
 }
 
 export function showReceipt(t,receipt,sku,actions) {
-  const title=t('宝箱已到账','Chest delivered');
+  const title=isBlind(sku)?t('秘境已到账','Realm delivered'):t('宝箱已到账','Chest delivered');
   const dialog=panel(t,title,'delivery');
-  const header=node('div','moment-label',t(sku.zh,sku.en)+' · '+title);
+  const header=node('div','moment-label',t(sku.zh,sku.en)+' · '+(isBlind(sku)?t('已到账','Delivered'):title));
   const qty=node('h2','', '+'+receipt.amount);
   if (receipt.exact) qty.title=receipt.exact;
   qty.append(node('small','',' A9'));
   const line=node('div','moment-receipt',t('冲关卡已入库','Cards in Vault'));
-  for (const [tier,n] of receipt.cards) line.append(node('b','',tier+' × '+n));
+  if (isBlind(sku)) {
+    qty.className='realm-amount';
+    line.insertAdjacentHTML('beforeend',realmCards(receipt.cards.map(([tier,count])=>({tier,count}))));
+  } else for (const [tier,n] of receipt.cards) line.append(node('b','',tier+' × '+n));
   const bot=node('a','moment-bot',t('去绑定 @A9_TonBot 领推送','Link @A9_TonBot for alerts'));
   bot.href='https://t.me/A9_TonBot';
   bot.target='_blank';
@@ -155,7 +172,10 @@ export function showReceipt(t,receipt,sku,actions) {
   for (const [tier,n] of receipt.cards) {
     for(let i=1;i<n && faces.length<3;i++) faces.push(tier);
   }
-  dialog.append(header,stage(faces.slice(0,3),sku.tier),qty,line,...actions,bot);
+  if (isBlind(sku)) faces.sort(); // The front card is drawn last.
+  dialog.append(header,stage(faces.slice(0,3),sku.tier,sku.skuId),qty,line);
+  for (const text of receipt.details||[]) dialog.append(node('small','moment-terms',text));
+  dialog.append(...actions,bot);
   const feedback=node('div','share-feedback');
   feedback.setAttribute('role','status');
   dialog.append(feedback);
@@ -172,6 +192,7 @@ export function showFusion(t,output,remaining) {
   dialog.append(node('div','moment-label',t('10 合 1 · 合成成功','10 into 1 · Fusion complete')),
     stage([tier],null),node('h2','',title),node('strong','moment-factor',t('锁仓额度 ×10','Stake capacity ×10')),desc,done);
   dialog.showModal();
+  illuminate(dialog.querySelector('.moment-card'),tier,{swipe:true});
   if (tier!=='T5') remaining.then(n=>{
     if (!dialog.isConnected) return;
     desc.textContent=n==null ? t('下一档进度待核实','Progress unavailable') :
@@ -190,7 +211,7 @@ function giftActions(dialog,t,share) {
     return a;
   };
   dialog.append(link(dialog.classList.contains('newbie-result')?t('去合成升级 T2','Fuse into T2'):t('去合成','Fuse cards'),'#/market?tab=fusion',true),
-    share || link(t('去宝箱商城','Browse chests'),'#/market'),
+    share || link(t('去秘境商城','Browse realms'),'#/market'),
     link(t('查看金库','View vault'),'#/rewards'),node('div','share-feedback'));
   dialog.showModal();
 }

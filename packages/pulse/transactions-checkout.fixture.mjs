@@ -9,23 +9,25 @@ import test from 'node:test';
 import {transactions} from './transactions.mjs';
 const {chromium}=createRequire(import.meta.url)('../../.github/ci-tools/node_modules/playwright');
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const mime={js:'text/javascript',css:'text/css',png:'image/png',svg:'image/svg+xml',avif:'image/avif',webp:'image/webp',
+const mime={mp4:'video/mp4',js:'text/javascript',css:'text/css',png:'image/png',svg:'image/svg+xml',avif:'image/avif',webp:'image/webp',
   html:'text/html',json:'application/json',woff2:'font/woff2',webmanifest:'application/manifest+json'};
 
-export function registerCheckoutSuite({checkout, directSuite}) {
-  const evidence=resolve('output/playwright', directSuite ? 'direct' : '.');
-  test('separate candidate · browser sessions, single wallet review, delayed credit shared across surfaces',async t=>{
+export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
+  const evidence=resolve('output/playwright', blind ? (directSuite?'blind-direct':'blind-worker') : directSuite ? 'direct' : '.');
+  test((blind?'Realms V10.2 '+(directSuite?'direct':'standard')+' · ':'')+'separate candidate · browser sessions, single wallet review, delayed credit shared across surfaces',async t=>{
     const dir=await mkdtemp(join(tmpdir(),'a9-ui-'));
     const browser=await chromium.launch();
     t.after(async()=>{await browser.close();await rm(dir,{recursive:true,force:true});});
-    const api=await checkout(t);
     await mkdir(evidence,{recursive:true});
     const manifest={commit:execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),
       version:browser.version(),transport:'Playwright intercepted HTTPS → local Worker + isolated SQLite, synthetic wallet and node',files:{}};
     const errors=[];
+    const quantity=directSuite?10:1;
     let submissions=0,order;
     const clients=join(dir,'clients');
     await transactions({out:clients,surface:'both',direct:directSuite});
+    // Start the short-lived RPC observation only once both browser clients exist.
+    const api=await checkout(t);
     for(const surface of ['web','mini']){
       const web=surface==='web';
       const out=join(clients,surface);
@@ -33,6 +35,7 @@ export function registerCheckoutSuite({checkout, directSuite}) {
       const page=await browser.newPage({viewport:web?{width:1380,height:900}:{width:390,height:844},hasTouch:!web,
         reducedMotion:'reduce',serviceWorkers:'block'});
       page.setDefaultTimeout(6000);
+      let shelfReads=0, openRequests=0;
       let phase,reads=0,singles=0,balances=0,sessions=0,proofs=0,reconnects=0;
       const captured=new Map();
       const startup=[];
@@ -42,6 +45,25 @@ export function registerCheckoutSuite({checkout, directSuite}) {
       const worker=String(await built('_worker.js'));
       assert.match(worker,/frame-ancestors/);
       assert.ok(worker.includes('"/wallet.js"'));
+      if (blind) {
+        assert.ok(worker.includes("media-src 'self'"));
+        const {default:handler}=await import('data:text/javascript;base64,'+Buffer.from(worker).toString('base64'));
+        const path='/realm-clips/v10-pulse-2000-2500-t2x2.mp4';
+        let forwarded;
+        const env={ASSETS:{fetch(req){
+          forwarded=req;
+          return new Response(new Uint8Array(16),{status:206,headers:{'content-range':'bytes 0-15/800'}});
+        }}};
+        const request=new Request(origin+path+'?download=1',{headers:{range:'bytes=0-15',cookie:'synthetic',authorization:'synthetic'}});
+        const r=await handler.fetch(request,env);
+        assert.equal(r.status,206);
+        assert.equal(r.headers.get('content-type'),'video/mp4');
+        assert.match(r.headers.get('content-disposition'),/^attachment; filename="A9-v10-pulse-/);
+        assert.equal(r.headers.get('access-control-allow-origin'),'https://web.telegram.org');
+        assert.equal(forwarded.url,origin+path);
+        assert.deepEqual([...forwarded.headers],[['range','bytes=0-15']]);
+        assert.equal((await handler.fetch(new Request(origin+'/realm-clips/unknown.mp4'),env)).status,404);
+      }
       assert.equal(JSON.parse(await built('tonconnect-manifest.json')).url,origin);
       assert.match(String(await built('wallet.js')),/sendTransaction/);
       assert.doesNotMatch(String(await built('live.js')),/test-env|isolatedCheckout|demo-data|__fakeWallet/);
@@ -64,7 +86,7 @@ export function registerCheckoutSuite({checkout, directSuite}) {
       });
       await page.exposeFunction('submitTest',tx=>{
         assert.equal(web,true);assert.equal(tx.from,api.wallet);assert.equal(tx.network,'-239');
-        assert.equal(tx.messages[0].amount,'1050000000');assert.equal(++submissions,1);
+        assert.equal(tx.messages[0].amount,blind?(directSuite?'19960000000':'2050000000'):'1050000000');assert.equal(++submissions,1);
         return {boc:'no broadcast'};
       });
       await page.route('**/*',async route=>{
@@ -91,6 +113,8 @@ export function registerCheckoutSuite({checkout, directSuite}) {
             await api.http('https://api.a9.lat'+path+url.search,{method:req.method(),headers,body:req.postData()??undefined});
           if(phase===undefined && read && res.ok) captured.set(urlKey,res.clone());
           let body=await res.text();
+          if(path==='/api/presale/boxes' && read) shelfReads++;
+          if(path==='/api/presale/boxes/open' && !read) openRequests++;
           if(path==='/api/auth/session') sessions++;
           if(path.startsWith('/api/user/')) balances++;
           const single=path.startsWith('/api/presale/delivery/');
@@ -119,14 +143,14 @@ export function registerCheckoutSuite({checkout, directSuite}) {
         catch {await route.abort().catch(()=>{});}
       });
       await page.goto(origin+'/?pay=1'+(web?'':'&theme=light&lang=en')+'#/market');
-      const chest=page.locator('[data-chest="chest_bronze"]');
+      const chest=page.locator(blind?'[data-chest="chest_v3_bronze"]':'[data-chest="chest_bronze"]');
       const account=page.locator('[data-wallet]');
       try {
         await page.locator('#app [data-action=refresh]').waitFor();
         // Keep the browser and isolated Worker's signature clocks aligned during checkout.
         await chest.waitFor();
         assert.deepEqual(startup.sort(),['GET /api/config','GET /api/config','GET /api/rounds','GET /api/rounds']);
-        assert.equal(await page.locator('[data-chest]').count(),6);
+        assert.equal(await page.locator('[data-chest]').count(),blind?4:6);
         await account.press('Enter');
         await account.filter({hasText:/UQ[\w-]{2}…[\w-]{4}/}).waitFor();
         if (web) {
@@ -143,8 +167,21 @@ export function registerCheckoutSuite({checkout, directSuite}) {
         }
         await snap('catalog');
         await chest.click();
+        if (blind) {
+          assert.equal(await page.locator('#modal .blind-odds tbody tr').count(),5);
+          if (web) {
+            await page.locator('.box-pick').getByRole('button',{name:String(quantity),exact:true}).click();
+            assert.equal(await page.locator('.box-pick output').innerText(),String(quantity));
+          }
+          const modal=page.locator('#modal');
+          await modal.locator('#bo-tab-odds').click();
+          await snap('odds');
+          await modal.locator('.bo-back').click();
+          if (web) assert.equal(await modal.locator('.box-pick output').innerText(),String(quantity));
+          else assert.equal(await modal.locator('.box-pick').count(),0,'Read-only Mini has no order controls');
+        }
         if(web && directSuite){
-          const reconnect = page.getByRole('button',{name:'连接钱包，继续购买 · 1.05 GRAM',exact:true});
+          const reconnect = page.getByRole('button',{name:'连接钱包，继续购买 · '+(blind?'19.96':'1.05')+' GRAM',exact:true});
           assert.equal(await reconnect.count(),1);
           assert.equal(await page.getByRole('button',{name:/立即购买/}).count(),0);
           assert.match(await page.locator('.direct-detail .m-final').innerText(),/网站已登录，钱包未连接.*本人确认付款/);
@@ -176,15 +213,28 @@ export function registerCheckoutSuite({checkout, directSuite}) {
           assert.equal(JSON.parse(await page.evaluate(()=>sessionStorage.getItem('a9.direct.v1'))).key,attempt.key,'retry must keep the original intent');
           await page.keyboard.press('Escape');
           await api.settle(order);
-          await page.locator('.instant-panel[data-state="done"]').waitFor({timeout:15000});
+          await page.locator(blind?'.instant-panel[data-state="stored"]':'.instant-panel[data-state="done"]').waitFor({timeout:15000});
           assert.equal(await page.evaluate(()=>sessionStorage.getItem('a9.direct.v1')),null,'settled attempt should clear only after delivery');
-          await page.locator('.instant-panel .moment-close').click();
+          if (blind) {
+            await snap('stored');
+            await page.locator('.instant-panel .box-actions .btn:not(.primary)').click();
+            await page.locator('.box-shelf .box-batch').waitFor();
+            assert.equal(new URL(page.url()).hash,'#/rewards?view=boxes');
+          } else await page.locator('.instant-panel .moment-close').click();
           captured.clear();
         } else if(web){
           await page.getByRole('button',{name:'创建订单'}).click();
           const review=page.locator('.tx-dialog');
           await review.waitFor();
-          assert.ok((await review.innerText()).includes('1.05 GRAM'));
+          assert.ok((await review.innerText()).includes(blind?'2.05 GRAM':'1.05 GRAM'));
+          const summary=await review.innerText();
+          assert.match(summary,/若已付款或结果不明，请勿再次付款/);
+          if (blind) {
+            assert.doesNotMatch(summary,/冲关所需 A9/);
+            assert.equal(summary.split('收款确认后存入金库').length,2);
+            assert.match(summary,/发货费只收一次/);
+            assert.doesNotMatch(summary,/自动开盒|每笔一盒/);
+          } else assert.match(summary,/冲关所需 A9/);
           assert.doesNotMatch(await review.innerText(),/重复付|重复支付/);
           await snap('review');
           await review.getByRole('button',{name:'复核并打开钱包'}).click();
@@ -200,7 +250,89 @@ export function registerCheckoutSuite({checkout, directSuite}) {
           await page.getByText('Ordering unavailable. Do not send funds.').waitFor();
           await page.keyboard.press('Escape');
         }
-        await page.locator('header a[href="#/rewards"]').click();
+        if (!blind || !web || !directSuite) await page.locator('header a[href="#/rewards"]').click();
+        if (blind) {
+          assert.equal(order.quantity,quantity);
+          assert.equal(order.deliveryFeeNano,'60000000');
+          await page.locator('.vault-tabs [data-view=boxes]').click();
+          const finishReveal=async()=>{
+            await page.locator('[data-a9-film] [data-all]').click();
+            await page.locator('[data-a9-film] [data-cue]').click();
+          };
+          const shelf=page.locator('.box-shelf');
+          const rows=shelf.locator('.box-record');
+          if (web) {
+            await shelf.locator('.box-batch').waitFor();
+            assert.equal(await shelf.locator('.box-slot').count(),quantity);
+            assert.equal(await rows.count(),0);
+            await snap('sealed');
+            const beforeOpen=shelfReads;
+            await shelf.locator('.box-slot').last().click();
+            await shelf.locator('.box-actions .primary').click();
+            await finishReveal();
+            await page.locator('.box-dialog .box-winnings').waitFor();
+            assert.match(await page.locator('.box-dialog').innerText(),/A9 待到账/);
+            await api.deliverBoxes();
+            for(let remaining=quantity-1;remaining>0;remaining--){
+              await page.waitForFunction(n=>document.querySelectorAll('.box-shelf .box-slot').length===n,remaining);
+              assert.equal(await shelf.locator('.box-batch .box-actions button').count(),1);
+              assert.equal(await page.locator('.realm-left b').innerText(),String(remaining));
+              await page.locator('.realm-next').click();
+              await finishReveal();
+              await page.locator('.box-dialog .box-winnings').waitFor();
+              assert.ok((await page.locator('.realm-receipt h2').innerText()).includes('第 '+(quantity-remaining)+' 个'));
+              await api.deliverBoxes();
+            }
+            assert.equal(await page.locator('.realm-next').count(),0);
+            assert.equal(openRequests,quantity);
+            assert.equal(shelfReads,beforeOpen,'no full shelf reads between consecutive verified serials');
+            await page.locator('.realm-done').click();
+            await page.locator('.refresh-vault').click();
+          }
+          await rows.first().waitFor();
+          await rows.last().getByText(web?'A9 已到账 · 冲关卡已入库':'A9 received · Cards in Vault').waitFor();
+          assert.equal(await rows.count(),quantity);
+          assert.equal(await shelf.locator('.box-slot').count(),0);
+          await rows.first().locator('.box-replay').click();
+          await finishReveal();
+          await page.locator('.box-dialog .box-winnings').waitFor();
+          assert.equal(await page.locator('.realm-next').count(),0);
+          await page.evaluate(()=>{
+            window.exportEvents=[];
+            Object.defineProperties(navigator,{
+              canShare:{value:({files})=>files.length===1 && files[0].type==='video/mp4'},
+              share:{value:async({files})=>exportEvents.push(['file',files[0].name,files[0].size])},
+            });
+            window.Telegram={WebApp:{
+              isVersionAtLeast:()=>true,
+              downloadFile:(params,done)=>{exportEvents.push(['save',params.url]);done(false);},
+              shareToStory:url=>exportEvents.push(['story',url])
+            }};
+          });
+          await page.locator('.realm-video').click();
+          const cut=await page.locator('.realm-export video').evaluate(v=>v.src);
+          assert.ok(cut.startsWith(origin+'/realm-clips/v10-pulse-') && cut.endsWith('.mp4'));
+          assert.ok(!cut.includes(order.orderId) && !cut.includes('?'));
+          assert.deepEqual(await page.evaluate(()=>exportEvents),[]);
+          await page.locator('.realm-share:enabled').click();
+          await page.locator('.realm-save').click();
+          await page.locator('.realm-story').click();
+          const [file,download,story]=await page.evaluate(()=>exportEvents);
+          assert.deepEqual(file,['file','A9-'+cut.split('/').pop(),(await built(new URL(cut).pathname.slice(1))).length]);
+          assert.deepEqual(download,['save',cut+'?download=1']);
+          assert.deepEqual(story,['story',cut]);
+          await page.locator('.realm-export .circle').click();
+          await page.locator('.realm-receipt .primary').click();
+          assert.equal(submissions,1);
+          await snap('received');
+          assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
+          await page.locator('[data-wallet]').click();
+          await page.getByRole('button',{name:web?'断开当前连接':'Disconnect'}).click();
+          await page.locator('.tx-private').getByText(web?'连接钱包':'Connect wallet').waitFor();
+          assert.equal(await rows.count(),0);
+          await page.close();
+          continue;
+        }
         await page.getByText(web?'已收到 A9 和冲关卡':'Received · Cards issued').waitFor();
         await page.locator('[title="1,000.000000001 A9"]').filter({hasText:'≈1,000 A9'}).first().waitFor();
         await snap('vault');
@@ -282,7 +414,8 @@ export function registerCheckoutSuite({checkout, directSuite}) {
         const delivery=page.locator('.instant-panel[data-state=done]');
         await delivery.waitFor();
         assert.match(await delivery.innerText(),/1,500/);
-        assert.match(await delivery.innerText(),/T2 × 3/);
+        assert.deepEqual(await delivery.locator('.realm-card .realm-tier').allTextContents(),['T2']);
+        assert.deepEqual(await delivery.locator('.realm-card .realm-count').allTextContents(),['× 3']);
         assert.equal(await delivery.locator('.moment-art').count(),0);
         await delivery.locator('.moment-close').click();
         const completed=reads;
@@ -298,7 +431,7 @@ export function registerCheckoutSuite({checkout, directSuite}) {
         captured.clear();
         assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
         await page.locator('[data-wallet]').click();
-        await page.getByRole('button',{name:web?'断开连接':'Disconnect'}).click();
+        await page.getByRole('button',{name:web?'断开当前连接':'Disconnect'}).click();
         await page.locator('.tx-private').getByText(web?'连接钱包':'Connect wallet').waitFor();
         const loggedOut=[reads,balances,sessions];
         await visible(true);
@@ -315,6 +448,8 @@ export function registerCheckoutSuite({checkout, directSuite}) {
     assert.deepEqual(errors,[]);
     await writeFile(join(evidence,'transactions.json'),JSON.stringify(manifest,null,2)+'\n');
   });
+
+  if (blind) return; // Shared provider checks run once for each existing checkout suite.
 
   // Exercise the real bundled wallet picker. Intercept every request and wallet
   // link locally. Do not log a link, complete a connection or submit a transaction.

@@ -1,14 +1,16 @@
 import {directRunnerStatements} from '../../backend/src/direct-runner-statements.mjs';
+import {chestJobRecoveryStatements} from '../../backend/src/chest-job-recovery-statements.mjs';
 
 const capabilities = new Set(['direct_authorizations','direct_receipts','direct_refunds','direct_scan_proofs']);
 const directQueries = new Map(Object.values(directRunnerStatements).map(sql => [sql, sql.split('?').length-1]));
+const recoveryQueries = new Set([chestJobRecoveryStatements.historical, chestJobRecoveryStatements.blind]);
 
 // Only invoked by the named container's private outbound intercept. No route, URL,
 // binding name or account identifier is supplied by the caller.
 const tables = new Set((
   'runner_heartbeats runner_leases chain_scan_cursors hot_wallet_inventory_cursors hot_wallet_payout_debits '+
   'presale_orders presale_order_reservations presale_gram_reservations presale_inbound_txs presale_payouts '+
-  'presale_referral_credits promo_budget_ledger user_chests chest_open_credits chest_assists '+
+  'presale_box_items presale_box_openings presale_referral_credits promo_budget_ledger user_chests chest_open_credits chest_assists '+
   'quest_cards quest_card_events quest_card_chest_jobs quest_card_chest_drop_plans quest_card_batch_caps '+
   'quest_card_supply_budgets quest_card_supply_reservations quest_card_promo_jobs quest_card_promo_quotas '+
   'round_card_supply_caps user_progression tg_broadcast_events'
@@ -28,6 +30,9 @@ function allowed({sql,params}, mode, network) {
       || sql === 'UPDATE runner_leases SET lease_until = lease_until WHERE 0');
   }
   if (mode !== 'live') return false;
+  // Only exhausted-job reconciliation may read transfer and fusion evidence.
+  // Keep arbitrary CTEs, listings and paid intents outside the general allowlist.
+  if (recoveryQueries.has(sql)) return params.length === 26;
   if (network === 'mainnet') {
     if (directQueries.get(sql) === params.length) return true;
     if (sql === "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1"

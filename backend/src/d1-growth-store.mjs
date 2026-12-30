@@ -4,7 +4,7 @@ import { bindSql } from './d1-statement.mjs';
 import { parseOptionalBigInt } from './runtime-utils.mjs';
 import {
   rewardForWarmupRank,
-  SocialError,
+  SocialError, checkTeamGroup, assertTeamBinding,
   TEAM_SWITCH_COOLDOWN_SEC,
   DEFAULT_WARMUP_ROUND_CONFIG,
   WARMUP_INTENT_A9_ESTIMATE,
@@ -32,7 +32,7 @@ import {
   buildProgressionSummary,
 } from './growth-engine.mjs';
 import { PresaleEngine, REFERRAL_BPS } from './presale-hotwallet.mjs';
-import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
+import { ALL_CHEST_CATALOG, CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
 import { D1PromoBudgetLedger } from './promo-budget.mjs';
 import { ensurePromoBalance } from './d1-promo-store.mjs';
 import { storedWallets, walletLookup, matchesWallet, walletForms } from './wallet-lookup.mjs';
@@ -234,12 +234,19 @@ export class D1SocialStore {
 
   // Membership, captain ownership and both roster counts change together. The
   // conflict check runs against the row at write time, including on a replay.
-  async _enroll(teamId, walletAddress, nowSec, group = null, referral = null) {
+  async _enroll(teamId, walletAddress, nowSec, group = null, referral = null, verifiedGroup = null) {
     if (!teamId || typeof teamId === 'object') throw new SocialError('TEAM_NOT_FOUND', '战队不存在，请核对队号');
-    const prev = await this._member(walletAddress);
-    const guard = group
+    const guardArgs = group ? [walletForms(walletAddress)] : [];
+    let guard = group
       ? `NOT EXISTS (SELECT 1 FROM team_groups WHERE team_id = ? AND NOT ${matchesWallet('captain_wallet')})`
       : 'EXISTS (SELECT 1 FROM team_groups WHERE team_id = ?)';
+    if (verifiedGroup !== null) {
+      assertTeamBinding(teamId, verifiedGroup);
+      guard = `EXISTS (SELECT 1 FROM team_groups WHERE team_id = ? AND bind_status = 'bound'
+        AND tg_chat_id = ? AND tg_group_handle = ? AND ${matchesWallet('captain_wallet')})`;
+      guardArgs.push(verifiedGroup.tgChatId, verifiedGroup.tgGroupHandle, walletForms(verifiedGroup.captainWallet));
+    }
+    const prev = await this._member(walletAddress);
     const statements = [bindSql(this.db,
       `INSERT INTO team_members (wallet_address, team_id, joined_at)
        SELECT ?, ?, ? WHERE ${guard}
@@ -247,12 +254,12 @@ export class D1SocialStore {
          team_id = excluded.team_id,
          joined_at = CASE WHEN team_id = excluded.team_id AND joined_at > 0 THEN joined_at ELSE excluded.joined_at END
        WHERE team_id = excluded.team_id OR (team_id = ? AND (joined_at <= 0 OR joined_at <= ?))`,
-      prev?.wallet_address || addressKey(walletAddress), teamId, nowSec, teamId, ...(group ? [walletForms(walletAddress)] : []),
+      prev?.wallet_address || addressKey(walletAddress), teamId, nowSec, teamId, ...guardArgs,
       prev?.team_id ?? null, nowSec - TEAM_SWITCH_COOLDOWN_SEC)];
 
     if (group) {
       const { name, tgGroupHandle, tgChatId } = group;
-      const submitted = Boolean(tgGroupHandle);
+      const submitted = tgGroupHandle || tgChatId;
       statements.push(bindSql(this.db,
         `INSERT INTO team_groups
            (team_id, name, captain_wallet, tg_group_handle, tg_chat_id, bind_status, member_count, created_at, updated_at)
@@ -260,9 +267,10 @@ export class D1SocialStore {
          ON CONFLICT(team_id) DO UPDATE SET
            name = COALESCE(?, name),
            ${submitted ? `tg_group_handle = excluded.tg_group_handle, tg_chat_id = excluded.tg_chat_id,
-           bind_status = 'verifying',` : ''}
+           bind_status = CASE WHEN bind_status = 'bound' AND tg_chat_id = excluded.tg_chat_id
+               AND tg_group_handle IS excluded.tg_group_handle THEN 'bound' ELSE 'verifying' END,` : ''}
            updated_at = excluded.updated_at`,
-        teamId, name || teamId, walletAddress, tgGroupHandle || null, submitted ? tgChatId : null,
+        teamId, name || teamId, walletAddress, tgGroupHandle || null, tgChatId || null,
         submitted ? 'verifying' : 'unbound', nowSec, nowSec, name || null));
     }
 
@@ -279,6 +287,9 @@ export class D1SocialStore {
     const team = results.at(-1).results[0];
     if (group && team && addressKey(team.captain_wallet) !== addressKey(walletAddress)) {
       throw new SocialError('NOT_CAPTAIN', 'only captain can bind TG group');
+    }
+    if (verifiedGroup !== null && !changes(results[0])) {
+      assertTeamBinding(teamId, verifiedGroup, team ? this._teamView(team) : null);
     }
     if (!group && !team) throw new SocialError('TEAM_NOT_FOUND', '战队不存在，请核对队号');
     if (!changes(results[0])) throw new SocialError('TEAM_SWITCH_COOLDOWN', '更换战队需间隔 7 天冷却期');
@@ -298,74 +309,49 @@ export class D1SocialStore {
     if (!cur.tg_group_handle && !cur.tg_chat_id) {
       throw new SocialError('BAD_REQUEST', 'no Telegram group handle submitted for verification');
     }
-    if (typeof telegramVerifier !== 'function') {
-      return {
-        teamId: cur.team_id,
-        name: cur.name,
-        captainWallet: cur.captain_wallet,
-        tgGroupHandle: cur.tg_group_handle || null,
-        tgChatId: cur.tg_chat_id || null,
-        bindStatus: cur.bind_status,
-        memberCount: Number(cur.member_count || 1),
-        createdAt: Number(cur.created_at),
-        updatedAt: Number(cur.updated_at),
-      };
-    }
-
-    const check = await telegramVerifier({
+    const check = await checkTeamGroup(telegramVerifier, {
       teamId,
       tgGroupHandle: cur.tg_group_handle,
       tgChatId: cur.tg_chat_id,
       telegramUserId,
     });
 
-    if (!check?.botInGroup || !check?.chatId) {
-      const nextStatus = cur.bind_status === 'bound' ? 'expired' : 'verifying';
+    const sameGroup = 'team_id = ? AND tg_chat_id IS ? AND tg_group_handle IS ?';
+    const submitted = [teamId, cur.tg_chat_id, cur.tg_group_handle];
+    if (!check.botInGroup || !check.chatId || !check.operatorIsAdmin) {
       await bindSql(this.db,
-        'UPDATE team_groups SET bind_status = ?, updated_at = ? WHERE team_id = ?',
-        nextStatus, nowSec, teamId).run();
-      throw new SocialError('BOT_NOT_IN_GROUP', '机器人尚未加入该群组或无访问权限');
-    }
-
-    const canonicalChatId = String(check.chatId);
-    const conflict = await bindSql(this.db,
-      "SELECT team_id FROM team_groups WHERE tg_chat_id = ? AND bind_status = 'bound' AND team_id != ? LIMIT 1",
-      canonicalChatId, teamId).first();
-    if (conflict) {
-      throw new SocialError('GROUP_ALREADY_BOUND', '该 Telegram 群组已被其他战队绑定');
-    }
-
-    if (!check.operatorIsAdmin) {
-      if (cur.bind_status === 'bound') {
-        await bindSql(this.db,
-          "UPDATE team_groups SET bind_status = 'expired', updated_at = ? WHERE team_id = ?",
-          nowSec, teamId).run();
-      }
+        `UPDATE team_groups SET bind_status = 'expired', updated_at = ? WHERE ${sameGroup} AND bind_status = 'bound'`,
+        nowSec, ...submitted).run();
+      if (!check.botInGroup || !check.chatId) throw new SocialError('BOT_NOT_IN_GROUP', '机器人尚未加入该群组或无访问权限');
       throw new SocialError('NOT_GROUP_ADMIN', '操作者不是该 Telegram 群组的管理员');
     }
 
-    const nextHandle = check.groupHandle ? String(check.groupHandle) : (cur.tg_group_handle || null);
+    const canonicalChatId = String(check.chatId);
+    const nextHandle = Object.hasOwn(check, 'groupHandle') ? check.groupHandle || null : cur.tg_group_handle;
     const nextTgMembers = Number.isFinite(Number(check.tgMemberCount)) ? Number(check.tgMemberCount) : Number(cur.tg_member_count || 0);
-    await bindSql(this.db,
-      "UPDATE team_groups SET tg_chat_id = ?, tg_group_handle = ?, bind_status = 'bound', tg_member_count = ?, updated_at = ? WHERE team_id = ?",
-      canonicalChatId, nextHandle, nextTgMembers, nowSec, teamId).run();
+    const updated = await bindSql(this.db,
+      `UPDATE team_groups SET tg_chat_id = ?, tg_group_handle = ?, bind_status = 'bound', tg_member_count = ?, updated_at = ?
+       WHERE ${sameGroup} AND (bind_status != 'expired' OR ? = 'expired') AND NOT EXISTS (
+         SELECT 1 FROM team_groups WHERE tg_chat_id = ? AND bind_status = 'bound' AND team_id != ?
+       ) RETURNING *`, canonicalChatId, nextHandle, nextTgMembers, nowSec, ...submitted, cur.bind_status, canonicalChatId, teamId).first();
+    if (!updated) {
+      const conflict = await bindSql(this.db,
+        "SELECT team_id FROM team_groups WHERE tg_chat_id = ? AND bind_status = 'bound' AND team_id != ? LIMIT 1",
+        canonicalChatId, teamId).first();
+      if (conflict) throw new SocialError('GROUP_ALREADY_BOUND', '该 Telegram 群组已被其他战队绑定');
+      throw new SocialError('GROUP_CHANGED', '目标群已更改，请刷新后重试');
+    }
 
-    return {
-      teamId: cur.team_id,
-      name: cur.name,
-      captainWallet: cur.captain_wallet,
-      tgGroupHandle: nextHandle,
-      tgChatId: canonicalChatId,
-      bindStatus: 'bound',
-      memberCount: Number(cur.member_count || 1),
-      tgMemberCount: nextTgMembers,
-      createdAt: Number(cur.created_at),
-      updatedAt: nowSec,
-    };
+    return this._teamView(updated);
   }
 
-  async joinTeam({ teamId, walletAddress, referrerId = null, aliases = [] }, nowSec = Math.floor(Date.now() / 1000)) {
-    return this._enroll(teamId, walletAddress, nowSec, null, referrerId ? {referrerId, aliases} : null);
+  async joinTeam({ teamId, walletAddress, referrerId = null, aliases = [], verifiedGroup = null }, nowSec = Math.floor(Date.now() / 1000)) {
+    return this._enroll(teamId, walletAddress, nowSec, null, referrerId ? {referrerId, aliases} : null, verifiedGroup);
+  }
+
+  async getTeamById(teamId) {
+    const team = await bindSql(this.db, 'SELECT * FROM team_groups WHERE team_id = ?', teamId).first();
+    return team ? this._teamView(team) : null;
   }
 
   async getTeamByWallet(walletAddress) {
@@ -1433,7 +1419,7 @@ export class D1PredictionEngine {
     if (qualified !== true) {
       throw new GrowthError(
         'ACTIVATION_REQUIREMENT_UNMET',
-        '请先在宝箱商城购任意宝箱（0.99 GRAM 起）、链上锁仓，或直邀 1 位好友购箱后再激活',
+        '请先在商城完成购买、链上锁仓，或直邀 1 位好友完成购买后再激活',
       );
     }
     if (!promoEngine || promoEngine.db !== this.db) {
@@ -2178,8 +2164,12 @@ export async function reconcileLegacyPresaleOrders(db, nowSec = Math.floor(Date.
 
 // Fixed, internal catalog only. No order or user data is interpolated in SQL.
 const mallPacks = Object.values(CHEST_MALL_CATALOG);
-const knownSku = mallPacks.map(({ skuId }) => `sku_id = '${skuId}'`).join(' OR ');
-const mallCounts = mallPacks.map(({ tier, skuId }) => `COUNT(*) FILTER (WHERE sku_id = '${skuId}') AS ${tier}`).join(', ');
+const versionedPacks = Object.values(ALL_CHEST_CATALOG);
+const knownSku = versionedPacks.map(({ skuId }) => `sku_id = '${skuId}'`).join(' OR ');
+const mallCounts = mallPacks.map(({ tier }) => {
+  const matches = versionedPacks.filter(p => p.tier === tier).map(p => `sku_id = '${p.skuId}'`);
+  return `COUNT(*) FILTER (WHERE ${matches.join(' OR ')}) AS ${tier}`;
+}).join(', ');
 // A CASE uses direct comparisons. An IN list builds a temporary index that
 // adds a read per matching order in the local D1 engine.
 // A price pair proves decimal syntax only. The order SKU still decides
@@ -2191,7 +2181,7 @@ const plainAmounts = `bonus_a9_raw = '0' AND refund_ton_nano = '0' AND CASE ton_
 /** D1-backed presale engine (production). Constructor options match PresaleHotWalletEngine + `db`. */
 export class D1PresaleStore extends PresaleEngine {
   constructor({ db, ...opts }) {
-    super({ ...opts, repo: new D1PresaleRepo({ db }) });
+    super({ ...opts, repo: new D1PresaleRepo({ db, businessNetwork: opts.businessNetwork }) });
   }
 
   // Return a usable inventory only if this wallet has no pending BOOST repair.
@@ -2232,7 +2222,7 @@ export class D1PresaleStore extends PresaleEngine {
       AND NOT EXISTS (SELECT 1 FROM user_chests WHERE owner_user_id = ?
         AND source = 'SHOP_BOOST' AND order_id IS NOT NULL) THEN 0 ELSE order_id END` : 'order_id';
     const args = group ? [inventoryOwner, key, inventoryOwner, key] : beforeRecovery ? [key, key] : [key];
-    const item = `json_array(${id}, ${state}, sku_id, ton_nano, a9_amount_raw, bonus_a9_raw, refund_ton_nano,
+    const item = `json_array(${id}, ${state}, sku_id, ton_nano, a9_amount_raw, CASE WHEN status='BOX_STORED' THEN '0' ELSE bonus_a9_raw END, refund_ton_nano,
                              CASE WHEN wallet_key IS NULL THEN wallet_address ELSE 1 END)`;
     // Count only unlinked INSTANT orders. Exact catalog prices take the short
     // path. Other digit-only amounts also need no BigInt conversion for counts.
@@ -2269,7 +2259,7 @@ export class D1PresaleStore extends PresaleEngine {
     // applying individual checks, even for legacy wallets belonging to others.
     if (group) {
       for (const fields of rows) {
-        const tier = CHEST_MALL_CATALOG[fields?.[2]]?.tier;
+        const tier = ALL_CHEST_CATALOG[fields?.[2]]?.tier;
         if (tier) {
           if (!Number.isSafeInteger(totals[tier]) || totals[tier] < 1) return null;
           totals[tier]--;
@@ -2311,13 +2301,13 @@ export class D1PresaleStore extends PresaleEngine {
             }
           }
         }
-        const tier = CHEST_MALL_CATALOG[skuId || CHEST_MALL_NANO_TO_SKU[tonNano]]?.tier;
+        const tier = ALL_CHEST_CATALOG[skuId || CHEST_MALL_NANO_TO_SKU[tonNano]]?.tier;
         if (!tier || legacyTiers.get(orderId) !== tier) return null;
       } else if (status !== 'COMPLETED') continue;
       if (group && orderId === 0) {
         // Distinct amounts need separate validation but not separate JS records.
         if (owner !== 1 || status !== 'COMPLETED') return null;
-        const tier = CHEST_MALL_CATALOG[skuId || CHEST_MALL_NANO_TO_SKU[tonNano]]?.tier;
+        const tier = ALL_CHEST_CATALOG[skuId || CHEST_MALL_NANO_TO_SKU[tonNano]]?.tier;
         if (tier) totals[tier]++;
       } else orders.push({ orderId, status: 'COMPLETED', skuId, tonNano });
     }

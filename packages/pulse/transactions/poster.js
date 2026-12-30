@@ -1,5 +1,6 @@
+import {realmIndex} from '../js/realm-art.js';
+import {isBlind,blindLabel} from '../js/blind-box.js';
 import {a9Display,raw} from '../js/money.js';
-import qr from '../js/vendor/qrcode.mjs';
 import {panel} from './milestones.js';
 import {icon} from '../js/primitives.js';
 
@@ -10,161 +11,129 @@ async function localImage(path) {
   return image;
 }
 
-// Draw whole modules with a four-module white quiet zone. No logo over the code.
-function scanCode(ctx,link) {
-  const matrix=qr(0,'H');
-  matrix.addData(link);
-  matrix.make();
-  const n=matrix.getModuleCount(), unit=Math.floor(333/(n+8));
-  const left=777-Math.floor(n*unit/2),top=1182-Math.floor(n*unit/2);
-  ctx.fillStyle='#fff';
-  ctx.beginPath();
-  ctx.roundRect(606,1011,342,342,26);
-  ctx.fill();
-  ctx.fillStyle='#04090C';
-  for(let i=0;i<n;i++) for(let j=0;j<n;j++) {
-    if(matrix.isDark(i,j))ctx.fillRect(left+j*unit,top+i*unit,unit,unit);
-  }
-}
-
 const metals=['bronze','silver','gold','platinum','diamond','legendary'];
 export function posterOffer(t,sku) {
   const index=metals.indexOf(sku?.tier);
-  const name=t(sku?.zh,sku?.en),cards=t(sku?.guaranteedCardsZh,sku?.guaranteedCardsEn);
-  if (index<0 || sku.skuId!=='chest_'+sku.tier || ![name,cards].every(x=>typeof x==='string' && x.trim()) ||
+  const blind=isBlind(sku);
+  const name=t(sku?.zh,sku?.en),cards=blind?blindLabel(sku,t):t(sku?.guaranteedCardsZh,sku?.guaranteedCardsEn);
+  if (index<0 || !blind && sku.skuId!=='chest_'+sku.tier || ![name,cards].every(x=>typeof x==='string' && x.trim()) ||
       ![sku.baseA9Raw,sku.priceNano,sku.deliveryFeeNano,sku.totalPayNano].every(n=>
         ['bigint','string'].includes(typeof n) && /^(0|[1-9]\d{0,35})$/.test(n)) ||
       BigInt(sku.baseA9Raw)===0n || BigInt(sku.priceNano)===0n ||
       BigInt(sku.priceNano)+BigInt(sku.deliveryFeeNano)!==BigInt(sku.totalPayNano)) return null;
-  return {index,name,cards,amount:a9Display(sku.baseA9Raw),price:raw(sku.priceNano),total:raw(sku.totalPayNano)};
+  const range=blind ? raw(sku.baseA9Raw)+' – '+raw(sku.maxA9Raw) : '';
+  return {index,name,cards,...(blind?{blind:true}:{}),amount:blind?{text:range,exact:range+' A9'}:a9Display(sku.baseA9Raw),price:raw(sku.priceNano),total:raw(sku.totalPayNano)};
 }
 
-export async function invitePoster(t,code,link,sku) {
+export async function invitePoster(t,code,link,sku,valid) {
   const offer=sku && posterOffer(t,sku);
   if (sku && !offer) throw Error('Unavailable catalog entry');
-  const [mark,foil]=await Promise.all([localImage('/mark.svg'),localImage(offer?'/chests/cases.webp':'/foil/levels.webp')]);
-  const canvas=document.createElement('canvas');
-  canvas.width=1080;
-  canvas.height=1440;
-  canvas.setAttribute('aria-label',t('A9 邀请海报','A9 invitation'));
-  const ctx=canvas.getContext('2d');
-  const lime='#31F92E', ink='#04090C',white='#f6fff9';
-  const font='Rubik, "PingFang SC", system-ui, sans-serif';
-  function text(value,x,y,size,color=white,weight=600,width=950) {
-    ctx.fillStyle=color;
-    ctx.font=weight+' '+size+'px '+font;
-    ctx.fillText(value,x,y,width);
-  }
-  ctx.fillStyle=ink;
-  ctx.fillRect(0,0,1080,1440);
-  const haze=ctx.createRadialGradient(550,690,10,550,690,660);
-  haze.addColorStop(0,'#21883e');
-  haze.addColorStop(.54,'#063226');
-  haze.addColorStop(1,ink);
-  ctx.fillStyle=haze;
-  ctx.fillRect(0,0,1080,1440);
-  ctx.lineWidth=1.4;
-  for(let i=0;i<34;i++) {
-    ctx.strokeStyle='rgba(117,255,130,'+(.28-i*.007)+')';
-    ctx.beginPath();
-    ctx.ellipse(545,792,400+i*23,90+i*10,-.19,0,Math.PI*2);
-    ctx.stroke();
-  }
-  ctx.drawImage(mark,64,54,102,102);
-  text('A9',183,130,65);
-  text('a9.lat',900,116,31,lime,650,132);
-  ctx.textAlign='center';
-  if (offer) {
-    // Canvas text is literal (including any HTML metacharacters). Never parse SKU markup.
-    const {name,cards,amount,price,total,index}=offer;
-    canvas.title=name+' · '+amount.exact;
-    canvas.setAttribute('aria-label',[name,amount.exact,cards,total+' GRAM'].join(' · '));
-    text(name,540,274,104,white,750,900);
-    text(t('箱价 ','Price ')+price+' GRAM',540,352,52,lime,650);
-    const w=foil.naturalWidth/3,h=foil.naturalHeight/2;
-    ctx.save();
-    ctx.shadowColor='#04090caa';
-    ctx.shadowBlur=36;
-    ctx.shadowOffsetY=24;
-    ctx.imageSmoothingQuality='high';
-    ctx.drawImage(foil,index%3*w,Math.floor(index/3)*h,w,h,295,352,490,408);
-    ctx.restore();
-    text(t('实收 ','Receive ')+amount.text+' A9',540,820,78,lime,740,925);
-    text(t('固定赠卡  ','Included  ')+cards,540,898,48,white,600,934);
-  } else {
-    text(t('免费领 20 张','Claim 20 free'),540,300,132,lime,800);
-    text(t('A9 冲关卡','A9 Quest Cards'),540,435,126);
-    for(const turn of [-1,1,0]) {
-      ctx.save();
-      ctx.translate(540+turn*207,700+Math.abs(turn)*58);
-      ctx.rotate(turn*.41-.07);
-      const silver=ctx.createLinearGradient(-145,-200,145,200);
-      ['#bbc8d2','#ffffff','#c1cdd4','#9eafb8','#e8f1f6'].forEach((c,i)=>silver.addColorStop(i/4,c));
-      ctx.fillStyle=silver;
-      ctx.shadowColor='#00141099';
-      ctx.shadowBlur=54;
-      ctx.shadowOffsetY=25;
-      ctx.beginPath();
-      ctx.roundRect(-154,-212,308,424,32);
-      ctx.fill();
-      ctx.shadowColor='transparent';
-      ctx.clip();
-      ctx.strokeStyle='#42545a42';
-      for(let i=0;i<43;i++){
-        ctx.beginPath();
-        ctx.ellipse(95,20,60+i*11,44+i*8,-.58,0,Math.PI*2);
-        ctx.stroke();
-      }
-      ctx.drawImage(mark,65,-184,58,58);
-      ctx.drawImage(foil,0,0,160,160,-107,-96,214,214);
-      text('T1',-85,-125,60,ink,800);
-      text('100 A9',0,166,39,ink,750);
-      ctx.restore();
-    }
-  }
-  ctx.fillStyle=ink;
-  ctx.beginPath();
-  ctx.roundRect(46,969,988,423,48);
-  ctx.fill();
-  ctx.strokeStyle='#385146';
-  ctx.stroke();
-  ctx.textAlign='left';
-  text(t('100 亿固定总量 · 永不增发','10B fixed supply · No more minting'),90,1065,34,white,600,493);
-  text(t('专属邀请码','INVITE CODE'),90,1153,29,'#a1b8ae',550);
-  text(code,86,1250,91,lime,750,487);
-  const foot=offer ? t('含配送费共 ','Incl. delivery · ')+offer.total+' GRAM'
-    : t('扫码领取 · 以剩余额度为准','Scan to claim · Subject to availability');
-  text(foot,90,1320,29,white,500,486);
-  scanCode(ctx,link);
-  return canvas;
+  // Load together with the two existing image reads. Never prefetch on a
+  // wallet or team visit. A retry needs a new module identity in WebViews
+  // that retain failed imports. Fragments do not change the HTTP request.
+  const realm=realmIndex(sku?.skuId);
+  const [{drawPoster},mark,foil]=await Promise.all([
+    artwork(),localImage('/mark.svg'),localImage(realm>=0?'/chests/realm-'+realm+'.webp':offer?'/chests/cases.webp':'/foil/crystal.webp')
+  ]);
+  if (valid && !valid())return;
+  return drawPoster(t,code,link,offer,mark,foil,realm>=0);
+}
+
+let art,attempt=0;
+function artwork() {
+  const path='./poster-art.js';
+  return art??=(attempt ? import(path+'#'+attempt) : import('./poster-art.js')).catch(error=>{
+    art=undefined;
+    attempt++;
+    throw error;
+  });
 }
 
 export async function openPoster(t,code,link,valid,sku) {
-  const canvas=await invitePoster(t,code,link,sku);
-  const file=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
-  if (!file || !valid()) return;
-  const name='A9-'+(sku?sku.tier+'-':'')+code+'.png';
-  const dialog=panel(t,t('邀请海报','Invitation poster'),'poster');
-  const url=URL.createObjectURL(file);
-  dialog.addEventListener('close',()=>URL.revokeObjectURL(url),{once:true});
-  const buttons=document.createElement('div');
-  const download=document.createElement('a');
-  download.href=url;
-  download.download=name;
-  download.className='btn primary';
-  download.innerHTML=icon('download',17)+t('下载 PNG','Save PNG');
-  buttons.append(download);
-  const share={files:[new File([file],name,{type:'image/png'})]};
-  if(navigator.share && navigator.canShare?.(share)) {
-    const send=document.createElement('button');
-    send.className='btn';
-    send.innerHTML=icon('share',17)+t('分享海报','Share');
-    send.onclick=async()=>{
-      try {await navigator.share(share);}
-      catch(e){if(e.name!=='AbortError')send.textContent=t('请下载后分享','Save first');}
-    };
-    buttons.append(send);
+  const canvas=await invitePoster(t,code,link,sku,valid);
+  if (!canvas)return;
+  let file;
+  try {
+    if(!valid())return;
+    file=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+  } finally {
+    canvas.width=canvas.height=0;
   }
-  dialog.append(canvas,buttons);
-  dialog.showModal();
+  if(!valid())return;
+  if(!file)throw Error('PNG');
+  const name='A9-'+(sku?sku.tier+'-':'')+code+'.png';
+  const mobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints>0 && (navigator.platform==='MacIntel' || matchMedia('(pointer:coarse)').matches));
+  const apple=/iPhone|iPad|iPod|Mac/i.test(navigator.userAgent);
+  const image=new Image();
+  image.alt=canvas.getAttribute('aria-label');
+  // The release policy allows data images. A blob preview is blocked by some WebViews.
+  let dialog,url;
+  const dispose=()=>{image.removeAttribute('src'); if(url) URL.revokeObjectURL(url);};
+  try {
+    image.src=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result);
+      reader.onerror=reject;
+      reader.readAsDataURL(file);
+    });
+    await image.decode();
+    if(!valid())return dispose();
+    dialog=panel(t,t('邀请海报','Invitation poster'),'poster');
+    dialog.addEventListener('close',dispose,{once:true});
+    const buttons=document.createElement('div');
+    const hint=document.createElement('p');
+    hint.setAttribute('role','status');
+    const saveTip=apple?t('在系统菜单中选「存储图像」','Choose “Save Image” in the share sheet'):
+      t('在系统菜单中选择相册或保存图片','Choose your gallery or Save image');
+    const hold=t('长按上方图片即可保存。若没有选项，请在系统浏览器打开。','Touch and hold the image to save. If unavailable, open in your browser.');
+    let share;
+    try {
+      const data={files:[new File([file],name,{type:'image/png'})]};
+      if(navigator.share && navigator.canShare?.(data))share=data;
+    } catch {} // Some embedded browsers expose only part of the file sharing API.
+    function action(save) {
+      const button=document.createElement('button');
+      button.className=save?'btn primary':'btn';
+      button.innerHTML=icon(save?'download':'share',17)+(save?t('保存到相册','Save to Photos'):t('分享海报','Share poster'));
+      button.onclick=async()=>{
+        if(!dialog.open || !valid(dialog))return dialog.close();
+        if(!share){
+          hint.textContent=save?hold:t('长按图片分享，或保存后发送给朋友。','Hold the image to share, or save and send it.');
+          return;
+        }
+        if(buttons.hasAttribute('aria-busy'))return;
+        buttons.setAttribute('aria-busy','true');
+        hint.textContent=save?saveTip:t('请选择分享方式。','Choose how to share.');
+        try {
+          await navigator.share(share);
+          hint.textContent=save?t('请在相册中查看。','Check your photos.'):'';
+        } catch(e){
+          hint.textContent=e?.name==='AbortError'?t('已取消，可重新选择。','Canceled. Try again anytime.'):
+            mobile?hold:t('请先下载图片再分享。','Download the image to share it.');
+        } finally {buttons.removeAttribute('aria-busy');}
+      };
+      buttons.append(button);
+    }
+    if(mobile) {
+      action(true);
+      hint.textContent=share?saveTip:t('长按海报可保存高清原图。','Touch and hold the poster to save the full image.');
+    } else {
+      const download=document.createElement('a');
+      download.href=url=URL.createObjectURL(file);
+      download.download=name;
+      download.className='btn primary';
+      download.innerHTML=icon('download',17)+t('下载 PNG','Download PNG');
+      download.onclick=e=>{if(!dialog.open || !valid(dialog)){e.preventDefault();dialog.close();}};
+      buttons.append(download);
+    }
+    if(mobile || share)action(false);
+    const title=document.createElement('h3');
+    title.textContent=dialog.getAttribute('aria-label');
+    const dimensions=document.createElement('small');
+    dimensions.textContent='PNG · '+image.naturalWidth+' × '+image.naturalHeight;
+    title.append(dimensions);
+    dialog.append(title,image,buttons,hint);
+    dialog.showModal();
+  } catch(e){dialog?.remove();dispose();throw e;}
 }

@@ -429,6 +429,10 @@ test('F-04: old prod release 0001 -> 0002 -> 0003 -> 0004 upgrade preserves data
   const incremental = readFileSync(join(BACKEND_ROOT, 'migrations/0050_v175_round_oracle.sql'), 'utf8');
   prod.exec(incremental);
   base.exec(incremental);
+  const vault = readFileSync(join(BACKEND_ROOT, 'migrations/0051_presale_box_vault.sql'), 'utf8') +
+    readFileSync(join(BACKEND_ROOT, 'migrations/0052_presale_box_reward_id.sql'), 'utf8');
+  prod.exec(vault);
+  base.exec(vault);
   const { db: mig } = migratedReferenceDb(BACKEND_ROOT);
 
   const snapProd = schemaSnapshot(prod);

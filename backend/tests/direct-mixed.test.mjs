@@ -140,7 +140,7 @@ for(const version of [4,5])test('cutover atomic ledger '+version+' interrupted, 
   assert.equal(await upgrade(DB),true);
   assert.deepEqual(await checkStandaloneD1(DB),[]);
   assert.equal(await upgrade(DB),false);
-  assert.equal((await DB.prepare('SELECT count(*) n FROM d1_migrations').first()).n,version+1);
+  assert.equal((await DB.prepare('SELECT count(*) n FROM d1_migrations').first()).n,version+7);
   await DB.prepare('CREATE TABLE unrelated_drift(id INTEGER)').run();
   assert.deepEqual(await checkStandaloneD1(DB),['MIGRATION_SCHEMA_MISMATCH']);
   await assert.rejects(upgrade(DB));

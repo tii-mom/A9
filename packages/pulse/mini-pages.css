@@ -107,6 +107,7 @@
  .m-phone.m-compact:has(.m-grid) .m-caption{display:contents}
  .m-phone.m-compact .m-caption p{margin:4px 0}
  .m-phone.m-compact .m-caption a{grid-area:4/1;justify-content:center}
+ .m-phone.m-compact .m-caption:has(a+a){display:flex;grid-column:1/-1;grid-row:2;justify-content:space-between}
  .m-phone.m-compact:has(.m-grid) .mini-info{grid-area:4/2;margin-top:3px}
  main:has(.vault+.mini-info) .vault :is(.funds,.claim){--gutter:7px}
  main:has(.vault+.mini-info) .vault{gap:7px}

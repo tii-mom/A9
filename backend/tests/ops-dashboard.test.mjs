@@ -4,7 +4,9 @@ import { fixture, env, now, midnight } from './helpers/ops-fixture.mjs';
 import { beijingDay, readOpsDashboard } from '../src/ops-dashboard.mjs';
 import { issueAdminSession } from '../src/admin-session.mjs';
 import worker from '../src/cf-worker.mjs';
-import { CHEST_MALL_CATALOG } from '../src/chest-engine.mjs';
+import { CHEST_MALL_CATALOG, BLIND_CHEST_CATALOG } from '../src/chest-engine.mjs';
+import { readFileSync } from 'node:fs';
+import { makeCheckoutQuote } from '../src/presale-checkout-quote.mjs';
 import { addressAliases } from '../src/ton-address.mjs';
 
 const read = (f, opts) => readOpsDashboard({ db: f.db, env, nowSec: now, ...opts });
@@ -263,4 +265,138 @@ test('invalid aggregate type cannot silently round a large D1 integer', async t 
     return results;
   };
   await assert.rejects(read(f),/INVALID_AGGREGATE/);
+});
+
+test('V3 shows batch and promo balances, keeps yesterday’s old SKU separate from today’s realm', async t => {
+  const f = fixture(t);
+  const { formatOpsView } = await import('../src/ops-report.mjs');
+  f.order('old',{sku:'chest_gold',at:midnight-10});
+  f.order('new',{sku:'chest_v3_diamond',at:midnight+1});
+  const view = await read(f, {env:{...env,A9_CHEST_REWARD_VERSION:'blind-box-v3'}});
+  assert.equal(view.day.sold,1);
+  assert.equal(view.cumulative.sold,2);
+  assert.equal(view.cumulative.byTier.length,6);
+  assert.deepEqual(view.day.byTier.map(x=>x.sku),view.cumulative.byTier.map(x=>x.sku));
+  assert.equal(view.blindBoxes.cards.T4,800);
+  assert.equal(view.blindBoxes.cards.T5,80);
+  assert.equal(view.blindBoxes.remainingPerT4Raw, '60000000000000');
+  assert.equal(view.blindBoxes.settledDayPerT4Raw,null);
+  const text = formatOpsView(view);
+  assert.match(text,/共振秘境（旧版） +[|] +1/);
+  assert.match(text,/共振秘境 +[|] +0/);
+  assert.match(text,/黄金宝箱 +[|] +0/);
+  assert.match(text,/累计标价销售额 19.98 GRAM/);
+});
+
+function vaultFixture(t) {
+  const f=fixture(t);
+  f.sql.exec(readFileSync(new URL('../migrations/0051_presale_box_vault.sql',import.meta.url),'utf8'));
+  f.sql.exec(readFileSync(new URL('../migrations/0052_presale_box_reward_id.sql',import.meta.url),'utf8'));
+  f.heartbeat();
+  const wallet='0:'+'d'.repeat(64);
+  const account='test-vault-owner';
+  const buy=(id,skuId,quantity)=>{
+    const product=BLIND_CHEST_CATALOG[skuId],reward=product.blindRewards.at(-1);
+    const scale=value=>String(BigInt(value)*BigInt(quantity));
+    const principal=scale(product.priceNano), base=scale(product.baseA9Raw);
+    const memo='buy:'+id;
+    const quote=makeCheckoutQuote({orderId:id,walletKey:wallet,skuId,openMode:'INSTANT',quantity,
+      a9AmountRaw:base,memo,createdAt:midnight-900,expiresAt:midnight-100,tonNano:principal},
+      {network:env.A9_NETWORK,jettonMasterAddress:env.A9_JETTON_MASTER_ADDRESS,
+        saleWalletAddress:env.A9_TEAM_WALLET_ADDRESS, deliveryFeeNano:60000000n, refundFeeNano:30000000n,userFaultFeeNano:null});
+    f.run("INSERT INTO presale_orders(order_id,wallet_address,wallet_key,tg_user_id,sku_id,status,memo,ton_nano,"+
+      "a9_amount_raw,bonus_a9_raw,bonus_rolled,inbound_tx_hash,created_at,updated_at,expires_at,checkout_quote_json) "+
+      "VALUES(?,?,?,?,?,'BOX_STORED',?,?,?,?,1,?,?,?,?,?)",
+      id,wallet,wallet,account,skuId,memo,principal,base,String(BigInt(scale(reward.a9Raw))-BigInt(base)),
+      'in-'+id,midnight-900,midnight-120,midnight-100,quote);
+    f.run("INSERT INTO presale_inbound_txs(tx_hash,order_id,sender,to_address,memo,value_nano,decision,created_at) "+
+      "VALUES(?,?,?,?,?,?,'CONFIRM',?)",'in-'+id,id,wallet,env.A9_TEAM_WALLET_ADDRESS,memo,JSON.parse(quote).payTonNano,midnight-200);
+    return Array.from({length:quantity},(_,index)=>{
+      f.run('INSERT INTO presale_box_items(order_id,box_no,a9_raw,reward_id) VALUES(?,?,?,?)',id,index+1,reward.a9Raw,reward.rewardId ?? null);
+      return {orderId:id,number:index+1};
+    });
+  };
+  let ordinal=0;
+  const deliver=(items,time)=>{
+    const id='box_'+String(++ordinal).padStart(32,'0');
+    const credit=id.padStart(64,'a'), debit=id.padStart(64,'b');
+    f.run('INSERT INTO presale_box_openings(opening_id,wallet_key,account_id,network,items_json,created_at,recipient_tx_hash,delivered_at) '+
+      'VALUES (?,?,?,?,?,?,?,?)',id,wallet,account,env.A9_NETWORK,JSON.stringify(items),time-2,credit,time);
+    for (const {orderId,number} of items) {
+      f.run('UPDATE presale_box_items SET opening_id=?, cards_delivered_at=? WHERE order_id=? AND box_no=?',id,time,orderId,number);
+      const sku=f.sql.prepare('SELECT sku_id FROM presale_orders WHERE order_id=?').get(orderId).sku_id;
+      const tiers=BLIND_CHEST_CATALOG[sku].blindRewards.at(-1).cards
+        .flatMap(c=>Array(c.count).fill(c.tier));
+      for (const [i,tier] of tiers.entries()) f.run("INSERT INTO quest_card_chest_drop_plans(order_id,slot_index,user_id,wallet_key,"+
+        "sku_id,tier,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'MINTED',?,?)",orderId,(number-1)*(sku==='chest_v3_prism'?33:32)+i,account,wallet,sku,tier,time,time);
+      f.run("UPDATE presale_orders SET status='COMPLETED',payout_tx_hash=? WHERE order_id=? AND NOT EXISTS "+
+        "(SELECT 1 FROM presale_box_items WHERE order_id=? AND opening_id IS NULL)",credit,orderId,orderId);
+    }
+    f.run("INSERT INTO presale_payouts(payout_id,order_id,kind,recipient,amount,status,tx_hash,created_at,updated_at,query_id) "+
+      "SELECT ?,?,'A9',?,CAST(SUM(CAST(a9_raw AS INTEGER)) AS TEXT),'CONFIRMED',?,?,?,? FROM presale_box_items WHERE opening_id=?",
+      'a9:'+id,id,wallet,debit,time-1,time,ordinal,id);
+    return id;
+  };
+  const dashboard=opts=>read(f,{env:{...env,A9_CHEST_REWARD_VERSION:'blind-box-v3'},...opts});
+  return {...f,buy,deliver,dashboard};
+}
+
+test('V9.1 storage is a liability, split and pooled openings settle one fee per original order',async t=>{
+  const f=vaultFixture(t);
+  const cases=f.buy('case-10','chest_v3_prism',10);
+  const single=f.buy('case-1','chest_v3_bronze',1);
+  const stored=await f.dashboard();
+  assert.equal(stored.current.storedOrders,2);
+  assert.equal(stored.current.lockedOrders,2);
+  assert.equal(stored.current.sealedBoxes,11);
+  const {formatOpsReport}=await import('../src/ops-report.mjs');
+  assert.match(formatOpsReport(stored),/金库未结清 2 单 · 未开 11 个 · 已开待发 0 个/);
+  assert.equal(stored.current.ledgerIssues,0);
+  assert.equal(stored.funds.lockedNano,'1002010000000');
+  assert.equal(stored.day.sold,0);
+  const opening=f.deliver(cases.slice(0,2),midnight-1);
+  const partial=await f.dashboard({previous:true});
+  assert.equal(partial.day.sold,0);
+  assert.equal(partial.current.sealedBoxes,9);
+  assert.equal(partial.blindBoxes.settledDayT5,2);
+  assert.equal(partial.blindBoxes.settledDayPerT4Raw,'475000000000000');
+  assert.equal(partial.current.reconciled,true);
+  f.run('UPDATE presale_payouts SET ambiguous=1 WHERE order_id=?',opening);
+  const review=await f.dashboard();
+  assert.equal(review.current.orderExceptions,1);
+  assert.equal(review.funds.poolNano,null);
+  f.run('UPDATE presale_payouts SET ambiguous=0 WHERE order_id=?',opening);
+  f.deliver([...cases.slice(2),...single],midnight+10);
+  const completed=await f.dashboard();
+  assert.equal(completed.day.sold,11);
+  assert.equal(completed.day.buyers,1);
+  assert.equal(completed.current.pendingBoxes,0);
+  assert.equal(completed.day.byTier.find(item=>item.sku==='chest_v3_prism').sold,10);
+  assert.equal(completed.day.grossNano,'1002010000000');
+  assert.equal(completed.funds.deliveryFeesNano,'120000000');
+  assert.equal(completed.funds.netSalesNano,'1001890000000');
+  assert.equal(completed.blindBoxes.settledDayT5,8);
+  assert.equal(completed.blindBoxes.settledDayPerT4Raw,'475656250000000');
+  assert.equal(completed.current.ledgerIssues,0);
+  assert.equal(completed.current.reconciled,true);
+  assert.equal((await f.dashboard({previous:true})).cumulative.sold,0);
+  assert.equal((await read(f)).cumulative.sold,11);
+  assert.doesNotMatch(JSON.stringify(completed),/test-vault-owner|box_0|case-10/);
+});
+
+test('V9.1 wrong amount, sender ambiguity, receiver mismatch or a missing shared opening quarantines every parent',async t=>{
+  const f=vaultFixture(t);
+  const opening=f.deliver([...f.buy('a','chest_v3_resonance',1),...f.buy('b','chest_v3_shift',3)],now-1);
+  f.order('legacy');
+  assert.equal((await f.dashboard()).day.sold,5);
+  for (const sql of ["UPDATE presale_payouts SET amount='1'","UPDATE presale_payouts SET ambiguous=1",
+      "UPDATE presale_payouts SET recipient='other'","DELETE FROM presale_payouts"]) {
+    f.sql.exec('SAVEPOINT attempt');
+    f.run(sql+' WHERE order_id=?',opening);
+    const result=await f.dashboard();
+    assert.equal(result.day.sold,1);
+    assert.equal(result.current.ledgerIssues,2);
+    assert.equal(result.funds.poolNano,null);
+    f.sql.exec('ROLLBACK TO attempt; RELEASE attempt');
+  }
 });

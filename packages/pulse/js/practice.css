@@ -39,3 +39,9 @@
   [data-practice-result] .practice-hours i:last-child{animation:practice-hit .42s var(--ease) both}
 }
 @keyframes practice-hit{from{opacity:.48;transform:rotateY(90deg)}}
+.practice .practice-board{border-radius:17px}
+.practice .practice-score{display:flex;align-items:baseline;gap:6px}
+.practice .practice-refunds div{min-height:40px;align-items:center;line-height:1.45}
+.practice-refunds dt,.practice p{text-wrap:pretty}
+.practice .practice-refunds dd{font-variant-numeric:tabular-nums}
+.practice-skip:is(:hover,:focus-visible){color:var(--accent)}

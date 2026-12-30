@@ -21,15 +21,30 @@
 //     (userFaultFeeNano); SYSTEM / UNKNOWN fault is always a full refund.
 // Storage is behind a small repository interface: MemoryPresaleRepo here, D1PresaleRepo in
 // d1-growth-store.mjs. Both are exercised by worker/tests.
-import { FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
+import { isOpening, verifyOpening, mintOpenedCards } from './blind-vault.mjs';
+import { hasRewardIds, BLIND_CHEST_VERSION, blindRewardAt, blindRewardForBonus, FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
 import { makeCheckoutQuote, readCheckoutQuote, checkoutSourceAvailable, chestRewardVersion } from './presale-checkout-quote.mjs';
 import { addressKey, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { parseDecimalUnits, MoneyError } from './money.mjs';
 import { randomHex } from './auth.mjs';
 import { rankedPage } from './ranked-page.mjs';
-import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU, rollPaidChestBonusRaw } from './chest-engine.mjs';
+import { ALL_CHEST_CATALOG, getChestCatalog, CHEST_MALL_NANO_TO_SKU, rollPaidChestBonusRaw } from './chest-engine.mjs';
 import { CHEST_JOB_LIMIT, jobRewardVersion, reconcileExhaustedChestJob } from './chest-job-recovery.mjs';
-import { CHEST_REFERRAL_CARD_REWARDS, normalizeTxHashKey } from './quest-card-engine.mjs';
+import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
+import { GENESIS_BATCH_1_CAPS, QUEST_CARD_TIERS, CHEST_REFERRAL_CARD_REWARDS, normalizeTxHashKey } from './quest-card-engine.mjs';
+
+// Draw a uniform basis point. Only tests inject a unit-interval sampler.
+// Discard the partial final range of UInt32 instead of biasing the first rows.
+function blindTicket(randomFn) {
+  if (randomFn) {
+    const sample = randomFn();
+    if (!Number.isFinite(sample) || sample < 0 || sample >= 1) throw new RangeError('Invalid draw');
+    return Math.floor(sample * 10_000);
+  }
+  const value = new Uint32Array(1);
+  do { crypto.getRandomValues(value); } while (value[0] >= Math.floor(2 ** 32 / 10_000) * 10_000);
+  return value[0] % 10_000;
+}
 
 // Live chain identities must encode exactly 32 bytes. Ignore neither whitespace
 // nor extra Base64 characters, mixed alphabets or nonzero padding bits.
@@ -90,6 +105,7 @@ export const BRONZE_LAUNCH_ALLOWED_SKUS = Object.freeze([BRONZE_LAUNCH_SKU_ID]);
 export const PRESALE_STATUS = Object.freeze({
   PENDING_PAYMENT: 'PENDING_PAYMENT',
   PAYMENT_CONFIRMED: 'PAYMENT_CONFIRMED',
+  BOX_STORED: 'BOX_STORED',
   PAYOUT_PENDING: 'PAYOUT_PENDING',
   PAYOUT_SENT: 'PAYOUT_SENT',
   COMPLETED: 'COMPLETED',
@@ -130,7 +146,7 @@ export const PAYOUT_STATUS = Object.freeze({
 
 /** Statuses that hold pool + quota reservation (PENDING_PAYMENT only while not expired). */
 export const RESERVING_STATUSES = Object.freeze([
-  'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_SENT', 'PAYOUT_RETRY', 'NEEDS_REVIEW', 'COMPLETED', 'PAID_A9',
+  'BOX_STORED', 'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_SENT', 'PAYOUT_RETRY', 'NEEDS_REVIEW', 'COMPLETED', 'PAID_A9',
 ]);
 
 export const TON_NANO = 1_000_000_000n;
@@ -409,18 +425,42 @@ export async function retryPaidChestCardJobs({ db, questCardEngine, nowSec, only
   const leaseUntil = Number(nowSec) + Math.max(15, Number(leaseTtlSec || 120));
   const result = await db.prepare(
     `SELECT jobs.order_id, jobs.completed_at, jobs.attempts, orders.tg_user_id, orders.wallet_key,
-            orders.wallet_address, orders.sku_id, orders.ton_nano, orders.a9_amount_raw, orders.bonus_a9_raw,
+            orders.wallet_address, orders.sku_id, orders.ton_nano, orders.a9_amount_raw, orders.bonus_a9_raw, orders.bonus_rolled,
             orders.open_mode, orders.memo, orders.created_at, orders.expires_at, orders.checkout_quote_json
      FROM quest_card_chest_jobs jobs LEFT JOIN presale_orders orders USING (order_id)
      WHERE jobs.status = 'PENDING' AND jobs.next_attempt_at <= ?
        AND (jobs.lease_until IS NULL OR jobs.lease_until < ?)
-       AND (orders.status = 'COMPLETED' OR jobs.attempts >= ${CHEST_JOB_LIMIT})
+       AND (orders.status IN ('COMPLETED','BOX_STORED') OR jobs.attempts >= ${CHEST_JOB_LIMIT})
        ${onlyOrderId === null ? '' : 'AND jobs.order_id = ?'}
      ORDER BY jobs.next_attempt_at, jobs.order_id LIMIT ?`,
   ).bind(nowSec, nowSec, ...(onlyOrderId === null ? [] : [onlyOrderId]), Math.min(50, Math.max(1, Math.floor(Number(limit) || 10)))).all();
   for (const job of result?.results || []) {
     if (onlyOrderId !== null && job.order_id !== onlyOrderId) continue;
     if (Number(job.attempts) >= CHEST_JOB_LIMIT) {
+      if (/"quantity"\s*:/.test(job.checkout_quote_json || '')) {
+        // The last worker may have died after all card commits. Never generate
+        // slots or mint from an exhausted job, even when one item is missing.
+        let complete = false;
+        try {
+          if (jobRewardVersion(job) === BLIND_CHEST_VERSION) {
+            await mintOpenedCards(db,null,job,nowSec,{auditOnly:true});
+            complete = true;
+          }
+        } catch (error) {
+          if (error.code !== 'CHEST_RECONCILIATION_REQUIRED') throw error;
+        }
+        await db.prepare(`UPDATE quest_card_chest_jobs SET status=CASE WHEN ?=1
+            AND EXISTS (SELECT 1 FROM presale_box_items WHERE order_id=? AND cards_delivered_at IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM presale_box_items i JOIN presale_box_openings b USING(opening_id)
+              WHERE i.order_id=? AND b.recipient_tx_hash IS NOT NULL AND i.cards_delivered_at IS NULL)
+            THEN 'DONE' ELSE 'NEEDS_REVIEW' END,
+            lease_owner=NULL,lease_until=NULL,last_error=?
+          WHERE order_id=? AND status='PENDING' AND attempts=? AND next_attempt_at<=?
+            AND (lease_until IS NULL OR lease_until<?)`)
+          .bind(+complete,job.order_id,job.order_id,complete?null:'CHEST_RECONCILIATION_REQUIRED',
+            job.order_id,job.attempts,nowSec,nowSec).run();
+        continue;
+      }
       await reconcileExhaustedChestJob(db, job, nowSec);
       continue;
     }
@@ -434,6 +474,7 @@ export async function retryPaidChestCardJobs({ db, questCardEngine, nowSec, only
     if (Number(claimRes?.meta?.changes ?? claimRes?.changes ?? 0) !== 1) continue;
 
     const attemptNo = Number(job.attempts || 0) + 1;
+    const vaultJob = /"quantity"\s*:/.test(job.checkout_quote_json || '');
     let status = 'DONE';
     let errorCode = null;
     try {
@@ -450,12 +491,15 @@ export async function retryPaidChestCardJobs({ db, questCardEngine, nowSec, only
         roundId = round ? Number(round.round_id) : 0;
         inFirst6h = !!round && job.completed_at < Math.min(round.stake_close_at, round.stake_open_at + round.early_window_seconds);
       }
-      await questCardEngine.mintChestCards({
+      if (version === BLIND_CHEST_VERSION && JSON.parse(job.checkout_quote_json).quantity)
+        await mintOpenedCards(db,questCardEngine,job,nowSec);
+      else await questCardEngine.mintChestCards({
         userId: job.tg_user_id || job.wallet_key,
         walletAddress: job.wallet_address,
         skuId: job.sku_id,
         orderId: job.order_id,
         chestRewardVersion: version,
+        bonusA9Raw: job.bonus_a9_raw,
         requireReservation: true,
         roundId,
         inFirst6h,
@@ -474,7 +518,11 @@ export async function retryPaidChestCardJobs({ db, questCardEngine, nowSec, only
     const deadAt = status === 'DEAD_LETTER' ? nowSec : null;
     await db.prepare(
       `UPDATE quest_card_chest_jobs
-       SET status = ?, last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL,
+       SET status = ${vaultJob && status === 'DONE' ? `CASE WHEN EXISTS(
+           SELECT 1 FROM presale_box_items i JOIN presale_box_openings b USING(opening_id)
+           WHERE i.order_id=quest_card_chest_jobs.order_id AND b.recipient_tx_hash IS NOT NULL
+             AND i.cards_delivered_at IS NULL) THEN 'PENDING' ELSE ? END, attempts=0` : '?'},
+           last_error = ?, next_attempt_at = ?, lease_owner = NULL, lease_until = NULL,
            dead_lettered_at = COALESCE(?, dead_lettered_at)
        WHERE order_id = ? AND status = 'PENDING' AND lease_owner = ? AND attempts = ? AND lease_until = ?`,
     ).bind(status, errorCode, status === 'PENDING' ? nowSec + retryDelaySec : nowSec, deadAt, job.order_id, workerOwner, attemptNo, leaseUntil).run();
@@ -511,6 +559,7 @@ export class PresaleEngine {
     totalCapA9Raw = 200_000_000n * A9_RAW,
     open = false,
     bronzeLaunchOnly = false,
+    chestRewardVersion: rewardVersion = FIXED_CHEST_VERSION,
     promoEngine = null,
     socialStore = null,
     identityStore = null,
@@ -541,8 +590,16 @@ export class PresaleEngine {
     this.gasOnly = gramReserveMode === 'gas-only';
     this.requireInventorySnapshot = this.gasOnly || Boolean(requireInventorySnapshot);
     this.rateA9PerTon = BigInt(rateA9PerTon);
+    this.chestRewardVersion = rewardVersion;
+    this.catalog = getChestCatalog(rewardVersion);
+    this.launchSkuId = Object.keys(this.catalog)[0];
     this.minOrderNano = toUnits(minOrderTon, 'minOrderTon');
     this.maxOrderNano = toUnits(maxOrderTon, 'maxOrderTon');
+    if (rewardVersion === BLIND_CHEST_VERSION) {
+      const prices = Object.values(this.catalog).map(pack => BigInt(pack.priceNano));
+      this.minOrderNano = prices[0];
+      this.maxOrderNano = prices.at(-1) * 10n;
+    }
     this.defaultQuotaNano = (defaultQuotaTon === null || defaultQuotaTon === undefined || defaultQuotaTon === '' || defaultQuotaTon === 'unlimited' || Number(defaultQuotaTon) === 0)
       ? null
       : toUnits(defaultQuotaTon, 'defaultQuotaTon');
@@ -633,7 +690,7 @@ export class PresaleEngine {
     walletAddress,
     tonAmount,
     nowSec = Math.floor(Date.now() / 1000),
-    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false, directSession = null, guardOrdinary = false } = {},
+    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false, directSession = null, guardOrdinary = false, quantity } = {},
   ) {
     if (!walletAddress) throw new PresaleError('BAD_WALLET', 'walletAddress required');
     if (!this.open) throw new PresaleError('PRESALE_CLOSED', 'presale is closed');
@@ -642,13 +699,20 @@ export class PresaleEngine {
     if (normMode !== 'INSTANT' && normMode !== 'BOOST') {
       throw new PresaleError('BAD_OPEN_MODE', 'openMode must be INSTANT or BOOST');
     }
+    const blind = this.chestRewardVersion === BLIND_CHEST_VERSION;
+    if ((quantity === undefined && hasRewardIds(String(skuId).trim())) ||
+        (quantity !== undefined && (!blind || !Number.isInteger(quantity) || quantity < 1 || quantity > 10)))
+      throw new PresaleError('INVALID_BOX_QUANTITY', '每单可选同档 1–10 个', 400);
+    const count = BigInt(quantity ?? 1);
+    if (blind && normMode !== 'INSTANT') throw new PresaleError('OPEN_MODE_NOT_OPEN', '请选择普通购买模式');
+    if (blind && !String(skuId || '').trim()) throw new PresaleError('SKU_REQUIRED', '请选择秘境档位');
     if (this.bronzeLaunchOnly) {
       if (normMode !== 'INSTANT') {
         throw new PresaleError('OPEN_MODE_NOT_OPEN', '青铜首发仅支持 INSTANT 模式');
       }
       const launchSkuId = skuId === null || skuId === undefined ? '' : String(skuId).trim();
-      if (!launchSkuId || launchSkuId !== BRONZE_LAUNCH_SKU_ID) {
-        throw new PresaleError('SKU_NOT_OPEN', `青铜首发仅开放 ${BRONZE_LAUNCH_SKU_ID}`);
+      if (!launchSkuId || launchSkuId !== this.launchSkuId) {
+        throw new PresaleError('SKU_NOT_OPEN', `首发仅开放 ${this.launchSkuId}`);
       }
     }
 
@@ -656,10 +720,10 @@ export class PresaleEngine {
     let resolvedSkuId = skuId ? String(skuId).trim() : null;
     let resolvedPack = null;
     if (resolvedSkuId) {
-      const pack = CHEST_MALL_CATALOG[resolvedSkuId];
+      const pack = Object.hasOwn(this.catalog, resolvedSkuId) ? this.catalog[resolvedSkuId] : null;
       if (!pack) throw new PresaleError('UNKNOWN_SKU', `unknown chest SKU: ${resolvedSkuId}`);
       resolvedPack = pack;
-      tonNano = BigInt(pack.priceNano);
+      tonNano = BigInt(pack.priceNano) * count;
       if (tonAmount !== undefined && tonAmount !== null && tonAmount !== '') {
         let parsed;
         try {
@@ -685,18 +749,18 @@ export class PresaleEngine {
         throw new PresaleError('UNKNOWN_SKU', 'only the 6 valid Chest Mall SKUs are accepted; legacy fixed-rate orders are disabled');
       }
       resolvedSkuId = matchedSku;
-      resolvedPack = CHEST_MALL_CATALOG[matchedSku];
+      resolvedPack = this.catalog[matchedSku];
     }
     const walletKey = addressKey(walletAddress);
-    const a9AmountRaw = BigInt(resolvedPack.baseA9Raw);
+    const a9AmountRaw = BigInt(resolvedPack.baseA9Raw) * count;
     const cleanRef = referrerId && addressKey(referrerId) !== walletKey && String(referrerId).trim() !== String(tgUserId || '')
       ? String(referrerId).trim()
       : null;
-    const reservedBonusRaw = BigInt(resolvedPack.maxBoostA9Raw || '0');
+    const reservedBonusRaw = BigInt(resolvedPack.maxBoostA9Raw || '0') * count;
     const reservedReferralRaw = 0n;
     const refCardSpecs = cleanRef ? (CHEST_REFERRAL_CARD_REWARDS[resolvedSkuId] || []) : [];
     const promoCardTier = refCardSpecs[0]?.tier || null;
-    const promoCardCount = refCardSpecs[0]?.count || 0;
+    const promoCardCount = (refCardSpecs[0]?.count || 0) * Number(count);
 
     const stableOrderId = await idempotentOrderId(walletKey, idempotencyKey);
     if (guardOrdinary && typeof this.repo.createOrderAtomic !== 'function')
@@ -705,10 +769,11 @@ export class PresaleEngine {
       throw new PresaleError('DIRECT_ORDER_UNRESOLVED','Atomic checkout unavailable');
     const existingOrder = async () => {
       if (!stableOrderId) return null;
-      const existing = await this.repo.getOrder(stableOrderId);
+      const existing = await this.repo.getOrder(stableOrderId, { includeCardDelivery: quantity !== undefined });
       if (!existing) return null;
       if (existing.walletKey !== walletKey || existing.skuId !== resolvedSkuId ||
-          existing.openMode !== normMode || BigInt(existing.tonNano) !== tonNano ||
+          (quantity !== undefined && existing.tgUserId !== String(tgUserId)) ||
+          readCheckoutQuote(existing)?.quantity !== quantity || existing.openMode !== normMode || BigInt(existing.tonNano) !== tonNano ||
           String(existing.referrerId || '') !== String(cleanRef || '')) {
         throw new PresaleError('IDEMPOTENCY_CONFLICT', 'idempotency key was already used with different order details');
       }
@@ -717,6 +782,10 @@ export class PresaleEngine {
     };
     const prior = await existingOrder();
     if (prior) return prior;
+    if (blind && (!this.budgetLedger || typeof this.repo.createOrderAtomic !== 'function' ||
+        typeof this.repo.queuePayoutAtomic !== 'function')) {
+      throw new PresaleError('BUDGET_LEDGER_REQUIRED', '秘境加赠预算暂不可用', 503);
+    }
 
     let validatedSnap = null;
     if (inventorySnapshot !== null && inventorySnapshot !== undefined) {
@@ -733,7 +802,8 @@ export class PresaleEngine {
       throw new PresaleError('INVENTORY_SNAPSHOT_UNAVAILABLE', 'fresh hot-wallet inventory snapshot is required to accept new orders');
     }
 
-    const orderId = stableOrderId || randomHex(6);
+    // The signing review and delivery endpoints require a 32-hex reference.
+    const orderId = stableOrderId || randomHex(blind ? 16 : 6);
     const order = {
       orderId,
       walletAddress,
@@ -757,6 +827,7 @@ export class PresaleEngine {
       createdAt: nowSec,
       updatedAt: nowSec,
     };
+    if (quantity !== undefined) order.quantity = quantity;
     order.direct = direct;
     try { order.checkoutQuoteJson = makeCheckoutQuote(order, this); }
     catch { throw new PresaleError('INVALID_CHECKOUT_QUOTE', '订单报价暂不可用，请稍后重试', 503); }
@@ -796,6 +867,7 @@ export class PresaleEngine {
     if (typeof this.repo.createOrderAtomic === 'function') {
       const outcome = await this.repo.createOrderAtomic(order, reservation, {
         guardOrdinary,
+        requireHeartbeat: this.requireInventorySnapshot,
         capA9Raw: this.totalCapA9Raw,
         userQuotaNano: walletQuota,
         nowSec,
@@ -807,6 +879,7 @@ export class PresaleEngine {
       if (!outcome?.ok) {
         const replay = await existingOrder();
         if (replay) return replay;
+        if (outcome?.code === 'PAYOUT_RUNNER_OFFLINE') throw new PresaleError(outcome.code,'秘境发货服务尚未就绪',503);
         if (outcome?.code === 'CHECKOUT_CHANNEL_CLOSED') throw new PresaleError(outcome.code,'Direct checkout unavailable');
         if (outcome?.code === 'DIRECT_ORDER_UNRESOLVED') throw new PresaleError(outcome.code,'Check previous order');
         if (outcome?.code === 'PENDING_ORDER_LIMIT') {
@@ -816,7 +889,7 @@ export class PresaleEngine {
           throw new PresaleError('HOT_WALLET_LOW_INVENTORY', outcome.message || 'presale hot-wallet A9 inventory insufficient for concurrent orders');
         }
         if (outcome?.code === 'CARD_INVENTORY_RECONCILIATION_REQUIRED' || outcome?.code === 'CARD_SUPPLY_EXHAUSTED' || outcome?.code === 'MIGRATION_0038_REQUIRED') {
-          throw new PresaleError(outcome.code, outcome.message || '宝箱卡片库存暂不可用');
+          throw new PresaleError(outcome.code, outcome.message || '冲关卡库存暂不可用');
         }
         if (outcome?.code === 'PROMO_CARD_QUOTA_EXHAUSTED') {
           throw new PresaleError('PROMO_CARD_QUOTA_EXHAUSTED', outcome.message || 'CHEST_REFERRAL promo card quota exhausted');
@@ -860,9 +933,20 @@ export class PresaleEngine {
     return this.formatOrder(order);
   }
 
-  async getOrder(orderId) {
+  // Older instant orders have no quantity and retain wallet-only recovery.
+  // A stored-box order belongs to the session account and network as well.
+  matchesVaultOwner(order, { accountId, network = this.network }) {
+    const quote = readCheckoutQuote(order);
+    if (!quote?.quantity && !/"quantity"\s*:/.test(order.checkoutQuoteJson || '')) return true;
+    return Boolean(quote?.quantity && accountId && order.tgUserId === String(accountId) &&
+      quote.network === network && network === this.network);
+  }
+
+  async getOrder(orderId, controls = null) {
     const o = await this.repo.getOrder(orderId, { includeCardDelivery: true });
-    return o ? this.formatOrder(o) : null;
+    if (o && controls && !this.matchesVaultOwner(o, controls)) return null;
+    if (!o || !controls?.walletKey) return o ? this.formatOrder(o) : null;
+    return (await this.orderHistory([o], controls))[0];
   }
 
   async replayOrder(order, reservation, direct) {
@@ -872,13 +956,13 @@ export class PresaleEngine {
       directClosed: await isDirectClosed(result, this.repo)} : result;
   }
 
-  async getIdempotentOrder(walletAddress, {direct = false,
-    idempotencyKey, skuId, amount, openMode = 'INSTANT', referrerId = null, implicitReferral = false,
+  async getIdempotentOrder(walletAddress, {direct = false, accountId,
+    idempotencyKey, skuId, amount, quantity, openMode = 'INSTANT', referrerId = null, implicitReferral = false,
   } = {}) {
     const walletKey = addressKey(walletAddress);
     const orderId = await idempotentOrderId(walletKey, idempotencyKey);
     if (!orderId) return null;
-    const order = await this.repo.getOrder(orderId);
+    const order = await this.repo.getOrder(orderId, { includeCardDelivery: quantity !== undefined });
     if (!order) return null;
     let requestedAmount = null;
     try {
@@ -889,7 +973,8 @@ export class PresaleEngine {
     // explicit requests and previously attributed orders subject to the original checks.
     const laterReferral = implicitReferral && !order.referrerId;
     const ref = !laterReferral && referrerId && addressKey(referrerId) !== walletKey ? String(referrerId).trim() : null;
-    if (order.walletKey !== walletKey || order.skuId !== requestedSku ||
+    if (order.walletKey !== walletKey || order.skuId !== requestedSku || readCheckoutQuote(order)?.quantity !== quantity ||
+        (quantity !== undefined && order.tgUserId !== String(accountId)) ||
         order.openMode !== String(openMode || 'INSTANT').toUpperCase() ||
         (requestedAmount !== null && BigInt(order.tonNano) !== requestedAmount) ||
         String(order.referrerId || '') !== String(ref || '')) {
@@ -901,24 +986,53 @@ export class PresaleEngine {
 
   /**
    * 用户自助取消本人尚未检测到入账的待支付订单，立即释放未付款订单名额。
-   * 取消后若链上仍收到该订单精确付款，按过期订单规则原路退款（扣 0.03 GRAM Gas）。
+   * 迟到入账按原单报价和支付时间核对。实时接口在截止秒即停，历史重放保留原有边界。
    */
-  async cancelUnpaidOrder(walletAddress, orderId, nowSec = Math.floor(Date.now() / 1000)) {
+  async cancelUnpaidOrder(walletAddress, orderId, nowSec = Math.floor(Date.now() / 1000), { live = false, accountId, network } = {}) {
     const walletKey = addressKey(walletAddress);
     const order = await this.repo.getOrder(orderId);
-    if (!order || order.walletKey !== walletKey) throw new PresaleError('ORDER_NOT_FOUND', 'order not found');
+    if (!order || order.walletKey !== walletKey || (live && !this.matchesVaultOwner(order, { accountId, network })))
+      throw new PresaleError('ORDER_NOT_FOUND', 'order not found');
     if (typeof this.repo.expireUnpaidOrder !== 'function') throw new PresaleError('CANCEL_UNSUPPORTED', 'order cancel unsupported');
-    const changed = await this.repo.expireUnpaidOrder(orderId, walletKey, nowSec, order.direct);
+    if ((live && order.expiresAt <= nowSec) || addressKey(order.walletAddress) !== walletKey || !readCheckoutQuote(order))
+      throw new PresaleError('ORDER_NOT_CANCELLABLE', 'unverified order');
+    const changed = await this.repo.expireUnpaidOrder(orderId, walletKey, nowSec, order.direct, order, live);
     if (!changed) throw new PresaleError('ORDER_NOT_CANCELLABLE', 'only unpaid pending orders can be cancelled');
     if (typeof this.releaseExpiredOrRefundedReservations === 'function') {
-      await this.releaseExpiredOrRefundedReservations(nowSec).catch(() => null);
+      // This request has no chain scan evidence for unrelated orders.
+      await this.releaseExpiredOrRefundedReservations(nowSec, { onlyOrderId: orderId }).catch(() => null);
     }
     return this.formatOrder(await this.repo.getOrder(orderId, { includeCardDelivery: true }));
   }
 
-  async listOrders(walletAddress) {
+  async listOrders(walletAddress, controls = null) {
     const rows = await this.repo.listOrdersByWallet(addressKey(walletAddress), { includeCardDelivery: true });
-    return rows.map((o) => this.formatOrder(o));
+    return controls ? this.orderHistory(rows.filter(o => this.matchesVaultOwner(o, controls)), controls) : rows.map(o => this.formatOrder(o));
+  }
+
+  // No START proof, stored transaction or wallet session is returned here.
+  // Display hints never authorize spending. Signing and cancellation repeat
+  // the evidence checks atomically against the current order.
+  async orderHistory(rows, { walletKey, nowSec, allowPay, bronzeOnly, allowCancel = true }) {
+    const history = rows.map(o => this.formatOrder(o));
+    const candidates = rows.filter((o, i) => o.status === PRESALE_STATUS.PENDING_PAYMENT &&
+      o.walletKey === walletKey && addressKey(o.walletAddress) === walletKey &&
+      o.expiresAt > nowSec && history[i].checkoutQuoteVersion && !o.inboundTxHash && !o.payoutTxHash);
+    const unpaid = allowCancel && candidates.length && candidates.length <= MAX_UNPAID_ORDERS_PER_WALLET
+      ? await this.repo.unpaidActionIds?.(candidates, walletKey, nowSec) : null;
+    for (const order of history) {
+      if (order.status !== PRESALE_STATUS.PENDING_PAYMENT) continue;
+      const left = order.expiresAt ? order.expiresAt - nowSec : null;
+      const direct = order.checkoutQuoteVersion === 3;
+      const canCancel = left > 0 && unpaid?.has(order.orderId) === true;
+      const pay = canCancel && !direct && order.checkoutQuoteVersion === 2 && order.paymentAvailable &&
+        order.openMode === 'INSTANT' && this.open && allowPay === true &&
+        (!bronzeOnly || order.skuId === this.launchSkuId) && left > 30;
+      Object.assign(order, { serverNow: nowSec, canCancel, paymentAvailable: pay,
+        actionReason: left === null ? 'REVIEW' : left <= 0 ? 'EXPIRED' : !canCancel ? 'CHECKING'
+          : direct ? 'DIRECT' : pay ? 'READY' : left <= 30 ? 'CUTOFF' : 'REVIEW' });
+    }
+    return history;
   }
 
   /** True only when at least one order reached COMPLETED (payout confirmed). */
@@ -1345,6 +1459,7 @@ export class PresaleEngine {
 
   /** PAYMENT_CONFIRMED -> PAYOUT_PENDING with a persisted payout instruction (idempotent, bounded FIFO batch). */
   async queueConfirmedPayouts(nowSec = Math.floor(Date.now() / 1000), { limit = 50, onlyOrderId = null } = {}) {
+    if (!this.repo.db) await this._deliverLocalBoxCards(nowSec,onlyOrderId);
     let queued = 0;
     const confirmedOrders = await this.repo.listOrdersByStatus(PRESALE_STATUS.PAYMENT_CONFIRMED, { limit });
     // Expose the underlying schema blocker before any transition or reservation change.
@@ -1365,21 +1480,40 @@ export class PresaleEngine {
           lastError: error || 'INBOUND_PAYMENT_MISMATCH', updatedAt: nowSec }, [PRESALE_STATUS.PAYMENT_CONFIRMED]);
         continue;
       }
-      // 合并直发账目隔离：o.a9AmountRaw 恒只存保底 baseA9Raw（用于 2 亿第 1 期硬顶与 6% 直推返佣），
+      // 合并直发账目隔离：o.a9AmountRaw 恒只存保底 baseA9Raw（用于第 1 期 2 亿硬顶），
       // 随机加赠 bonusA9Raw 按 orderId 幂等落库（发币重试绝不重掷），仅在 payout.amount 合并打款。
       const baseA9Raw = BigInt(o.a9AmountRaw);
       const matchedSku = o.skuId || CHEST_MALL_NANO_TO_SKU[String(o.tonNano ?? '')] || null;
-      const pack = matchedSku ? CHEST_MALL_CATALOG[matchedSku] : null;
+      const pack = matchedSku ? ALL_CHEST_CATALOG[matchedSku] : null;
       const existingRes = typeof this.repo.getReservation === 'function'
         ? await this.repo.getReservation(o.orderId)
         : null;
       let bonusA9Raw = BigInt(o.bonusA9Raw || 0n);
+      const quantity = readCheckoutQuote(o)?.quantity;
+      const count = BigInt(quantity ?? 1);
+      let boxRewards = null;
       let bonusRolled = Boolean(o.bonusRolled);
       let reservedBudgetRaw = 0n;
       let useAtomicReservationSettle = false;
       let unusedBonusRaw = 0n;
 
-      if (!bonusRolled && pack && BigInt(pack.maxBoostA9Raw || '0') > 0n) {
+      if (pack?.chestRewardVersion === BLIND_CHEST_VERSION) {
+        if ((hasRewardIds(matchedSku) && !quantity) || !existingRes || existingRes.skuId !== matchedSku || existingRes.status !== 'ACTIVE' ||
+            existingRes.bonusStatus !== 'RESERVED' || existingRes.legacyBackfilled || bonusRolled || bonusA9Raw !== 0n ||
+            BigInt(existingRes.baseA9Raw) !== BigInt(pack.baseA9Raw) * count ||
+            BigInt(existingRes.reservedBonusRaw) !== BigInt(pack.maxBoostA9Raw) * count ||
+            !this.budgetLedger || typeof this.repo.queuePayoutAtomic !== 'function') {
+          await this.repo.patchOrder(o.orderId, { status: PRESALE_STATUS.NEEDS_REVIEW,
+            lastError: 'BLIND_RESERVATION_MISMATCH', updatedAt: nowSec }, [PRESALE_STATUS.PAYMENT_CONFIRMED]);
+          continue;
+        }
+        const draws = Array.from({length: Number(count)}, () => blindRewardAt(matchedSku, blindTicket(this.randomFn)));
+        if (quantity) boxRewards = draws;
+        bonusA9Raw = draws.reduce((sum, row) => sum + BigInt(row.a9Raw), 0n) - baseA9Raw;
+        unusedBonusRaw = BigInt(existingRes.reservedBonusRaw) - bonusA9Raw;
+        useAtomicReservationSettle = true;
+        bonusRolled = true;
+      } else if (!bonusRolled && pack && BigInt(pack.maxBoostA9Raw || '0') > 0n) {
         const rolled = rollPaidChestBonusRaw(pack.maxBoostA9Raw, this.randomFn);
         bonusA9Raw = rolled.bonusRaw;
         if (existingRes && existingRes.bonusStatus === 'RESERVED' && !existingRes.legacyBackfilled) {
@@ -1429,7 +1563,7 @@ export class PresaleEngine {
         updatedAt: nowSec,
       };
       const orderPatch = {
-        status: PRESALE_STATUS.PAYOUT_PENDING,
+        status: quantity ? PRESALE_STATUS.BOX_STORED : PRESALE_STATUS.PAYOUT_PENDING,
         bonusA9Raw,
         bonusRolled,
         updatedAt: nowSec,
@@ -1443,7 +1577,7 @@ export class PresaleEngine {
             orderPatch,
             payout,
             {
-              settledBonusRaw: bonusA9Raw,
+              boxRewards, settledBonusRaw: bonusA9Raw,
               unusedBonusRaw,
               budgetLedger: this.budgetLedger,
               nowSec,
@@ -1494,16 +1628,26 @@ export class PresaleEngine {
     };
   }
 
-  async _verifyReceipt(payout, verifier, logger, options, direct = false) {
+  async _verifyReceipt(payout, verifier, logger, options, direct = false, opening = null) {
     const startedAt = Date.now();
     let result = await verifier(payout, options);
     // A negative lookup, bounce diagnostic or transport failure cannot
     // revoke an in-flight V3 payment. Only accept a complete bound receipt.
     const negative = ['FAILED','NOT_FOUND'].includes(result?.state);
-    if ((negative && conflictingScan(result)) ||
+    // A merged opening deliberately has no single inbound hash. Verify all
+    // parent payments and disallow reusing any of them as transfer evidence.
+    const vault = isOpening(payout.orderId);
+    const payments = vault ? (opening?.parents ?? []).map(parent=>fullChainHash(parent.hash))
+      : [fullChainHash(payout.inboundTxHash)];
+    const invalidVault = vault && (opening?.orderId !== payout.orderId || payout.kind !== 'A9' ||
+      payout.inboundTxHash != null || !payments.length || payments.includes(null) ||
+      new Set(payments).size !== payments.length ||
+      (result?.state==='CONFIRMED' && payments.some(hash=>
+        [result.txHash,result.a9Receipt?.messageHash,result.a9Receipt?.senderTxHash].includes(hash))));
+    if (invalidVault || (negative && conflictingScan(result)) ||
         (direct && (result?.scanComplete!==true || result.state==='FAILED' ||
           (result.state==='CONFIRMED' && (String(result.matchedQueryId)!==String(payout.queryId) ||
-           !/^[a-f0-9]{64}$/.test(result.txHash) || !fullChainHash(payout.inboundTxHash) || result.txHash===fullChainHash(payout.inboundTxHash)))))) {
+           !/^[a-f0-9]{64}$/.test(result.txHash) || payments.includes(null) || payments.includes(result.txHash)))))) {
       result={state:'PENDING',scanComplete:false,scanIncomplete:true,reason:'PAYMENT_EVIDENCE_UNCERTAIN'};
     }
     if (result?.state==='CONFIRMED' && conflictingScan(result)) {
@@ -1540,6 +1684,57 @@ export class PresaleEngine {
     return result;
   }
 
+  async _afterPaidOrder(order, nowSec) {
+    // 付费好友加速：直邀好友完成任意付费宝箱订单时，自动为邀请人当前免费宝箱 +3 点助力进度
+    if (order?.referrerId && addressKey(order.referrerId) !== order.walletKey) {
+      try {
+        const referrer = String(order.referrerId).trim();
+        let ownerUserId = normalizeTonAddress(referrer);
+        if (!ownerUserId && /^\d{1,20}$/.test(referrer)) {
+          const legacy = await this.identityStore?.getBinding(referrer, nowSec, { promotePending: false });
+          if (!legacy?.pending) ownerUserId = normalizeTonAddress(legacy?.walletAddress) || referrer;
+        }
+        if (ownerUserId && ownerUserId !== order.walletKey && this.chestEngine?.creditPaidReferralAssist) {
+          const boostRes = await this.chestEngine.creditPaidReferralAssist(
+            { ownerUserId, orderId: order.orderId, helperUserId: order.walletKey },
+            nowSec,
+          );
+          if (boostRes?.credited && this.broadcaster && typeof this.broadcaster.notifyChestAssistProgress === 'function') {
+            await this.broadcaster.notifyChestAssistProgress({ chest: boostRes.chest, paidBoost: true, addedAssists: boostRes.addedAssists, nowSec }).catch(() => {});
+          }
+        }
+      } catch (_) {
+        // 免费箱付费加速异常绝不影响链上本金确认
+      }
+    }
+    // 大额订单按原订单号通知一次，分次开启只在最后一笔 A9 到账后触发。
+    if (order && this.broadcaster && typeof this.broadcaster.broadcastWhaleExchange === 'function') {
+      try {
+        await this.broadcaster.broadcastWhaleExchange({ order, nowSec });
+      } catch (_) {
+        // 推送异常绝不影响链上资产确认状态
+      }
+    }
+  }
+
+  async _deliverLocalBoxCards(nowSec, onlyOrderId = null) {
+    if (this.repo.db || !this.questCardEngine?.mintChestCards || !this.repo.orders?.values) return;
+    for (const parent of this.repo.orders.values()) {
+      if (!parent.boxItems || (onlyOrderId && parent.orderId !== onlyOrderId)) continue;
+      for (const [i,item] of parent.boxItems.entries()) {
+        if (!item.paid || item.cardsDelivered) continue;
+        // The offline adapter reuses a stable plan if a simulated mint was interrupted.
+        try {
+          await this.questCardEngine.mintChestCards({userId:parent.tgUserId,walletAddress:parent.walletAddress,
+            skuId:parent.skuId,orderId:parent.orderId+'_'+(i+1),chestRewardVersion:BLIND_CHEST_VERSION,
+            rewardId:item.reward.rewardId, bonusA9Raw:String(BigInt(item.reward.a9Raw)-BigInt(ALL_CHEST_CATALOG[parent.skuId].baseA9Raw))},nowSec);
+          item.cardsDelivered = true;
+        } catch { continue; }
+      }
+      if (parent.boxItems.every(item=>item.cardsDelivered)) this.mintedChestOrderIds.add(parent.orderId);
+    }
+  }
+
   async _markConfirmed(p, txHash, nowSec, logger = null, lease = null, a9Receipt = null, evidence = null) {
     const lock = {};
     if (p.attempts !== undefined && p.attempts !== null) lock.expectAttempts = Number(p.attempts);
@@ -1550,7 +1745,35 @@ export class PresaleEngine {
         throw new PresaleError('A9_RECIPIENT_RECEIPT_REQUIRED', '商城订单缺少已核实的买家代币到账交易', 409);
       }
       lock.a9Receipt = a9Receipt;
+      if (isOpening(p.orderId)) {
+        lock.opening = await verifyOpening(this,p);
+        if (a9Receipt.chainId !== (this.network==='mainnet' ? '-239' : '-3') ||
+            a9Receipt.master !== addressKey(this.jettonMasterAddress) || a9Receipt.senderOwner !== addressKey(this.hotWalletAddress) ||
+            lock.opening.parents.some(parent=>[a9Receipt.messageHash,txHash,a9Receipt.senderTxHash].includes(fullChainHash(parent.hash))))
+          throw new PresaleError('PAYOUT_MISMATCH','秘境到账凭据不一致',409);
+        if (!await this.repo.completeA9(p.payoutId,p.orderId,txHash,null,nowSec,lock))
+          throw new PresaleError('PAYOUT_CONFLICT','秘境到账记录已变更',409);
+        if (!this.repo.db) await this._deliverLocalBoxCards(nowSec);
+        if (!this.repo.db || this.broadcaster || this.chestEngine?.creditPaidReferralAssist) {
+          for (const {id} of lock.opening.parents) {
+            const parent = await this.repo.getOrder(id).catch(()=>null);
+            if (parent?.status !== PRESALE_STATUS.COMPLETED || parent.payoutTxHash !== txHash) continue;
+            if (!this.repo.db && parent.referrerId && this.questCardEngine?.enqueuePromoJob) {
+              const cards = CHEST_REFERRAL_CARD_REWARDS[parent.skuId].map(c=>({...c,count:c.count*parent.boxItems.length}));
+              await this.questCardEngine.enqueuePromoJob({channel:'CHEST_REFERRAL',sourceRef:id,
+                recipientUserId:parent.referrerId,skuId:parent.skuId,cards},nowSec);
+            }
+            await this._afterPaidOrder(parent,nowSec);
+          }
+        }
+        return;
+      }
       const order = await this.repo.getOrder(p.orderId);
+      if (ALL_CHEST_CATALOG[order?.skuId]?.blindRewards &&
+          (!order.bonusRolled || !readCheckoutQuote(order) ||
+           blindRewardForBonus(order.skuId, order.bonusA9Raw)?.a9Raw !== String(p.amount))) {
+        throw new PresaleError('PAYOUT_MISMATCH', '秘境到账数量与开启记录不符', 409);
+      }
       // 已完成且 txHash 未变化（含测试重放无 attempts/queryId 的回调桩）时幂等返回，不误报乐观锁冲突
       if (order && order.status === PRESALE_STATUS.COMPLETED && (!txHash || !order.payoutTxHash || order.payoutTxHash === txHash)) {
         return;
@@ -1598,6 +1821,7 @@ export class PresaleEngine {
                   skuId,
                   orderId: order.orderId,
                   chestRewardVersion: version,
+                  bonusA9Raw: completedOrder.bonusA9Raw,
                   roundId,
                   inFirst6h,
                 },
@@ -1621,36 +1845,7 @@ export class PresaleEngine {
           // 宝箱记录补建异常绝不影响链上本金确认
         }
       }
-      // 付费好友加速：直邀好友完成任意付费宝箱订单时，自动为邀请人当前免费宝箱 +3 点助力进度
-      if (order?.referrerId && addressKey(order.referrerId) !== order.walletKey) {
-        try {
-          const referrer = String(order.referrerId).trim();
-          let ownerUserId = normalizeTonAddress(referrer);
-          if (!ownerUserId && /^\d{1,20}$/.test(referrer)) {
-            const legacy = await this.identityStore?.getBinding(referrer, nowSec, { promotePending: false });
-            if (!legacy?.pending) ownerUserId = normalizeTonAddress(legacy?.walletAddress) || referrer;
-          }
-          if (ownerUserId && ownerUserId !== order.walletKey && this.chestEngine?.creditPaidReferralAssist) {
-            const boostRes = await this.chestEngine.creditPaidReferralAssist(
-              { ownerUserId, orderId: order.orderId, helperUserId: order.walletKey },
-              nowSec,
-            );
-            if (boostRes?.credited && this.broadcaster && typeof this.broadcaster.notifyChestAssistProgress === 'function') {
-              await this.broadcaster.notifyChestAssistProgress({ chest: boostRes.chest, paidBoost: true, addedAssists: boostRes.addedAssists, nowSec }).catch(() => {});
-            }
-          }
-        } catch (_) {
-          // 免费箱付费加速异常绝不影响链上本金确认
-        }
-      }
-      // 极简 TG 战队群捷报：大额订单（含 99.99 GRAM 钻石宝箱）确认成交后异步触发
-      if (order && this.broadcaster && typeof this.broadcaster.broadcastWhaleExchange === 'function') {
-        try {
-          await this.broadcaster.broadcastWhaleExchange({ order, nowSec });
-        } catch (_) {
-          // 推送异常绝不影响链上资产确认状态
-        }
-      }
+      await this._afterPaidOrder(order, nowSec);
       return;
     }
     // 退款确认必须原子提交 payout 与真正关联该入账的订单状态（无关异常退款 orderId 为 null，绝不触碰任何订单）。
@@ -1752,7 +1947,17 @@ export class PresaleEngine {
             }
           }
           const curSec = liveNowSec();
-          const { received, error } = await this._payoutInbound(p);
+          let opening = null;
+          if (isOpening(p.orderId)) {
+            try { opening = await verifyOpening(this,p); }
+            catch (error) {
+              if (!(error instanceof PresaleError)) throw error;
+              await this._needsReview(p,'BOX_REVIEW_REQUIRED',curSec,lease);
+              s.review += 1;
+              continue;
+            }
+          }
+          const { received, error } = opening ? {} : await this._payoutInbound(p);
           if (error || (p.kind === 'REFUND' && (!received.sender || addressKey(received.sender) !== addressKey(p.recipient)
               || BigInt(p.amount) <= 0n || BigInt(p.amount) > BigInt(received.valueNano)
               || (received.decision === 'ANOMALY' && (received.feeNano == null
@@ -1761,14 +1966,14 @@ export class PresaleEngine {
             s.review += 1;
             continue;
           }
-          let checkoutOrderId = p.orderId;
+          let checkoutOrderId = opening ? null : p.orderId;
           if (!checkoutOrderId && p.kind === 'REFUND') {
             if (received?.orderId) {
               const candidate = await this.repo.getOrder(received.orderId);
               if (candidate && addressKey(received.sender) === candidate.walletKey) checkoutOrderId = candidate.orderId;
             }
           }
-          let checkout = null;
+          let checkout = opening;
           if (checkoutOrderId) {
             const order = await this.repo.getOrder(checkoutOrderId);
             if (!checkoutSourceAvailable(readCheckoutQuote(order), this)) {
@@ -1781,7 +1986,8 @@ export class PresaleEngine {
               if (addressKey(received.sender) !== order.walletKey || String(received.valueNano) !== String(this.expectedPayNano(order))
                   || addressKey(p.recipient) !== order.walletKey || addressKey(order.walletAddress) !== order.walletKey
                   || String(p.amount) !== String(BigInt(order.a9AmountRaw) + bonus)
-                  || bonus < 0n || bonus > BigInt(CHEST_MALL_CATALOG[order.skuId]?.maxBoostA9Raw ?? 0n)
+                  || bonus < 0n || bonus > BigInt(ALL_CHEST_CATALOG[order.skuId]?.maxBoostA9Raw ?? 0n)
+                  || (ALL_CHEST_CATALOG[order.skuId]?.blindRewards && (!order.bonusRolled || !blindRewardForBonus(order.skuId, bonus)))
                   || (bonus > 0n && !order.bonusRolled) || order.inboundTxHash !== p.inboundTxHash) {
                 throw new PresaleError('PAYOUT_MISMATCH', '出款与原订单不一致，停止处理', 409);
               }
@@ -1820,7 +2026,7 @@ export class PresaleEngine {
               s.review += 1;
               continue;
             }
-            const v = await this._verifyReceipt(p, verifier, logger, undefined, direct);
+            const v = await this._verifyReceipt(p, verifier, logger, undefined, direct, opening);
             // 核链等待可能跨越租约到期：所有资金状态写入必须用「写入点」的实时时间，
             // 否则旧 daemon 拿着核链前的 curSec 仍能通过 lease_until > nowSec 的数据库守卫。
             const verifyWriteSec = liveNowSec();
@@ -1873,7 +2079,7 @@ export class PresaleEngine {
             // Preflight before claiming/broadcasting; RPC failures and unknown results never authorize a send.
             let observedFailedAttempt = 0;
             if (typeof verifier === 'function') {
-              const prior = await this._verifyReceipt(p, verifier, logger, { preflight: true, nowSec: curSec }, direct);
+              const prior = await this._verifyReceipt(p, verifier, logger, { preflight: true, nowSec: curSec }, direct, opening);
               if (prior?.reason === 'LEGACY_QUERY_ID_REQUIRES_RECONCILIATION') {
                 await this._needsReview(p, prior.reason, liveNowSec(), lease);
                 s.review += 1;
@@ -1959,7 +2165,7 @@ export class PresaleEngine {
               nowSec: claimSec,
             });
             if (!claimed) {
-              const conflict = await this._payoutInbound(p);
+              const conflict = opening ? {} : await this._payoutInbound(p);
               if (conflict.error) throw new PresaleError(conflict.error, '领取时入账已变化，停止出款', 409);
               if (singleOrder) throw new PresaleError('PAYOUT_CONFLICT', '验收任务已变化', 409);
               continue;
@@ -2079,7 +2285,7 @@ export class PresaleEngine {
             }
             // 刚广播完成时若立即核验：允许命中 CONFIRMED，但严禁在同一 tick 内因索引延迟被判 FAILED 触发重发
             if (justBroadcast && typeof verifier === 'function') {
-              const v = await this._verifyReceipt(p, verifier, logger, undefined, direct);
+              const v = await this._verifyReceipt(p, verifier, logger, undefined, direct, opening);
               if (v?.state === 'CONFIRMED') {
                 await confirm(p, v, liveNowSec());
                 s.confirmed += 1;
@@ -2096,7 +2302,7 @@ export class PresaleEngine {
               s.waiting += 1;
               continue;
             }
-            const v = await this._verifyReceipt(p, verifier, logger, undefined, direct);
+            const v = await this._verifyReceipt(p, verifier, logger, undefined, direct, opening);
             if (v?.state === 'CONFIRMED') {
               await confirm(p, v, liveNowSec());
               s.confirmed += 1;
@@ -2157,11 +2363,11 @@ export class PresaleEngine {
    * Release presale_promo & CHEST_REFERRAL card quota reservations for expired unpaid orders
    * and refunded/cancelled orders that have NO active/in-flight/ambiguous A9 payout.
    */
-  async releaseExpiredOrRefundedReservations(nowSec = Math.floor(Date.now() / 1000), { budgetLedger = this.budgetLedger, questCardEngine = this.questCardEngine, limit = 50 } = {}) {
+  async releaseExpiredOrRefundedReservations(nowSec = Math.floor(Date.now() / 1000), { budgetLedger = this.budgetLedger, questCardEngine = this.questCardEngine, limit = 50, onlyOrderId = null } = {}) {
     if (typeof this.repo.releaseExpiredOrRefundedReservations !== 'function') {
       return { expiredReleased: 0, refundedReleased: 0, releasedRaw: '0' };
     }
-    return this.repo.releaseExpiredOrRefundedReservations(nowSec, { budgetLedger, questCardEngine, limit });
+    return this.repo.releaseExpiredOrRefundedReservations(nowSec, { budgetLedger, questCardEngine, limit, onlyOrderId });
   }
 
   async getOrderReservation(orderId) {
@@ -2182,7 +2388,8 @@ export class PresaleEngine {
     const quoteState = !quote ? 'REVIEW_REQUIRED' : (sourceAvailable ? 'LOCKED' : 'SOURCE_UNAVAILABLE');
     const skuId = o.skuId || CHEST_MALL_NANO_TO_SKU[tonNanoStr] || null;
     const baseA9Big = BigInt(o.a9AmountRaw);
-    const bonusA9Big = BigInt(o.bonusA9Raw || 0n);
+    const bonusA9Big = status === 'BOX_STORED' && (!quote?.quantity || o.openedCount !== quote.quantity)
+      ? 0n : BigInt(o.bonusA9Raw || 0n);
     const out = {
       orderId: o.orderId,
       walletAddress: o.walletAddress,
@@ -2195,7 +2402,9 @@ export class PresaleEngine {
       refundFeeNano: quote?.refundFeeNano ?? null,
       userFaultFeeNano: quote?.userFaultFeeNano ?? null,
       quoteState,
-      paymentAvailable: !o.direct && sourceAvailable && status === PRESALE_STATUS.PENDING_PAYMENT,
+      // Keep the immutable quote for receipts and settlement. Only active SKUs offer a payment action.
+      paymentAvailable: !o.direct && sourceAvailable && status === PRESALE_STATUS.PENDING_PAYMENT
+        && (!skuId || Object.hasOwn(this.catalog, skuId)),
       a9AmountRaw: baseA9Big.toString(),
       baseA9Raw: baseA9Big.toString(),
       bonusA9Raw: bonusA9Big.toString(),
@@ -2222,6 +2431,15 @@ export class PresaleEngine {
       out.skuId = skuId;
       out.chestRewardVersion = chestRewardVersion(quote);
       out.cardQuotaA9Raw = out.chestRewardVersion === FIXED_CHEST_VERSION ? String(2n * baseA9Big) : null;
+      if (quote?.quantity) {
+        out.quantity = quote.quantity;
+        out.openedCount = status === 'COMPLETED' ? quote.quantity : (o.openedCount ?? 0);
+        out.sealedCount = status === 'BOX_STORED' ? quote.quantity - out.openedCount : 0;
+      } else if (out.chestRewardVersion === BLIND_CHEST_VERSION) {
+        out.blindReward = o.bonusRolled ? blindRewardForBonus(skuId, bonusA9Big) : null;
+        if (out.blindReward) out.cardQuotaA9Raw = String(out.blindReward.cards.reduce((sum, { tier, count }) =>
+          sum + BigInt(QUEST_CARD_TIERS[tier].faceValueRaw) * BigInt(count), 0n));
+      }
       out.issuedCards = o.issuedCards || [];
       out.cardDeliveryStatus = o.cardDeliveryStatus || (this.mintedChestOrderIds.has(o.orderId) ? 'DONE' : null);
       out.openMode = o.openMode || 'INSTANT';
@@ -2269,12 +2487,22 @@ export class MemoryPresaleRepo {
     this.createOrderQueue = Promise.resolve();
   }
 
+  _unpaid(o, walletKey, nowSec) {
+    return o && o.walletKey === walletKey && o.status === PRESALE_STATUS.PENDING_PAYMENT &&
+      o.expiresAt >= nowSec && o.expiresAt > 0 && !o.inboundTxHash && !o.payoutTxHash &&
+      !o.refundTonNano && !o.lastError && !o.direct &&
+      ![...this.inbound.values()].some(i => i.orderId === o.orderId || i.memo === o.memo) &&
+      ![...this.payouts.values()].some(p => p.orderId === o.orderId);
+  }
+
+  async unpaidActionIds(candidates, walletKey, nowSec) {
+    return new Set(candidates.filter(o => this._unpaid(this.orders.get(o.orderId), walletKey, nowSec)).map(o => o.orderId));
+  }
+
   /** 内存版自助取消未付款订单，语义与 D1 条件更新保持一致。 */
   async expireUnpaidOrder(orderId, walletKey, nowSec) {
     const o = this.orders.get(orderId);
-    if (!o || o.walletKey !== walletKey || o.inboundTxHash) return false;
-    if (!['PENDING_PAYMENT', 'PENDING_TON'].includes(o.status)) return false;
-    if (Number(o.expiresAt || 0) !== 0 && Number(o.expiresAt) < nowSec) return false;
+    if (!this._unpaid(o, walletKey, nowSec)) return false;
     o.status = PRESALE_STATUS.EXPIRED;
     o.expiresAt = nowSec - 1;
     o.updatedAt = nowSec;
@@ -2367,6 +2595,8 @@ export class MemoryPresaleRepo {
       if (o.status === 'PENDING_PAYMENT' && (Number(o.expiresAt || 0) === 0 || Number(o.expiresAt) >= nowSec)) {
         const r = this.reservations.get(o.orderId);
         sum += BigInt(o.a9AmountRaw) + BigInt(r?.reservedBonusRaw || 0n);
+      } else if (o.status === 'BOX_STORED') {
+        for (const box of o.boxItems) if (!box.openingId) sum += BigInt(box.reward.a9Raw);
       } else if (o.status === 'PAYMENT_CONFIRMED' || o.status === 'NEEDS_REVIEW' || o.status === 'PAID_A9') {
         const r = this.reservations.get(o.orderId);
         const bonus = r?.bonusStatus === 'SETTLED' ? BigInt(r.settledBonusRaw || 0n) : BigInt(r?.reservedBonusRaw || o.bonusA9Raw || 0n);
@@ -2395,14 +2625,15 @@ export class MemoryPresaleRepo {
         && (!o.expiresAt || Number(o.expiresAt) + LATE_PAYMENT_RESERVE_GRACE_SEC >= nowSec
           || Boolean(o.inboundTxHash) || this.gramReservations.has(o.orderId));
       const isActive = [
-        'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
+        'BOX_STORED', 'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
         'NEEDS_REVIEW', 'PAYMENT_EXCEPTION', 'REFUND_PENDING', 'REFUND_SENT', 'PAID_A9',
       ].includes(o.status);
       if (isPending || isActive) {
         const quote = readCheckoutQuote(o);
         const payTon = BigInt(quote?.payTonNano ?? (BigInt(o.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
         const principal = gasOnly && !['NEEDS_REVIEW','PAYMENT_EXCEPTION','REFUND_PENDING','REFUND_SENT'].includes(o.status) ? 0n : payTon;
-        sum += principal + BigInt(JETTON_TRANSFER_GAS_NANO);
+        const deliveries = o.boxItems?.filter(i=>!i.openingId).length ?? quote?.quantity ?? 1;
+        sum += principal + BigInt(JETTON_TRANSFER_GAS_NANO) * BigInt(deliveries);
       }
     }
     return sum;
@@ -2425,6 +2656,19 @@ export class MemoryPresaleRepo {
     if (guardOrdinary && [...this.orders.values()].some(other => {
       if (other.walletKey !== order.walletKey || other.skuId !== order.skuId ||
           (other.openMode || 'INSTANT') !== (order.openMode || 'INSTANT')) return false;
+      if (other.boxItems && ['BOX_STORED','COMPLETED'].includes(other.status)) {
+        const q = readCheckoutQuote(other);
+        const receipt = this._findInbound(other.inboundTxHash);
+        return !q?.quantity || q.quantity!==other.boxItems.length || other.lastError ||
+          !receipt || receipt.decision!=='CONFIRM' || receipt.orderId!==other.orderId ||
+          addressKey(receipt.sender)!==other.walletKey || q.payTonNano!==String(receipt.valueNano) ||
+          other.boxItems.some(item=>{
+            if (!item.openingId) return other.status==='COMPLETED';
+            const p=this.payouts.get('a9:'+item.openingId);
+            return !p || p.lastError || p.ambiguous || p.status==='NEEDS_REVIEW' ||
+              (other.status==='COMPLETED' && p.status!=='CONFIRMED') || addressKey(p.recipient)!==other.walletKey;
+          });
+      }
       if (['COMPLETED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE'].includes(other.status)) {
         const quote = readCheckoutQuote(other);
         const intake = [...this.inbound.values()].filter(i => i.orderId === other.orderId || i.memo === other.memo);
@@ -2442,7 +2686,9 @@ export class MemoryPresaleRepo {
         if (other.status === 'COMPLETED') {
           const bonus = BigInt(other.bonusA9Raw ?? 0n);
           return i.decision !== 'CONFIRM' || p.kind !== 'A9' || p.payoutId !== 'a9:'+other.orderId ||
-            (bonus !== 0n && (other.openMode !== 'BOOST' || !other.bonusRolled)) ||
+            (quote.chestRewardVersion === BLIND_CHEST_VERSION
+              ? (!other.bonusRolled || !blindRewardForBonus(other.skuId, bonus))
+              : (bonus !== 0n && (other.openMode !== 'BOOST' || !other.bonusRolled))) ||
             String(p.amount) !== String(BigInt(other.a9AmountRaw)+bonus);
         }
         return i.decision !== 'REFUND' || p.kind !== 'REFUND' || p.payoutId !== 'refund:'+i.txHash ||
@@ -2470,7 +2716,7 @@ export class MemoryPresaleRepo {
         const usedGram = this._presaleOutstandingGramNanoSync(nowSec, gasOnly);
         const orderQuote = readCheckoutQuote(order);
         const newPayTon = BigInt(orderQuote?.payTonNano ?? (BigInt(order.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
-        const newGramNeed = (gasOnly ? 0n : newPayTon) + BigInt(JETTON_TRANSFER_GAS_NANO) + DEFAULT_REFUND_RESERVE_BUFFER_NANO + DEFAULT_MIN_GRAM_FLOOR_NANO;
+        const newGramNeed = (gasOnly ? 0n : newPayTon) + BigInt(JETTON_TRANSFER_GAS_NANO) * BigInt(order.quantity ?? 1) + DEFAULT_REFUND_RESERVE_BUFFER_NANO + DEFAULT_MIN_GRAM_FLOOR_NANO;
         if (usedGram + newGramNeed > BigInt(gramCap)) {
           return {
             ok: false,
@@ -2481,6 +2727,41 @@ export class MemoryPresaleRepo {
       }
     }
 
+    // Memory-only local rehearsal. D1 uses transactionally persisted holds.
+    // Include outstanding orders, and exclude slots already counted as minted.
+    if (ALL_CHEST_CATALOG[order.skuId]?.blindRewards && questCardEngine?.batchMinted instanceof Map) {
+      const need = maximumChestCardRequirements(order.skuId, BLIND_CHEST_VERSION, order.quantity);
+      for (const [id, hold] of this.reservations) {
+        if (hold.status === 'RELEASED') continue;
+        const previous = this.orders.get(id);
+        const quote = readCheckoutQuote(previous);
+        if (!quote || !Object.hasOwn(ALL_CHEST_CATALOG, previous.skuId)) continue;
+        const plan = questCardEngine.chestDropPlans?.get(id);
+        if (plan) {
+          for (const slot of plan) if (slot.status === 'PLANNED') need[slot.tier]++;
+        } else if (previous.bonusRolled && quote.chestRewardVersion === BLIND_CHEST_VERSION) {
+          if (quote.quantity) {
+            for (const item of previous.boxItems) if (!item.cardsDelivered)
+              for (const {tier, count} of item.reward.cards) need[tier] += count;
+            continue;
+          }
+          const row = blindRewardForBonus(previous.skuId, previous.bonusA9Raw);
+          if (!row) return { ok: false, code: 'CARD_INVENTORY_RECONCILIATION_REQUIRED' };
+          for (const {tier, count} of row.cards) need[tier] += count;
+        } else {
+          const max = maximumChestCardRequirements(previous.skuId, chestRewardVersion(quote), quote.quantity);
+          for (const tier of Object.keys(need)) need[tier] += max[tier];
+        }
+      }
+      for (const [tier, count] of Object.entries(need)) {
+        const pool = tier + '_TRADABLE';
+        const held = questCardEngine.promoQuotas?.get('CHEST_REFERRAL:' + tier)?.reservedCount ?? 0;
+        const left = GENESIS_BATCH_1_CAPS.pools[pool] - (questCardEngine.batchMinted.get(pool) ?? 0) - held;
+        if (count > left) return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED' };
+        if (reservation.promoCardTier === tier && count + reservation.promoCardCount > left)
+          return { ok: false, code: 'PROMO_CARD_QUOTA_EXHAUSTED' };
+      }
+    }
     const promoCardCount = Number(reservation.promoCardCount || 0);
     const promoCardTier = reservation.promoCardTier || null;
     let reservedCards = false;
@@ -2521,7 +2802,7 @@ export class MemoryPresaleRepo {
 
   async getReservation(orderId) { return clone(this.reservations.get(orderId)); }
 
-  async queuePayoutAtomic(orderId, fromStatus, patch, payout, { settledBonusRaw = 0n, unusedBonusRaw = 0n, budgetLedger = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
+  async queuePayoutAtomic(orderId, fromStatus, patch, payout, { boxRewards, settledBonusRaw = 0n, unusedBonusRaw = 0n, budgetLedger = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
     const o = this.orders.get(orderId);
     const r = this.reservations.get(orderId);
     if (!o || o.status !== fromStatus || !r || r.bonusStatus !== 'RESERVED' || this._hasConflictingPayout(payout)) return false;
@@ -2529,7 +2810,8 @@ export class MemoryPresaleRepo {
     const prevRes = { ...r };
     // Mutate synchronously BEFORE any await so concurrent callers cannot both settle the same order.
     Object.assign(o, patch);
-    this.payouts.set(payout.payoutId, { ...payout });
+    if (boxRewards) o.boxItems = boxRewards.map(reward => ({reward, openingId:null}));
+    else this.payouts.set(payout.payoutId, { ...payout });
     Object.assign(r, {
       settledBonusRaw: BigInt(settledBonusRaw),
       releasedBonusRaw: BigInt(unusedBonusRaw),
@@ -2541,6 +2823,7 @@ export class MemoryPresaleRepo {
       try {
         await budgetLedger.release('presale_promo', unusedBonusRaw, nowSec);
       } catch (e) {
+        if (boxRewards) delete o.boxItems;
         Object.assign(o, prevOrder);
         this.payouts.delete(payout.payoutId);
         Object.assign(r, prevRes);
@@ -2589,14 +2872,14 @@ export class MemoryPresaleRepo {
     return count;
   }
 
-  async releaseExpiredOrRefundedReservations(nowSec, { budgetLedger = null, questCardEngine = null, limit = 50 } = {}) {
+  async releaseExpiredOrRefundedReservations(nowSec, { budgetLedger = null, questCardEngine = null, limit = 50, onlyOrderId = null } = {}) {
     let expiredReleased = 0;
     let refundedReleased = 0;
     let releasedTotal = 0n;
     const maxCount = Math.max(1, Number(limit || 50));
     for (const r of this.reservations.values()) {
       if (expiredReleased + refundedReleased >= maxCount) break;
-      if (r.status !== 'ACTIVE') continue;
+      if (r.status !== 'ACTIVE' || (onlyOrderId && r.orderId !== onlyOrderId)) continue;
       const o = this.orders.get(r.orderId);
       if (!o) continue;
       const hasAnyA9Payout = [...this.payouts.values()].some(
@@ -2606,6 +2889,7 @@ export class MemoryPresaleRepo {
       if (hasAnyA9Payout || hasAnyCredit) continue;
 
       const isExpiredUnpaid = ['PENDING_PAYMENT', 'PENDING_TON'].includes(o.status)
+        && ![...this.inbound.values()].some(i => i.anomalyStatus === 'OPEN' && (i.orderId === o.orderId || i.memo === o.memo))
         && !o.inboundTxHash
         && Number(o.expiresAt || 0) > 0
         && Number(o.expiresAt) < nowSec;
@@ -2810,6 +3094,9 @@ export class MemoryPresaleRepo {
 
   _matchesCheckout({ order, payout, received }) {
     const matches = (row, snapshot) => row && snapshot && Object.keys(snapshot).every(key => row[key] === snapshot[key]);
+    if (isOpening(payout.orderId)) return matches(this.payouts.get(payout.payoutId),payout) &&
+      order?.items?.every(i=>this.orders.get(i.orderId)?.boxItems[i.number-1]?.openingId===payout.orderId) &&
+      order.parents.every(o=>this.orders.get(o.id)?.checkoutQuoteJson===o.quote && this._findInbound(o.hash)?.decision==='CONFIRM');
     return matches(this.payouts.get(payout.payoutId), payout)
       && (!payout.orderId || matches(this.orders.get(payout.orderId), order))
       && matches(this._findInbound(payout.inboundTxHash), received)
@@ -2901,6 +3188,19 @@ export class MemoryPresaleRepo {
     const p = this.payouts.get(payoutId);
     if (!p || p.kind !== 'A9' || p.orderId !== orderId || !validA9Receipt(opts.a9Receipt, txHash, p)
         || !['PENDING', 'BROADCASTING', 'RETRY', 'SENT'].includes(p.status) || !this._payoutMatchesLock(p, { ...opts, nowSec })) return false;
+    if (isOpening(orderId)) {
+      if (!opts.opening?.items?.length) return false;
+      for (const item of opts.opening.items) {
+        const o = this.orders.get(item.orderId);
+        Object.assign(o.boxItems[item.number-1],{paid:true,hash:txHash});
+        if (o.boxItems.every(i=>i.paid)) {
+          Object.assign(o,{status:'COMPLETED',payoutTxHash:txHash,updatedAt:nowSec});
+          this.gramReservations.delete(o.orderId);
+        }
+      }
+      Object.assign(p,{status:'CONFIRMED',txHash:opts.a9Receipt.senderTxHash,ambiguous:false,lastError:null,updatedAt:nowSec});
+      return true;
+    }
     const completed = this._patchOwnedOrderSync('A9', orderId, p.inboundTxHash, ['PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT'], {
       status: 'COMPLETED', payoutTxHash: txHash, lastError: null, updatedAt: nowSec,
     });

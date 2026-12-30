@@ -132,13 +132,13 @@ body,button,a,input,select{font-variant-numeric:tabular-nums}
 /* Fixed slots for the authenticated balance, rewards and inventory. */
 #app:has(.tx-vault.tx-member){max-width:760px}
 #app:has(.tx-vault.tx-member) .page-head{margin-bottom:10px}
-.tx-vault[inert]{visibility:hidden}
+.tx-private[inert]{visibility:hidden}
 .tx-list.tx-vault.tx-member{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;margin:0}
 .tx-vault.tx-member>.panel{box-shadow:var(--panel-rim);padding:17px;gap:12px}
 /* Polished green metal. Two passes of reflected light, engraved rings behind the coin. */
 .tx-vault.tx-member>.member-wallet{
  position:relative;isolation:isolate;overflow:hidden;display:grid;align-content:stretch;container-type:inline-size;
- grid-template-columns:minmax(0,1fr);grid-template-rows:34px 1fr 42px;height:174px;min-height:174px;gap:0;padding:12px 17px 7px
+ grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(34px,auto) 1fr minmax(51px,auto);min-height:174px;gap:0;padding:12px 17px 7px
 }
 .tx-vault.tx-member>.member-wallet,.tx-private .guest-card.funds{
  --center:78%;
@@ -185,7 +185,7 @@ body,button,a,input,select{font-variant-numeric:tabular-nums}
 .wallet-line .gram{font-weight:600;min-width:0;font-size:clamp(11px,3.8cqw,15px);display:flex;gap:5px;align-items:center;margin-right:auto;overflow-wrap:anywhere;cursor:pointer}
 .wallet-line .gram svg{box-sizing:content-box;background:var(--on-green);color:var(--green);border-radius:50%;padding:3px;width:14px;height:14px}
 .tx-vault .wallet-line button:not(.gram){
- display:flex;gap:4px;align-items:center;border-radius:24px;padding:5px 8px;min-height:28px;
+ display:flex;gap:4px;align-items:center;border-radius:24px;padding:5px 9px;min-height:44px;min-width:54px;justify-content:center;touch-action:manipulation;
  white-space:nowrap;line-height:1.2;font-size:11px;font-weight:600;color:inherit;background:#fff2;border:1px solid #0003
 }
 .tx-vault .wallet-line button:not(.gram):hover,.tx-vault .member-wallet .refresh-vault:hover{background:#fff5}
@@ -195,7 +195,7 @@ body,button,a,input,select{font-variant-numeric:tabular-nums}
  border-radius:inherit;background:var(--on-green);color:var(--green)
 }
 .tx-vault .wallet-line button.copy-failed:after{color:#ffce96}
-.tx-vault.tx-member>.member-locked{position:relative;height:88px;display:flex;align-items:center;gap:8px;container-type:inline-size;padding:12px 13px}
+.tx-vault.tx-member>.member-locked{position:relative;min-height:88px;display:flex;align-items:center;gap:8px;container-type:inline-size;padding:12px 13px}
 .member-locked .stake-values{flex:1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));min-width:0;gap:10px}
 .tx-vault .member-locked .bill-row{display:grid;justify-content:stretch;gap:6px;line-height:1.15;padding:0;font-size:12px;min-width:0}
 .tx-vault .member-locked .bill-row+.bill-row{border-left:1px solid var(--line);padding-left:12px}
@@ -233,7 +233,7 @@ dialog.workbench::backdrop{background:#000a;backdrop-filter:blur(8px)}
 dialog.workbench .sheet{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;padding:0 20px calc(24px + env(safe-area-inset-bottom));overflow-wrap:anywhere}
 dialog.workbench .sheet-head{position:static;margin:0;padding:18px 0 0;background:none}
 .workbench .sheet-head h2{font-size:20px}
-.detail-face{width:80px;margin:auto}
+.detail-face.realm-specimen{width:min(59%,28dvh,212px);margin:0 auto 10px}
 @media(min-width:761px){dialog.workbench{margin:auto;border-radius:28px}}
 @media(max-width:374px){.segments button{font-size:12px}.tx-vault .wallet-line button:not(.gram){font-size:10px;padding:4px 6px}.tx-vault .member-dial{width:46px;height:46px}.tx-vault.tx-member>.member-wallet{padding-inline:12px}.tx-vault .member-locked .bill-row strong{font-size:13px}}
 dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:none;border:none;border-radius:0;padding:clamp(28px,8dvh,100px) max(24px,(100vw - 406px)/2) 30px;background:radial-gradient(ellipse at 50% 24%,var(--glow),transparent 52%),var(--on-green)}
@@ -372,6 +372,11 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
 .refs[open]>summary,.refs summary:is(:hover,:focus-visible){color:var(--accent)}
 .refs[open]>summary:after{transform:rotate(225deg);margin-block:4px 0}
 .refs .verify-tools{margin-left:auto}
+.forge-cost{display:flex;justify-content:space-between;gap:3px;flex-wrap:wrap}
+.review-cards summary strong{margin-left:auto;color:var(--ink)}
+.review-cards ol{padding:10px;margin:0 0 8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,144px),1fr));list-style-position:inside;gap:8px;background:var(--well);border-radius:12px}
+.review-cards li{font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
+.review-cards li::marker{color:var(--muted)}
 .refs .bill-row{font-size:12px;min-height:36px;padding-block:5px;border:0}
 .exchange .clock.expired{color:var(--risk)}
 @media(prefers-reduced-motion:no-preference){
@@ -536,3 +541,59 @@ dialog.moment.delivery *, .instant-panel .moment-card .pass:before{animation:non
 .instant-panel.compact .instant-sku{width:40px}
 .instant-panel.compact h2{font-size:15px}
 .instant-panel.compact .moment-close{top:0}
+
+/* Vault actions stay in normal flow so touch, text zoom and keyboard focus agree. */
+.tx-vault .wallet-line button svg{pointer-events:none;flex:none}
+.tx-vault .wallet-line button:not(.gram):active{background:#fff8}
+.tx-vault .wallet-line button[data-feedback]:after{font-size:10px}
+.tx-vault .vault-copy:not(:empty){display:grid;grid-template-columns:1fr auto;align-items:center;gap:6px;background:var(--limebg);color:var(--accent);padding:10px 16px;border-radius:18px;font-size:14px;font-weight:600}
+.tx-vault .vault-copy:empty,.ledger-note:empty{display:none}
+.vault-copy textarea{width:100%;min-width:0;grid-column:1/-1;font:16px/1.4 ui-monospace,monospace;overflow-wrap:anywhere;resize:none;user-select:text;-webkit-user-select:text;-webkit-touch-callout:default;touch-action:auto;color:var(--ink);padding:10px;border-radius:12px;background:var(--panel);border:1px solid var(--line)}
+.vault-copy .circle{width:44px;height:44px}
+.tx-vault .stake-jump{display:inline-flex;gap:2px;align-items:center;color:inherit}
+.vault-next,.vault-next span,.ledger-pages,.vault-ledger h2{display:flex;align-items:center}
+.tx-vault .vault-next{gap:8px;text-align:start;justify-content:space-between;min-height:48px;line-height:1.4;padding:11px 14px;color:var(--muted);font-size:13px;border-radius:16px;background:var(--panel);box-shadow:var(--panel-rim)}
+.vault-next span{gap:3px;color:var(--accent);font-weight:600;flex:none}
+.tx-vault .vault-next.active{color:var(--ink);background:linear-gradient(105deg,var(--limebg),var(--panel));border:1px solid color-mix(in srgb,var(--accent) 24%,transparent)}
+.tx-vault .vault-next.active strong:before{content:"";display:inline-block;vertical-align:2px;margin-right:7px;background:var(--accent);border-radius:100%;width:7px;height:7px;box-shadow:0 0 12px var(--accent)}
+.tx-vault.tx-member>.vault-ledger{gap:3px;padding-block:9px}
+.vault-ledger h2{justify-content:flex-start;gap:8px;flex-wrap:wrap}
+.tx-vault .ledger-filter{margin-left:auto;border:none;background:var(--well);min-height:44px;width:auto;max-width:100%;color:var(--ink);padding:6px 10px;border-radius:14px;font-size:14px}
+.ledger-entry+.ledger-entry,.ledger-pages{border-top:1px solid var(--line)}
+.ledger-entry>summary{list-style:none;display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto 16px;gap:7px;padding-block:13px}
+.ledger-entry>summary::-webkit-details-marker{display:none}
+.ledger-entry b{display:block;font-size:14px;line-height:1.45;color:var(--ink);font-weight:600}
+.ledger-entry small{display:block;line-height:1.5;font-size:12px}
+.ledger-entry i{display:flex}
+.ledger-entry[open] i{rotate:90deg}
+.ledger-entry .ledger-flow{justify-self:end;text-align:end;font-variant-numeric:tabular-nums;max-width:min(35vw,235px)}
+.ledger-flow .in{color:var(--accent)}
+.ledger-flow :is(.lock,.unlock){min-inline-size:min(8em,35vw,235px);overflow-wrap:anywhere}
+.ledger-info{background:var(--well);border-radius:14px;padding:10px 12px;font-size:13px;margin:0 0 12px}
+.ledger-note,.ledger-info p{color:var(--muted);font-size:13px;line-height:1.5;padding-block:9px}
+.ledger-pages{gap:10px;justify-content:center;flex-wrap:wrap;font-size:13px}
+.ledger-pages button{min-height:44px;padding:0 8px;color:var(--accent);font-weight:600}
+.ledger-pages[hidden],.ledger-pages button[hidden]{display:none}
+.pay-guide{font-size:13px;line-height:1.55;color:var(--muted);margin-top:8px;overflow-wrap:anywhere}
+.pay-guide p{color:var(--ink);margin:0}
+.pay-guide summary{display:flex;align-items:center;min-height:44px;cursor:pointer;color:var(--accent);font-weight:600}
+.pay-guide summary::-webkit-details-marker{display:none}
+.pay-guide summary:after{content:"＋";margin-left:5px}
+.pay-guide details[open] summary:after{content:"−"}
+@media(prefers-reduced-motion:no-preference){
+ .ledger-entry i{transition:rotate .18s ease}
+ .ledger-info,.vault-copy:not(:empty){animation:unfold .2s ease-out}
+}
+
+.tx-vault .sync-error{margin:0;color:var(--muted);font-size:13px;padding:0 8px}
+.tx-squad .squad-target{background:linear-gradient(115deg,var(--limebg),var(--panel) 82%)}
+.tx-squad .squad-target h2{flex-wrap:wrap}
+.tx-squad .squad-target .url-copy{margin-left:auto;font-size:14px}
+.tx-squad .guest-card .url-copy{justify-self:start}
+.tx-squad .squad-target .tx-actions{display:grid;grid-template-columns:minmax(0,1fr)}
+.tx-squad .squad-target input{font-size:20px;font-weight:600;letter-spacing:.04em}
+.tx-squad .squad-target small{font-size:14px;line-height:1.5}
+.tx-squad .squad-ready h2{max-width:68%}
+.tx-squad .squad-ready .crest{height:80px;top:24px}
+.tx-squad .squad-ready .bill-row:not(:first-of-type){max-width:100%}
+.tx-squad .squad-ready .tx-actions > *{flex:1 1 auto}

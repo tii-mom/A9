@@ -15,7 +15,10 @@
 import { rankedPage } from './ranked-page.mjs';
 import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { randomHex } from './auth.mjs';
-import { FIXED_CHEST_REWARDS, FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
+import {
+  BLIND_CHEST_HISTORY, BLIND_CHEST_VERSION, blindRewardForBonus,
+  FIXED_CHEST_REWARDS, FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION,
+} from './paid-chest-rewards.mjs';
 
 export const A9_RAW = 1_000_000_000n;
 export const BPS = 10_000n;
@@ -95,8 +98,8 @@ export const GENESIS_BATCH_1_CAPS = Object.freeze({
 });
 
 export function supplyPoolKey(tier, tradable, sourceKind = null) {
-  if (tradable) return `${tier}_TRADABLE`;
   if (tier === 'T1' && sourceKind === 'NEWBIE_FREE') return 'T1_NEWBIE_BOUND';
+  if (tradable) return `${tier}_TRADABLE`;
   return null;
 }
 
@@ -155,6 +158,9 @@ function promoCards(tier, count, tradable) {
 }
 
 export const CHEST_REFERRAL_CARD_REWARDS = Object.freeze({
+  ...Object.fromEntries(BLIND_CHEST_HISTORY.map(({ skuId, referralCards }) => [
+    skuId, Object.freeze(referralCards.map(card => Object.freeze({ ...card, tradable: true, fusable: true }))),
+  ])),
   chest_bronze: promoCards('T1', 2, true),
   chest_silver: promoCards('T2', 1, true),
   chest_gold: promoCards('T2', 2, true),
@@ -375,7 +381,14 @@ export function secureRandomBps(randomFn = null) {
   return buf[0] % 10000;
 }
 
-export function chestRewardSpec(skuId, version) {
+export function chestRewardSpec(skuId, version, bonusA9Raw, rewardId) {
+  if (version === BLIND_CHEST_VERSION) {
+    // The payout fixes the entire row. No card in it is optional, including T4.
+    const row = (typeof bonusA9Raw === 'bigint' || typeof bonusA9Raw === 'string')
+      && blindRewardForBonus(skuId, bonusA9Raw, rewardId);
+    if (!row) throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '秘境奖励与已结算金额不匹配', 409);
+    return { guaranteed: row.cards };
+  }
   const table = version === FIXED_CHEST_VERSION ? FIXED_CHEST_REWARDS
     : version === LEGACY_CHEST_VERSION ? LEGACY_CHEST_DROPS : null;
   if (!table) throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', 'unknown reward version', 409);
@@ -384,8 +397,8 @@ export function chestRewardSpec(skuId, version) {
 }
 
 // The only valid slot sequences for this order. Reading a plan never rolls again.
-export function chestPlanShapes(skuId, version) {
-  const { guaranteed, bonusDrops = [] } = chestRewardSpec(skuId, version);
+export function chestPlanShapes(skuId, version, bonusA9Raw, rewardId) {
+  const { guaranteed, bonusDrops = [] } = chestRewardSpec(skuId, version, bonusA9Raw, rewardId);
   const slots = (item, bonus) => Array.from({ length: item.count }, () => [item.tier, bonus]);
   let shapes = [guaranteed.flatMap(item => slots(item, 0))];
   for (const bonus of bonusDrops) {
@@ -394,8 +407,8 @@ export function chestPlanShapes(skuId, version) {
   return shapes;
 }
 
-export function buildChestDropPlanSlots({ skuId, chestRewardVersion = FIXED_CHEST_VERSION, inFirst6h = false, roundId = null, randomFn = null }) {
-  const spec = chestRewardSpec(skuId, chestRewardVersion);
+export function buildChestDropPlanSlots({ skuId, chestRewardVersion = FIXED_CHEST_VERSION, bonusA9Raw, rewardId, inFirst6h = false, roundId = null, randomFn = null }) {
+  const spec = chestRewardSpec(skuId, chestRewardVersion, bonusA9Raw, rewardId);
   const slots = [];
   let idx = 0;
   for (const item of spec.guaranteed) {
@@ -404,7 +417,7 @@ export function buildChestDropPlanSlots({ skuId, chestRewardVersion = FIXED_CHES
       idx += 1;
     }
   }
-  if (chestRewardVersion === FIXED_CHEST_VERSION) return slots;
+  if (chestRewardVersion !== LEGACY_CHEST_VERSION) return slots;
   for (const drop of spec.bonusDrops) {
     const probBps = inFirst6h ? Math.min(10000, Math.floor((drop.baseProbBps * 3) / 2)) : drop.baseProbBps;
     const roll = secureRandomBps(randomFn);
@@ -669,8 +682,20 @@ export function newbieIdentity(userId, walletAddress) {
   return { uid, wKey };
 }
 
+import {canTrade,starterCard} from './season.mjs';
 export class QuestCardEngine {
-  constructor({ teamWalletAddress = null, onchainTransferVerifier = null, requireOnchainVerification = false } = {}) {
+  _eligible(id,wallet) {
+    return canTrade(this.localBalances?.get(id+'|'+wallet));
+  }
+  _gate(card,l,buyer,who){
+    if(!starterCard(card))return;
+    if(!this._eligible(l.sellerUserId,l.sellerWalletKey)||
+      (card.ownerWalletKey && card.ownerWalletKey!==l.sellerWalletKey)||
+      (buyer&&!this._eligible(buyer,who)))
+      throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
+  }
+  constructor({ teamWalletAddress = null, onchainTransferVerifier = null, requireOnchainVerification = false,localBalances=null } = {}) {
+    this.localBalances=localBalances;
     this.teamWalletAddress = teamWalletAddress ? String(teamWalletAddress).trim() : null;
     this.teamWalletKey = this.teamWalletAddress ? addressKey(this.teamWalletAddress) : null;
     this.onchainTransferVerifier = onchainTransferVerifier;
@@ -947,7 +972,7 @@ export class QuestCardEngine {
           userId: uid,
           walletAddress,
           tier: 'T1',
-          tradable: false,
+          tradable: Boolean(this.localBalances),
           fusable: true,
           sourceKind: 'NEWBIE_FREE',
           sourceRef: `newbie:${uid}:${i + 1}`,
@@ -961,7 +986,7 @@ export class QuestCardEngine {
   }
 
   async mintChestCards(
-    { userId, walletAddress = null, skuId, orderId, chestRewardVersion = FIXED_CHEST_VERSION, roundId = null, inFirst6h = false, randomFn = null },
+    { userId, walletAddress = null, skuId, orderId, chestRewardVersion = FIXED_CHEST_VERSION, bonusA9Raw, rewardId, roundId = null, inFirst6h = false, randomFn = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const uid = String(userId || '').trim();
@@ -969,13 +994,30 @@ export class QuestCardEngine {
     if (!uid || !oid) throw new QuestCardError('BAD_REQUEST', 'userId and orderId required', 400);
 
     // 重试只补原计划未完成的部分，旧订单不重抽。
+    const blind = chestRewardVersion === BLIND_CHEST_VERSION;
+    const walletKey = walletAddress ? addressKey(walletAddress) : null;
     let plan = this.chestDropPlans.get(oid);
     if (!plan) {
-      const slots = buildChestDropPlanSlots({ skuId, chestRewardVersion, inFirst6h, roundId, randomFn });
-      plan = slots.map((s) => ({ ...s, skuId, chestRewardVersion, uid, status: 'PLANNED', cardId: null }));
+      const slots = buildChestDropPlanSlots({ skuId, chestRewardVersion, bonusA9Raw, rewardId, inFirst6h, roundId, randomFn });
+      plan = slots.map((s) => ({
+        ...s, skuId, chestRewardVersion, uid, status: 'PLANNED', cardId: null,
+        ...(blind ? { walletKey, ...(rewardId ? {rewardId} : {}), bonusA9Raw: String(bonusA9Raw) } : {}),
+      }));
       this.chestDropPlans.set(oid, plan);
     } else if (plan[0]?.skuId !== skuId || plan[0].chestRewardVersion !== chestRewardVersion || plan[0].uid !== uid) {
       throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '原发卡计划不匹配', 409);
+    }
+    if (blind) {
+      const [shape] = chestPlanShapes(skuId, chestRewardVersion, bonusA9Raw, rewardId);
+      if (plan.length !== shape.length || plan.some((slot, i) =>
+        slot.slotIndex !== i || slot.tier !== shape[i][0] || slot.isBonus || slot.enforceSupplyCap
+        || slot.walletKey !== walletKey || slot.rewardId !== rewardId || slot.bonusA9Raw !== String(bonusA9Raw)
+        || (slot.status === 'MINTED' ? !this.cards.has(slot.cardId) : slot.status !== 'PLANNED' || slot.cardId !== null))) {
+        throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '秘境原发卡计划不匹配', 409);
+      }
+      const pending = new Map();
+      for (const slot of plan) if (slot.status === 'PLANNED') pending.set(slot.tier, (pending.get(slot.tier) || 0) + 1);
+      for (const [tier, count] of pending) this._checkBatch(tier + '_TRADABLE', count, plan[0].roundId);
     }
 
     let newlyMinted = 0;
@@ -998,6 +1040,8 @@ export class QuestCardEngine {
         slot.status = 'MINTED';
         slot.cardId = card.cardId;
         newlyMinted += 1;
+      } else if (blind) {
+        throw new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '秘境奖励未能完整发放', 409);
       } else {
         slot.status = 'SKIPPED_CAP';
       }
@@ -1012,7 +1056,7 @@ export class QuestCardEngine {
       minted: newlyMinted > 0,
       newlyMintedCount: newlyMinted,
       cards,
-      rareDropped: plan.some(s => s.isBonus && s.status === 'MINTED' && ['T4', 'T5'].includes(s.tier)),
+      rareDropped: plan.some(s => (blind || s.isBonus) && s.status === 'MINTED' && ['T4', 'T5'].includes(s.tier)),
     };
   }
 
@@ -1091,6 +1135,7 @@ export class QuestCardEngine {
     if (hasTradable && hasBound) {
       throw new QuestCardError('FUSION_MIXED_TRADABILITY', '严禁混用可交易卡与绑定卡进行合成', 400);
     }
+    if(targets.some(starterCard)&&!targets.every(starterCard))throw new QuestCardError('FUSION_MIXED_TRADABILITY','新人卡需单独合成',400);
     for (const c of targets) {
       if (!c.fusable) throw new QuestCardError('CARD_NOT_FUSABLE', '该绑定卡不可参与合成', 400);
       if (!c.tradable && (baseTier !== 'T1' || c.sourceKind !== 'NEWBIE_FREE')) {
@@ -1122,7 +1167,7 @@ export class QuestCardEngine {
       c.status = 'FUSED_BURNED';
       c.updatedAt = nowSec;
     }
-    const outTradable = hasTradable;
+    const outTradable = hasTradable && !targets.some(starterCard);
     const outSpec = QUEST_CARD_TIERS[spec.fusableTo];
     const outFusable = outTradable && outSpec.fusableTo !== null;
     const output = this._mintCard(
@@ -1653,6 +1698,7 @@ export class QuestCardEngine {
     if (!card.tradable) throw new QuestCardError('CARD_NOT_TRADABLE', '新人免费白卡或官方兜底绑定卡不可挂售', 400);
     if (card.status !== 'OWNED') throw new QuestCardError('CARD_NOT_AVAILABLE', '该冲关卡当前不可挂售', 409);
 
+    this._gate(card,{sellerUserId:uid,sellerWalletKey:addressKey(walletAddress)});
     card.status = 'LISTED';
     card.updatedAt = nowSec;
     const listing = {
@@ -1720,6 +1766,7 @@ export class QuestCardEngine {
 
     const ask = parsePositiveBigInt(askA9Raw, 'askA9Raw');
     if (ask < MIN_LISTING_PRICE_RAW) throw new QuestCardError('PRICE_TOO_LOW', '挂单价格不得低于 1 A9', 400);
+    this._gate(this.cards.get(listing.cardId),listing);
     const split = computeMarketSplit(ask, listing.feeBps);
     listing.askA9Raw = ask.toString();
     listing.sellerNetA9Raw = split.sellerNetA9Raw;
@@ -1767,6 +1814,7 @@ export class QuestCardEngine {
     let totalOpen = 0;
     const include = l => {
       if (l.status !== 'OPEN') return false;
+      if(starterCard(this.cards.get(l.cardId))&&!this._eligible(l.sellerUserId,l.sellerWalletKey))return false;
       if (view !== 'page' && TIER_ORDER.includes(l.tier)) {
         const stat = stats.get(l.tier);
         const value = BigInt(l.askA9Raw);
@@ -1811,6 +1859,7 @@ export class QuestCardEngine {
     if (listing.status !== 'OPEN') throw new QuestCardError('LISTING_UNAVAILABLE', '该挂单已被抢先锁定或成交', 409);
 
     const bKey = addressKey(buyerWalletAddress);
+    this._gate(this.cards.get(listing.cardId),listing,uid,bKey);
     if (listing.sellerUserId === uid || listing.sellerWalletKey === bKey) {
       throw new QuestCardError('SELF_TRADE_FORBIDDEN', '严禁自买自卖', 400);
     }
@@ -1876,6 +1925,7 @@ export class QuestCardEngine {
         || listing.paymentSubmitted || listing.reconcileStatus) {
       throw new QuestCardError('PAYMENT_NOT_PREPARABLE', '该订单无法发起付款，请查询原单', 409);
     }
+    this._gate(this.cards.get(listing.cardId),listing,uid,listing.buyerWalletKey);
     listing.reconcileStatus = 'PAYMENT_PREPARED_BOUNDED';
     listing.updatedAt = nowSec;
     return { prepared: true, lockUntil: listing.lockUntil };
@@ -1972,6 +2022,7 @@ export class QuestCardEngine {
       txHashesToClaim = [realTxHash];
     }
 
+    this._gate(this.cards.get(listing.cardId),listing,uid,listing.buyerWalletKey);
     this._assertAndClaimTxHashes(txHashesToClaim, 'MARKET_FILL', listing.listingId, nowSec);
 
     listing.status = 'FILLED';

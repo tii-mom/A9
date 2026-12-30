@@ -5,7 +5,7 @@
 export const A9_RAW = 1_000_000_000n;
 
 export const PROMO_BUDGET_BUCKETS = Object.freeze({
-  presale_promo: (48_000_000n * A9_RAW).toString(),       // 48,000,000 A9 (6% referral + shop boost)
+  presale_promo: (48_000_000n * A9_RAW).toString(),       // Blind-box bonuses and outstanding historical obligations
   free_chest_captain: (100_000_000n * A9_RAW).toString(), // 100,000,000 A9 (free chests + captain founding)
   prediction: (100_000_000n * A9_RAW).toString(),         // 100,000,000 A9 (12H prediction + first-loss)
   warmup: (52_000_000n * A9_RAW).toString(),              // 52,000,000 A9 (warmup round chests)
@@ -189,16 +189,16 @@ export class D1PromoBudgetLedger {
 
   /**
    * Prepare CAS guard SQL and UPDATE statement to embed inside a caller's atomic db.batch().
-   * Returns null only when delta <= 0 or legacy DB lacks promo_budget_ledger table.
+   * With requireExisting, never recreate a missing or invalid budget at zero spent.
    * Throws BudgetError('PROMO_BUDGET_EXHAUSTED') immediately if current spent + delta > cap.
    */
-  async prepareAtomicReserve(bucketKey, deltaRaw, nowSec = Math.floor(Date.now() / 1000), { extraReservedRaw = 0n } = {}) {
+  async prepareAtomicReserve(bucketKey, deltaRaw, nowSec = Math.floor(Date.now() / 1000), { extraReservedRaw = 0n, requireExisting = false } = {}) {
     const delta = BigInt(String(deltaRaw || '0'));
     if (delta <= 0n) return null;
-    const row = await this._ensureRow(bucketKey, nowSec);
+    const row = requireExisting ? await this.readBucket(bucketKey) : await this._ensureRow(bucketKey, nowSec);
     if (!row) return null; // legacy DB without migration 0012
-    const cap = BigInt(String(row.cap_raw || '0'));
-    const curSpent = BigInt(String(row.spent_raw || '0'));
+    const cap = BigInt(requireExisting ? row.capRaw : row.cap_raw || '0');
+    const curSpent = BigInt(requireExisting ? row.spentRaw : row.spent_raw || '0');
     const extraReserved = BigInt(String(extraReservedRaw || '0'));
     const nextSpent = curSpent + delta;
     if (nextSpent + extraReserved > cap) {
@@ -208,6 +208,7 @@ export class D1PromoBudgetLedger {
       );
     }
     const prep = this.#budgetTransition(bucketKey, curSpent, nextSpent, nowSec);
+    if (requireExisting) prep.capRaw = cap.toString();
     const { bucketKey: key, curSpentStr, nextSpentStr } = prep;
     prep.buildUpdateStmt = (extraCondSql = '', extraArgs = []) =>
       this.db
@@ -224,12 +225,12 @@ export class D1PromoBudgetLedger {
    * Prepare atomic CAS release statement to embed inside a caller's db.batch().
    * Forces a full batch rollback via NOT NULL constraint if spent_raw changed concurrently.
    */
-  async prepareAtomicRelease(bucketKey, deltaRaw, nowSec = Math.floor(Date.now() / 1000)) {
+  async prepareAtomicRelease(bucketKey, deltaRaw, nowSec = Math.floor(Date.now() / 1000), { requireExisting = false } = {}) {
     const delta = BigInt(String(deltaRaw || '0'));
     if (delta <= 0n) return null;
-    const row = await this._ensureRow(bucketKey, nowSec);
+    const row = requireExisting ? await this.readBucket(bucketKey) : await this._ensureRow(bucketKey, nowSec);
     if (!row) return null;
-    const curSpent = BigInt(String(row.spent_raw || '0'));
+    const curSpent = BigInt(requireExisting ? row.spentRaw : row.spent_raw || '0');
     const released = curSpent >= delta ? delta : curSpent;
     const nextSpent = curSpent - released;
     return this.#budgetTransition(bucketKey, curSpent, nextSpent, nowSec, released);

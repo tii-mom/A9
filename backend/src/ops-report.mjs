@@ -1,4 +1,4 @@
-import { CHEST_MALL_CATALOG } from './chest-engine.mjs';
+import { ALL_CHEST_CATALOG } from './chest-engine.mjs';
 import { formatUnits } from './money.mjs';
 import { beijingDay, readOpsDashboard } from './ops-dashboard.mjs';
 
@@ -6,12 +6,22 @@ const units = (v, decimals = 9) => v == null ? '—' : formatUnits(v, decimals);
 const percent = bps => bps == null ? '—' : units(bps, 2) + '%';
 
 // Closed list of derived metrics. Never stringify DB rows, raw errors or configuration.
-export function formatOpsReport({ period, day, cumulative, funds: f, health: h, current }) {
+export function formatOpsReport({ period, day, cumulative, funds: f, health: h, current, blindBoxes: boxes }) {
   const progress = f.targets.map(t => `${t.usdt.toLocaleString('en-US')} · ${percent(t.progressBps)}`).join(' ／ ');
   return [
     `A9 私人营业日报 · ${period.date}（北京）`,
-    `当日售出 ${day.sold} 箱 · ${units(day.grossNano)} GRAM · ${day.buyers} 人`,
-    `累计售出 ${cumulative.sold} 箱 · ${units(cumulative.grossNano)} GRAM · ${cumulative.buyers} 人`,
+    `当日售出 ${day.sold} ${boxes ? '个' : '箱'} · ${units(day.grossNano)} GRAM · ${day.buyers} 人`,
+    `累计售出 ${cumulative.sold} ${boxes ? '个' : '箱'} · ${units(cumulative.grossNano)} GRAM · ${cumulative.buyers} 人`,
+    ...(current.storedOrders==null ? [] : [
+      `金库未结清 ${current.storedOrders} 单 · 未开 ${current.sealedBoxes} 个 · 已开待发 ${current.pendingBoxes} 个`,
+    ]),
+    ...(boxes ? [
+      `累计标价销售额 ${units(BigInt(f.completedGrossNano) - BigInt(f.deliveryFeesNano))} GRAM（扣除配送费）`,
+      `首批直发余量 T1 ${boxes.cards.T1} · T2 ${boxes.cards.T2} · T3 ${boxes.cards.T3} · T4 ${boxes.cards.T4} · T5 ${boxes.cards.T5}`,
+      `加赠余量 ${units(boxes.remainingBonusRaw)} A9 · 剩余每张 T4 对应 ${units(boxes.remainingPerT4Raw)} A9`,
+      `当日秘境直发 T5 ${boxes.settledDayT5} 张`,
+      `当日已完成秘境每直发 1 张 T4 平均加赠 ${units(boxes.settledDayPerT4Raw)} A9`,
+    ] : []),
     `新增绑定 ${day.boundUsers} · 首购 ${day.firstBuyers} · 新绑定首购率 ${percent(day.firstPurchaseBps)}`,
     `邀请归因 ${day.referralBindings} · 已绑钱包 ${percent(day.referralToWalletBps)} · 有人加入的战队 ${day.activeTeamsByJoin}`,
     '',
@@ -34,16 +44,20 @@ export function formatOpsReport({ period, day, cumulative, funds: f, health: h, 
 
 export function formatOpsView(snapshot) {
   const { day, cumulative } = snapshot;
-  const tiers = day.byTier.map((row, i) => {
-    const total = cumulative.byTier[i];
-    return [CHEST_MALL_CATALOG[row.sku].zh, row.sold, units(row.grossNano),
+  const tiers = day.byTier.map(row => {
+    const total = cumulative.byTier.find(t => t.sku === row.sku);
+    const title = ALL_CHEST_CATALOG[row.sku].zh + ({
+      chest_v3_legendary:'（旧版）',chest_v3_singularity:'（旧版 1%）',
+      chest_v3_diamond:'（旧版）', chest_v3_gold:'（旧版）',
+    }[row.sku] ?? '');
+    return [title, row.sold, units(row.grossNano),
       total.sold, units(total.grossNano)].join('  |  ');
   });
   return [
     'A9 经营中心 · 只读预览',
     formatOpsReport(snapshot),
     '',
-    '档位  |  当日箱数  |  实收 GRAM  |  累计箱数  |  累计实收 GRAM',
+    '档位  |  当日数量  |  实收 GRAM  |  累计数量  |  累计实收 GRAM',
     ...tiers,
     '',
     '本期与累计均按北京时间截止。库存、责任和未结异常按查询时快照。',

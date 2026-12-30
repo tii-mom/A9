@@ -4,8 +4,10 @@
 // persistent chest drop plans, stake intent TTL/cancel, and SQL-indexed market pagination.
 
 import { bindSql } from './d1-statement.mjs';
-import { FIXED_CHEST_VERSION } from './paid-chest-rewards.mjs';
+import { sealedReward, BLIND_CHEST_VERSION, blindChestSpec, FIXED_CHEST_VERSION } from './paid-chest-rewards.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
+import { jobRewardVersion } from './chest-job-recovery.mjs';
+import { confirmedBlindPayoutSql } from './chest-job-recovery-statements.mjs';
 import { matchesWallet, walletForms, storedWallets, walletLookup } from './wallet-lookup.mjs';
 import { addressKey, normalizeTonAddress } from './ton-address.mjs';
 import { D1V17RewardEngine } from './v17-rewards.mjs';
@@ -472,7 +474,7 @@ export class D1QuestCardEngine {
     return status[t];
   }
 
-  _batchDebit(tier, tradable, count, nowSec, roundId = null, sourceKind = null) {
+  _batchDebit(tier, tradable, count, nowSec, roundId = null, sourceKind = null, paidHold = null) {
     const key = supplyPoolKey(tier, tradable, sourceKind);
     if (!key) return [];
     const boundRound = (roundId !== null && roundId !== undefined && roundId !== '')
@@ -483,10 +485,14 @@ export class D1QuestCardEngine {
     // 仍走同一张批次上限行，保留 max_supply=1,000,000 全局封顶、RESERVED 预留扣减与
     // 透明度/锚定/对账口径；不改 GENESIS_BATCH_1_CAPS 或 0001 库中的锚定参数。
     const newbieLifetimePool = key === 'T1_NEWBIE_BOUND';
-    const roundGuard = newbieLifetimePool
+    // SupplyConsume in the same batch must already have succeeded for this exact hold.
+    const season = paidHold?.ownerType==='CHEST' && boundRound>10;
+    const roundGuard = season
+      ? "AND EXISTS(SELECT 1 FROM p0_orders z WHERE z.order_id=? AND z.round=? AND z.released=0 AND z.version='S53-v1')"
+      : newbieLifetimePool
       ? ''
       : `AND COALESCE(?, (SELECT MAX(round_id) FROM rounds_cache), 1) BETWEEN start_round AND end_round`;
-    const binds = newbieLifetimePool ? [count, nowSec, key, count] : [count, nowSec, key, count, boundRound];
+    const binds = season ? [count,nowSec,key,count,paidHold.ownerRef.replace(/:ref$/, ''),boundRound] : newbieLifetimePool ? [count, nowSec, key, count] : [count, nowSec, key, count, boundRound];
     return [
       this.db.prepare(`UPDATE quest_card_batch_caps SET minted_count=minted_count+?, updated_at=?
         WHERE batch_id='batch_1' AND pool_key=? AND minted_count+?+COALESCE((
@@ -540,7 +546,7 @@ export class D1QuestCardEngine {
       const stmts = supplyReservation
         ? buildSupplyConsumeStatements(this.db, { ...supplyReservation, tier: t, count: 1, nowSec })
         : [];
-      stmts.push(...this._batchDebit(t, tradable, 1, nowSec, supplyReservation?.batchRoundId ?? rId, sourceKind));
+      stmts.push(...this._batchDebit(t, tradable, 1, nowSec, supplyReservation?.batchRoundId ?? rId, sourceKind, supplyReservation));
       if (useCap) {
         const defCap = DEFAULT_ROUND_SUPPLY_CAPS[t];
         stmts.push(
@@ -587,8 +593,9 @@ export class D1QuestCardEngine {
         stmts.push(
           bindSql(this.db,
             `UPDATE quest_card_chest_drop_plans SET status = 'MINTED', card_id = ?, updated_at = ?
-             WHERE order_id = ? AND slot_index = ? AND status = 'PLANNED'`,
-            cardId, nowSec, sourceRef, chestSlotIndex),
+             WHERE order_id = ? AND slot_index = ? AND status = 'PLANNED' AND tier = ?
+               AND user_id = ? AND wallet_key IS ? AND enforce_supply_cap = ?`,
+            cardId, nowSec, sourceRef, chestSlotIndex, t, uid, wKey, enforceSupplyCap ? 1 : 0),
           this.db.prepare(
             `INSERT INTO quest_card_events (event_id, card_id, event_type, actor_user_id, detail_json, created_at)
              VALUES (?, ?, CASE WHEN changes() = 1 THEN 'CHEST_SLOT_MINTED' ELSE NULL END, ?, '{}', ?)`,
@@ -708,7 +715,7 @@ export class D1QuestCardEngine {
   }
 
   async mintChestCards(
-    { userId, walletAddress = null, skuId, orderId, chestRewardVersion = FIXED_CHEST_VERSION, requireReservation = false, roundId = null, inFirst6h = false, randomFn = null },
+    { userId, walletAddress = null, skuId, orderId, chestRewardVersion = FIXED_CHEST_VERSION, bonusA9Raw, requireReservation = false, roundId = null, inFirst6h = false, randomFn = null },
     nowSec = Math.floor(Date.now() / 1000),
   ) {
     const uid = String(userId || '').trim();
@@ -716,17 +723,38 @@ export class D1QuestCardEngine {
     if (!uid || !oid) throw new QuestCardError('BAD_REQUEST', 'userId and orderId required', 400);
     const wKey = walletAddress ? addressKey(walletAddress) : null;
 
-    // Compare initial counts, since a restarted job may already have consumed part of its reservation.
-    const { results: reservations } = await this.db.prepare(`SELECT pool_key, batch_round_id, initial_count
-      FROM quest_card_supply_reservations WHERE batch_id='batch_1' AND owner_type='CHEST' AND owner_ref=?`).bind(oid).all();
+    const reconcile = () => new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '订单、预留或发卡计划不匹配', 409);
+    const blind = chestRewardVersion === BLIND_CHEST_VERSION;
+    const shapes = chestPlanShapes(skuId, chestRewardVersion, bonusA9Raw);
+    if (blind) {
+      const paid = await this.db.prepare(`SELECT o.* FROM presale_orders o
+        WHERE o.order_id=? AND o.status='COMPLETED' AND o.sku_id=? AND o.wallet_key=?
+          AND COALESCE(NULLIF(o.tg_user_id,''),o.wallet_key)=? AND o.bonus_a9_raw=?
+          AND ${confirmedBlindPayoutSql}`).bind(oid, skuId, wKey, uid, String(bonusA9Raw)).first();
+      if (!paid || jobRewardVersion(paid) !== BLIND_CHEST_VERSION) throw reconcile();
+    }
+
+    // Initial counts are the pre-draw maxima. On V3 only the winning row
+    // remains reserved. Read consumed slots in the same snapshot as the stock.
+    const { results: reservations } = await this.db.prepare(`SELECT r.pool_key, r.batch_round_id, r.initial_count,
+      r.reserved_count, r.status ${blind ? `, (SELECT COUNT(*) FROM quest_card_chest_drop_plans p
+        WHERE p.order_id=r.owner_ref AND p.tier||'_TRADABLE'=r.pool_key AND p.status='MINTED') AS minted` : ''}
+      FROM quest_card_supply_reservations r WHERE r.batch_id='batch_1' AND r.owner_type='CHEST' AND r.owner_ref=?`).bind(oid).all();
     const reservedSupply = reservations[0];
     const hasReservedSupply = Boolean(reservedSupply);
-    const reconcile = () => new QuestCardError('CHEST_RECONCILIATION_REQUIRED', '订单、预留或发卡计划不匹配', 409);
-    if (hasReservedSupply || requireReservation) {
+    if (hasReservedSupply || requireReservation || blind) {
       const expected = Object.entries(maximumChestCardRequirements(skuId, chestRewardVersion)).filter(([, n]) => n);
       if (expected.length !== reservations.length || expected.some(([tier, count]) =>
         !reservations.some(r => r.pool_key === tier + '_TRADABLE' && r.initial_count === count
           && r.batch_round_id === reservedSupply.batch_round_id))) throw reconcile();
+      if (blind) {
+        for (const r of reservations) {
+          const selected = shapes[0].filter(([tier]) => tier + '_TRADABLE' === r.pool_key).length;
+          const remaining = selected - r.minted;
+          if (remaining < 0 || r.reserved_count !== remaining
+              || r.status !== (remaining > 0 ? 'RESERVED' : selected ? 'CONSUMED' : 'RELEASED')) throw reconcile();
+        }
+      }
     }
     let planRes = await bindSql(this.db,
       'SELECT * FROM quest_card_chest_drop_plans WHERE order_id = ? ORDER BY slot_index ASC', oid).all();
@@ -744,7 +772,7 @@ export class D1QuestCardEngine {
       }
     }
     if (!planRows.length) {
-      const slots = buildChestDropPlanSlots({ skuId, chestRewardVersion, inFirst6h, roundId, randomFn });
+      const slots = buildChestDropPlanSlots({ skuId, chestRewardVersion, bonusA9Raw, inFirst6h, roundId: blind ? 0 : roundId, randomFn });
       try {
         await this.db.prepare(`
           INSERT INTO quest_card_chest_drop_plans (
@@ -768,11 +796,11 @@ export class D1QuestCardEngine {
     }
 
     // A partial or cross-version plan is evidence for review, never a shorter entitlement.
-    const matches = chestPlanShapes(skuId, chestRewardVersion).some(shape =>
+    const matches = shapes.some(shape =>
       shape.length === planRows.length && planRows.every((row, i) =>
         row.slot_index === i && row.user_id === uid && row.wallet_key === wKey && row.sku_id === skuId
         && row.tier === shape[i][0] && row.is_bonus === shape[i][1] && row.enforce_supply_cap === row.is_bonus
-        && row.round_id === planRows[0].round_id
+        && row.round_id === (blind ? 0 : planRows[0].round_id)
         && (row.status === 'MINTED' ? !!row.card_id : row.card_id === null && (row.status === 'PLANNED'
           || (row.status === 'SKIPPED_CAP' && row.is_bonus && ['T4','T5'].includes(row.tier))))));
     if (!matches) throw reconcile();
@@ -805,7 +833,7 @@ export class D1QuestCardEngine {
       }
     }
 
-    if (hasReservedSupply) {
+    if (hasReservedSupply && !blind) {
       await this.db.prepare(`UPDATE quest_card_supply_reservations SET status='RELEASED', reserved_count=0, updated_at=?
         WHERE batch_id='batch_1' AND owner_type='CHEST' AND owner_ref=? AND status='RESERVED'
           AND NOT EXISTS (SELECT 1 FROM quest_card_chest_drop_plans WHERE order_id=? AND status='PLANNED')`)
@@ -816,11 +844,12 @@ export class D1QuestCardEngine {
       FROM quest_cards c LEFT JOIN quest_card_chest_drop_plans p
         ON p.order_id=c.source_ref AND p.card_id=c.card_id AND p.status='MINTED'
       WHERE c.source_kind='CHEST' AND c.source_ref=? ORDER BY p.slot_index`).bind(oid).all();
-    const skipped = (await this.db.prepare(`SELECT p.slot_index FROM quest_card_chest_drop_plans p
+    const skipped = blind ? [] : (await this.db.prepare(`SELECT p.slot_index FROM quest_card_chest_drop_plans p
       JOIN round_card_supply_caps cap ON cap.round_id=p.round_id AND cap.tier=p.tier
       WHERE p.order_id=? AND p.status='SKIPPED_CAP' AND p.card_id IS NULL AND p.is_bonus=1
         AND p.tier IN ('T4','T5') AND p.round_id>0 AND cap.minted_count=cap.max_supply`).bind(oid).all()).results;
-    if (new Set(issued.map(row => row.card_id)).size !== issued.length ||
+    if ((blind && (issued.length !== planRows.length || issued.some(row => row.tradable !== 1 || row.fusable !== Number(row.tier !== 'T5'))))
+        || new Set(issued.map(row => row.card_id)).size !== issued.length ||
         issued.some(row => row.tier !== row.planned_tier || row.face_value_raw !== QUEST_CARD_TIERS[row.tier]?.faceValueRaw)
         || planRows.some(slot => !issued.some(row => row.slot_index === slot.slot_index)
           && !skipped.some(row => row.slot_index === slot.slot_index))) {
@@ -830,7 +859,7 @@ export class D1QuestCardEngine {
       minted: newlyMinted > 0,
       newlyMintedCount: newlyMinted,
       cards: issued.map(mapCardRow),
-      rareDropped: issued.some(row => row.is_bonus && ['T4', 'T5'].includes(row.tier)),
+      rareDropped: issued.some(row => (blind || row.is_bonus) && ['T4', 'T5'].includes(row.tier)),
     };
   }
 
@@ -991,6 +1020,8 @@ export class D1QuestCardEngine {
       if (results.some((row) => row.tier !== tier)) {
         throw new QuestCardError('FUSION_TIER_MISMATCH', `合成的 ${requiredCount} 张卡必须为同一档位`, 400);
       }
+      if (results.some(c=>c.source_kind==='NEWBIE_FREE') && !results.every(c=>c.source_kind==='NEWBIE_FREE'))
+        throw new QuestCardError('FUSION_MIXED_TRADABILITY','新人卡需单独合成',400);
       const hasTradable = results.some((row) => Number(row.tradable) === 1);
       const hasBound = results.some((row) => Number(row.tradable) !== 1);
       if (hasTradable && hasBound) {
@@ -1258,8 +1289,10 @@ export class D1QuestCardEngine {
 
     const outSpec = QUEST_CARD_TIERS[spec.fusableTo];
     const wKey = addressKey(walletAddress);
-    const outTradable = hasTradable ? 1 : 0;
-    const outFusable = (hasTradable && outSpec.fusableTo !== null) ? 1 : 0;
+    const newbieInputs = rows.filter(c=>c.source_kind==='NEWBIE_FREE').length;
+    if (newbieInputs && newbieInputs!==rows.length) throw new QuestCardError('FUSION_MIXED_TRADABILITY','新人卡需单独合成',400);
+    const outTradable = hasTradable && !newbieInputs ? 1 : 0;
+    const outFusable = (outTradable && outSpec.fusableTo !== null) ? 1 : 0;
     const inputTradableFlag = hasTradable ? 1 : 0;
     const boundExtraClause = hasTradable ? '' : " AND source_kind = 'NEWBIE_FREE'";
     const effectiveTxHash = verifiedFusionTxHash || fusionFeeTxHash || null;
@@ -1638,7 +1671,7 @@ export class D1QuestCardEngine {
           // 已在下单时预留全局库存：先核销预留再扣批次计数，预留缺失则整批回滚（失败即关闭）
           stmts.push(...buildSupplyConsumeStatements(this.db, { ...supplyReservation, tier: spec.tier, count: spec.count, nowSec }));
         }
-        stmts.push(...this._batchDebit(spec.tier, spec.tradable, spec.count, nowSec, effectiveRoundId, cardSourceKind));
+        stmts.push(...this._batchDebit(spec.tier, spec.tradable, spec.count, nowSec, supplyReservation?.batchRoundId ?? effectiveRoundId, cardSourceKind, supplyReservation));
       }
       const nextSerials = {};
       for (const s of specs) {
@@ -1746,7 +1779,7 @@ export class D1QuestCardEngine {
     throw new QuestCardError('SERIAL_ALLOCATION_CONFLICT', '稀缺卡编号并发冲突，请重试', 409);
   }
 
-  async _chestReferralReservation(orderId, specs) {
+  async _chestReferralReservation(orderId, specs, skuId) {
     const legacyCredit = await bindSql(this.db,
       "SELECT 1 FROM presale_referral_credits WHERE order_id = ? AND status IN ('CREDITED', 'CREDITING', 'NEEDS_REVIEW')",
       orderId).first();
@@ -1754,8 +1787,33 @@ export class D1QuestCardEngine {
       throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT', '历史返佣需人工核对', 409);
     }
     const reservation = await bindSql(this.db,
-      'SELECT promo_card_status, promo_card_tier, promo_card_count FROM presale_order_reservations WHERE order_id = ?',
+      'SELECT sku_id, promo_card_status, promo_card_tier, promo_card_count FROM presale_order_reservations WHERE order_id = ?',
       orderId).first();
+    const blind = blindChestSpec(reservation?.sku_id) || blindChestSpec(skuId);
+    let expected;
+    if (blind) {
+      const paid = await this.db.prepare(`SELECT o.* FROM presale_orders o WHERE o.order_id=? AND o.status='COMPLETED'
+        AND o.sku_id=? AND (json_type(o.checkout_quote_json,'$.quantity')='integer' OR ${confirmedBlindPayoutSql})`)
+        .bind(orderId, blind.skuId).first();
+      const count = paid && JSON.parse(paid.checkout_quote_json).quantity;
+      expected = {...blind.referralCards[0],count:blind.referralCards[0].count*(count ?? 1)};
+      if (count) {
+        const {results} = await this.db.prepare(`SELECT i.*,b.wallet_key,b.account_id,p.recipient
+          FROM presale_box_items i JOIN presale_box_openings b USING(opening_id)
+          JOIN presale_payouts p ON p.payout_id='a9:'||b.opening_id AND p.order_id=b.opening_id
+          WHERE i.order_id=? AND b.recipient_tx_hash IS NOT NULL AND p.kind='A9'
+            AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL`).bind(orderId).all();
+        if (results.length!==count || results.some(r=>r.wallet_key!==paid.wallet_key || r.account_id!==paid.tg_user_id ||
+            addressKey(r.recipient)!==paid.wallet_key || !sealedReward(blind.skuId,r.a9_raw,r.reward_id)) ||
+            results.reduce((s,r)=>s+BigInt(r.a9_raw),0n)!==BigInt(paid.a9_amount_raw)+BigInt(paid.bonus_a9_raw))
+          throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT','秘境邀请奖励需人工核对',409);
+      }
+      if (reservation?.sku_id !== skuId || !paid || jobRewardVersion(paid) !== BLIND_CHEST_VERSION ||
+          specs.length !== 1 || specs[0].tier !== expected.tier || specs[0].count !== expected.count ||
+          !specs[0].tradable || !specs[0].fusable || reservation.promo_card_status === 'NONE') {
+        throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT', '秘境邀请奖励需人工核对', 409);
+      }
+    }
     if (!reservation || reservation.promo_card_status === 'NONE') return {};
     if (reservation.promo_card_status === 'MINTED') {
       // An overlapping worker may have completed the job after this caller selected it.
@@ -1765,24 +1823,26 @@ export class D1QuestCardEngine {
         specs[0].tier !== reservation.promo_card_tier || specs[0].count !== Number(reservation.promo_card_count)) {
       throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT', '商城返佣预留需人工核对', 409);
     }
-    return { preReserved: true, markReservationOrderId: orderId, supplyReservation: await this._chestReferralSupplyReservation(orderId) };
+    const supplyReservation = await this._chestReferralSupplyReservation(orderId, expected);
+    return { preReserved: true, markReservationOrderId: orderId, supplyReservation };
   }
 
   /** 邀请奖励的全局库存预留（owner_ref = orderId:ref）；旧订单无该预留时保持原有行为。 */
-  async _chestReferralSupplyReservation(orderId) {
+  async _chestReferralSupplyReservation(orderId, expected) {
     let row;
     try {
-      row = await this.db.prepare(`SELECT status FROM quest_card_supply_reservations
+      row = await this.db.prepare(`SELECT status, pool_key, initial_count, reserved_count, batch_round_id FROM quest_card_supply_reservations
         WHERE batch_id='batch_1' AND owner_type='CHEST' AND owner_ref=? LIMIT 1`).bind(`${orderId}:ref`).first();
     } catch (error) {
-      if (/no such table/i.test(String(error?.message || error))) return null;
+      if (!expected && /no such table/i.test(String(error?.message || error))) return null;
       throw error;
     }
-    if (!row) return null;
-    if (row.status !== 'RESERVED') {
+    if (!row && !expected) return null;
+    if (row?.status !== 'RESERVED' || (expected && (row.pool_key !== expected.tier + '_TRADABLE'
+        || row.initial_count !== expected.count || row.reserved_count !== expected.count))) {
       throw new QuestCardError('HISTORICAL_DUPLICATE_CONFLICT', '商城返佣库存预留需人工核对', 409);
     }
-    return { ownerType: 'CHEST', ownerRef: `${orderId}:ref` };
+    return { ownerType: 'CHEST', ownerRef: `${orderId}:ref`, batchRoundId: row.batch_round_id };
   }
 
   async claimPendingWalletPromoJobs({ userId, walletAddress, broadcaster = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
@@ -1841,7 +1901,7 @@ export class D1QuestCardEngine {
         const specs = normalizePromoCardSpecs(JSON.parse(row.cards_json || '[]'));
         if (!specs.length) continue;
         const reservation = row.channel === 'CHEST_REFERRAL'
-          ? await this._chestReferralReservation(row.source_ref, specs)
+          ? await this._chestReferralReservation(row.source_ref, specs, row.sku_id)
           : {};
         const extraPostStatements = row.channel === 'ROUND_AIRDROP'
           ? [this.db.prepare("UPDATE round_jackpot_draws SET status = 'CREDITED' WHERE round_id = ? AND status IN ('PENDING', 'PENDING_BIND')")
@@ -1931,7 +1991,7 @@ export class D1QuestCardEngine {
       }
       try {
         const reservation = row.channel === 'CHEST_REFERRAL'
-          ? await this._chestReferralReservation(row.source_ref, specs)
+          ? await this._chestReferralReservation(row.source_ref, specs, row.sku_id)
           : {};
         const issued = await this.issuePromoCards({
           channel: row.channel,
@@ -2485,6 +2545,7 @@ export class D1QuestCardEngine {
         this._eventStmt('LIST', card.card_id, uid, { listingId, askA9Raw: ask.toString() }, nowSec, operationId),
       ]);
     } catch (e) {
+      if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
       if (operationId && /UNIQUE constraint failed: quest_card_events.event_id/i.test(String(e?.cause || e))) {
         throw new QuestCardError('ALREADY_PROCESSED', '该请求已执行，请刷新订单记录', 409);
       }
@@ -2517,6 +2578,7 @@ export class D1QuestCardEngine {
         this.db.prepare("UPDATE quest_cards SET status = 'OWNED', updated_at = ? WHERE card_id = ? AND status = 'LISTED'").bind(nowSec, row.card_id),
       ]);
     } catch (e) {
+      if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
       if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_LOCKED', '挂单已被锁定或成交，无法撤单', 409);
       throw e;
     }
@@ -2552,6 +2614,7 @@ export class D1QuestCardEngine {
           .bind(`qce_${randomHex(6)}`, row.card_id, uid, JSON.stringify({ listingId: row.listing_id, askA9Raw: ask.toString(), feeBps: split.feeBps }), nowSec),
       ]);
     } catch (e) {
+      if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
       if (isNotNullAbortError(e)) throw new QuestCardError('LISTING_LOCKED', '挂单已被锁定或成交，无法改价', 409);
       throw e;
     }
@@ -2604,9 +2667,11 @@ export class D1QuestCardEngine {
     const { safeLimit, safeOffset } = clampPagination({ limit, offset });
     const cursorObj = decodeMarketCursor(cursor, 'listings');
     const filterTier = tier ? normalizeTier(tier) : null;
+    const local = await this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='p0_market'").first();
+    const visible = local ? " AND NOT EXISTS(SELECT 1 FROM p0_paused p WHERE p.listing_id=quest_card_listings.listing_id)" : "";
 
     if (view === 'floors') {
-      const [prices] = await readBatch(this.db, [this.db.prepare(FLOOR_SQL)]);
+      const [prices] = await readBatch(this.db, [this.db.prepare(visible?FLOOR_SQL.replaceAll(" ORDER BY",visible+" ORDER BY"):FLOOR_SQL)]);
       const row = prices.results[0];
       if (prices.results.length !== 1 || TIER_ORDER.some(tier => row?.[tier] === undefined)) {
         throw new QuestCardError('CARD_READ_UNAVAILABLE', '冲关卡数据暂不可用', 503);
@@ -2615,7 +2680,7 @@ export class D1QuestCardEngine {
     }
 
     // A sparse tier must seek its own prices even before ANALYZE (migration 0021).
-    const source = filterTier ? `${OPEN_TIER} ?` : "FROM quest_card_listings WHERE status = 'OPEN'";
+    const source = (filterTier ? `${OPEN_TIER} ?` : "FROM quest_card_listings WHERE status = 'OPEN'")+visible;
     const args = filterTier ? [filterTier] : [];
     const size = safeLimit + 1;
     let page;
@@ -2649,9 +2714,9 @@ export class D1QuestCardEngine {
     const [pageRes, aggRes, tradesRes, capsRes] = await readBatch(this.db, [
       page,
       this.db.prepare(`SELECT counts.tier, counts.open_count,
-        (SELECT ask_a9_raw FROM quest_card_listings WHERE status = 'OPEN' AND tier = counts.tier
+        (SELECT ask_a9_raw FROM quest_card_listings WHERE status = 'OPEN' AND tier = counts.tier${visible}
          ORDER BY ${PRICE_ORDER} LIMIT 1) AS floor_raw
-        FROM (SELECT tier, COUNT(*) AS open_count FROM quest_card_listings WHERE status = 'OPEN' GROUP BY tier) counts`),
+        FROM (SELECT tier, COUNT(*) AS open_count FROM quest_card_listings WHERE status = 'OPEN'${visible} GROUP BY tier) counts`),
       this.db.prepare("SELECT listing_id, tier, ask_a9_raw, updated_at FROM quest_card_listings WHERE status = 'FILLED' ORDER BY updated_at DESC, listing_id DESC LIMIT 120"),
       ...(roundId ? [this._roundCapsQuery(roundId)] : []),
     ]);
@@ -2751,6 +2816,7 @@ export class D1QuestCardEngine {
     try {
       await this.db.batch(stmts);
     } catch (e) {
+      if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
       if (operationId && /UNIQUE constraint failed: quest_card_events.event_id/i.test(String(e?.cause || e))) {
         throw new QuestCardError('ALREADY_PROCESSED', '该请求已执行，请刷新订单记录', 409);
       }
@@ -2891,7 +2957,7 @@ export class D1QuestCardEngine {
          AND buyer_wallet_key = ? AND order_memo = ? AND lock_until > ?
          AND payment_submitted = 0 AND reconcile_status IS NULL AND team_fee_wallet_address = ?
        RETURNING lock_until`,
-      nowSec, listingId, buyerUserId, addressKey(walletAddress), memo, nowSec + 30, wallets.team).first();
+      nowSec, listingId, buyerUserId, addressKey(walletAddress), memo, nowSec + 30, wallets.team).first().catch(e=>{if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);throw e});
     if (!result) {
       throw new QuestCardError('PAYMENT_NOT_PREPARABLE', '该订单无法发起付款，请查询原单', 409);
     }
@@ -2956,6 +3022,7 @@ export class D1QuestCardEngine {
           minUtime: marketPaymentStart(row),
         });
       } catch (e) {
+      if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
         if (e?.code === 'PARTIAL_PAYMENT_DETECTED') {
           await this.db.batch([
             bindSql(this.db,
@@ -3042,6 +3109,7 @@ export class D1QuestCardEngine {
     try {
       await this.db.batch([...stmts, ...extraStatements]);
     } catch (e) {
+      if (/STARTER_MINIMUM/.test(String(e?.cause||e))) throw new QuestCardError('STARTER_MINIMUM','新人卡交易双方须各有至少 100 A9 可用余额',409);
       if (isUniqueConstraintError(e)) throw new QuestCardError('TX_HASH_ALREADY_USED', '该链上交易哈希已被使用，拒绝重放', 409);
       if (isNotNullAbortError(e)) throw new QuestCardError('LOCK_EXPIRED', '并发冲突：挂单状态已变更，已完整回滚', 409);
       throw e;

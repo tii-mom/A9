@@ -8,6 +8,16 @@ export function failureNotice(error, t) {
       return t('操作太频繁，请在 '+seconds+' 秒后重试。',
         'Too many requests. Try again in '+seconds+(seconds === 1 ? ' second.' : ' seconds.'));
     }
+    case 'BLIND_INVITE_SHORTAGE':
+      return t('本档邀请奖励的卡片余量不足，未创建订单。','Not enough referral cards remain for this tier. No order was created.');
+    case 'CARD_SUPPLY_EXHAUSTED':
+    case 'CHEST_CARD_SHORTAGE':
+      return t('本档冲关卡余量不足，暂时无法下单。','Not enough cards remain for this tier. Ordering is paused.');
+    case 'PROMO_BUDGET_EXHAUSTED':
+      return t('本档 A9 加赠余额不足，暂时无法下单。','The A9 bonus budget cannot cover this tier. Ordering is paused.');
+    case 'SOLD_OUT':
+    case 'EXCEEDS_POOL':
+      return t('本档 A9 可用额度不足，暂时无法下单。','Not enough A9 remains for this tier. Ordering is paused.');
     case 'QUOTE_CHANGED':
       return t('价格、费用或收款地址有变化，请重新查看订单。','The price, fee or recipient changed. Review the order again.');
     case 'CHECKOUT_CHANNEL_CLOSED':

@@ -1,0 +1,28 @@
+import {profiles} from './business-profiles.mjs';
+import {catalogQuery,normalizeCatalog,catalogDigest,checkStandaloneSeeds} from './d1-catalog.mjs';
+export const businessVersion='0013_business.sql';
+export const businessNetwork=env=>env.A9_BUSINESS_VERSION==='S53-v1' && ['mainnet','testnet'].includes(env.A9_NETWORK) ? env.A9_NETWORK : null;
+export async function checkBusiness(db,network){
+ try{
+  const {results}=await db.prepare(catalogQuery).all();
+  // Only the exact Wrangler metadata definitions read from the operating D1.
+  // Other same-named tables remain visible to the pinned schema comparison.
+  const ddl=r=>r.sql?.replace(/\s+/g,' ').trim();
+  const catalog=normalizeCatalog(results.filter(r=>!(r.type==='table'&&r.name==='_cf_KV'&&
+    ddl(r)==='CREATE TABLE _cf_KV ( key TEXT PRIMARY KEY, value BLOB ) WITHOUT ROWID')).map(r=>
+    r.type==='table'&&r.name==='d1_migrations'&&ddl(r)==='CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)'
+     ?{...r,sql:'CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT UNIQUE)'}:r),{jointCandidate:true});
+  if(!profiles[network]?.catalogs.includes(await catalogDigest(catalog)))return ['BUSINESS_SCHEMA'];
+  const issues=await checkStandaloneSeeds(db);
+  const row=await db.prepare(`SELECT network,
+     EXISTS(SELECT 1 FROM p3_order_audit) AS orders,
+     EXISTS(SELECT 1 FROM business_audit) OR EXISTS(SELECT 1 FROM p3_audit) AS rewards,
+     EXISTS(SELECT 1 FROM presale_orders WHERE json_extract(checkout_quote_json,'$.network')<>business_profile.network)
+       OR EXISTS(SELECT 1 FROM runner_heartbeats WHERE network<>business_profile.network) AS mixed
+     FROM business_profile WHERE id=1 AND EXISTS(SELECT 1 FROM p0_market WHERE id=1)
+       AND EXISTS(SELECT 1 FROM p0_season WHERE id=1) AND EXISTS(SELECT 1 FROM p3_scope WHERE id=1)`).first();
+  if(row?.network!==network||row.mixed)issues.push('BUSINESS_NETWORK');
+  if(row?.orders||row?.rewards)issues.push('BUSINESS_LEDGER');
+  return issues;
+ }catch{return ['BUSINESS_UNAVAILABLE']}
+}

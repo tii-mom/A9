@@ -193,6 +193,7 @@ async function scenario(browser,out,surface,width,lang,theme) {
           balanceAvailable:true,a9BalanceRaw:bronze.baseA9Raw,ticketsAvailable:true,tickets:[]});
         if (path==='/api/cards/mine') return reply({cards:[]});
         if (path==='/api/chests/me') return reply({freeChests:[]});
+        if (path==='/api/cards/activity' && url.searchParams.get('view')==='ledger') return reply({walletKey:wallet,items:[],nextCursor:null});
         if (path==='/api/me/notifications') return reply([]);
       }
       if (req.method()==='POST') {
@@ -281,8 +282,9 @@ async function scenario(browser,out,surface,width,lang,theme) {
       :'https://a9.lat/#/market?sku=chest_bronze&ref=DEMO01';
     assert.ok(await page.evaluate(link=>window.shared?.url===link,expected));
     await tools.locator('.make-poster').click();
-    await loc('dialog.poster canvas').waitFor();
-    assert.ok(await loc('dialog.poster a[download]').evaluate(n=>n.download.startsWith('A9-bronze-')));
+    await loc('dialog.poster img').waitFor();
+    if(width<760) assert.equal(await loc('dialog.poster .primary').innerText(),lang==='zh'?'保存到相册':'Save to Photos');
+    else assert.ok(await loc('dialog.poster a[download]').evaluate(n=>n.download.startsWith('A9-bronze-')));
     await capture('poster');
     assert.equal(await page.evaluate(()=>Boolean(window.calledSend)),false);
     if (!shots) await checkLoginEdges(page,origin,state);

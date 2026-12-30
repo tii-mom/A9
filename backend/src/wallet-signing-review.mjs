@@ -1,10 +1,11 @@
-import { protectOrdinary, ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
+import { blindBoxRunnerSql, protectOrdinary, ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import {formatTonAddress} from './vendor/ton-address.js';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { liveFundsAllows } from './live-funds.mjs';
-import { CHEST_MALL_CATALOG, CHEST_REFUND_GAS_NANO } from './chest-engine.mjs';
+import { ALL_CHEST_CATALOG as CHEST_MALL_CATALOG, CHEST_REFUND_GAS_NANO } from './chest-engine.mjs';
 import { readCheckoutQuote } from './presale-checkout-quote.mjs';
+import { BLIND_CHEST_VERSION } from './paid-chest-rewards.mjs';
 import { pinnedWalletAddress, pinnedTicketAddress } from './v175/address.mjs';
 import { V175_CODE } from './v175/constants.mjs';
 import { decodeTicket } from './v174-ticket.mjs';
@@ -76,7 +77,7 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
       row.memo !== 'buy:' + ref || row.open_mode !== 'INSTANT' || row.refund_ton_nano !== '0' ||
       !Number.isSafeInteger(row.created_at) || row.created_at <= 0 || row.created_at > nowSec ||
       !Object.hasOwn(CHEST_MALL_CATALOG, row.sku_id) ||
-      (env.A9_BRONZE_LAUNCH_ONLY === '1' && row.sku_id !== 'chest_bronze')) throw new Error('SIGNING_INTENT_INVALID');
+      (env.A9_BRONZE_LAUNCH_ONLY === '1' && CHEST_MALL_CATALOG[row.sku_id].tier !== 'bronze')) throw new Error('SIGNING_INTENT_INVALID');
   if (!Number.isSafeInteger(row.expires_at) || row.expires_at > 0xffffffff || row.expires_at <= nowSec + 30 ||
       input.validUntil > row.expires_at - 30) throw new Error('SIGNING_INTENT_EXPIRED');
 
@@ -87,6 +88,16 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
   });
   const sku = CHEST_MALL_CATALOG[row.sku_id];
   const quotePayTo = quote ? basechain(quote.payTo, network) : null;
+  // Only a quantity-bearing blind quote can authorize a vault purchase.
+  // Recompute from the catalog even when the order and quote agree.
+  const vault = quote && Object.hasOwn(quote, 'quantity');
+  if (vault && (row.tg_user_id !== wallet.accountId || sku.chestRewardVersion !== BLIND_CHEST_VERSION ||
+      !Number.isInteger(quote.quantity) || quote.quantity < 1 || quote.quantity > 10 ||
+      quote.maxBoostA9Raw !== String(BigInt(sku.maxBoostA9Raw) * BigInt(quote.quantity)))) {
+    throw new Error('SIGNING_INTENT_INVALID');
+  }
+  const units = vault ? BigInt(quote.quantity) : 1n;
+  const principal = BigInt(sku.priceNano) * units;
   // Accept only the immutable snapshot recipient: current sale wallet (teamWallet)
   // for new orders, or presaleHotWallet for old orders quoted before the switch.
   // This path never creates or re-quotes an order; it only prepares payment for an
@@ -96,7 +107,8 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
       !quotePayTo || (row.direct_entry===1 && quotePayTo!==(sale || hot)) ||
       (quotePayTo !== hot && (!sale || quotePayTo !== sale)) ||
       basechain(quote.jettonMasterAddress, network) !== master ||
-      quote.principalNano !== sku.priceNano || quote.baseA9Raw !== sku.baseA9Raw || quote.payTonNano !== sku.totalPayNano ||
+      quote.principalNano !== String(principal) || quote.baseA9Raw !== String(BigInt(sku.baseA9Raw) * units) ||
+      quote.payTonNano !== String(principal + BigInt(sku.deliveryFeeNano)) ||
       quote.deliveryFeeNano !== sku.deliveryFeeNano || quote.refundFeeNano !== CHEST_REFUND_GAS_NANO ||
       quote.deliveryFeeNano !== (env.A9_PRESALE_DELIVERY_FEE_NANO || sku.deliveryFeeNano) ||
       quote.refundFeeNano !== (env.A9_PRESALE_REFUND_FEE_NANO || CHEST_REFUND_GAS_NANO) ||
@@ -113,6 +125,9 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
   const intentId = 'web17-pay:' + ref;
   const hash = await digestInput(input);
   const direct = row.direct_entry === 1;
+  const blindRunner = blindBoxRunnerSql(row.sku_id, {
+    network, vault, required: direct || protectOrdinary(env) || env.A9_REQUIRE_RUNNER_HEARTBEAT === '1',
+  });
   const conflict = !direct && protectOrdinary(env) ? await ordinaryCheckoutConflict(db, {
     walletKey: owner, skuId: row.sku_id, openMode: row.open_mode, reviewOrderId: ref,
   }) : null;
@@ -122,11 +137,13 @@ async function reviewPresale({ db, env, wallet, body, nowSec, network, input }) 
     FROM presale_orders o
     WHERE order_id=? AND wallet_key=? AND wallet_address=? AND sku_id=? AND open_mode='INSTANT'
       AND ton_nano=? AND a9_amount_raw=? AND memo=? AND created_at=? AND expires_at=? AND checkout_quote_json=?
+      ${vault ? 'AND o.tg_user_id=o.wallet_key' : ''}
       AND status='PENDING_PAYMENT' AND inbound_tx_hash IS NULL AND payout_tx_hash IS NULL AND refund_ton_nano='0'
       AND ? > unixepoch('now') AND expires_at > unixepoch('now') + 30
       AND NOT EXISTS (SELECT 1 FROM presale_payouts WHERE order_id=o.order_id)
       AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)
       ${conflict ? `AND NOT EXISTS (${conflict.sql})` : ''}
+      ${blindRunner ? `AND EXISTS (${blindRunner})` : ''}
       ${direct ? `AND direct_session=? AND EXISTS(SELECT 1 FROM direct_active_orders WHERE order_id=o.order_id) AND EXISTS(SELECT 1 FROM direct_runner_ready
           WHERE sale=json_extract(o.checkout_quote_json,'$.payTo') AND master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress')) AND ${directSchemaCheck}
         AND NOT EXISTS (SELECT 1 FROM direct_authorizations WHERE order_id=o.order_id)` : ''}

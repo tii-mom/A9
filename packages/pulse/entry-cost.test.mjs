@@ -4,17 +4,20 @@ import { cardCost, chestPlan, netChange, principalGap } from './js/entry-cost.js
 import { quote, raw, scale } from './js/money.js';
 import { applyDemoInitialState, demoFixture, demoFundsStake, demoGetAvailableRaw,
   ensureDemoQuestCards } from './js/demo-data.js';
-import { DEMO_CHEST_SKUS, DEMO_QC_TIERS, FIXED_CHEST_REWARDS, demoBuyQuestCardListing,
+import { CHEST_MALL_CATALOG } from '../../backend/src/chest-engine.mjs';
+import { FIXED_CHEST_REWARDS } from '../../backend/src/paid-chest-rewards.mjs';
+import { DEMO_QC_TIERS, demoBuyQuestCardListing,
   demoMarketUserOrders, marketFee } from './js/demo-market.js';
 
-test('six chests distinguish cumulative capacity from playable combinations using only the delivery', () => {
+const legacy=Object.values(CHEST_MALL_CATALOG);
+test('six historical chests distinguish cumulative capacity from playable combinations using only the delivery', () => {
   const expected = [
     ['T2', 1000, 500, 2], ['T2 T2 T2', 3000, 5000, 4],
     ['T3 T2 T2', 12000, 5500, 5], ['T3 T3 T3', 30000, 7000, 8],
     ['T4 T3 T3', 120000, 75000, 9], ['T4 T4 T4', 300000, 725000, 22],
   ];
-  assert.equal(DEMO_CHEST_SKUS.length, expected.length);
-  for (const [index, sku] of DEMO_CHEST_SKUS.entries()) {
+  assert.equal(legacy.length, expected.length);
+  for (const [index, sku] of legacy.entries()) {
     const base = BigInt(sku.baseA9) * scale;
     const [cards, stake, left, cardsLeft] = expected[index];
     const plan = chestPlan(base, FIXED_CHEST_REWARDS[sku.skuId].guaranteed, DEMO_QC_TIERS);

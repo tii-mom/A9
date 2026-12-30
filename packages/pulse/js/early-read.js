@@ -7,8 +7,8 @@
   // Prioritize the fan atlas only on Quest. Other tabs use different art.
   if (document.head && /^(?:#\/?(?:round(?:[/?].*)?)?)?$/.test(window.location?.hash || '')) {
     const art = document.createElement('link');
-    Object.assign(art, {rel:'preload', as:'image', type:'image/avif', fetchPriority:'high',
-      href:document.currentScript?.dataset.art || './foil/round.avif'});
+    Object.assign(art, {rel:'preload', as:'image', type:'image/webp', fetchPriority:'high',
+      href:document.currentScript?.dataset.art || './foil/crystal.webp'});
     document.head.append(art);
   }
   const controller = new AbortController();

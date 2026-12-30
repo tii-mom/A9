@@ -1,7 +1,7 @@
 import {friendlyWallet} from '../../packages/pulse/transactions/client.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {directScripts} from '../db/drafts/direct-scripts.mjs';
 import {isolatedCheckout} from './helpers/checkout-worker.mjs';
 import {guardedCheckout} from './helpers/direct-checkout.mjs';
 import {privateClient} from '../../packages/pulse/transactions/client.js';
@@ -46,7 +46,7 @@ test('independent: contradictory historical scan flags must not unlock prior ord
     a9Receipt:{chainId:'-239',master,senderOwner:hot,recipientOwner:wallet,senderWallet:await address(hot),
       recipientWallet:await address(wallet),queryId:p.query_id,amountRaw:p.amount,messageHash:'34'.repeat(32),
       senderTxHash:'ab'.repeat(32),recipientTxHash:'de'.repeat(32)}};
-  const sql=readFileSync(new URL('../db/drafts/direct-wallet-v1.sql',import.meta.url),'utf8');
+  const sql=directScripts().combined;
   await DB.batch(sql.split('-- statement').map(s=>DB.prepare(s.trim())));
   const restored=await restoreReceipt(DB,o.orderId,{hot,master,sale:o.payTo,scan:async()=>page,verify:async()=>proof});
   const count=(await DB.prepare('SELECT count(*) n FROM direct_receipts').first()).n;

@@ -1,0 +1,6 @@
+/* Increase readability without changing legal or policy content. */
+main p,section p,article p,article li{line-height:1.8;overflow-wrap:anywhere}
+main p,article p,section p{margin-block:10px}
+main h2,section h2{letter-spacing:.015em;text-wrap:balance}
+main th,main td,article td{font-variant-numeric:tabular-nums}
+:focus-visible{outline:2px solid currentColor;outline-offset:4px}

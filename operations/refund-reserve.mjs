@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // D-03 退款准备金只读核算 CLI（单人运营）。可接 SQLite、链快照 JSON 或离线 JSON 快照；
 // 只读、不转账、不签名、不改库。输出可复算的分项：待退本金、退款 gas、待履约发货 gas、
-// 已广播未确认支出、安全 buffer、所需总储备、缺口、建议补足额；以及六档建议金额表。
+// 已广播未确认支出、安全 buffer、所需总储备、缺口、建议补足额；以及当前版本的建议金额表。
 // 退出码：0=OK（且已满足最低 gas 底线）；1=SHORTFALL/GAS_FLOOR_LOW/UNKNOWN；2=用法/读取错误。
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';

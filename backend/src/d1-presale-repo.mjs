@@ -1,6 +1,7 @@
+import { aggregateBoxes, openingGuard, completeOpening, isOpening } from './blind-vault.mjs';
 import { matchesWallet, walletForms } from './wallet-lookup.mjs';
 import { bindSql } from './d1-statement.mjs';
-import { ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
+import { blindBoxHeartbeatSql, blindBoxRunnerSql, ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import { directRunnerStatements } from './direct-runner-statements.mjs';
 import { directManifest, directSchemaCheck } from './direct-schema.mjs';
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
@@ -8,7 +9,34 @@ import { PresaleError, fullChainHash, inboundHashKeys, RESERVING_STATUSES, MAX_U
 import { addressKey, addressAliases } from './ton-address.mjs';
 import { readCheckoutQuote, chestRewardVersion } from './presale-checkout-quote.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
+import { seasonHold } from './d1-season.mjs';
 import { buildSupplyReserveStatements } from './d1-card-supply-reservations.mjs';
+import { hasRewardIds, REALM_V10_SKUS, SINGULARITY_SKU, BLIND_CHEST_VERSION, blindChestSpec, blindRewardForBonus } from './paid-chest-rewards.mjs';
+import { PROMO_BUDGET_BUCKETS } from './promo-budget.mjs';
+
+// Keep the initial maximum as audit evidence. A paid order holds only its
+// winning rows while awaiting delivery. The separate :ref hold is untouched.
+function settleBlindCardHolds(db, order, reward, nowSec) {
+  const maximum = maximumChestCardRequirements(order.skuId, BLIND_CHEST_VERSION, readCheckoutQuote(order)?.quantity);
+  const pools = Object.entries(maximum).filter(([, n]) => n > 0);
+  const original = JSON.stringify(Object.fromEntries(pools));
+  const awards = JSON.stringify(Object.fromEntries(reward.cards.map(({tier,count}) => [tier,count])));
+  const quantity = "COALESCE(json_extract(?, '$.' || substr(pool_key,1,2)),0)";
+  return [
+    db.prepare(`UPDATE quest_card_supply_reservations
+        SET reserved_count=${quantity}, status=CASE WHEN ${quantity}>0 THEN 'RESERVED' ELSE 'RELEASED' END, updated_at=?
+        WHERE batch_id='batch_1' AND owner_type='CHEST' AND owner_ref=? AND status='RESERVED'
+          AND pool_key=substr(pool_key,1,2)||'_TRADABLE'
+          AND initial_count=json_extract(?, '$.' || substr(pool_key,1,2)) AND reserved_count=initial_count
+          AND changes()=1`).bind(awards,awards,nowSec,order.orderId,original),
+    // Missing or previously consumed holds must roll the whole draw back.
+    db.prepare(`INSERT INTO quest_card_events(event_id,card_id,event_type,actor_user_id,detail_json,created_at)
+        VALUES (?,NULL,CASE WHEN changes()=? THEN 'SUPPLY_SETTLE' ELSE NULL END,NULL,?,?)`)
+      .bind('qce_blind_'+order.orderId,pools.length,JSON.stringify({
+        orderId:order.orderId, skuId:order.skuId, a9Raw:reward.a9Raw, cards:reward.cards,
+      }),nowSec),
+  ];
+}
 
 // ---------------------------------------------------------------------------
 // 3. D1 presale repository (presale_orders + presale_inbound_txs + presale_payouts +
@@ -17,6 +45,25 @@ import { buildSupplyReserveStatements } from './d1-card-supply-reservations.mjs'
 //    (D1 runs a batch as a single transaction and rolls back on any failure).
 // ---------------------------------------------------------------------------
 const RESERVING_SQL = `(status IN (${RESERVING_STATUSES.map((s) => `'${s}'`).join(', ')}) OR (status = 'PENDING_PAYMENT' AND expires_at >= ?))`;
+
+function unpaidEvidence(o, direct, mode = '') {
+  const absent = (table, column, index, key) => `NOT EXISTS (SELECT 1 FROM ${table}
+    ${mode === 'indexed' ? 'INDEXED BY idx_vault_' + index : ''}
+    ${mode === 'empty' ? '' : 'WHERE ' + column + '=' + o + '.' + key})`;
+  return `${o}.inbound_tx_hash IS NULL AND ${o}.payout_tx_hash IS NULL
+    AND ${o}.refund_ton_nano='0' AND ${o}.last_error IS NULL
+    AND NOT EXISTS (SELECT 1 FROM wallet_payment_intents WHERE intent_id='web17-pay:'||${o}.order_id)
+    ${direct ? `AND ${o}.direct_cancelled_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM direct_authorizations WHERE order_id=${o}.order_id)` : ''}
+    AND ${absent('presale_inbound_txs','order_id','inbound_order','order_id')}
+    AND ${absent('presale_inbound_txs','memo','inbound_memo','memo')}
+    AND ${absent('presale_payouts','order_id','payout_order','order_id')}`;
+}
+
+const noUnresolvedInbound = order => `NOT EXISTS (
+  SELECT 1 FROM presale_inbound_txs i
+   WHERE i.decision='ANOMALY' AND i.anomaly_status='OPEN'
+     AND (i.order_id=${order}.order_id OR i.memo=${order}.memo))`;
 
 // Keep the same liability in the diagnostic and atomic checkout paths. Expiry
 // alone cannot release an explicit reservation while a wallet scan is behind.
@@ -105,11 +152,13 @@ function rowToOrder(r) {
   return {
     orderId: r.order_id,
     direct: r.direct_entry === 1,
+    ...(r.direct_entry !== undefined ? { hasDirectGuards: true } : {}),
     walletAddress: r.wallet_address,
     walletKey: r.wallet_key || addressKey(r.wallet_address),
     tgUserId: r.tg_user_id || null,
     referrerId: r.referrer_id || null,
     skuId: r.sku_id || null,
+    openedCount: r.opened_count ?? 0,
     cardDeliveryStatus: r.card_delivery_status || null,
     issuedCards: JSON.parse(r.issued_cards || '[]'),
     openMode: r.open_mode || 'INSTANT',
@@ -228,7 +277,8 @@ const hiExpr = (col) => `CASE WHEN length(${col}) > 9 THEN CAST(substr(${col}, 1
 const loExpr = (col) => `CAST(CASE WHEN length(${col}) > 9 THEN substr(${col}, length(${col}) - 8) ELSE ${col} END AS INTEGER)`;
 
 export class D1PresaleRepo {
-  constructor({ db }) {
+  constructor({ db, businessNetwork=null }) {
+    this.businessNetwork=businessNetwork;
     if (!db) throw new PresaleError('DB_MISSING', 'Cloudflare D1 binding (env.DB) is required');
     this.db = db;
   }
@@ -340,8 +390,11 @@ export class D1PresaleRepo {
   async readOrderRows(where, key, includeCardDelivery) {
     if (includeCardDelivery) {
       try {
+        const opened = await this._hasTable('presale_box_items')
+          ? '(SELECT count(*) FROM presale_box_items i WHERE i.order_id=o.order_id AND i.opening_id IS NOT NULL)'
+          : '0';
         return await bindSql(this.db,
-          `SELECT o.*, j.status AS card_delivery_status,
+          `SELECT o.*, ${opened} AS opened_count, j.status AS card_delivery_status,
              (SELECT json_group_array(json_object('tier', p.tier))
                 FROM quest_card_chest_drop_plans p WHERE p.order_id = o.order_id
                 AND p.status = 'MINTED' AND p.card_id IS NOT NULL) AS issued_cards
@@ -377,7 +430,13 @@ export class D1PresaleRepo {
         AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)
         AND NOT EXISTS (SELECT 1 FROM presale_payouts WHERE order_id=o.order_id)
         AND EXISTS(SELECT 1 FROM direct_active_orders WHERE order_id=o.order_id) AND EXISTS(SELECT 1 FROM direct_runner_ready
-          WHERE sale=json_extract(o.checkout_quote_json,'$.payTo') AND master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress')) AND ${directSchemaCheck}`).bind(orderId,identity.sessionHash,identity.walletKey,directManifest).first();
+          WHERE sale=json_extract(o.checkout_quote_json,'$.payTo') AND master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress'))
+        AND (json_extract(o.checkout_quote_json,'$.chestRewardVersion')<>'${BLIND_CHEST_VERSION}'
+          OR EXISTS(${blindBoxHeartbeatSql('mainnet')}))
+        AND (o.sku_id NOT IN ('${REALM_V10_SKUS.join("','")}') OR EXISTS(${blindBoxHeartbeatSql('mainnet',true,true,true)}))
+        AND (o.sku_id<>'${SINGULARITY_SKU}' OR EXISTS(${blindBoxHeartbeatSql('mainnet',false,true)}))
+        AND (json_type(o.checkout_quote_json,'$.quantity') IS NULL OR EXISTS(${blindBoxHeartbeatSql('mainnet',true)}))
+        AND ${directSchemaCheck}`).bind(orderId,identity.sessionHash,identity.walletKey,directManifest).first();
     return row?.ok===1;
   }
 
@@ -391,31 +450,45 @@ export class D1PresaleRepo {
     return rowToOrder(await bindSql(this.db, 'SELECT * FROM presale_orders WHERE memo = ?', memo).first());
   }
 
-  /**
-   * 用户自助取消未付款订单：仅把到期时间提前到当前时刻之前，状态仍交由既有过期释放流程处理。
-   * 条件更新保证已检测到入账或已过期的订单不会被改动；取消后迟到的精确付款按既有过期规则原路退款。
-   */
-  async expireUnpaidOrder(orderId, walletKey, nowSec, direct = false) {
-    if (direct) {
-      const result = await this.db.prepare(`UPDATE presale_orders
-        SET status='EXPIRED', direct_cancelled_at=?, updated_at=?
-        WHERE order_id=? AND wallet_key=? AND direct_entry=1 AND status='PENDING_PAYMENT'
-          AND expires_at>=? AND inbound_tx_hash IS NULL AND payout_tx_hash IS NULL
-          AND NOT EXISTS (SELECT 1 FROM direct_authorizations WHERE order_id=presale_orders.order_id)
-          AND NOT EXISTS (SELECT 1 FROM wallet_payment_intents WHERE intent_id='web17-pay:'||presale_orders.order_id)
-          AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs i WHERE i.order_id=presale_orders.order_id OR i.memo=presale_orders.memo)
-          AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=presale_orders.order_id)`)
-        .bind(nowSec,nowSec,orderId,walletKey,nowSec).run();
-      return changes(result) === 1;
+  // Read all actionable IDs in one bounded, wallet-scoped statement. The
+  // history itself is still available before the optional indexes are added.
+  // An unindexed or older database must never scan receipts per order or
+  // infer that an unverified order is safe to pay again.
+  async unpaidActionIds(candidates, walletKey, nowSec) {
+    const direct = candidates.some(o => o.direct || o.hasDirectGuards);
+    const ids = JSON.stringify(candidates.map(o => o.orderId));
+    const read = emptyOnly => this.db.prepare(`SELECT o.order_id FROM json_each(?) ids
+      CROSS JOIN presale_orders o ON o.order_id=ids.value WHERE o.wallet_key=?
+        AND o.expires_at>? AND o.status='PENDING_PAYMENT'
+        AND ${unpaidEvidence('o', direct, emptyOnly ? 'empty' : 'indexed')}`)
+      .bind(ids, walletKey, nowSec).all();
+    try {
+      const result = await read(false).catch(error => {
+        if (!/no such index: idx_vault_/i.test(String(error))) throw error;
+        // LIMIT 1 semantics. Safe on an empty local database, otherwise
+        // require the rollout indexes before showing either action.
+        return read(true);
+      });
+      return new Set(result.results.map(row => row.order_id));
+    } catch {
+      return new Set();
     }
+  }
+
+  // Recheck wallet, time and every payment signal in the same UPDATE as
+  // cancellation. The reciprocal guard is in wallet-signing-review.mjs.
+  async expireUnpaidOrder(orderId, walletKey, nowSec, direct = false, snapshot = null, live = false) {
+    const set = direct ? 'direct_cancelled_at=?' : 'expires_at=?';
     const res = await bindSql(this.db,
-      `UPDATE presale_orders SET status = 'EXPIRED', expires_at = ?, updated_at = ?
-        WHERE order_id = ? AND wallet_key = ?
-          AND status IN ('PENDING_PAYMENT', 'PENDING_TON')
-          AND inbound_tx_hash IS NULL
-          AND (expires_at = 0 OR expires_at >= ?)`,
-      nowSec - 1, nowSec, orderId, walletKey, nowSec).run();
-    return Number(res?.meta?.changes ?? 0) === 1;
+      `UPDATE presale_orders SET status='EXPIRED', ${set}, updated_at=?
+        WHERE order_id=? AND wallet_key=? AND status='PENDING_PAYMENT'
+          AND expires_at>=? AND expires_at>0 ${live ? 'AND expires_at>unixepoch()' : ''}
+          ${snapshot ? 'AND wallet_address=? AND memo=? AND expires_at=? AND checkout_quote_json=? AND tg_user_id IS ?' : ''}
+          ${direct || snapshot?.hasDirectGuards ? 'AND direct_entry=' + Number(direct) : ''}
+          AND ${unpaidEvidence('presale_orders', direct || snapshot?.hasDirectGuards)}`,
+      direct ? nowSec : nowSec - 1, nowSec, orderId, walletKey, nowSec,
+      ...(snapshot ? [snapshot.walletAddress, snapshot.memo, snapshot.expiresAt, snapshot.checkoutQuoteJson, snapshot.tgUserId ?? null] : [])).run();
+    return changes(res) === 1;
   }
 
   async listOrdersByWallet(walletKey, { includeCardDelivery = false, boostRecovery = false } = {}) {
@@ -875,6 +948,7 @@ export class D1PresaleRepo {
   // Reuse the verified checkout snapshot for both the atomic claim and the final
   // pre-broadcast read. Timestamps alone cannot detect same-second edits.
   _checkoutGuard(order, payout, received) {
+    if (isOpening(payout?.orderId)) return openingGuard(order, payout);
     const refund = payout?.kind === 'REFUND';
     if (!payout?.inboundTxHash || (!refund && (payout.kind !== 'A9' || !order || !payout.orderId))
         || (refund && !received) || (received && received.txHash !== payout.inboundTxHash)
@@ -1062,7 +1136,7 @@ export class D1PresaleRepo {
         .prepare(`UPDATE presale_payouts SET status = 'SENT', tx_hash = COALESCE(?, tx_hash), ambiguous = 0, last_error = NULL, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')${guard.sql}`)
         .bind(txHash || null, nowSec, payoutId, ...guard.vals),
     ];
-    if (orderId) {
+    if (orderId && !isOpening(orderId)) {
       if (kind === 'A9') {
         stmts.push(
           this.db
@@ -1080,7 +1154,7 @@ export class D1PresaleRepo {
     const out = await this.db.batch(stmts);
     // Preserve SENT and its hash if the linked order moved to review in flight.
     // Report the conflict so the caller reconciles instead of resending.
-    return changes(out?.[0]) === 1 && (stmts.length === 1 || changes(out?.[1]) === 1);
+    return changes(out?.[0]) === 1 && (isOpening(orderId) || stmts.length === 1 || changes(out?.[1]) === 1);
   }
 
   async markPayoutRetry(payoutId, kind, orderId, inboundTxHash, { ambiguous = false, lastError = null } = {}, nowSec, opts = {}) {
@@ -1091,7 +1165,7 @@ export class D1PresaleRepo {
         .prepare(`UPDATE presale_payouts SET status = 'RETRY', ambiguous = ?, last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')${guard.sql}`)
         .bind(ambiguous ? 1 : 0, lastError, nowSec, payoutId, ...guard.vals),
     ];
-    if (orderId) {
+    if (orderId && !isOpening(orderId)) {
       if (kind === 'A9') {
         stmts.push(
           this.db
@@ -1118,7 +1192,7 @@ export class D1PresaleRepo {
         .prepare(`UPDATE presale_payouts SET status = 'NEEDS_REVIEW', last_error = ?, updated_at = ? WHERE payout_id = ? AND status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT')${guard.sql}`)
         .bind(reason, nowSec, payoutId, ...guard.vals),
     ];
-    if (orderId) {
+    if (orderId && !isOpening(orderId)) {
       if (kind === 'A9') {
         stmts.push(
           this.db
@@ -1142,6 +1216,7 @@ export class D1PresaleRepo {
     if (!payout || payout.kind !== 'A9' || payout.orderId !== orderId
         || !validA9Receipt(opts.a9Receipt, txHash, payout)) return false;
     const guard = this._payoutOptimisticGuard({ ...opts, nowSec });
+    if (isOpening(orderId)) return completeOpening(this.db, payout, opts.a9Receipt, nowSec, guard, opts.opening);
     const linked = this._payoutLinkedOrderGuard(payoutId, 'CONFIRMED', nowSec, opts);
     // Inventory accounting uses the sender's debit; the order receipt links the buyer's credit.
     const stmts = [
@@ -1160,6 +1235,19 @@ export class D1PresaleRepo {
       const r = opts.a9Receipt;
       stmts.push(this.db.prepare(directRunnerStatements.receipt)
         .bind(r.messageHash,String(r.queryId),orderId,payoutId,r.senderTxHash,r.recipientTxHash));
+    }
+    // The frozen 0026 trigger resolves the recipient but leaves unknown SKUs
+    // empty. Fill only this new job, inside the same transaction, after the
+    // direct receipt has used changes() from the order transition above.
+    const completed = await this.getOrder(orderId);
+    const referral = completed?.referrerId && blindChestSpec(completed.skuId)?.referralCards[0];
+    if (referral) {
+      stmts.push(this.db.prepare(`UPDATE quest_card_promo_jobs SET cards_json=?
+        WHERE source_ref=? AND channel='CHEST_REFERRAL' AND sku_id=? AND status='PENDING' AND cards_json='[]'
+          AND EXISTS (SELECT 1 FROM presale_order_reservations r
+            WHERE r.order_id=quest_card_promo_jobs.source_ref AND r.sku_id=quest_card_promo_jobs.sku_id
+              AND r.promo_card_status='RESERVED' AND r.promo_card_tier=? AND r.promo_card_count=?)`)
+        .bind(JSON.stringify([{...referral,tradable:true,fusable:true}]),orderId,completed.skuId,referral.tier,referral.count));
     }
     if (credit) {
       stmts.push(
@@ -1317,8 +1405,15 @@ export class D1PresaleRepo {
     return BigInt(row.sum_hi) * DEC9 + BigInt(row.sum_lo);
   }
 
+  async _sealedSupply() {
+    // Once opened, the payout row (including debit reconciliation) takes over.
+    return await this._hasTable('presale_box_items')
+      ? `UNION ALL SELECT ${hiExpr('a9_raw')},${loExpr('a9_raw')} FROM presale_box_items WHERE opening_id IS NULL` : '';
+  }
+
   async _presaleOutstandingA9(nowSec, presaleSnap) {
     const confirmedGuard = this._confirmedPayoutGuard(presaleSnap, 'presale_payouts');
+    const sealed = await this._sealedSupply();
     const row = await this.db
       .prepare(
         `SELECT
@@ -1330,7 +1425,7 @@ export class D1PresaleRepo {
            WHERE kind = 'A9' AND (
              status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')
              ${confirmedGuard.sql}
-           )
+           ) ${sealed}
            UNION ALL
            SELECT
              ${hiExpr('o.a9_amount_raw')} + ${hiExpr(`COALESCE(
@@ -1398,28 +1493,37 @@ export class D1PresaleRepo {
         if (r.order_id) payoutOrderIds.add(r.order_id);
       }
     }
+    const sealed = await this._hasTable('presale_box_items');
     const orderRows = await bindSql(this.db,
-      `SELECT order_id, status, ton_nano, checkout_quote_json FROM presale_orders o
+      `SELECT order_id, status, ton_nano, checkout_quote_json,
+         ${sealed ? "(SELECT COUNT(*) FROM presale_box_items i WHERE i.order_id=o.order_id AND i.opening_id IS NULL)" : "NULL"} AS sealed_count
+         FROM presale_orders o
        WHERE ${unpaidGramSql(await this._hasTable('presale_gram_reservations'))}
-          OR status IN ('PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
+          OR status IN ('BOX_STORED', 'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
                         'NEEDS_REVIEW', 'PAYMENT_EXCEPTION', 'REFUND_PENDING', 'REFUND_SENT', 'PAID_A9')`,
       LATE_PAYMENT_RESERVE_GRACE_SEC, nowSec).all();
     for (const r of (orderRows?.results || [])) {
       if (payoutOrderIds.has(r.order_id)) continue;
       let payTon = BigInt(r.ton_nano || 0) + DELIVERY_GAS_FEE_NANO;
+      let boxCount = 1;
       if (r.checkout_quote_json) {
         try {
           const q = JSON.parse(r.checkout_quote_json);
+          if (Number.isInteger(q?.quantity)) boxCount = q.quantity;
           if (q?.payTonNano && /^\d+$/.test(String(q.payTonNano))) payTon = BigInt(q.payTonNano);
         } catch {}
       }
       const principal = gasOnly && !['NEEDS_REVIEW','PAYMENT_EXCEPTION','REFUND_PENDING','REFUND_SENT'].includes(r.status) ? 0n : payTon;
-      sum += principal + BigInt(JETTON_TRANSFER_GAS_NANO);
+      sum += principal + BigInt(JETTON_TRANSFER_GAS_NANO) * BigInt(r.status==='BOX_STORED' ? r.sealed_count ?? boxCount : boxCount);
     }
     return sum;
   }
 
-  _gramReserveWhereFragment(gramCapNano, newGramNeed, nowSec, hasGramReserveTable, gasOnly) {
+  _gramReserveWhereFragment(gramCapNano, newGramNeed, nowSec, hasGramReserveTable, gasOnly, vault) {
+    const deliveries = `CASE
+      ${vault ? "WHEN o.status='BOX_STORED' THEN (SELECT COUNT(*) FROM presale_box_items i WHERE i.order_id=o.order_id AND i.opening_id IS NULL)" : ""}
+      WHEN json_valid(o.checkout_quote_json) THEN COALESCE(json_extract(o.checkout_quote_json,'$.quantity'),1)
+      ELSE 1 END`;
     const addGram = split9(newGramNeed);
     const capGram = split9(gramCapNano);
     // Gas-only removes hypothetical refunds. Actual refunds and review cases still reserve principal.
@@ -1458,13 +1562,13 @@ export class D1PresaleRepo {
                  SELECT
                    CASE WHEN (${quotePayExpr}) IS NOT NULL THEN ${hiExpr(`(${quotePayExpr})`)} ELSE ${hiExpr('o.ton_nano')} END AS hi_g,
                    CASE WHEN (${quotePayExpr}) IS NOT NULL
-                        THEN ${loExpr(`(${quotePayExpr})`)} + CAST(? AS INTEGER)
+                        THEN ${loExpr(`(${quotePayExpr})`)} + CAST(? AS INTEGER) * (${deliveries})
                         ELSE ${loExpr('o.ton_nano')} + CAST(? AS INTEGER) + CAST(? AS INTEGER)
                    END AS lo_g
                  FROM presale_orders o
                  WHERE (
                    ${unpaidGramSql(hasGramReserveTable)}
-                   OR o.status IN ('PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
+                   OR o.status IN ('BOX_STORED', 'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_RETRY', 'PAYOUT_SENT',
                                    'NEEDS_REVIEW', 'PAYMENT_EXCEPTION', 'REFUND_PENDING', 'REFUND_SENT', 'PAID_A9')
                  )
                  AND NOT EXISTS (
@@ -1489,12 +1593,42 @@ export class D1PresaleRepo {
     return { sql, args };
   }
 
-  async createOrderAtomic(o, resv, { guardOrdinary = false, capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, gasOnly = false } = {}) {
+  async createOrderAtomic(o, resv, { guardOrdinary = false, requireHeartbeat = false, capA9Raw, userQuotaNano, nowSec, budgetLedger = null, inventorySnapshot = null, gasOnly = false } = {}) {
     await this._assertOrderSchema();
 
-    const version = chestRewardVersion(readCheckoutQuote(o));
+    const quote = readCheckoutQuote(o);
+    const version = chestRewardVersion(quote);
     if (o.skuId && !version) throw new PresaleError('INVALID_CHECKOUT_QUOTE', '订单赠卡版本待核实', 503);
-    const cardRequirements = o.skuId ? maximumChestCardRequirements(o.skuId, version) : null;
+    const blind = blindChestSpec(o.skuId);
+    const blindRunner = blindBoxRunnerSql(o.skuId, {
+      network: quote?.network, vault: !!quote?.quantity, required: o.direct || guardOrdinary || requireHeartbeat,
+    });
+    if (quote?.quantity && (!await this._hasTable('presale_box_items') ||
+        (hasRewardIds(o.skuId) && !await this.db.prepare(`SELECT 1 FROM sqlite_master WHERE type='trigger'
+          AND name IN ('lock_box_reward_id','require_box_quantity','validate_box_reward')
+          GROUP BY type HAVING count(*)=3`).first())))
+      throw new PresaleError('BOX_VAULT_UNAVAILABLE', '秘境金库暂不可用', 503);
+    if (blind) {
+      const promo = o.referrerId ? blind.referralCards[0] : null;
+      if (version !== BLIND_CHEST_VERSION || resv.skuId !== o.skuId ||
+          resv.bonusStatus !== 'RESERVED' || String(resv.reservedBonusRaw) !== quote.maxBoostA9Raw ||
+          resv.promoCardTier !== (promo?.tier ?? null) || resv.promoCardCount !== (promo?.count ?? 0) * (quote.quantity ?? 1) ||
+          resv.promoCardStatus !== (promo ? 'RESERVED' : 'NONE')) {
+        throw new PresaleError('INVALID_CHECKOUT_QUOTE', '秘境预留与报价不一致', 503);
+      }
+    }
+    const cardRequirements = o.skuId ? maximumChestCardRequirements(o.skuId, version, quote?.quantity) : null;
+    let seasonal=false;
+    if(blind && this.businessNetwork){
+      // The client never chooses the stock policy. Legacy lookup ran before this point.
+      if(!quote?.quantity || quote.network!==this.businessNetwork ||
+         !await this.db.prepare('SELECT 1 FROM business_profile WHERE id=1 AND network=?').bind(quote.network).first())
+        return {ok:false,code:'SEASON_UNAVAILABLE',message:'秘境库存暂不可用'};
+      seasonal=true;
+    } else if(blind && quote?.quantity) {
+      if(await this._hasTable('business_profile'))return {ok:false,code:'SEASON_UNAVAILABLE',message:'请核对秘境版本'};
+      seasonal=quote.network==='testnet' && await this._hasTable('p0_season');
+    }
     let cardRound = 1;
     if (cardRequirements) {
       try {
@@ -1526,7 +1660,7 @@ export class D1PresaleRepo {
       if (legacy) return { ok: false, code: 'CARD_INVENTORY_RECONCILIATION_REQUIRED', message: '历史宝箱订单待核对，请稍后重试' };
       const current = await this.db.prepare('SELECT MAX(round_id) AS round_id FROM rounds_cache WHERE stake_open_at > 0 AND stake_open_at <= ?').bind(nowSec).first();
       cardRound = Math.max(1, Number(current?.round_id || 1));
-      if (!Number.isSafeInteger(cardRound) || cardRound > 10) return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '本批宝箱卡片库存暂不可用' };
+      if (!Number.isSafeInteger(cardRound) || cardRound > (seasonal ? 53 : 10)) return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '本批宝箱卡片库存暂不可用' };
     }
 
     const addA9 = split9(o.a9AmountRaw);
@@ -1556,8 +1690,13 @@ export class D1PresaleRepo {
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const legacyProtectedRaw = budgetNeed > 0n ? await this._sumOpenLegacyUnreservedPresaleBudget() : 0n;
       const budgetPrep = budgetNeed > 0n && budgetLedger && typeof budgetLedger.prepareAtomicReserve === 'function'
-        ? await budgetLedger.prepareAtomicReserve('presale_promo', budgetNeed, nowSec, { extraReservedRaw: legacyProtectedRaw })
+        ? await budgetLedger.prepareAtomicReserve('presale_promo', budgetNeed, nowSec, {
+          extraReservedRaw: legacyProtectedRaw, requireExisting: Boolean(blind),
+        })
         : null;
+      if (blind && !budgetPrep) throw new PresaleError('BUDGET_LEDGER_REQUIRED', '秘境加赠预算暂不可用', 503);
+      if (blind && BigInt(budgetPrep.nextSpentStr) + legacyProtectedRaw > BigInt(PROMO_BUDGET_BUCKETS.presale_promo))
+        throw new PresaleError('PROMO_BUDGET_EXHAUSTED', '本档秘境加赠预算不足');
 
       let whereClause = `WHERE EXISTS (
              SELECT 1 FROM (
@@ -1569,6 +1708,14 @@ export class D1PresaleRepo {
              ) WHERE tot_hi < CAST(? AS INTEGER) OR (tot_hi = CAST(? AS INTEGER) AND tot_lo <= CAST(? AS INTEGER))
            )`;
       const tailArgs = [addA9.hi, addA9.lo, addA9.lo, nowSec, capA9.hi, capA9.hi, capA9.lo];
+      if (blindRunner) whereClause += ` AND EXISTS (${blindRunner})`;
+      if (blind) {
+        // Recheck both cap and spend in the same write. A missing ledger
+        // would otherwise cause an UPDATE of zero rows, not a rollback.
+        whereClause += ` AND EXISTS (SELECT 1 FROM promo_budget_ledger WHERE bucket_key='presale_promo'
+            AND cap_raw=? AND spent_raw=?)`;
+        tailArgs.push(budgetPrep.capRaw, budgetPrep.curSpentStr);
+      }
 
       whereClause += ` AND (SELECT COUNT(*) FROM presale_orders
         WHERE (wallet_key = ? OR (wallet_key IS NULL AND ${matchesWallet('wallet_address')}))
@@ -1602,7 +1749,8 @@ export class D1PresaleRepo {
       if (inventorySnapshot?.presale) {
         const addPresale = split9(newPresaleNeed);
         const capPresale = split9(inventorySnapshot.presale.a9Raw);
-        const presaleConfirmedGuard = this._confirmedPayoutGuard(inventorySnapshot.presale, 'presale_payouts');
+        const sealed = await this._sealedSupply();
+      const presaleConfirmedGuard = this._confirmedPayoutGuard(inventorySnapshot.presale, 'presale_payouts');
         whereClause += `
            AND EXISTS (
              SELECT 1 FROM (
@@ -1616,7 +1764,7 @@ export class D1PresaleRepo {
                  WHERE kind = 'A9' AND (
                    status IN ('PENDING', 'BROADCASTING', 'RETRY', 'SENT', 'NEEDS_REVIEW')
                    ${presaleConfirmedGuard.sql}
-                 )
+                 ) ${sealed}
                  UNION ALL
                  SELECT
                    ${hiExpr('o.a9_amount_raw')} + ${hiExpr(bonusColExpr)} AS hi_v,
@@ -1646,11 +1794,12 @@ export class D1PresaleRepo {
         : null;
       const orderQuote = readCheckoutQuote(o);
       const newPayTon = BigInt(orderQuote?.payTonNano ?? (BigInt(o.tonNano || 0n) + DELIVERY_GAS_FEE_NANO));
-      const newGramNeed = (gasOnly ? 0n : newPayTon) + BigInt(JETTON_TRANSFER_GAS_NANO) + DEFAULT_REFUND_RESERVE_BUFFER_NANO + DEFAULT_MIN_GRAM_FLOOR_NANO;
+      const deliveryReserve = BigInt(JETTON_TRANSFER_GAS_NANO) * BigInt(quote?.quantity ?? 1);
+      const newGramNeed = (gasOnly ? 0n : newPayTon) + deliveryReserve + DEFAULT_REFUND_RESERVE_BUFFER_NANO + DEFAULT_MIN_GRAM_FLOOR_NANO;
       const hasGramReserveTable = await this._hasTable('presale_gram_reservations');
       if (gramCap !== null && gramCap !== undefined) {
         // 真正的数据库单语句原子并发保护：不再在 JS 中查完余额再写盘。
-        const gramWhere = this._gramReserveWhereFragment(BigInt(gramCap), newGramNeed, nowSec, hasGramReserveTable, gasOnly);
+        const gramWhere = this._gramReserveWhereFragment(BigInt(gramCap), newGramNeed, nowSec, hasGramReserveTable, gasOnly, await this._hasTable('presale_box_items'));
         whereClause += gramWhere.sql;
         tailArgs.push(...gramWhere.args);
       }
@@ -1713,7 +1862,7 @@ export class D1PresaleRepo {
       ];
 
       if (hasGramReserveTable) {
-        const totalOrderGram = (gasOnly ? 0n : newPayTon) + BigInt(JETTON_TRANSFER_GAS_NANO);
+        const totalOrderGram = (gasOnly ? 0n : newPayTon) + deliveryReserve;
         const snapBasis = inventorySnapshot?.presale?.gramBalanceBasis
           ?? (inventorySnapshot?.presale?.gramNano !== null && inventorySnapshot?.presale?.gramNano !== undefined
             ? 'total'
@@ -1733,7 +1882,7 @@ export class D1PresaleRepo {
             .bind(
               o.orderId,
               newPayTon.toString(),
-              JETTON_TRANSFER_GAS_NANO.toString(),
+              deliveryReserve.toString(),
               REFUND_GAS_FEE_NANO.toString(),
               totalOrderGram.toString(),
               gramCap !== null && gramCap !== undefined ? BigInt(gramCap).toString() : null,
@@ -1762,13 +1911,18 @@ export class D1PresaleRepo {
         );
       }
 
+      if (seasonal) {
+        const hold = await seasonHold(this.db,o,cardRound,blind,quote.quantity);
+        if (hold.reason) return {ok:false,code:'CARD_SUPPLY_EXHAUSTED',message:hold.reason==='paused'?'秘境暂停售卖，原订单仍可查询':hold.reason==='paceFirst'?'本轮余量留给首购':'本轮秘境余量不足，请减少数量或稍后再试'};
+        stmts.push(hold.statement);
+      }
       if (cardRequirements) stmts.push(...buildSupplyReserveStatements(this.db, {
-        ownerType: 'CHEST', ownerRef: o.orderId, requirements: cardRequirements, roundId: cardRound, nowSec,
+        ownerType: 'CHEST', ownerRef: o.orderId, requirements: cardRequirements, roundId: cardRound, nowSec, seasonal,
       }));
       // 邀请人奖励卡同样占用全局批次库存：与买家掉落在同一批次内预留，取消/退款/过期时一并释放
       if (cardRequirements && needCardReserve) stmts.push(...buildSupplyReserveStatements(this.db, {
         ownerType: 'CHEST', ownerRef: `${o.orderId}:ref`, requirements: { [resv.promoCardTier]: Number(resv.promoCardCount) },
-        roundId: cardRound, nowSec,
+        roundId: cardRound, nowSec, seasonal,
       }));
 
       if (budgetPrep) {
@@ -1787,6 +1941,7 @@ export class D1PresaleRepo {
         await this.db.batch(stmts);
         return { ok: true };
       } catch (e) {
+        if (/SEASON_CHANGED/.test(String(e))) continue;
         if (/NOT NULL constraint failed: presale_orders.direct_entry/.test(String(e)))
           return {ok:false,code:'CHECKOUT_CHANNEL_CLOSED'};
         if (/DIRECT_RUNNER_REQUIRED/.test(String(e))) return {ok:false,code:'CHECKOUT_CHANNEL_CLOSED'};
@@ -1794,11 +1949,14 @@ export class D1PresaleRepo {
         if (await this.getOrder(o.orderId)) return { ok: false, code: 'ORDER_EXISTS' };
         if (!isNotNullOrConstraint(e)) throw e;
         // Diagnostic only. Authorization was decided inside INSERT above.
+        if (blindRunner && !await this.db.prepare(blindRunner).first())
+          throw new PresaleError('PAYOUT_RUNNER_OFFLINE','秘境发货服务暂不可用',503);
         if (conflict && await this.db.prepare(conflict.sql+' LIMIT 1').bind(...conflict.args).first())
           return {ok:false,code:'DIRECT_ORDER_UNRESOLVED'};
         // Check whether promo_budget_ledger CAS conflicted concurrently -> retry with fresh snapshot
         if (budgetPrep && budgetLedger && typeof budgetLedger.getBucket === 'function') {
-          const curBucket = await budgetLedger.getBucket('presale_promo');
+          const curBucket = blind ? await budgetLedger.readBucket('presale_promo') : await budgetLedger.getBucket('presale_promo');
+          if (blind && curBucket?.capRaw !== budgetPrep.capRaw) continue;
           if ((curBucket && curBucket.spentRaw !== budgetPrep.curSpentStr)
               || await this._sumOpenLegacyUnreservedPresaleBudget() !== legacyProtectedRaw) {
             continue;
@@ -1850,8 +2008,12 @@ export class D1PresaleRepo {
               SELECT SUM(reserved_count) FROM quest_card_supply_reservations r
               WHERE r.batch_id=c.batch_id AND r.pool_key=c.pool_key AND r.status='RESERVED'), 0) AS n
               FROM quest_card_batch_caps c WHERE batch_id='batch_1' AND pool_key=?`).bind(`${tier}_TRADABLE`).first();
-            if (!available || Number(available.n) < count) return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '宝箱库存不足' };
+            if (!available || Number(available.n) < (blind ? Number(cardRequirements[tier] || 0) : count))
+              return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '冲关卡库存不足' };
+            if (Number(available.n) < count)
+              return { ok: false, code: 'PROMO_CARD_QUOTA_EXHAUSTED', message: '邀请奖励库存不足' };
           }
+          const revised = await this.db.prepare("SELECT 1 FROM quest_card_supply_cap_revisions WHERE batch_id='batch_1'").first();
           for (const [tier, buyerCount] of Object.entries(cardRequirements)) {
             if (!buyerCount) continue;
             const budget = await this.db.prepare(`SELECT b.max_count - (SELECT COUNT(*) FROM quest_cards q WHERE q.source_kind='CHEST' AND q.tier=?)
@@ -1859,8 +2021,9 @@ export class D1PresaleRepo {
                 WHERE r.batch_id=b.batch_id AND r.pool_key=b.pool_key AND r.owner_type='CHEST'
                   AND r.owner_ref NOT LIKE '%:ref' AND r.status='RESERVED'), 0) AS n
               FROM quest_card_supply_budgets b WHERE b.batch_id='batch_1' AND b.owner_type='CHEST' AND b.pool_key=?`)
-              .bind(tier, `${tier}_TRADABLE`).first().catch(() => null);
-            if (budget && Number(budget.n) < buyerCount) return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '宝箱渠道库存不足' };
+              .bind(tier, `${tier}_TRADABLE`).first();
+            if (budget ? Number(budget.n) < buyerCount : revised)
+              return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '冲关卡渠道库存不足' };
           }
         }
         return { ok: false, code: 'EXCEEDS_POOL' };
@@ -1872,14 +2035,41 @@ export class D1PresaleRepo {
   /**
    * Single D1 transaction (db.batch) for confirmed order bonus roll + payout queue + unused bonus release.
    */
-  async queuePayoutAtomic(orderId, fromStatus, patch, p, { settledBonusRaw = 0n, unusedBonusRaw = 0n, budgetLedger = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
+  async queuePayoutAtomic(orderId, fromStatus, patch, p, { boxRewards = null, settledBonusRaw = 0n, unusedBonusRaw = 0n, budgetLedger = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
     const set = buildSet(patch, ORDER_COLS);
+    const order = await this.getOrder(orderId);
+    if (!order || order.status !== fromStatus) return false;
+    const blind = blindChestSpec(order.skuId);
+    const quote = readCheckoutQuote(order);
+    const reward = quote?.quantity ? aggregateBoxes(order.skuId,boxRewards,quote.quantity)
+      : blind && blindRewardForBonus(order.skuId, settledBonusRaw);
+    if (Boolean(boxRewards) !== Boolean(quote?.quantity) ||
+        (quote?.quantity && (patch.status !== 'BOX_STORED' || BigInt(p.amount) !== BigInt(quote.baseA9Raw)+BigInt(settledBonusRaw))))
+      throw new PresaleError('INVALID_CHECKOUT_QUOTE','秘境结算与报价不一致',503);
+    if (blind && (quote?.chestRewardVersion !== BLIND_CHEST_VERSION || !reward ||
+        fromStatus !== 'PAYMENT_CONFIRMED' || order.bonusRolled || patch.bonusRolled !== true ||
+        p.orderId !== orderId || p.inboundTxHash !== order.inboundTxHash || p.payoutId !== 'a9:'+orderId ||
+        p.kind !== 'A9' || p.recipient !== order.walletAddress || String(p.amount) !== reward.a9Raw ||
+        String(patch.bonusA9Raw) !== String(settledBonusRaw) ||
+        BigInt(settledBonusRaw)+BigInt(unusedBonusRaw) !== BigInt(quote.maxBoostA9Raw))) {
+      throw new PresaleError('INVALID_CHECKOUT_QUOTE', '秘境结算与报价不一致', 503);
+    }
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const releasePrep = BigInt(unusedBonusRaw) > 0n && budgetLedger && typeof budgetLedger.prepareAtomicRelease === 'function'
-        ? await budgetLedger.prepareAtomicRelease('presale_promo', unusedBonusRaw, nowSec)
+        ? await budgetLedger.prepareAtomicRelease('presale_promo', unusedBonusRaw, nowSec, { requireExisting: Boolean(blind) })
         : null;
+      if (blind && BigInt(unusedBonusRaw) > 0n && releasePrep?.releasedRaw !== String(unusedBonusRaw)) {
+        if ((await this.getOrder(orderId))?.status !== fromStatus) return false;
+        throw new PresaleError('BUDGET_LEDGER_REQUIRED', '秘境加赠预留待核对', 503);
+      }
 
       const stmts = [
+        boxRewards ? this.db.prepare(`INSERT INTO presale_box_items(order_id,box_no,a9_raw${hasRewardIds(order.skuId)?',reward_id':''})
+          SELECT ?, CAST(key AS INTEGER)+1, json_extract(value,'$.a9Raw')${hasRewardIds(order.skuId)?",json_extract(value,'$.rewardId')":''}
+          FROM json_each(?)
+          WHERE EXISTS (SELECT 1 FROM presale_orders WHERE order_id=? AND status='PAYMENT_CONFIRMED')
+            AND NOT EXISTS (SELECT 1 FROM presale_payouts WHERE order_id=? OR inbound_tx_hash=?)`)
+          .bind(orderId, JSON.stringify(boxRewards.map(({a9Raw,rewardId})=>({a9Raw,rewardId}))),orderId,orderId,order.inboundTxHash) :
         bindSql(this.db,
           `INSERT INTO presale_payouts
                (payout_id, order_id, inbound_tx_hash, kind, recipient, amount, query_id, status, attempts, ambiguous, tx_hash, last_error, created_at, updated_at)
@@ -1890,15 +2080,23 @@ export class D1PresaleRepo {
           p.payoutId, p.orderId, p.inboundTxHash, p.kind, p.recipient, p.amount, p.queryId, p.status, p.attempts, 0, p.createdAt, p.updatedAt,
             orderId, fromStatus, orderId),
         this.db
-          .prepare(`UPDATE presale_orders SET ${set.sql} WHERE order_id = ? AND status = ?`)
-          .bind(...set.vals, orderId, fromStatus),
+          .prepare(`UPDATE presale_orders SET ${set.sql} WHERE order_id = ? AND status = ?
+            ${blind ? `AND changes()=${quote.quantity ?? 1} AND bonus_rolled=0 AND checkout_quote_json=? AND sku_id=? AND a9_amount_raw=?
+              AND inbound_tx_hash=? AND wallet_address=?
+              AND EXISTS (SELECT 1 FROM promo_budget_ledger WHERE bucket_key='presale_promo'
+                AND CAST(spent_raw AS INTEGER)>=CAST(? AS INTEGER))` : ''}`)
+          .bind(...set.vals, orderId, fromStatus, ...(blind ? [
+            order.checkoutQuoteJson, order.skuId, quote.baseA9Raw, order.inboundTxHash, order.walletAddress, quote.maxBoostA9Raw,
+          ] : [])),
         this.db
           .prepare(
             `UPDATE presale_order_reservations
              SET settled_bonus_raw = CASE
                    WHEN bonus_status = 'RESERVED'
-                    AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = 'PAYOUT_PENDING' AND bonus_rolled = 1)
-                    AND EXISTS (SELECT 1 FROM presale_payouts WHERE payout_id = ?)
+                    ${blind ? `AND changes()=1 AND status='ACTIVE' AND legacy_backfilled=0
+                      AND sku_id=? AND base_a9_raw=? AND reserved_bonus_raw=?` : ''}
+                    AND EXISTS (SELECT 1 FROM presale_orders WHERE order_id = ? AND status = '${boxRewards ? 'BOX_STORED' : 'PAYOUT_PENDING'}' AND bonus_rolled = 1)
+                    AND EXISTS (SELECT 1 FROM ${boxRewards ? 'presale_box_items WHERE order_id' : 'presale_payouts WHERE payout_id'} = ?)
                    THEN ? ELSE NULL END,
                  released_bonus_raw = ?,
                  bonus_status = 'SETTLED',
@@ -1906,8 +2104,10 @@ export class D1PresaleRepo {
                  updated_at = ?
              WHERE order_id = ?`,
           )
-          .bind(orderId, p.payoutId, BigInt(settledBonusRaw).toString(), BigInt(unusedBonusRaw).toString(), nowSec, orderId),
+          .bind(...(blind ? [order.skuId,quote.baseA9Raw,quote.maxBoostA9Raw] : []),
+            orderId, boxRewards ? orderId : p.payoutId, BigInt(settledBonusRaw).toString(), BigInt(unusedBonusRaw).toString(), nowSec, orderId),
       ];
+      if (blind) stmts.push(...settleBlindCardHolds(this.db, order, reward, nowSec));
 
       if (releasePrep) {
         stmts.push(
@@ -2082,7 +2282,7 @@ export class D1PresaleRepo {
    * Release presale_promo reservations for expired unpaid orders (mutually exclusive with commitInbound)
    * and refunded/cancelled orders that have NO active/in-flight/ambiguous A9 payout or referral credit.
    */
-  async releaseExpiredOrRefundedReservations(nowSec, { budgetLedger = null, limit = 50 } = {}) {
+  async releaseExpiredOrRefundedReservations(nowSec, { budgetLedger = null, limit = 50, onlyOrderId = null } = {}) {
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit || 50))));
     let rows = [];
     try {
@@ -2090,9 +2290,10 @@ export class D1PresaleRepo {
         `SELECT r.*, o.status AS order_status, o.expires_at AS order_expires_at, o.inbound_tx_hash AS order_inbound_tx_hash
            FROM presale_order_reservations r
            JOIN presale_orders o ON o.order_id = r.order_id
-           WHERE r.status = 'ACTIVE'
+           WHERE r.status = 'ACTIVE' ${onlyOrderId ? 'AND r.order_id = ?' : ''}
              AND (
-               (o.status IN ('PENDING_PAYMENT', 'PENDING_TON') AND o.inbound_tx_hash IS NULL AND o.expires_at > 0 AND o.expires_at < ?)
+               (o.status IN ('PENDING_PAYMENT', 'PENDING_TON') AND o.inbound_tx_hash IS NULL AND o.expires_at > 0 AND o.expires_at < ?
+                 AND ${noUnresolvedInbound('o')})
                OR o.status IN ('EXPIRED', 'REFUNDED', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'CANCELLED')
              )
              AND NOT EXISTS (
@@ -2107,7 +2308,7 @@ export class D1PresaleRepo {
              )
            ORDER BY r.created_at ASC
            LIMIT ?`,
-        nowSec, safeLimit).all();
+        ...(onlyOrderId ? [onlyOrderId] : []), nowSec, safeLimit).all();
       rows = res?.results || [];
     } catch (e) {
       if (isMissingTableErr(e)) return { expiredReleased: 0, refundedReleased: 0, releasedRaw: '0' };
@@ -2127,8 +2328,12 @@ export class D1PresaleRepo {
 
       for (let attempt = 0; attempt < 8; attempt += 1) {
         const releasePrep = delta > 0n && budgetLedger && typeof budgetLedger.prepareAtomicRelease === 'function'
-          ? await budgetLedger.prepareAtomicRelease('presale_promo', delta, nowSec)
+          ? await budgetLedger.prepareAtomicRelease('presale_promo', delta, nowSec, { requireExisting: Boolean(blindChestSpec(r.skuId)) })
           : null;
+        if (blindChestSpec(r.skuId) && delta > 0n && releasePrep?.releasedRaw !== String(delta)) {
+          if ((await this.getReservation(r.orderId))?.status !== 'ACTIVE') break;
+          throw new PresaleError('BUDGET_LEDGER_REQUIRED', '秘境加赠预留待核对', 503);
+        }
 
         const stmts = [];
         if (isExpiredUnpaid) {
@@ -2139,7 +2344,8 @@ export class D1PresaleRepo {
                  WHERE order_id = ?
                    AND status IN ('PENDING_PAYMENT', 'PENDING_TON')
                    AND inbound_tx_hash IS NULL
-                   AND expires_at > 0 AND expires_at < ?`,
+                   AND expires_at > 0 AND expires_at < ?
+                   AND ${noUnresolvedInbound('presale_orders')}`,
               nowSec, r.orderId, nowSec),
           );
           stmts.push(

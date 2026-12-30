@@ -1,0 +1,412 @@
+import {markRealm} from './realm-art.js';
+import { BLIND_CHEST_HISTORY } from '../../../backend/src/paid-chest-rewards.mjs';
+import { realmReward,realmAmount,realmInventory } from './realm-rewards.js';
+import { validQuantity, cardValue } from './blind-box.js';
+import {matchAward} from './realm-clips.js';
+import {shareClip} from './realm-share.js';
+import {cardFace,illuminate} from './primitives.js';
+import { raw } from './money.js';
+
+const skuFor = item=>BLIND_CHEST_HISTORY.find(sku=>sku.skuId===item.skuId);
+const key = item=>item.orderId+'/'+item.number;
+const serial = (t,item)=>t('第 '+item.number+' 个','#'+item.number);
+const sealed = item=>item.status==='SEALED';
+const vault = '#/rewards?view=boxes';
+const check = condition=>{if(!condition) throw new Error('INVALID_BOX_RECEIPT');};
+
+// A history response can contain many orders, including earlier combined
+// payouts. A new opening must match exactly one sealed serial.
+export function checkedBoxes(result,selection) {
+  const boxes=result?.boxes;
+  check(Array.isArray(boxes));
+  const seen=new Set(), orders=new Map();
+  let requested;
+  if (selection!==undefined) {
+    check(Array.isArray(selection) && selection.length===1 && boxes.length===1 &&
+      /^box_[a-f0-9]{32}$/.test(result.openingId));
+    requested=selection[0];
+    check(requested && typeof requested.orderId==='string' && /^[a-f0-9]{32}$/.test(requested.orderId) &&
+      validQuantity(requested.quantity) && validQuantity(requested.number) && requested.number<=requested.quantity &&
+      (requested.status===undefined || sealed(requested)));
+  }
+  for (const item of boxes) {
+    check(item && typeof item.orderId==='string' && /^[a-f0-9]{32}$/.test(item.orderId) && validQuantity(item.quantity) &&
+      validQuantity(item.number) && item.number<=item.quantity && !seen.has(key(item)));
+    seen.add(key(item));
+    const sku=skuFor(item);
+    check(sku && Number.isSafeInteger(item.createdAt) &&
+      typeof item.a9Delivered==='boolean' && typeof item.cardsDelivered==='boolean');
+    const order=orders.get(item.orderId) || {sku,quantity:item.quantity,count:0};
+    check(order.sku===sku && order.quantity===item.quantity);
+    order.count++;
+    orders.set(item.orderId,order);
+    if (requested) {
+      check(key(requested)===key(item) && requested.skuId===item.skuId && requested.quantity===item.quantity &&
+        !sealed(item) && item.openingId===result.openingId);
+    }
+    if (sealed(item)) {
+      check(item.reward===null && !item.a9Delivered && !item.cardsDelivered && item.openingId===null && item.openedAt===null && !item.payoutTxHash);
+      continue;
+    }
+    const reward=item.reward;
+    check(['PENDING','REVIEW','DELIVERED'].includes(item.status) &&
+      (item.status!=='DELIVERED' || item.a9Delivered && item.cardsDelivered) &&
+      /^box_[a-f0-9]{32}$/.test(item.openingId) && Number.isSafeInteger(item.openedAt) &&
+      (!item.a9Delivered || /^(?:[a-f\d]{64}|[a-z\d+/_-]{43}=?)$/i.test(item.payoutTxHash || '')) &&
+      matchAward(sku,reward));
+  }
+  if (requested) return boxes;
+  for (const order of orders.values()) check(order.quantity===order.count);
+  return boxes;
+}
+
+export function boxTotals(boxes) {
+  let amount=0n;
+  const counts=new Map();
+  for (const {reward} of boxes) {
+    amount+=BigInt(reward.a9Raw);
+    for (const {tier,count} of reward.cards) counts.set(tier,(counts.get(tier)||0)+count);
+  }
+  return {amount, cards:[...counts.keys()].sort().reverse().map(tier=>({tier,count:counts.get(tier)}))};
+}
+
+const node=(tag,cls,text)=>{
+  const element=document.createElement(tag);
+  if (cls) element.className=cls;
+  if (text!=null) element.textContent=text;
+  return element;
+};
+const button=(label,fn,cls='btn')=>{
+  const el=node('button',cls,label);
+  el.type='button';
+  el.onclick=()=>{if(el.isConnected && !el.disabled) fn();};
+  return el;
+};
+const link=(label,href)=>{
+  const a=node('a','btn',label);
+  a.href=href;
+  return a;
+};
+const art=sku=>{
+  const image=node('i','box-case');
+  image.dataset.metal=sku.tier;
+  markRealm(image,sku.skuId);
+  image.setAttribute('aria-hidden','true');
+  return image;
+};
+const title=(t,item)=>item.skuId==='chest_v3_legendary'
+  ? t('奇点秘境（旧版）','Singularity Realm (original)') : t(skuFor(item).zh,skuFor(item).en);
+const countLabel=(t,n)=>t(n+' 个',n+(n===1?' realm':' realms'));
+function deliveryText(t,items) {
+  const a9=items.every(item=>item.a9Delivered);
+  const cards=items.every(item=>item.cardsDelivered);
+  return (items.some(item=>item.status==='REVIEW') ? t('核实中 · ','Under review · ') : '')+
+    (a9?t('A9 已到账','A9 received'):t('A9 待到账','A9 pending'))+' · '+
+    (cards?t('冲关卡已入库','Cards in Vault'):t('冲关卡待入库','Cards pending'));
+}
+
+let presentation;
+export function closeBoxes() {
+  presentation?.abort();
+  presentation=null;
+}
+function begin() {
+  closeBoxes();
+  presentation=new AbortController();
+  const signal=presentation.signal;
+  window.addEventListener('hashchange',closeBoxes,{once:true,signal});
+  window.addEventListener('pagehide',closeBoxes,{once:true,signal});
+  window.addEventListener('popstate',closeBoxes,{once:true,signal});
+  return signal;
+}
+async function play(method,opts,t,signal) {
+  try {
+    // The reduced-motion player still waits for a tap on a card or Reveal all.
+    if (method!=='reveal' && window.matchMedia('(prefers-reduced-motion:reduce)').matches) return;
+    const film=await import(new URL('./box-film/player.js',document.baseURI).href);
+    if (!signal.aborted) return await film[method]({...opts,lang:t('zh','en'),signal});
+  } catch { /* Receipts remain usable without motion or audio. */ }
+}
+
+function sheet(label,signal) {
+  const modal=node('dialog','box-dialog');
+  modal.setAttribute('aria-label',label);
+  const body=node('div','sheet');
+  const head=node('div','between');
+  const done=button('×',()=>modal.close(),'circle');
+  done.setAttribute('aria-label',label+' ×');
+  head.append(node('h2','',label),done);
+  body.append(head);
+  modal.append(body);
+  const detach=()=>{modal.close();modal.remove();};
+  modal.addEventListener('close',()=>{
+    signal.removeEventListener('abort',detach);
+    modal.remove();
+  },{once:true});
+  signal.addEventListener('abort',detach,{once:true});
+  document.body.append(modal);
+  modal.showModal();
+  return {body,modal};
+}
+
+function saveVideo(t,item,signal,demo) {
+  const dialog=sheet(t('保存与分享','Save & share'),signal);
+  shareClip({t,item,...dialog,demo,button,node,link});
+}
+
+const exceptional=item=>matchAward(skuFor(item),item.reward)?.weightBps<=700;
+function resultRow(t,item,replay,save) {
+  const row=node('div','box-record');
+  const head=node('div','box-head');
+  head.append(art(skuFor(item)),node('b','',title(t,item)+' · '+serial(t,item)));
+  const watch=button(t('回看','Replay'),()=>replay(item),'box-replay');
+  watch.title=t('重新翻卡，奖励不变','Flip again to see the same rewards');
+  head.append(watch,button(t('分享','Share'),()=>save(item),'box-save'));
+  row.append(head);
+  row.insertAdjacentHTML('beforeend',realmReward(t,item.reward.a9Raw,item.reward.cards));
+  row.append(node('small','',deliveryText(t,[item])));
+  return row;
+}
+
+// Start above the selected serial and wrap around within this purchase only.
+// A stale choice is never silently replaced by another on the server.
+export function remainingInOrder(order,item) {
+  const ready=order.filter(o=>sealed(o) && o.orderId===item.orderId &&
+    o.skuId===item.skuId && o.quantity===item.quantity && o.number!==item.number);
+  const distance=o=>(o.number-item.number+item.quantity)%item.quantity;
+  return ready.sort((a,b)=>distance(a)-distance(b));
+}
+
+function trophy(cards) {
+  const fan=node('div','realm-fan');
+  fan.setAttribute('aria-hidden','true');
+  for (const {tier} of cards) fan.insertAdjacentHTML('beforeend',cardFace(tier,null,true));
+  return fan;
+}
+
+// Inspect the card in the receipt itself. This view only reads the tier,
+// quantity and face value. It has no reference to an opening action.
+function inspectCard(t,{tier,count},signal) {
+  const {modal,body}=sheet(t(tier+' 冲关卡',tier+' quest card'),signal);
+  modal.classList.add('realm-inspect');
+  const art=node('div','realm-specimen');
+  const value=cardValue([{tier,count:1}]);
+  art.innerHTML=cardFace(tier,value);
+  const label=t('每张锁仓额度 · 需自备本金','Entry capacity per card');
+  const owned=t('本次获得 '+count+' 张 '+tier+' 卡',count+(count===1?' card in this realm':' cards in this realm'));
+  body.append(art,node('p','',label+' · '+raw(value)+' A9'),node('strong','',owned));
+  illuminate(art,tier);
+}
+
+async function reveal({t,item,signal,current,replay=false,demo,order=[],advance}) {
+  const {reward,skuId}=item;
+  const items=[{skuId,a9Raw:reward.a9Raw,cards:reward.cards,rewardId:reward.rewardId}];
+  const played=await play('reveal',{items,replay,demo},t,signal);
+  if (signal.aborted || !current()) return;
+  const remaining=remainingInOrder(order,item);
+  const name=title(t,item)+' · '+serial(t,item);
+  const heading=replay?t('奖励回放','Replay'):t('本次收获','Your rewards');
+  const {modal,body}=sheet(heading+' · '+name,signal);
+  modal.classList.add('realm-receipt');
+  const head=body.querySelector('h2');
+  head.textContent=heading;
+  head.append(node('span','',name));
+  const amount=BigInt(reward.a9Raw),cards=reward.cards;
+  const summary=node('section','box-winnings');
+  const base=BigInt(skuFor(item).blindRewards[0].a9Raw);
+  summary.append(trophy(cards));
+  summary.insertAdjacentHTML('beforeend',realmAmount(amount)+realmInventory(t,cards));
+  summary.querySelectorAll('.realm-grade').forEach((grade,i)=>{
+    const card=cards[i];
+    const view=button('',()=>{
+      if(!signal.aborted && current() && modal.open)inspectCard(t,card,signal);
+    },'realm-enlarge');
+    view.setAttribute('aria-label',t('放大查看 '+card.tier+' 冲关卡','Inspect '+card.tier+' quest card'));
+    view.setAttribute('aria-haspopup','dialog');
+    grade.append(view);
+  });
+  const details=node('details','realm-breakdown');
+  details.append(node('summary','box-progress',(demo?t('模拟 · ','Demo · '):'')+deliveryText(t,[item])),
+    node('small','',t('保底 ','Min ')+raw(base)+t(' + 加赠 ',' + bonus ')+raw(amount-base)+' A9'),
+    node('small','',t('累计冲关额度','Total entry capacity')+' · '+raw(cardValue(cards))+' A9'));
+  summary.append(details);
+  if (demo) summary.append(node('small','demo-disclaimer',t('本地演示，不扣款、不发放奖励','Local demo · No charge or real rewards')));
+  body.append(summary);
+  const tools=node('div','realm-tools');
+  const save=()=>{if (current() && !signal.aborted && modal.open) saveVideo(t,item,signal,demo);};
+  const watch=button(t('翻卡回放','Replay'),async()=>{
+    watch.disabled=true;
+    const result=await play('reveal',{items,demo,replay:true},t,signal);
+    if (!signal.aborted && modal.open && current() && (!result || result==='fallback')) save();
+    watch.disabled=false;
+  },'btn realm-watch');
+  tools.append(watch,button(t('保存与分享','Save & share'),save,'btn realm-video'));
+  body.append(tools);
+  const footer=node('div','realm-footer');
+  const actions=node('div','box-actions');
+  const finish=()=>{
+    const next=remaining[0];
+    const view=link(t('查看我的秘境','My realms'),vault);
+    view.onclick=()=>modal.close();
+    const done=button(next?t('先收好','Save for later'):t('收好','Done'),()=>modal.close(),'btn realm-done'+(next?'':' primary'));
+    if (!next) {
+      if (!replay && item.quantity>1) footer.append(node('b','realm-left',t('本单已全部开启','Order complete')));
+      actions.append(view,done);
+    } else {
+      const left=node('div','realm-left');
+      left.append(t('本单还剩 ','Remaining in order '),node('b','',String(remaining.length)),t(' 个',''));
+      footer.append(left);
+      const go=button(t('开启第 '+next.number+' 个','Open #'+next.number),()=>{
+        if (!current() || signal.aborted || !modal.open) return;
+        go.disabled=true;
+        advance(next,order);
+      },'btn primary realm-next');
+      go.setAttribute('aria-label',go.textContent+' · '+serial(t,next));
+      actions.append(done,go);
+    }
+    footer.append(actions);
+  };
+  if (!replay && played==='skip') {
+    const collect=button(t('收好奖励','Collect'),async()=>{
+      collect.disabled=true;
+      await play('collect',{items,demo},t,signal);
+      if (signal.aborted || !current() || !modal.open) return;
+      actions.replaceChildren();
+      finish();
+      actions.querySelector('button')?.focus({preventScroll:true});
+    },'btn primary realm-collect');
+    actions.append(collect);
+    footer.append(actions);
+  } else finish();
+  body.append(footer);
+  return modal;
+}
+
+// No write on mount, navigation, storage, refresh, animation or replay.
+// Opening requests use immutable selections captured by the rendered buttons.
+export function boxShelf({t,current,open,refresh,afterOpen=refresh,demo=false}) {
+  let busy=false;
+  const replay=item=>{if (!busy && current()) void reveal({t,item,signal:begin(),current,replay:true,demo});};
+  const save=item=>{if (!busy && current()) saveVideo(t,item,begin(),demo);};
+  async function submit(item,order,dismiss) {
+    if (busy || !current()) return;
+    busy=true;
+    const signal=begin();
+    dismiss?.();
+    const {modal,body}=sheet(t('核对开启记录','Checking results'),signal);
+    body.append(node('p','',t('无需付款，关闭后可在金库查看。','No payment required. You can return to the Vault later.')));
+    let receipt,confirmed;
+    try {
+      const result=await open([item]);
+      check(result.length===1 && key(result[0])===key(item) && result[0].skuId===item.skuId &&
+        result[0].quantity===item.quantity && matchAward(skuFor(item),result[0].reward));
+      if (signal.aborted || !modal.open || !current()) return;
+      modal.close();
+      modal.remove();
+      const opened=result[0];
+      const updated=order.map(o=>key(o)===key(item)?opened:o);
+      receipt=await reveal({t,item:opened,signal,current,demo,order:updated,advance:submit});
+      confirmed=opened;
+    } catch {
+      if (signal.aborted || !modal.open || !current()) return;
+      body.querySelector('h2').textContent=t('结果待核实','Result unconfirmed');
+      body.querySelector('p').textContent=t('请刷新金库核对开启记录，无需再次付款。','Refresh your Vault to verify. Do not pay again.');
+      const view=link(t('查看金库','Check Vault'),vault);
+      view.onclick=()=>modal.close();
+      body.append(view);
+    } finally {
+      busy=false;
+      if (current()) afterOpen(confirmed,receipt,signal);
+    }
+  }
+  function stored(host,{orderId,skuId,quantity},dismiss) {
+    const order=Array.from({length:quantity},(_,i)=>({orderId,skuId,quantity,number:i+1,status:'SEALED'}));
+    const actions=node('div','box-actions');
+    actions.append(button(t('查看金库','View Vault'),async()=>{
+      if (!current() || busy) return;
+      const signal=begin();
+      dismiss();
+      await play('store',{skuId,quantity,demo},t,signal);
+      if (!signal.aborted && current()) location.hash=vault;
+    }),button(t('开启第 1 个','Open first'),()=>submit(order[0],order,dismiss),'btn primary'));
+    host.append(actions);
+  }
+  function paint(host,boxes) {
+    const ready=boxes.filter(sealed);
+    const batches=new Map();
+    for (const box of ready) {
+      if (!batches.has(box.orderId)) batches.set(box.orderId,[]);
+      batches.get(box.orderId).push(box);
+    }
+    const header=node('div','box-head');
+    header.append(node('h2','',t('我的秘境','My realms')),node('b','',t('待开启 '+ready.length+' 个',ready.length+' sealed')));
+    host.replaceChildren(header,node('p','box-hint',t(
+      '每次免费开 1 个。按住卡背看背光，松手翻开，也可一键开启剩余卡片。收好后可开本单下一个。A9 发至购买钱包，冲关卡存入金库。',
+      'Open one realm at a time for free. Hold for a glow, release to turn, or reveal all remaining cards. Collect to open the next realm in this order. A9 goes to the paying wallet and cards to your Vault.')));
+    if (!demo && boxes.some(item=>item.status==='PENDING' || item.status==='REVIEW'))
+      host.append(button(t('刷新到账进度','Refresh delivery status'),refresh,'btn wide'));
+    if (!ready.length) host.append(link(t('浏览秘境','Browse realms'),'#/market?tab=chests'));
+    for (const [id,batch] of batches) {
+      batch.sort((a,b)=>a.number-b.number);
+      const first=batch[0];
+      const section=node('article','box-batch');
+      const sku=skuFor(first);
+      section.dataset.metal=sku.tier;
+      const head=node('div','box-head');
+      const caption=node('div');
+      caption.append(node('b','',title(t,first)),node('small','',t('批次 ','Batch ')+id.slice(-8)));
+      head.append(art(sku),caption,node('b','',t('剩 '+batch.length+' / 共 '+first.quantity+' 个',batch.length+' / '+first.quantity+' left')));
+      const pick=node('div','box-slots');
+      const actions=node('div','box-actions');
+      pick.setAttribute('role','group');
+      pick.setAttribute('aria-label',t('选择一个秘境','Select one realm'));
+      let chosen=first;
+      const openOne=button('',()=>submit(chosen,batch),'btn primary');
+      const options=batch.map(item=>{
+        const slot=button(String(item.number),()=>select(item),'box-slot');
+        slot.setAttribute('aria-label',serial(t,item));
+        return slot;
+      });
+      function select(item) {
+        chosen=item;
+        options.forEach((option,i)=>option.setAttribute('aria-pressed',String(batch[i]===item)));
+        openOne.textContent=t('开启','Open ')+serial(t,item);
+      }
+      select(chosen);
+      pick.append(...options);
+      actions.append(openOne);
+      section.append(head,pick,actions);
+      host.append(section);
+    }
+    const opened=boxes.filter(box=>!sealed(box)).sort((a,b)=>b.openedAt-a.openedAt);
+    if (opened.length) {
+      const history=node('details','box-history');
+      history.open=!ready.length;
+      history.append(node('summary','',t('已开 '+opened.length+' 个 · 查看记录','Opening history · '+countLabel(t,opened.length))));
+      const rows=[];
+      const featured=opened.filter(exceptional);
+      if (featured.length) {
+        const filter=button(t('精彩时刻','Highlights')+' · '+featured.length,()=>{
+          const active=filter.getAttribute('aria-pressed')!=='true';
+          filter.setAttribute('aria-pressed',String(active));
+          history.open=true;
+          for (const [row,rare] of rows) row.hidden=active && !rare;
+        },'realm-highlights');
+        filter.setAttribute('aria-pressed','false');
+        host.append(filter);
+        history.ontoggle=()=>{if(!history.open && filter.getAttribute('aria-pressed')==='true'){
+          filter.setAttribute('aria-pressed','false');
+          for (const [row] of rows) row.hidden=false;
+        }};
+      }
+      for (const item of opened) {
+        const row=resultRow(t,item,replay,save);
+        row.prepend(node('small','',t('批次 ','Batch ')+item.orderId.slice(-8)));
+        rows.push([row,exceptional(item)]);
+        history.append(row);
+      }
+      host.append(history);
+    }
+  }
+  return {paint,stored};
+}

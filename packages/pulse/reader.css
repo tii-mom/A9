@@ -81,3 +81,11 @@ body{padding-inline:max(env(safe-area-inset-left),env(safe-area-inset-right))}
 @media print{
  .reader,.paper-footer{display:none}
 }
+@media screen{
+ .bar{font-variant-numeric:tabular-nums}
+ .bar a,.bar summary,.paper-footer a{touch-action:manipulation}
+ :is(.bar,.paper-footer,.policy-index,.paper-toc) :is(a,summary):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+ .paper-footer nav a{text-underline-offset:.23em}
+ .paper-footer nav a:is(:hover,:focus-visible){text-decoration:underline}
+ .paper-footer nav{row-gap:2px}
+}

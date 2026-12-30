@@ -114,3 +114,13 @@ body:not(:has(.language[open])) .policy h1 span[lang=en],body:has(.language[open
  .policy-section h2,.clause h3{break-after:avoid}
  .summary-box,.clause{break-inside:avoid}
 }
+@media screen{
+ .policy-copy p,.clause p{max-width:70ch}
+ .clause h3,.policy-index a{text-wrap:balance}
+ .policy-section:has(h2:target){border-color:color-mix(in srgb,var(--accent) 32%,transparent)}
+ .policy-index a{touch-action:manipulation}
+ .clause a{text-underline-offset:3px}
+}
+@media screen and (min-width:801px){
+ .policy-index{max-height:calc(100dvh - var(--head) - 40px - env(safe-area-inset-top));overflow-y:auto;scrollbar-width:thin;padding:4px}
+}

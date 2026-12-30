@@ -443,7 +443,7 @@ export class PredictionEngine {
     if (qualified !== true) {
       throw new GrowthError(
         'ACTIVATION_REQUIREMENT_UNMET',
-        '请先在宝箱商城购任意宝箱（0.99 GRAM 起）、链上锁仓，或直邀 1 位好友购箱后再激活',
+        '请先在商城完成购买、链上锁仓，或直邀 1 位好友完成购买后再激活',
       );
     }
 

@@ -8,7 +8,7 @@
 //   - 群主专属归因按钮采用短 ID（invite_<teamId>_<captainTgUserId>），严格控制在 Telegram 64 字节上限内。
 
 import { exactAmount, openingNotice, purchaseNotice, riskNotice, settlementView, targetPrice } from './notification-view.mjs';
-import { CHEST_MALL_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
+import { ALL_CHEST_CATALOG, CHEST_MALL_NANO_TO_SKU } from './chest-engine.mjs';
 import { acquireDeliveryLease, releaseDeliveryLease } from './delivery-lease.mjs';
 
 const TON_NANO = 1_000_000_000n;
@@ -491,16 +491,16 @@ export class TelegramBroadcaster {
           captainTgUserId: captainTgId,
           fallbackParam: 'market',
         });
-        const sku = CHEST_MALL_CATALOG[order.skuId || CHEST_MALL_NANO_TO_SKU[String(tonNano)] || ''];
+        const sku = ALL_CHEST_CATALOG[order.skuId || CHEST_MALL_NANO_TO_SKU[String(tonNano)] || ''];
         const chestLabel = sku?.zh || '宝箱商城订单';
         return {
           text: [
-            `战队大额开箱捷报 · ${t.name}`,
-            `成员 ${maskWallet(order.walletAddress)} 刚在宝箱商城购入【${chestLabel}】：`,
+            sku?.blindRewards ? `战队秘境订单 · ${t.name}` : `战队大额开箱捷报 · ${t.name}`,
+            `成员 ${maskWallet(order.walletAddress)} 刚在商城购入【${chestLabel}】：`,
             orderText,
             `链上成交可查，符合条件的邀请人可获冲关卡返佣。`,
           ].join('\n'),
-          buttonText: '前往宝箱商城查看档位',
+          buttonText: sku?.blindRewards ? '查看秘境概率' : '前往宝箱商城查看档位',
           buttonUrl: url,
         };
       },
@@ -974,11 +974,11 @@ export class TelegramBroadcaster {
     const uid = await this._recipientTelegramId(recipientUserId);
     if (!uid) return { skipped: true, reason: 'NO_TG_RECIPIENT', sentCount: 0 };
     const cardSummary = (Array.isArray(cards) ? cards : [])
-      .map((c) => `${c.count}×${c.tier}${c.tradable ? '（可交易）' : '（绑定）'}`)
-      .join(' + ');
+      .map((c) => `${c.tier}   ${c.count} 张${c.tradable ? '（可交易）' : '（绑定）'}`)
+      .join('\n');
     if (!cardSummary) return { skipped: true, reason: 'EMPTY_CARDS', sentCount: 0 };
     const tonNano = order ? BigInt(String(order.tonNano || '0')) : 0n;
-    const sku = order ? CHEST_MALL_CATALOG[order.skuId || CHEST_MALL_NANO_TO_SKU[String(tonNano)] || ''] : null;
+    const sku = order ? ALL_CHEST_CATALOG[order.skuId || CHEST_MALL_NANO_TO_SKU[String(tonNano)] || ''] : null;
     const itemText = sku?.zh ?? '宝箱商城订单';
     const url = buildTeamDeepLink({ botHandle: this.botHandle, fallbackParam: 'profile' });
     const eventKey = `comm_card:${String(sourceRef || order?.orderId || nowSec)}`;
@@ -990,7 +990,7 @@ export class TelegramBroadcaster {
       nowSec,
       buildPayload: async () => ({
         text: [
-          `返佣冲关卡已直入金库：+ ${cardSummary}`,
+          '返佣冲关卡已存入金库', cardSummary,
           `直邀好友已完成【${itemText}】。仅可交易卡能在市场寄售。`,
         ].join('\n'),
         buttonText: '前往金库查看冲关卡',

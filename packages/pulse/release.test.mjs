@@ -97,7 +97,7 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
           assert.match(key,/^(?:a9\.webmanifest|pwa\/(?:192|512|maskable|apple-touch-icon|launch-(?:640x1136|750x1334|1125x2436|1170x2532|1179x2556|1206x2622|828x1792|1242x2688|1284x2778|1290x2796|1320x2868))\.png)$/);
           continue;
         }
-        assert.match(key,/^(?:_worker\.js|live\.js|(?:style|market|live|live-market|account)\.css|(?:mark|avatar)\.svg|favicon\.ico|robots\.txt|sitemap\.xml|share\/a9-mainnet-1200x630\.png|(?:greenpaper\/index|index|privacy|terms|404)\.html|fonts\/(?:Rubik-OFL\.txt|rubik-ui\.woff2)|foil\/(?:levels|mint|round|crest)\.(?:avif|webp)|foil\/greenpaper\.webp|chests\/cases\.(?:avif|webp))$/);
+        assert.match(key,/^(?:_worker\.js|live\.js|(?:style|market|live|live-market|account)\.css|(?:mark|avatar)\.svg|favicon\.ico|robots\.txt|sitemap\.xml|share\/a9-mainnet-1200x630\.png|(?:greenpaper\/index|index|privacy|terms|404)\.html|fonts\/(?:Rubik-OFL\.txt|rubik-ui\.woff2)|foil\/(?:mint|round|crest)\.(?:avif|webp)|foil\/(?:greenpaper|crystal)\.webp|chests\/cases\.(?:avif|webp)|chests\/realm-[0-3]\.webp)$/);
         if (key.endsWith('.css')) {
           const css = String(tree.get(key));
           assert.doesNotMatch(css, /@import/i);
@@ -409,6 +409,11 @@ test('transaction assets · exact content hashes only, with lazy wallet and unch
     await transactions({out,surface,direct});
     const files=await snapshot(out);
     const {default:worker}=await import('data:text/javascript;base64,'+files.get('_worker.js').toString('base64'));
+    const staticDir=out+'-standalone';
+    await transactions({surface,direct,out:staticDir,standalone:true});
+    const standalone=await snapshot(staticDir);
+    assert.equal(standalone.size,files.size+2);
+    for(const [path,body] of files) if(path!=='_worker.js') assert.ok(body.equals(standalone.get(path)),path);
     const html=String(files.get('index.html'));
     const version=path=>createHash('sha256').update(files.get(path)).digest('hex').slice(0,16);
     const get=async (path,type='text/javascript',status=200)=>{
@@ -441,19 +446,31 @@ test('transaction assets · exact content hashes only, with lazy wallet and unch
     // Offline and stale-data notices still share the public rules and retry UI.
     for (const view of ['quest-notice','public-rules','tx-vault','tx-squad','tx-quest'])
       assert.ok(live.includes(view),view);
-    assert.ok(live.includes(qrLicense));
+    const poster=String(files.get('poster-art.js'));
+    assert.ok(!live.includes(qrLicense) && poster.includes(qrLicense));
+    assert.doesNotMatch(poster,/createTableTag|createSvgTag|createDataURL|createImgTag|createASCII|renderTo2dContext/);
+    assert.doesNotMatch(poster,/sendTransaction|localStorage|sessionStorage|fetch\(|\/api\//);
+    assert.equal(live.split('poster-art.js?v='+version('poster-art.js')).length,3);
+    assert.doesNotMatch(html,/poster-art\.js/);
     assert.doesNotMatch(String(files.get('wallet.js')),/createTableTag|createSvgTag|createDataURL|createImgTag|createASCII|renderTo2dContext/);
     const sdk=String(files.get('wallet.js'));
     assert.doesNotMatch(sdk,/console\.(?:error|warn|debug|log)\s*\(/);
     assert.equal(sdk,wallet ??= sdk,'all clients must share the same wallet asset');
     await checkWalletShaders(sdk);
-    await checkTransactionStyles(files,html,surface,version);
+    await checkTransactionStyles(files,html,surface,version,worker,standalone);
+    for(const path of ['/greenpaper/light/','/greenpaper/en-light/']) {
+      for(const [type,status] of [['text/html',404],['text/javascript',200],['text/html',200]]){
+        const failure=await get(path,type,status);
+        assert.equal(failure.status,502);
+        assert.match(failure.headers.get('cache-control'),/no-store/);
+      }
+    }
     const bundle=[html,...['live.js','live.css','greenpaper/index.html','greenpaper/reader.css','terms.html','legal.css'].map(p=>String(files.get(p)))].join('\n');
     assert.ok(!files.has('foil/greenpaper.webp'));
     for (const [name,bytes] of files) if (/\.(?:js|html|css)$/.test(name))
       assert.ok(!String(bytes).includes('foil/greenpaper.webp'),name);
-    for (const path of ['live.js','wallet.js','live.css','greenpaper/reader.css','greenpaper/reader.js','legal.css',
-      'fonts/rubik-ui.woff2',...['foil/round','foil/levels','foil/crest','foil/mint','chests/cases'].flatMap(p=>[p+'.avif',p+'.webp'])]) {
+    for (const path of ['live.js','wallet.js','poster-art.js','live.css','greenpaper/reader.css','greenpaper/reader.js','legal.css',
+      'fonts/rubik-ui.woff2','foil/crystal.webp',...['foil/round','foil/crest','foil/mint','chests/cases'].flatMap(p=>[p+'.avif',p+'.webp'])]) {
       const query='?v='+version(path);
       assert.ok(bundle.includes(path+query),path);
       assert.equal((await get(path+query)).headers.get('cache-control'),'public, max-age=31536000, immutable');
@@ -474,8 +491,8 @@ test('poster matrix equals the unmodified library on every QR module',async ()=>
   const source=await readFile(new URL('js/vendor/qrcode.mjs',import.meta.url),'utf8');
   assert.throws(()=>posterMatrix(source+' '),/Review poster QR library/);
   const {default:poster} = await import('data:text/javascript;base64,'+Buffer.from(posterMatrix(source)).toString('base64'));
-  const encode=(qr,link)=>{
-    const matrix=qr(0,'H');
+  const encode=(qr,link,type=0)=>{
+    const matrix=qr(type,'H');
     matrix.addData(link);
     matrix.make();
     const n=matrix.getModuleCount();
@@ -483,6 +500,13 @@ test('poster matrix equals the unmodified library on every QR module',async ()=>
   };
   for(const link of ['https://a9.lat/?invite=test','https://t.me/A9_bot?startapp='+'a'.repeat(64),'x'.repeat(200)])
     assert.deepEqual(encode(poster,link),encode(full,link));
+  for(let version=1;version<=40;version++)
+    assert.deepEqual(encode(poster,'A9',version),encode(full,'A9',version));
+  for(const level of ['L','M','Q']){
+    const matrix=poster(1,level);
+    matrix.addData('A9');
+    assert.throws(()=>matrix.make());
+  }
 });
 
 // Compare each generated line with the locked SDK, preserving its line
@@ -499,7 +523,7 @@ async function checkWalletShaders(wallet) {
 
 // Rebuild the five old layers independently to catch changes to order, media
 // boundaries, or any omitted style. Check every nested fingerprint, too.
-async function checkTransactionStyles(files, html, surface, version) {
+async function checkTransactionStyles(files, html, surface, version, worker, standalone) {
   const read = name => readFile(new URL(name, import.meta.url), 'utf8');
   const compact = async names => compactStyle((await Promise.all(names.map(read))).join(''));
   assert.equal(html.includes('<html data-mini '),surface==='mini');
@@ -581,8 +605,35 @@ async function checkTransactionStyles(files, html, surface, version) {
     assert.doesNotMatch(page,/<style\b/i);
   }
   assert.ok(unstamp('greenpaper/reader.css')===await compact(['illustrated/style.css']));
+  // Independently reconstruct all four original pages and check the
+  // HTTP output of the compiled Worker, including the two shared variants.
+  const {commonAssetsFor}=await import('./release.mjs');
+  const originals=await commonAssetsFor('mainnet');
   for (const view of ['','en/','light/','en-light/']) {
-    const page = String(files.get('greenpaper/'+view+'index.html'));
+    const name='greenpaper/'+view+'index.html';
+    const src=view.startsWith('en')?'/greenpaper/en/':'/greenpaper/';
+    const light=view.endsWith('light/');
+    assert.equal(files.has(name),!light);
+    let reads=0;
+    const req=new Request('https://local.invalid/greenpaper/'+view+'?x=1',{headers:{cookie:'dummy'}});
+    const res=await worker.fetch(req,{ASSETS:{fetch(request) {
+      reads++;
+      assert.equal(request.url,'https://local.invalid'+src);
+      assert.equal(request.headers.has('cookie'),false);
+      return new Response(files.get(src.slice(1)+'index.html'),{headers:{
+        'content-type':'text/html; charset=utf-8',etag:'original'}});
+    }}});
+    assert.equal(reads,1);
+    assert.equal(res.status,200);
+    assert.match(res.headers.get('content-security-policy'),/script-src 'self'/);
+    assert.match(res.headers.get('cache-control'),/must-revalidate, no-transform/);
+    if(light) assert.equal(res.headers.get('etag'),null);
+    const page=await res.text();
+    const expected=String(originals.get(name))
+      .replace(/<style>[^]*?<\/style>/,'<link rel="stylesheet" href="/greenpaper/reader.css?v='+version('greenpaper/reader.css')+'">')
+      .replace(/"\/(greenpaper\/reader\.js|foil\/mint\.(?:avif|webp))"/g,(_,path)=>'"/'+path+'?v='+version(path)+'"');
+    assert.ok(page===expected,'exact HTML for '+name);
+    assert.ok(page===String(standalone.get(name)),'standalone HTML for '+name);
     assert.deepEqual(links(page), ['/greenpaper/reader.css?v='+version('greenpaper/reader.css')]);
     assert.ok(page.includes('src="/greenpaper/reader.js?v='+version('greenpaper/reader.js')+'"'));
     assert.ok(page.includes('integrity="sha256-'+createHash('sha256').update(files.get('greenpaper/reader.js')).digest('base64')+'"'));

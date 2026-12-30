@@ -7,7 +7,7 @@ function route(hash=location.hash){
 }
 
 const loaders={
-  rewards:()=>import('./account.js'),
+  rewards:()=>Promise.all([import('./account.js'),load('market')]).then(([account,market])=>({...account,paintBoxes:market.paintBoxes})),
   market(){
     const css=document.createElement('link');
     css.rel='stylesheet';
@@ -39,12 +39,13 @@ if (blocked) {
   try {
     const {view,tab,path,query}=route();
     const chests=view==='market' && path!=='/market/history' && (!query.tab || query.tab==='chests');
-    const hero=chests?'chests/cases':view==='round'?'foil/round':view==='rewards' &&
+    const hero=chests?'chests/realm-0':view==='round'?'foil/crystal':view==='rewards' &&
       (tab==='round'?'foil/crest':'foil/mint');
     if (view==='rewards') load(view).catch(()=>{});
     if (hero) {
       const art=document.createElement('link');
-      Object.assign(art,{rel:'preload',as:'image',type:'image/avif',fetchPriority:chests?'high':'auto',href:'./'+hero+'.avif'});
+      const ext=chests||view==='round'?'webp':'avif';
+      Object.assign(art,{rel:'preload',as:'image',type:'image/'+ext,fetchPriority:chests?'high':'auto',href:'./'+hero+'.'+ext});
       document.head.append(art);
     }
     if (view==='market') load(view).catch(()=>{});

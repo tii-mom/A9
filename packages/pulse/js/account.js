@@ -1,6 +1,7 @@
+import {clean} from './joint.js';
 import { demoQuestCardsMine } from './demo-data.js';
 import css from './account.css';
-import {overview, fullAmount} from './money.js';
+import {overview, fullAmount, raw} from './money.js';
 import { estimate, num, state, t, icon, card, ticket, certificates, available, roundName,
   balance, tiers, face, validFace, unlockProgress, phoneLayout, infoButton, openModal } from './ui.js';
 
@@ -8,20 +9,40 @@ const sheet=document.createElement('style');
 sheet.textContent=css;
 document.head.append(sheet);
 
-const claimAction=b=>b.canClaim?t('核对领取','Review claim'):
+const claimAction=b=>b.canClaim?t('核对本次领取','Review claim'):
   b.lockedRemainingRaw!=='0'?t('待解锁','Vesting'):t('已领取','Claimed');
 
 function vaultMessage(bill) {
   const hasPass=state.certificates.length>0;
-  const title=bill?roundName(bill.roundId)+' · '+t('领取处理中','Claim pending'):t('暂无可领金额','No claim available');
+  const title=bill?roundName(bill.roundId)+' · '+t('领取处理中','Claim pending'):t('暂无可领 A9','No A9 to claim');
   const hint=bill?t('钱包到账情况待确认，请勿重复申请。','Wallet receipt unverified. Do not submit again.'):
     hasPass?(phoneLayout()?t('点金库详情查看每轮记录。','See each pass in Vault details.'):
-      t('在下方记录中查看每轮的状态。','Check your passes below for each round’s status.')):
-      t('参与冲关后，在这里查看本金和奖金。','Track your stake and rewards here after joining a quest.');
+      t('在下方「冲关记录」查看本轮锁仓。','Check your passes below for each round’s status.')):
+      t('冲关结算后，在这里查看可领金额。','See what you can claim after settlement.');
   return `<section class="panel vault-message">${icon(bill?'clock':'receipt',28)}
     <h2>${title}</h2><p>${hint}</p>
     ${bill?`<button class="btn" data-action="details" data-ticket="${bill.ticketAddress}">${t('查看记录','View pass')}${icon('chevronRight',16)}</button>`:
     `<a class="btn" href="#/round">${t('查看冲关','View quest')}${icon('chevronRight',16)}</a>`}</section>`;
+}
+
+function vaultTools(){
+  const {starter:g,newbie,sealed}=state.shared;
+  const target=!newbie||g.canClaim?'/#me':'#/market?tab=trade&view=sell';
+  const next=!newbie?t('领 20 张卡','Get 20 cards'):g.canClaim?t('去 T9 领取','Claim in T9'):
+    !g.eligible?t('查看门槛','Trade rules'):t('交易新人卡','Trade');
+  const note=t(`${g.listed} 张寄售中`,`${g.listed} listed`);
+  return `<div role="group" class="vault-tools" aria-label="${t('我的物品','My items')}">
+      <a class="starter-vault" href="${target}">${icon('cards',21)}
+        <span><strong>${!newbie?t('新人 T1 待领','Starter cards ready'):t(`新人 T1 · ${g.owned} 张可用`,`Starter T1 · ${g.owned} available`)}</strong>
+        <small>${!newbie||!g.eligible?t('交易需 100 A9 可用余额','Trade with 100 available A9'):note}</small></span>
+        <b>${next}${icon('chevronRight',16)}</b>
+      </a>
+      <a class="vault-shortcut" href="#/rewards?view=boxes">${icon('bag',21)}
+        <span><strong>${t('我的秘境','My realms')}</strong><small>${sealed?t(`${sealed} 个待开启`,`${sealed} sealed`):t('暂无待开启秘境','No sealed realms')}</small></span>
+        <b>${sealed?t('选一个','Select'):t('查看','View')}${icon('chevronRight',16)}</b>
+      </a>
+    </div>${g.history?.length?`<details class="a9-receipts"><summary>${t('T9 到账回执','T9 receipts')} · ${g.history.length}</summary>
+    ${g.history.map(x=>`<div><span>${t('第 '+x.round+' 轮','Round '+x.round)} · ${x.kind==='starter'?t('起步奖','Starter'):t('红包','Gift')}</span><strong data-private>+${clean(x.amount)} A9 ${clean(x.card||'')}</strong><small data-private>${clean(x.receipt)}</small></div>`).join('')}</details>`:''}`;
 }
 
 export function vault() {
@@ -39,6 +60,8 @@ export function vault() {
     ${state.vaultExample?`<p class="vault-sample">${phoneLayout()?
       t('独立金库样本，轮次与战报无关。','Vault sample · separate from past rounds.'):
       t('独立金库样本，轮次与往期战报无关。','Standalone vault example. Rounds are separate from past reports.')}</p>`:''}
+    <div class="joint-strip vault-identity"><a href="/#me">${face(state.settings.pulseAvatar,24)}${clean(state.shared.name)} <span>${clean(state.shared.account)}</span></a><a href="${state.shared.team?'#/team':'/#team'}">${icon('team',17)}${clean(state.shared.team?.name||t('加入战队','Join a squad'))}${icon('chevronRight',14)}</a></div>
+    ${vaultTools()}
     <div class="dashboard vault">
       <section class="panel funds" data-size="${size(funds.whole)}">
         <div class="funds-top">
@@ -50,11 +73,12 @@ export function vault() {
             <span class="valuation"><span data-private></span><span>${t('模拟估值','Demo estimate')}</span></span>
           </button>
         </div>
+        <small class="joint-exact" data-private>${t('完整余额','Exact balance')} · ${raw(available())} A9</small>
         <div class="between wallet-line"><b>${icon('wallet',18)}<span data-private>${overview(balance()).text}</span> GRAM</b><span class="address" data-private>${state.user.shortAddress}</span></div>
       </section>
       ${!bill || bill.pending ? vaultMessage(bill) : `<section class="panel claim vesting" data-ticket="${bill.ticketAddress}">
         <div class="vesting-top">
-          <div><h2>${state.certificates.length>1?t('本笔可领','Claimable on this pass'):t('当前可领','Claimable now')}</h2>
+          <div><h2>${state.certificates.length>1?t('本笔可领','Claimable on this pass'):t('待领取 · 未计入余额','Claimable now')}</h2>
           <button class="amount inspect-amount reward-amount" data-action="precision" data-key="rewards" aria-live="off" aria-haspopup="dialog"><span class="reward-number" data-private></span> <em>A9</em>${icon('chevronRight',16)}</button>
           <span class="claim-caption">${roundName(bill.roundId)} · ${caption}</span></div>
           ${vesting?`<button class="dial" data-action="vesting" aria-haspopup="dialog" aria-label="${t('奖金解锁进度','Rewards unlocked')} · ${progress.text}">
@@ -71,7 +95,11 @@ export function vault() {
       </section>`}
     </div>
     ${phoneLayout()?infoButton('vault-info','cards',t('金库详情','Vault details'),
-      t(`冲关卡 ${count} 张 · 冲关记录 ${state.certificates.length} 条`,`Cards · ${count}    Passes · ${state.certificates.length}`)):inventory(cards,count,false)}`;
+      t(`冲关卡 ${count} 张 · 冲关记录 ${state.certificates.length} 条`,`Cards · ${count}    Passes · ${state.certificates.length}`)):inventory(cards,count,false)}
+    <section class="box-shelf panel" aria-label="${t('我的秘境','My realms')}">
+      <div class="box-head"><h2>${t('我的秘境','My realms')}</h2>
+      <a class="inline" href="#/market?tab=chests">${t('浏览秘境','Browse realms')}${icon('arrowRight',16)}</a></div>
+    </section>`;
 }
 
 export function openVaultInfo() {
@@ -81,7 +109,7 @@ export function openVaultInfo() {
 }
 
 function inventory(cards,count,inSheet){
-  return `<div class="section-head"><h2>${t('我的冲关卡','My cards')} <span class="figures">${count}</span></h2>
+  return `<div class="section-head"><h2>${t('冲关卡','Quest cards')} <span class="figures">${count}</span></h2>
       <a href="#/market?tab=fusion" class="btn">${icon('layers',18)}${t('合成','Fusion')}</a></div>
     <div class="collection">${tiers.map(tier=>{
       const n=cards[tier];
@@ -110,36 +138,56 @@ function guestInvitation(invite){
       </div>
     </section>
     <div class="guest-next"><span>${t('演示邀请，不会自动加入战队。','Demo invite. You won’t join a squad automatically.')}</span>
-      <a class="inline" href="#/round">${t('先逛逛冲关','Explore Quest')}${icon('chevronRight',17)}</a></div>`;
+      <a class="inline" href="#/round">${t('查看冲关','Explore Quest')}${icon('chevronRight',17)}</a></div>`;
 }
 
 export function team() {
   const query=new URLSearchParams(location.search);
   const fragment=new URLSearchParams(location.hash.split('?')[1]);
   if(query.has('ref') || fragment.has('ref'))return guestInvitation(fragment.has('ref')?fragment:query);
-  const s = state.team;
+  const p=state.shared, current=p.team;
+  const invite=fragment.get('teamId'),create=fragment.get('create');
+  const candidate=invite?p.board.find(r=>r.id===invite):null;
+  const creating=!invite&&create&&/^[\p{L}\p{M}\p{N}_· -]{2,16}$/u.test(create);
+  if(!current){
+    const label=candidate?candidate.name:creating?create:invite||create?t('无效的战队邀请','Invalid squad'):t('还没有战队','No squad yet');
+    return `<div class="page-head"><h1>${t('我的战队','My squad')}</h1></div>
+      <section class="panel joint-squad">
+       <div class="squad-invitation">
+         <img src="foil/crest.webp" alt="" width="105" height="114">
+         <small>${creating?t('待确认创建','New squad'):candidate?t('战队邀请','Squad invitation'):t('战队','Squad')}</small>
+         <h2>${clean(label)}</h2>
+         ${candidate?`<p>${clean(candidate.id)} · ${num(candidate.members)} ${t('名队员','members')}</p>`:''}
+       </div>
+       <div class="squad-self">${face(p.avatar,32)}<b>${clean(p.name)}</b><span>${clean(p.account)}</span></div>
+       <p>${creating?t('确认后创建并加入战队，个人邀请关系不变。','Create and join. Personal referrals stay the same.'):candidate?t('确认后加入战队，个人邀请关系不变。','Confirm to join. Your personal referrals stay the same.'):t('先去 T9 选队，回到 A9 确认。个人邀请关系不变。','Choose in T9 and confirm in A9. Personal referrals stay the same.')}</p>
+       ${candidate||creating?`<button class="btn primary" data-action="team-accept">${creating?t('确认创建「'+clean(label)+'」','Confirm creation'):t('确认加入战队','Confirm membership')}</button>`:''}
+       <a class="joint-link" href="/#team">${candidate||creating?t('返回 T9','Back to T9'):t('去 T9 选择或创建战队','Find a squad in T9')} →</a></section>`;
+  }
+  const s={name:current.name,teamStakedTon:p.squadStake,teamStakedTarget:Math.max(700000,p.squadStake),membersActive:current.members,directInvites:p.assists,topMembers:p.members};
   const pct=100*s.teamStakedTon/s.teamStakedTarget;
   return `<div class="page-head"><div class="title"><a href="#/round" class="circle" aria-label="${t('返回','Back')}">${icon('arrowLeft')}</a><h1>${t('我的战队','My squad')}</h1></div>
     <button class="btn primary" data-action="invite" aria-haspopup="dialog">${icon('plus',18)}${t('邀请好友','Invite')}</button></div>
+    <div class="joint-strip"><a href="/#team">${t('去 T9 看首冲人数','Back to T9')} →</a><a href="#/round">${t('前往冲关','Quest')} →</a></div>
     <div class="dashboard squad">
       <section class="panel squad-funds">
-        <button class="captain" data-action="avatars" aria-haspopup="dialog" aria-label="${t('更换头像','Choose avatar')}">${face(undefined,40)}<span>${t(s.name,'A9 Quest Squad')}</span>${icon('edit',15)}</button>
+        <button class="captain" data-action="avatars" aria-haspopup="dialog" aria-label="${t('更换头像','Choose avatar')}">${face(undefined,40)}<span>${clean(s.name)}</span>${icon('edit',15)}</button>
         <picture><source type="image/avif" srcset="foil/crest.avif"><img src="foil/crest.webp" alt="" class="crest" width="420" height="455"></picture>
-        <div><span class="dim-label">${t('战队锁仓','Squad stake')} <b>${pct.toFixed(1)}%</b></span><strong class="amount">${num(s.teamStakedTon)} <em>A9</em></strong></div>
+        <div><span class="dim-label">${t('战队总锁仓','Squad stake')} <b>${pct.toFixed(1)}%</b></span><strong class="amount">${num(s.teamStakedTon)} <em>A9</em></strong></div>
         <div class="meter" role="meter" aria-label="${t('战队锁仓目标','Squad stake goal')}" aria-valuemin="0" aria-valuemax="${s.teamStakedTarget}" aria-valuenow="${s.teamStakedTon}"><i style="--progress:${Math.min(100,pct)}%"></i></div>
-        <div class="between"><span>${t('目标','Goal')} ${num(s.teamStakedTarget)} A9</span><b>Lv. ${s.level} · ${t('队长','Captain')}</b></div>
+        <div class="between"><span>${t('目标','Goal')} ${num(s.teamStakedTarget)} A9</span><b>${current.id} · ${current.first} ${t('首冲','first entries')}</b></div>
       </section>
       <section class="panel linked">
-        <div><span>${icon('team',18)}${t('成员 / 上限','Members / cap')}</span><b>${s.membersActive}<small>/${s.membersTotal}</small></b></div>
-        <div><span>${icon('link',18)}${t('直接邀请','Invited')}</span><b>${s.directInvites}</b></div>
+        <div><span>${icon('team',18)}${t('成员','Members')}</span><b>${num(s.membersActive)}</b></div>
+        <div><span>${icon('link',18)}${t('本轮助力','Assists')}</span><b>${num(s.directInvites)}</b></div>
         <button data-action="copy" aria-label="${t('复制邀请码','Copy invite code')} ${state.user.referralCode}">
           ${t('复制邀请码','Copy invite code')}<b>${state.user.referralCode}${icon('copy',15)}</b>
         </button>
       </section>
     </div>
-    <div class="section-head"><h2>${t('锁仓排行','Top members')}</h2><span class="rank-count">${icon('trophy',16)}TOP ${s.topMembers.length}</span></div>
-    <div class="panel ranking">${s.topMembers.map((m,i)=>`<div class="record"><span class="standing">${m.rank}</span>${face([3,2,11][i],38)}<b>${m.addr}</b>
-      <div class="leader-bar" aria-hidden="true"><i style="width:${Math.round(m.ton*100/s.topMembers[0].ton)}%"></i></div>
+    <div class="section-head"><h2>${t('队内排名 · 按锁仓金额','Squad standings')}</h2><span class="rank-count">${icon('trophy',16)}TOP ${s.topMembers.length}</span></div>
+    <div class="panel ranking">${s.topMembers.map((m,i)=>`<div class="record"><span class="standing">${m.rank}</span>${face(m.avatar,38)}<b>${clean(m.addr)}</b>
+      <div class="leader-bar" aria-hidden="true"><i style="width:${Math.round(m.ton*100/Math.max(s.topMembers[0].ton,1))}%"></i></div>
       <strong>${num(m.ton)} <em>A9</em></strong></div>`).join('')}</div>`;
 }
 
@@ -149,6 +197,13 @@ const size=whole=>whole.length>11?'xl':whole.length>9?'lg':whole.length>7?'md':w
 export function paintFunds(){
   const node=document.querySelector('.balance-number');
   if(!node)return;
+  const shortcut=document.querySelector('.vault-shortcut');
+  if(shortcut)shortcut.onclick=event=>{
+    if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||location.hash!==shortcut.hash)return;
+    event.preventDefault();
+    const shelf=document.querySelector('.box-shelf');
+    if(shelf){shelf.tabIndex=-1;shelf.focus({preventScroll:true});shelf.scrollIntoView({block:'start'})}
+  };
   const button=node.closest('button');
   const reference=button.querySelector('.valuation [data-private]');
   button.disabled=!!state.masked;

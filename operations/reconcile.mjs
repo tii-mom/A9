@@ -3,8 +3,10 @@
 // 只读 SQLite；不修改数据库。发现异常/缺表时非零退出（可用于值班定时任务）。
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ledgerObligations, quotedRefundDue } from '../backend/src/operator-overview.mjs';
+import { aggregateBoxes } from '../backend/src/blind-vault.mjs';
+import { attachBoxes, ledgerObligations, orderDeliveryRaw, quotedRefundDue } from '../backend/src/operator-overview.mjs';
 import { readCheckoutQuote } from '../backend/src/presale-checkout-quote.mjs';
+import { blindChestSpec, blindRewardForBonus } from '../backend/src/paid-chest-rewards.mjs';
 import { addressKey, parseTonAddress, normalizeTonAddress } from '../backend/src/ton-address.mjs';
 import { computeRefundReserve } from '../backend/src/refund-reserve.mjs';
 import { resolveRunnerHeartbeatMaxAgeSec } from '../backend/src/readiness.mjs';
@@ -16,7 +18,7 @@ const REQUIRED_TABLES = [
   'presale_order_reservations', 'quest_card_chest_jobs', 'runner_heartbeats',
 ];
 const ORDER_STATUSES = new Set([
-  'PENDING_PAYMENT', 'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_SENT', 'COMPLETED', 'PAYOUT_RETRY',
+  'PENDING_PAYMENT', 'BOX_STORED', 'PAYMENT_CONFIRMED', 'PAYOUT_PENDING', 'PAYOUT_SENT', 'COMPLETED', 'PAYOUT_RETRY',
   'PAYOUT_NEEDS_REVIEW', 'NEEDS_REVIEW', 'REFUND_PENDING', 'REFUND_SENT', 'REFUNDED', 'EXPIRED', 'CANCELLED',
   'PAYMENT_EXCEPTION', 'DUST_IGNORED', 'PENDING_TON', 'PAID_A9', 'REFUNDED_FREE', 'REFUNDED_MINUS_FEE', 'PAYOUT_FAILED',
 ]);
@@ -148,8 +150,33 @@ function readLedger(db, { nowMs = Date.now(), stuckSec = 900, network = 'mainnet
   const allowedPayTo = [process.env.A9_PRESALE_HOT_WALLET_ADDRESS, process.env.A9_PRESALE_SALE_WALLET_ADDRESS, process.env.A9_TEAM_WALLET_ADDRESS]
     .filter(Boolean).map(v => { try { return addressKey(v); } catch { return null; } }).filter(Boolean);
   const allowedPayToSet = new Set(allowedPayTo);
+  const vault = hasTable(db,'presale_box_items') && hasTable(db,'presale_box_openings');
+  if (vault) {
+    const detail = all(db,`SELECT i.*, b.wallet_key,b.account_id,b.network,b.items_json,b.recipient_tx_hash,
+        b.message_hash,p.status AS payout_status,p.tx_hash AS debit,p.recipient,p.amount,p.inbound_tx_hash
+      FROM presale_box_items i LEFT JOIN presale_box_openings b USING(opening_id)
+      LEFT JOIN presale_payouts p ON p.payout_id='a9:'||b.opening_id AND p.order_id=b.opening_id AND p.kind='A9'
+      ORDER BY i.order_id,i.box_no`);
+    attachBoxes(orders,detail);
+    const openings = new Map();
+    for (const row of detail) {
+      if (!row.opening_id) continue;
+      if (!openings.has(row.opening_id)) openings.set(row.opening_id,[]);
+      openings.get(row.opening_id).push(row);
+    }
+    for (const [id,items] of openings) {
+      const p=items[0];
+      const list=JSON.stringify(items.map(i=>({orderId:i.order_id,number:i.box_no})));
+      if (!p.payout_status || p.items_json!==list || p.inbound_tx_hash || p.network!==network ||
+          addressKey(p.recipient)!==p.wallet_key || items.some(i=>n(i.a9_raw)===null) ||
+          items.reduce((sum,i)=>sum+n(i.a9_raw),0n)!==n(p.amount) ||
+          (p.payout_status==='CONFIRMED') !== Boolean(p.recipient_tx_hash && p.message_hash && p.debit))
+        add('BOX_OPENING_MISMATCH','opening, transfer or receipt mismatch',id);
+    }
+  }
   const obligations = ledgerObligations(orders, inbound, payouts, add, network);
   const nowSec = Math.floor(nowMs / 1000);
+  let reservationByOrder, issuedByOrder;
 
   for (const o of orders) {
     if (!ORDER_STATUSES.has(o.status)) add('ORDER_UNKNOWN_STATUS', `unknown order status ${o.status}`, o.order_id);
@@ -158,7 +185,7 @@ function readLedger(db, { nowMs = Date.now(), stuckSec = 900, network = 'mainnet
     const refund = n(o.refund_ton_nano);
     if (a9 === null || ton === null || refund === null) { add('ORDER_BAD_AMOUNT', 'order amount fields must be integer strings', o.order_id); continue; }
 
-    const delivery = SETTLED_ORDER_STATUSES.has(o.status) || PENDING_PAYOUT_STATUSES.has(o.status);
+    const delivery = o.status==='BOX_STORED' || SETTLED_ORDER_STATUSES.has(o.status) || PENDING_PAYOUT_STATUSES.has(o.status);
     const payment = inbound.get(o.inbound_tx_hash);
     const feeCovered = refund === 0n && REFUND_DONE_STATUSES.has(o.status) && o.status !== 'REFUND_SENT'
       && !o.payout_tx_hash && !refundByInbound.has(o.inbound_tx_hash) && quotedRefundDue(o, payment, network) === 0n;
@@ -194,7 +221,31 @@ function readLedger(db, { nowMs = Date.now(), stuckSec = 900, network = 'mainnet
       const sent = ['PAYOUT_SENT', 'REFUND_SENT'].includes(o.status);
       const linked = delivery ? payoutByOrder.get(o.order_id) : refundByInbound.get(o.inbound_tx_hash);
       const p = linked?.[0];
-      const amount = delivery ? a9 : refund;
+      const amount = delivery ? orderDeliveryRaw(o) : refund;
+      if (delivery && blindChestSpec(o.sku_id)) {
+        reservationByOrder ??= db.prepare('SELECT * FROM presale_order_reservations WHERE order_id=?');
+        const hold = reservationByOrder.get(o.order_id);
+        const pending = o.status === 'PAYMENT_CONFIRMED';
+        if (!hold || !quote || amount === null || hold.sku_id !== o.sku_id ||
+            hold.base_a9_raw !== quote.baseA9Raw || hold.reserved_bonus_raw !== quote.maxBoostA9Raw ||
+            (pending ? (hold.bonus_status !== 'RESERVED' || o.bonus_rolled !== 0 || p) :
+              (hold.bonus_status !== 'SETTLED' || hold.settled_bonus_raw !== o.bonus_a9_raw ||
+               hold.released_bonus_raw !== String(BigInt(quote.maxBoostA9Raw)-BigInt(o.bonus_a9_raw))))) {
+          add('BLIND_BOX_RESERVATION_MISMATCH', 'draw and reserved, settled or released A9 differ', o.order_id);
+        }
+      }
+      if (delivery && quote?.quantity && o.status!=='PAYMENT_CONFIRMED') {
+        const items=o.vaultItems ?? [];
+        const reward=aggregateBoxes(o.sku_id,items.map(i=>({a9Raw:i.a9_raw,rewardId:i.reward_id})),quote.quantity);
+        if (!reward || BigInt(reward.a9Raw)!==amount || p || items.some((i,index)=>i.box_no!==index+1 ||
+            (i.opening_id && (i.wallet_key!==o.wallet_key || i.account_id!==o.tg_user_id)) ||
+            (i.cards_delivered_at && !i.recipient_tx_hash)) ||
+            final!==items.every(i=>i.payout_status==='CONFIRMED' && i.recipient_tx_hash) ||
+            (final && !items.some(i=>i.recipient_tx_hash===o.payout_tx_hash)))
+          add('BOX_BATCH_MISMATCH','order, sealed quantities or receipts mismatch',o.order_id);
+        for (const item of items) if (item.opening_id) tracked.add('a9:'+item.opening_id);
+        continue;
+      }
       if (p) {
         // Every payout row linked to this obligation is marked tracked so the
         // obligation is counted exactly once, never once per order and again per payout.
@@ -277,6 +328,23 @@ function readLedger(db, { nowMs = Date.now(), stuckSec = 900, network = 'mainnet
   }
   for (const o of orders) {
     const job = jobsByOrder.get(o.order_id);
+    const delivered=o.vaultItems?.filter(i=>i.recipient_tx_hash) ?? [];
+    if (delivered.length && !job && o.status!=='COMPLETED') add('BOX_MISSING_JOB','missing card delivery job',o.order_id);
+    if ((o.status === 'COMPLETED' || delivered.length) && job?.status === 'DONE' && blindChestSpec(o.sku_id)) {
+      const reward = delivered.length ? aggregateBoxes(o.sku_id,delivered.map(i=>({a9Raw:i.a9_raw,rewardId:i.reward_id})),delivered.length)
+        : blindRewardForBonus(o.sku_id, o.bonus_a9_raw);
+      if (delivered.some(i=>!i.cards_delivered_at)) add('BOX_MISSING_CARDS','card receipt missing',o.order_id);
+      issuedByOrder ??= db.prepare(`SELECT d.tier, COUNT(*) planned, COUNT(DISTINCT c.card_id) issued
+        FROM quest_card_chest_drop_plans d LEFT JOIN quest_cards c
+          ON d.card_id=c.card_id AND d.tier=c.tier AND c.source_kind='CHEST' AND c.source_ref=d.order_id
+          AND d.status='MINTED' AND d.sku_id=? AND d.wallet_key=?
+        WHERE d.order_id=? GROUP BY d.tier`);
+      const rows = issuedByOrder.all(o.sku_id, o.wallet_key, o.order_id);
+      if (!reward || rows.length !== reward.cards.length || reward.cards.some(({tier,count}) =>
+          !rows.some(r => r.tier === tier && r.issued === count && r.planned === count))) {
+        add('BLIND_BOX_CARDS_MISMATCH', 'issued cards differ from the settled draw', o.order_id);
+      }
+    }
     if (o.status === 'COMPLETED' && job && job.status === 'PENDING') {
       add('CHEST_JOB_NOT_DONE', `card job status ${job.status}`, o.order_id);
     }

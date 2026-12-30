@@ -73,6 +73,7 @@ async function scenario(browser,out,surface,width,lang,theme,old){
           balanceAvailable:true,a9BalanceRaw:'0',ticketsAvailable:true,tickets:[],lockedRaw:'0',claimableRaw:'0'});
         if(path==='/api/cards/mine') return reply({cards:[],newbieClaimed:true,pendingStakeIntents:[]});
         if(path==='/api/chests/me') return reply({freeChests:[]});
+        if(path==='/api/cards/activity') return reply({walletKey:wallet,items:[],nextCursor:null});
         if(path==='/api/me/notifications'||path==='/api/presale/orders/'+encodeURIComponent(wallet)) return reply([]);
       }
       if(req.method()==='POST'){

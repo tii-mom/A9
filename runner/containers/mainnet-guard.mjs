@@ -19,7 +19,7 @@ export function mainnetOutbound(request,mode,send=fetch) {
 export async function verifyLedger(env) {
   if (env.LEDGER_ID !== DATABASE_ID || env.A9_NETWORK !== 'mainnet' || env.TONCENTER_TESTNET_API_KEY
       || env.TONCENTER_API_BASE || env.TONCENTER_V3_API_BASE || !env.DB) throw Error('MAINNET_BINDING_INVALID');
-  if ((await checkStandaloneD1(env.DB)).length) throw Error('MAINNET_MIGRATIONS_REQUIRED');
+  if ((await checkStandaloneD1(env.DB,{businessNetwork:env.A9_BUSINESS_VERSION==='S53-v1'?'mainnet':null})).length) throw Error('MAINNET_MIGRATIONS_REQUIRED');
   const other = await env.DB.prepare("SELECT 1 AS n FROM runner_heartbeats WHERE network!='mainnet' OR runner_id!=? LIMIT 1")
     .bind(config.A9_RUNNER_ID).first();
   if (other) throw Error('FOREIGN_RUNNER');

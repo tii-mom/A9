@@ -1,5 +1,6 @@
 import { t, state, icon, raw, usd, countdown, available, estimate, balance, roundName, fixture, total, entry, openModal, certificates, pad, modal, unlockProgress } from './ui.js';
 import { releasedAt, fullAmount, overview, num } from './money.js';
+import { clean } from './joint.js';
 import { copyText } from './identity.js';
 import { DEMO_GAS } from './demo-gas.js';
 import { netChange } from './entry-cost.js';
@@ -17,7 +18,7 @@ const notice=txt=>`<p class="footnote">${icon('shieldAlert',17)}<span>${txt}</sp
 const button=(key,title,primary=false)=>`<button class="btn wide ${primary?'primary':''}" data-action="${key}">${title}${icon('arrowRight',18)}</button>`;
 function ticketFee(value){
   const label = t('最低附款','Minimum attached');
-  const hint = t('如果欠了存储费，可能要多附一些 GRAM。算实付时要减去退回的金额。演示不扣费。',
+  const hint = t('欠存储费时可能需多附 GRAM。实付以扣除退款后的金额为准。演示不扣费。',
     'Storage debt may raise this minimum. Deduct refunds for actual cost. No fee in this demo.');
   return `<aside class="gas">${line('bolt',label,raw(value)+' GRAM')}<small>${hint}</small></aside>`;
 }
@@ -37,17 +38,17 @@ export function metrics(key='target',back=''){
       ${meter(ratio,t('开轮价至目标价','Opening price to target'))}
       <div class="between"><small>${t('开轮','Open')}<br>${usd(open)}</small><small>${t('目标','Target')}<br>${usd(target)}</small></div>
     </div>`+
-    line('trend',t('距离目标价','Gap to target'),usd(target-price))+
-    notice(t('开轮后第 2 小时的演示价格。冲价期共 12 段，每段 1 小时。至少 8 段均价达到目标价，冲价结束后才通关。','Sample price from hour two. At least 8 of 12 hourly averages must reach the target. The result is settled after the challenge.')):
+    line('trend',t('当前报价与目标价之差','Gap to target'),usd(target-price))+
+    notice(t('本机模拟行情。冲价 12 小时内至少 8 小时均价达标，结束后才算通关。','Local simulated price. At least 8 of 12 hourly averages must reach the target. The result is settled after the challenge.')):
     key==='trophy'?heading(t('本轮奖金预算','Round reward budget'),token(budget),key,t('本地演示','Local demo'))+
       line('coins',t('基础额','Base amount'),token(stats.baseRaw))+
-      line('history',t('上轮留下','Carried over'),token(stats.budgetCarryRaw))+
+      line('history',t('上轮结余','Carried over'),token(stats.budgetCarryRaw))+
       line('flag',t('已结算有效轮','Qualifying rounds settled'),num(stats.scheduledSettled)+' / '+num(fixture.config.scheduledRounds))+
       line('clock',t('剩余名额（含本轮）','Slots left incl. this round'),num(stats.remainingSlots))+
       `<div class="progress-box"><div class="between"><span>${t('通关奖金解锁','Reward release on success')}</span></div>
         <div class="split-bar"></div><div class="between"><small>20% · ${t('结算时可领','At settlement')}</small><small>80% · ${t('14 天逐秒解锁','Over 14 days')}</small></div></div>`+
       line('layers',t('总锁仓量','Total staked'),token(total()))+
-      notice(t('只有通关才有奖金。按结算时的锁仓占比分配，最多为本金的 5 倍，超出上限的预算滚入下一轮。','Only a pass earns rewards. Your share depends on your stake at settlement and is capped at 5× your principal. The excess budget carries over.')):
+      notice(t('通关后按结算时的锁仓占比分奖。上限为本金的 5 倍，超出部分转入下轮。','Only a pass earns rewards. Your share depends on your stake at settlement and is capped at 5× your principal. The excess budget carries over.')):
       heading(t('总锁仓量','Total staked'),token(total()),key)+
       `<div class="progress-box">${line('wallet',t('我的锁仓','My stake'),state.masked?'••••••':token(self))}${line('chart',t('占当前总量','Share of total'),state.masked?'••••••':self>0n&&share===0?'&lt;0.000001%':share+'%')}</div>`+
       line('trophy',t('本轮奖金预算','Round reward budget'),token(budget))+
@@ -78,8 +79,8 @@ function bindCopy(){
 }
 
 export function claimSplit(b,paid=false){
-  return line('layers',paid?t('本次本金','Principal'):t('可领本金','Claimable principal'),token(b.claimablePrincipalRaw))+
-    line('trophy',paid?t('本次奖金','Rewards'):t('可领奖金','Claimable rewards'),paid?token(b.claimableRewardRaw):rewardValue(b,'claimableRewardRaw'));
+  return line('layers',paid?t('本次本金','Principal'):t('本次本金','Claimable principal'),token(b.claimablePrincipalRaw))+
+    line('trophy',paid?t('本次奖金','Rewards'):t('本次奖金','Claimable rewards'),paid?token(b.claimableRewardRaw):rewardValue(b,'claimableRewardRaw'));
 }
 
 const checkedAmount=n=>n==null?t('待确认','Unverified'):token(n);
@@ -118,7 +119,7 @@ function rewardHistory(b) {
 
 function claimButtons(b) {
   if(b.pending)return '';
-  const review=`<button class="btn primary ${hasRewards(b)?'':'wide'}" data-action="claim" ${b.canClaim?'':'disabled'}>${t('核对领取','Review claim')}${icon('upRight',17)}</button>`;
+  const review=`<button class="btn primary ${hasRewards(b)?'':'wide'}" data-action="claim" ${b.canClaim?'':'disabled'}>${t('核对本次领取','Review claim')}${icon('upRight',17)}</button>`;
   return hasRewards(b)?`<div class="pair"><button class="btn" data-action="vesting">${t('解锁计划','Schedule')}</button>${review}</div>`:review;
 }
 
@@ -138,11 +139,11 @@ export function precision(b,mode){
   const funds=mode==='funds';
   if(!funds && (!b || b.pending))return;
   const value=funds && estimate();
-  const summary=b?line('trophy',roundName(b.roundId)+' · '+t('可领 A9','Claimable A9'),
+  const summary=b?line('trophy',roundName(b.roundId)+' · '+t('有 A9 待领','Claimable A9'),
     b.pending?checkedAmount(null):rewardValue(b))+
     (hasRewards(b)?line('clock',roundName(b.roundId)+' · '+t('待解锁奖金','Locked rewards'),rewardValue(b,'lockedRemainingRaw')):''):'';
   openModal(funds?t('余额明细','Balance details'):t('可领明细','Claim breakdown'),
-    exactHero(funds?t('可用余额','Available balance'):roundName(b.roundId)+' · '+t('可领 A9','Claimable A9'),
+    exactHero(funds?t('可用余额','Available balance'):roundName(b.roundId)+' · '+t('有 A9 待领','Claimable A9'),
       fullAmount(funds?available():b.claimableTotalRaw),mode)+
     `<div class="breakdown">${funds?
       line('chart',t('可用 A9 模拟估值','Demo A9 value'),value??t('暂无报价','No quote'))+
@@ -193,7 +194,7 @@ export function refreshReward(b){
 export function claim(b,back){
   if(!b?.canClaim)return;
   const {pct,text}=unlockProgress(b);
-  openModal(t('核对领取','Review claim'),
+  openModal(t('核对本次领取','Review claim'),
     exactHero(roundName(b.roundId)+' · '+t('本次可领','Claimable now'),raw(b.claimableTotalRaw),'claim')+
     `<p class="fine">${b.ticketAddress}</p>`+claimSplit(b)+principalLoss(b)+
     (hasRewards(b)?`<div class="progress-box claim-progress"><div class="between"><span>${t('奖金已解锁','Rewards unlocked')}</span><b>${text}</b></div>
@@ -201,7 +202,7 @@ export function claim(b,back){
       <div class="between"><span>${t('待解锁奖金','Locked rewards')}</span><b>${rewardValue(b,'lockedRemainingRaw')}</b></div>
     </div>`:notice(aborted(b)?t('技术中止。退回本金，无奖金。卡片和费用是否退回待确认。','Technical abort. Principal only. Card and fee refunds unverified.'):
       failed(b)?t('本轮未通关，仅退回部分本金。','Round failed. Partial principal refund only.'):t('本轮无奖金，仅退回本金。','No reward. Principal refund only.')))+
-    `${line('wallet',t('领取后模拟余额','New demo balance'),state.masked?'••••••':'<span data-reward="balance">'+token(available()+BigInt(b.claimableTotalRaw))+'</span>')}
+    `${line('wallet',t('模拟领取后总余额','New demo balance'),state.masked?'••••••':'<span data-reward="balance">'+token(available()+BigInt(b.claimableTotalRaw))+'</span>')}
     ${ticketFee(DEMO_GAS.CLAIM_NANO)}
     ${button('claim-now',t('模拟领取','Simulate claim'),true)}`,back);
   bindCopy();
@@ -210,13 +211,13 @@ export function claim(b,back){
   submit.dataset.total=b.claimableTotalRaw;
 }
 export function claimReceipt(b){
-  openModal(t('模拟领取完成','Demo claim complete'),
+  openModal(t('已更新模拟余额','Demo claim complete'),
     exactHero(roundName(b.roundId)+' · '+t('已加入模拟余额','Added to demo balance'),'+'+raw(b.claimableTotalRaw),'receipt')+
     `<p class="fine">${b.ticketAddress}</p>`+claimSplit(b,true)+
     line('wallet',t('当前模拟余额','Demo balance'),state.masked?'••••••':token(available()))+
     (hasRewards(b)?line('clock',t('待解锁奖金','Locked rewards'),token(b.lockedRemainingRaw)):'')+
-    line('wallet',t('钱包实收','Wallet received'),checkedAmount(b.receivedRaw))+
-    `<p class="fine">${t('演示不转账，不代表钱包真的收到钱。','No real transfer. This demo is not a wallet receipt.')}</p>`+
+    line('wallet',t('真实钱包','Real wallet'),b.receivedRaw==null?t('未转账','No transfer'):checkedAmount(b.receivedRaw))+
+    `<p class="fine">${t('仅更新本机模拟余额，未向真实钱包转账。','No real transfer. This demo is not a wallet receipt.')}</p>`+
     button('close',t('返回金库','Back to vault'),true));
   modal.querySelector('.sheet').dataset.ticket=b.ticketAddress;
 }
@@ -227,38 +228,62 @@ export function exitQuote(c,backTo){
     `<div class="progress-box">${line('layers',t('已锁仓本金','Staked principal'),token(amount))}${line('minus',t('损失本金 · 15%','Loss · 15%'),token(amount-back))}</div>`+
     cardExpense(c,back-amount)+
     ticketFee(DEMO_GAS.DUAL_CLAIM_NANO)+
-    notice(t('解押后卡片不退回，本轮无法再次参加。','Your cards will not be returned. You cannot re-enter this round.'))+
-    button('exit-now',t('模拟提前解押','Simulate early exit'),true),backTo);
+    notice(t('解押后不退卡，本轮不能再参加。','Your cards will not be returned. You cannot re-enter this round.'))+
+    button('exit-now',t('模拟解押','Demo exit')+(state.masked?'':t(' · 损失 ',' · Loss ')+token(amount-back)),true),backTo);
 }
 export function inbox(b){
   openModal(t('通知','Notifications'),
-    (b?.canClaim?`<a href="#/rewards" class="bulletin"><img width="55" height="62" src="./foil/mint.webp" alt=""><div><small>${roundName(b.roundId)} · ${t('可领 A9','Claimable A9')}</small><strong>${state.masked?'••••••':'<span data-reward="claimableTotalRaw">'+overview(b.claimableTotalRaw).text+' A9</span>'}</strong></div>${icon('chevronRight')}</a>`:'')+
+    (b?.canClaim?`<a href="#/rewards" class="bulletin"><img width="55" height="62" src="./foil/mint.webp" alt=""><div><small>${roundName(b.roundId)} · ${t('有 A9 待领','Claimable A9')}</small><strong>${state.masked?'••••••':'<span data-reward="claimableTotalRaw">'+overview(b.claimableTotalRaw).text+' A9</span>'}</strong></div>${icon('chevronRight')}</a>`:'')+
     `<button class="bulletin" data-action="timeline"><i class="instrument timer"></i><div><small>${roundName(stats.roundId)} · ${t('锁仓剩余','Staking ends in')}</small><strong>${clock()}</strong></div>${icon('chevronRight')}</button>
     <p class="hint">${t('锁仓结束后进入 12 小时冲价期。','A 12-hour challenge follows staking.')}</p>`);
   if(b)modal.querySelector('.sheet').dataset.ticket=b.ticketAddress;
 }
 export function records(b,back){
   const types={
-    stake:['layers',t('插卡锁仓','Stake')],exit:['layers',t('提前解押','Exit')],
-    claim:['trophy',t('领取 A9','A9 claim')],chest:['bag',t('开箱','Chest')],
+    practice:['wallet',t('本机模拟补充','Local practice balance')],starter:['trophy',t('T9 起步奖励','T9 starter grant')],sell:['cards',t('卖卡净收','Net sale proceeds')],envelope:['wallet',t('T9 双人红包','T9 envelope')],newbie:['cards',t('新人卡到账','Starter cards')],stake:['layers',t('插卡锁仓','Stake')],exit:['layers',t('提前解押','Exit')],
+    claim:['trophy',t('领取 A9','A9 claim')],chest:['bag',t('购买秘境','Realm purchase')],openBoxes:['bag',t('开启秘境','Open realm')],
     fuse:['layers',t('合成费','Fusion fee')],buy:['cards',t('买卡','Buy card')]
   };
   const mask=v=>state.masked?'••••••':v;
+  const labels={all:t('全部','All'),t9:'T9',market:t('市场','Market'),quest:t('冲关','Quest'),other:t('其他','Other')};
+  const groups=new Set();
   const items=state.movements.map(m=>{
-    const [symbol,text]=types[m.kind],when=new Date(m.time);
-    const reference=typeof m.tag==='number'?roundName(m.tag):m.tag;
-    return `<div class="move">${icon(symbol,20)}<div>${text}<small>${reference} · ${pad(when.getHours())}:${pad(when.getMinutes())}</small></div>
-      <div class="${BigInt(m.amount)>0?'incoming':''}">${mask((BigInt(m.amount)>0?'+':'')+token(m.amount))}${m.gram!=='0'?`<small>${mask(raw(m.gram)+' GRAM')}</small>`:''}</div></div>`;
+    const [symbol,text]=types[m.kind]||['receipt',t('资产变动','Transfer')],when=new Date(m.time);
+    const reference=typeof m.tag==='number'?roundName(m.tag):clean(m.tag);
+    const group=['starter','envelope','newbie'].includes(m.kind)?'t9':
+      ['buy','sell','fuse','chest','openBoxes'].includes(m.kind)?'market':
+      ['stake','exit','claim'].includes(m.kind)?'quest':'other';
+    groups.add(group);
+    const a9=BigInt(m.amount),gram=BigInt(m.gram||0);
+    const delta=(n,unit)=>mask((n>0n?'+':'')+raw(n)+' '+unit);
+    const primary=m.kind==='newbie'&&a9===0n&&gram===0n?mask(t('已领','Received')):
+      a9!==0n||!gram?delta(a9,'A9'):delta(gram,'GRAM');
+    const secondary=a9&&gram?'<small>'+delta(gram,'GRAM')+'</small>':'';
+    const stamp=Number.isFinite(when.getTime())?pad(when.getMonth()+1)+'/'+pad(when.getDate())+' '+pad(when.getHours())+':'+pad(when.getMinutes()):'';
+    return `<div class="move" data-ledger-kind="${group}">${icon(symbol,19)}<div>${text}
+        <small>${stamp?`<time datetime="${when.toISOString()}">${stamp}</time>`:''}${stamp&&reference?' · ':''}${reference}</small></div>
+      <div class="${!state.masked&&(a9||gram)>0n?'incoming':''}">${primary}${secondary}</div></div>`;
   }).join('');
-
-  const summary=b?.canClaim?line('trophy',roundName(b.roundId)+' · '+t('待领取','Claimable'),mask(rewardValue(b))):
+  const filters=groups.size<2?'':`<div class="ledger-filters" role="group" aria-label="${t('记录类型','Record type')}">
+    ${Object.keys(labels).filter(key=>key==='all'||groups.has(key)).map(key=>
+      `<button type="button" data-ledger-filter="${key}" aria-pressed="${key==='all'}">${labels[key]}</button>`).join('')}
+    </div>`;
+  const summary=b?.canClaim?line('trophy',roundName(b.roundId)+' · '+t('可领取金额','Claimable'),mask(rewardValue(b))):
     b?.pending?line('clock',roundName(b.roundId)+' · '+t('领取处理中','Pending'),mask(checkedAmount(b.pendingRaw))):
     t('本次演示暂无余额变动','No balance changes in this demo session');
   openModal(t('资产记录','Records'),
-    `<div class="ledger">${items||summary}</div>
-      ${items?'<p class="fine">'+t('仅显示本次演示的余额变动。','Changes in this demo session only.')+'</p>':''}
-      <h3>${t('冲关记录 · 锁仓本金','Quest passes · Original stake')}</h3>${certificates(true)}
-      <a class="btn wide" href="#/market?tab=trade&view=orders">${t('市场订单','Market orders')}${icon('arrowRight',17)}</a>`,back);
+    `${filters}<div class="ledger">${items||summary}</div>
+      ${items?'<p class="fine">'+t('仅显示当前模拟账户的记录。','This demo account only.')+'</p>':''}
+      <h3>${t('冲关记录 · 原锁仓本金','Quest passes · Original stake')}</h3>${certificates(true)}
+      <a class="btn wide" href="#/market?tab=trade&view=orders">${t('查看市场订单','Market orders')}${icon('arrowRight',17)}</a>`,back);
+  const tabs=modal.querySelector('.ledger-filters');
+  if(tabs)tabs.onclick=event=>{
+    const active=event.target.closest('[data-ledger-filter]');
+    if(!active)return;
+    for(const button of tabs.children)button.setAttribute('aria-pressed',String(button===active));
+    const key=active.dataset.ledgerFilter;
+    for(const row of modal.querySelectorAll('[data-ledger-kind]'))row.hidden=key!=='all'&&key!==row.dataset.ledgerKind;
+  };
 }
 
 export function vesting(b,back,day=0) {
@@ -278,12 +303,12 @@ export function vesting(b,back,day=0) {
     <div class="release-left"></div>
     ${line('trophy',t('奖金总额','Total reward'),amount(b.totalRewardRaw))}
     ${line('check',t('已领奖金','Rewards claimed'),amount(b.claimedRewardRaw))}
-    ${line('wallet',t('可领奖金','Claimable rewards'),state.masked?'••••••':rewardValue(b,'claimableRewardRaw'))}
+    ${line('wallet',t('现在可领奖金','Claimable now'),state.masked?'••••••':rewardValue(b,'claimableRewardRaw'))}
     ${notice(t('拖动查看每日进度。结算时解锁 20%，其余分 14 天逐秒解锁。累计值含已领奖金，试算不影响余额。','Drag to preview each day. 20% unlocks at settlement and the rest every second over 14 days. Totals include claimed rewards. Your balance won’t change.'))}
     <p class="fine">${!b.dynamicVesting?t('本样本固定在指定结算时点，独立于冲关页。','This example uses a fixed settlement clock independent of Quest.'):state.certificates.some(c=>c.precisionSample)
       ?t('仅测试大额显示，金额独立于冲关页的奖池。','Large numbers test the layout only. This sample is separate from the Quest pool.')
       :t('为演示逐秒解锁，金库从打开页面时模拟结算，独立于冲关页倒计时。','To show rewards unlocking each second, the vault simulates settlement on page load. Its clock is separate from the Quest countdown.')}</p>
-    ${button('claim',t('核对领取','Review claim'),true)}`,back);
+    ${button('claim',t('核对本次领取','Review claim'),true)}`,back);
   modal.querySelector('[data-action=claim]').disabled=!b.canClaim;
   const panel=modal.querySelector('.release');
   const scrub=panel.querySelector('input');

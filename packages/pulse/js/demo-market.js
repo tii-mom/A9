@@ -1,65 +1,77 @@
-import { DEMO_A9_SCALE, DEMO_QC_TIERS, demoParseA9ToRaw, demoGetAvailableRaw, demoTxHash, setDemoAvailableRaw, movement, ensureDemoQuestCards, FIXED_CHEST_REWARDS, fixedChestDetails } from './demo-data.js';
-export { DEMO_QC_TIERS, FIXED_CHEST_REWARDS, demoParseA9ToRaw, demoQuestCardsMine } from './demo-data.js';
+import { DEMO_A9_SCALE, DEMO_QC_TIERS, demoParseA9ToRaw, demoGetAvailableRaw, demoTxHash, setDemoAvailableRaw, movement, ensureDemoQuestCards,
+  BLIND_CHEST_TIERS, BLIND_CHEST_VERSION, blindRewardAt } from './demo-data.js';
+export { DEMO_QC_TIERS, demoParseA9ToRaw, demoQuestCardsMine } from './demo-data.js';
 
-export const DEMO_CHEST_SKUS = [
-  { skuId: 'chest_bronze',    tier: 'bronze',    zh: '青铜宝箱', en: 'Bronze Chest',    priceGram: '0.99',  deliveryFeeGram: '0.06', totalPayGram: '1.05',   baseA9: 1500,    maxA9: 1500,    maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
-  { skuId: 'chest_silver',    tier: 'silver',    zh: '白银宝箱', en: 'Silver Chest',    priceGram: '4.99',  deliveryFeeGram: '0.06', totalPayGram: '5.05',   baseA9: 8000,    maxA9: 8000,    maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
-  { skuId: 'chest_gold',      tier: 'gold',      zh: '黄金宝箱', en: 'Gold Chest',      priceGram: '9.99',  deliveryFeeGram: '0.06', totalPayGram: '10.05',  baseA9: 17500,   maxA9: 17500,   maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
-  { skuId: 'chest_platinum',  tier: 'platinum',  zh: '白金宝箱', en: 'Platinum Chest',  priceGram: '19.99', deliveryFeeGram: '0.06', totalPayGram: '20.05',  baseA9: 37000,   maxA9: 37000,   maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
-  { skuId: 'chest_diamond',   tier: 'diamond',   zh: '钻石宝箱', en: 'Diamond Chest',   priceGram: '99.99', deliveryFeeGram: '0.06', totalPayGram: '100.05', baseA9: 195000,  maxA9: 195000,  maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 },
-  { skuId: 'chest_legendary', tier: 'legendary', zh: '传说宝箱', en: 'Legendary Chest', priceGram: '500',   deliveryFeeGram: '0.06', totalPayGram: '500.06', baseA9: 1025000, maxA9: 1025000, maxBoostPct: 0, maxBoostA9: 0, requiredAssists: 0 }
-].map(sku => ({
-  ...sku,
-  ...fixedChestDetails(sku.skuId, BigInt(sku.baseA9) * DEMO_A9_SCALE, DEMO_QC_TIERS),
-}));
+export const DEMO_CHEST_SKUS = BLIND_CHEST_TIERS.map(sku => {
+  const baseA9=Number(sku.baseA9), maxA9=Number(sku.maxA9);
+  const totalCents=demoParseA9ToRaw(sku.priceGram)/10000000n + 6n;
+  return {...sku,baseA9,maxA9,deliveryFeeGram:'0.06',
+    totalPayGram:String(totalCents/100n)+'.'+String(totalCents%100n).padStart(2,'0'),
+    baseA9Raw:String(BigInt(baseA9)*DEMO_A9_SCALE),maxA9Raw:String(BigInt(maxA9)*DEMO_A9_SCALE),
+    maxBoostA9Raw:String(BigInt(maxA9-baseA9)*DEMO_A9_SCALE),cardQuotaA9Raw:null,
+    chestRewardVersion:BLIND_CHEST_VERSION};
+});
 
-const demoChestStore = {orderSeq: 0,instantOrders: []};
+// The demo alone draws locally. Reject the incomplete final block so all
+// 10,000 tickets are equally likely. Live clients only reveal server receipts.
+function demoTicket() {
+  const ticket=new Uint16Array(1);
+  do crypto.getRandomValues(ticket); while (ticket[0]>=60000);
+  return ticket[0]%10000;
+}
 
-export function demoBuyChest(state, skuId) {
-  const pack = DEMO_CHEST_SKUS.find((p) => p.skuId === skuId);
-  if (!pack) return { error: '未知宝箱档位' };
-  const priceRaw = demoParseA9ToRaw(pack.totalPayGram);
-  const balanceRaw = demoParseA9ToRaw(state.user.tonBalance);
-  if (balanceRaw === null || balanceRaw < priceRaw) return { error: 'GRAM 余额不足（需含 0.06 GRAM 配送费）' };
+// In memory for the current demo only. The list never exposes a sealed draw.
+const demoStores=new WeakMap();
+function boxStore(state) {
+  if (!demoStores.has(state)) demoStores.set(state,{orders:0,openings:0,boxes:[]});
+  return demoStores.get(state);
+}
+function asBox({draw,...item}) {
+  return {...item,reward:item.status==='SEALED'?null:draw};
+}
+export const demoBoxes=state=>boxStore(state).boxes.map(asBox);
 
-  const chestStore = demoChestStore;
-  const orderId = `CM-${++chestStore.orderSeq}`;
-  const rewards = FIXED_CHEST_REWARDS[skuId].guaranteed.map(card => ({ ...card, tradable: true }));
-  const issuedCards = issueDemoChestCards(orderId, 'CHEST', rewards);
-  const baseRaw = BigInt(pack.baseA9) * DEMO_A9_SCALE;
-  const remaining = balanceRaw - priceRaw;
-  state.user.tonBalance = `${remaining / DEMO_A9_SCALE}.${String(remaining % DEMO_A9_SCALE).padStart(9, '0')}`;
-  setDemoAvailableRaw(state.user, demoGetAvailableRaw(state.user) + baseRaw);
+export function demoBuyChest(state,skuId,quantity=1) {
+  const pack=DEMO_CHEST_SKUS.find(p=>p.skuId===skuId);
+  if (!pack || !Number.isInteger(quantity) || quantity<1 || quantity>10) return {error:'请核对秘境和购买数量'};
+  const priceRaw=demoParseA9ToRaw(pack.priceGram)*BigInt(quantity)+demoParseA9ToRaw(pack.deliveryFeeGram);
+  const balanceRaw=demoParseA9ToRaw(state.user.tonBalance);
+  if (balanceRaw===null || balanceRaw<priceRaw) return {error:'GRAM 余额不足（需含 0.06 GRAM 发货费）'};
+  const store=boxStore(state);
+  const orderId='CM-'+(++store.orders);
+  const createdAt=Math.floor(Date.now()/1000);
+  const boxes=Array.from({length:quantity},(_,index)=>({
+    orderId,skuId,quantity,number:index+1,createdAt,status:'SEALED',openingId:null,openedAt:null,
+    draw:blindRewardAt(skuId,demoTicket()),a9Delivered:false,cardsDelivered:false,
+  }));
+  store.boxes.unshift(...boxes);
+  const remaining=balanceRaw-priceRaw;
+  state.user.tonBalance=String(remaining/DEMO_A9_SCALE)+'.'+String(remaining%DEMO_A9_SCALE).padStart(9,'0');
+  movement(state,'chest',0n,orderId,-priceRaw);
+  state.market.records.unshift({id:orderId,skuId,quantity,openedCount:0,
+    ton:String(priceRaw/DEMO_A9_SCALE)+'.'+String(priceRaw%DEMO_A9_SCALE).padStart(9,'0'),
+    chestRewardVersion:pack.chestRewardVersion,statusCode:'BOX_STORED',hash:demoTxHash('EQC')});
+  return {orderId,skuId,quantity,pack,priceRaw,boxes:boxes.map(asBox)};
+}
 
-  movement(state,'chest',baseRaw,orderId,-priceRaw);
-  state.market.records.unshift({
-    id: orderId,
-    skuId,
-    chestRewardVersion: pack.chestRewardVersion,
-    cardQuotaA9Raw: pack.cardQuotaA9Raw,
-    ton: pack.totalPayGram,
-    a9: pack.baseA9,
-    baseA9: pack.baseA9,
-    bonusA9: 0,
-    totalA9: pack.baseA9,
-    cardDeliveryStatus: 'DONE',
-    statusCode: 'COMPLETED',
-    status: '模拟 A9 已入账',
-    statusEn: 'Demo A9 credited',
-    hash: demoTxHash('EQC'),
-    time: state.settings?.language === 'en-US' ? 'Just now' : '刚刚',
-  });
-  chestStore.instantOrders.unshift({ orderId, tier: pack.tier, baseA9Raw: baseRaw.toString(), bonusA9Raw: '0' });
-  return {
-    orderId,
-    pack,
-    openMode: 'INSTANT',
-    baseA9: pack.baseA9,
-    bonusA9: 0,
-    totalA9: pack.baseA9,
-    receivedA9: pack.baseA9,
-    issuedCards,
-  };
+export function demoOpenBoxes(state,selection) {
+  const store=boxStore(state);
+  if (!Array.isArray(selection) || selection.length!==1 || !selection[0]) throw new Error('INVALID_BOX_SELECTION');
+  const {orderId,number}=selection[0];
+  const item=store.boxes.find(box=>box.orderId===orderId && box.number===number);
+  if (item?.status!=='SEALED') throw new Error('INVALID_BOX_SELECTION');
+  const openedAt=Math.floor(Date.now()/1000);
+  const openingId='OPEN-'+(++store.openings);
+  const record=state.market.records.find(o=>o.id===orderId);
+  Object.assign(item,{status:'DELIVERED',openedAt,openingId,a9Delivered:true,cardsDelivered:true});
+  const issuedCards=issueDemoChestCards(orderId+'/'+number,'CHEST',item.draw.cards.map(c=>({...c,tradable:true})));
+  const amount=BigInt(item.draw.a9Raw);
+  record.openedCount++;
+  record.cardQuotaA9Raw=String(issuedCards.reduce((value,c)=>value+BigInt(c.faceValueRaw),BigInt(record.cardQuotaA9Raw||0)));
+  if (record.openedCount===record.quantity) record.statusCode='COMPLETED';
+  setDemoAvailableRaw(state.user,demoGetAvailableRaw(state.user)+amount);
+  movement(state,'openBoxes',amount,openingId);
+  return {openingId,boxes:[asBox(item)],issuedCards};
 }
 
 function issueDemoChestCards(sourceRef, sourceKind, rewards) {
@@ -100,6 +112,8 @@ export function demoFuseQuestCards(state, cardIds) {
   if (!spec?.fusableTo || !spec.fusionInputCount) throw new Error(`${baseTier} 已达最高档位，不可向上合成`);
   const requiredCount = spec.fusionInputCount;
   if (targets.length !== requiredCount) throw new Error(`${baseTier} → ${spec.fusableTo} 阶梯合成需要正好 ${requiredCount} 张同级冲关卡`);
+  const newbies=targets.filter(c=>c.sourceKind==='NEWBIE_FREE').length;
+  if(newbies&&newbies!==targets.length)throw new Error('新人 T1 与其他卡不可混合合成');
   const allTradable = targets.every((c) => Boolean(c.tradable));
   const allBound = targets.every((c) => !c.tradable);
   if (!allTradable && !allBound) throw new Error('严禁混用可交易卡与绑定卡进行合成');
@@ -121,7 +135,7 @@ export function demoFuseQuestCards(state, cardIds) {
   for (const c of targets) c.status = 'FUSED_BURNED';
   const outSpec = DEMO_QC_TIERS[spec.fusableTo];
   s.seq += 1;
-  const outTradable = allTradable;
+  const outTradable = allTradable && !newbies;
   const outCard = {
     cardId: `qc_demo_fused_${s.seq}`,
     serialNo: (outSpec.tier === 'T4' || outSpec.tier === 'T5') ? ++s.lastSerial[outSpec.tier] : null,
@@ -191,7 +205,7 @@ export function demoCancelQuestCardListing(listingId) {
   return { ...l };
 }
 
-export function demoMarketUserOrders({ role = 'all', status = null, limit = 50 } = {}) {
+export function demoMarketUserOrders({ role = 'all', status = null, limit = 50, includeOpen = false } = {}) {
   const s = ensureDemoQuestCards();
   const all = [];
   for (const l of s.listings) {
@@ -210,6 +224,7 @@ export function demoMarketUserOrders({ role = 'all', status = null, limit = 50 }
     const receipt = buy && l.status === 'FILLED' ? l.purchase : null;
     const row = {
       orderId: `${l.listingId}_${sell ? 'sell' : 'buy'}`,
+      sourceKind:l.sourceKind,faceValueRaw:l.faceValueRaw,
       role: buy && !sell ? 'buy' : 'sell',
       listingId: l.listingId,
       cardId: l.cardId,
@@ -231,7 +246,8 @@ export function demoMarketUserOrders({ role = 'all', status = null, limit = 50 }
   }
   all.sort((a, b) => b.updatedAt - a.updatedAt);
   const safeLimit = Math.max(1, Math.min(100, Number(limit) || 50));
-  return { items: all.slice(0, safeLimit), total: all.length };
+  const items=includeOpen?all.filter((order,index)=>index<safeLimit||order.status==='OPEN'):all.slice(0,safeLimit);
+  return { items, total: all.length };
 }
 
 export function marketFee(grossRaw, bps) {
@@ -282,4 +298,9 @@ export function demoBuyQuestCardListing(listingId, state = null) {
   };
   s.cards.unshift(bought);
   return { listing: { ...l }, card: { ...bought } };
+}
+
+// The loopback service retains the sealed draws. Clients only get asBox() views.
+export function setDemoShelf(state, data, visible=false){
+  demoStores.set(state,visible?{boxes:data.map(item=>({...item,draw:item.reward}))}:data);
 }

@@ -241,7 +241,7 @@ async function review(options){
       assert.equal(await loc('.gram').getAttribute('title'),'32.061948273 GRAM');
       assert.ok(await loc('.wallet-line').evaluate(row=>{
         const [gram,address,invite]=Array.from(row.children,n=>n.getBoundingClientRect());
-        return gram.height<=24 && gram.right<=address.left && address.right<=invite.left && invite.right<=row.getBoundingClientRect().right+0.5;
+        return [address,invite].every(r=>r.width>=44 && r.height>=44) && gram.height<=24 && gram.right<=address.left && address.right<=invite.left && invite.right<=row.getBoundingClientRect().right+0.5;
       }),name+' GRAM and copy controls');
       assert.equal(await p.locator('.member-tier').count(),5);
     }
@@ -251,7 +251,18 @@ async function review(options){
       assert.equal(balanceCount()-atEntry,1,name+' one initial balance read');
       heroContrast=await vaultContrast(p);
       if(width===390 && height===844 && lang==='zh'){
-        assert.ok(await p.evaluate(()=>document.documentElement.scrollHeight<=895),name+' vault height');
+        // Keep the 895px budget for the original sections. This fixture now
+        // also shows the pending shortcut and the empty, filterable ledger.
+        const layout=await p.evaluate(()=>{
+          const rect=q=>document.querySelector(q).getBoundingClientRect();
+          const pending=rect('.vault-next'),ledger=rect('.vault-ledger');
+          const gap=parseFloat(getComputedStyle(document.querySelector('.tx-vault')).rowGap);
+          return {original:document.documentElement.scrollHeight-pending.height-ledger.height-2*gap,
+            pending:pending.height,ledger:ledger.height,tabs:rect('.vault-tabs').bottom,
+            edge:document.querySelector('header nav').getBoundingClientRect().top};
+        });
+        assert.ok(layout.original<=895 && layout.pending<=52 && layout.ledger<=112 &&
+          layout.tabs<=layout.edge,name+' vault height '+JSON.stringify(layout));
       }
       await click('.member-tier');
       await shot('card');

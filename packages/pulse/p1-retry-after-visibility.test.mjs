@@ -102,6 +102,11 @@ async function setupSurface(t, browser, api, out, surface, configGate) {
     return { boc: 'isolated-mock-boc' };
   });
 
+  // The browser can advance 150 seconds while the isolated Worker sees just
+  // a few seconds. Reuse only this page's anonymous catalogue in virtual time.
+  // Every private read, payment and scheduled 429 still takes its normal path.
+  const publicReads = new Map();
+  let frozen = false;
   const activeRoutes = new Set();
   let stopped = false;
   async function respond(route) {
@@ -133,6 +138,9 @@ async function setupSurface(t, browser, api, out, surface, configGate) {
         }
       }
 
+      const catalog = req.method() === 'GET' && !url.search &&
+        (path === '/api/config' || path === '/api/rounds');
+      if (frozen && catalog && publicReads.has(url.href)) return route.fulfill(publicReads.get(url.href));
       const res = await api.http('https://api.a9.lat' + path + url.search, {
         method: req.method(),
         headers: { ...headers, 'cf-connecting-ip': clientIp },
@@ -142,7 +150,10 @@ async function setupSurface(t, browser, api, out, surface, configGate) {
       if ((path === '/api/presale/direct-intent' || path === '/api/presale/intent') && req.method() === 'POST' && res.ok) {
         activeOrder = JSON.parse(body).data;
       }
-      return route.fulfill({ status: res.status, headers: Object.fromEntries(res.headers), body });
+      const response = { status: res.status, headers: Object.fromEntries(res.headers), body };
+      if (catalog && res.ok && !res.headers.has('set-cookie')) publicReads.set(url.href, response);
+      if (res.status === 429) pageErrors.push('Unexpected Worker rate limit outside the delivery/session plan');
+      return route.fulfill(response);
     }
 
     const file = path === '/' ? 'index.html' : path.slice(1);
@@ -190,6 +201,7 @@ async function setupSurface(t, browser, api, out, surface, configGate) {
     readMarker,
     readPanelText,
     nowMs,
+    freezeCatalog: () => { frozen = true; },
     armDeliveryIntercept: () => { interceptDelivery = true; },
     setDeliveryPlan: fn => { deliveryPlan = fn; },
     setSessionPlan: fn => { sessionPlan = fn; },
@@ -278,6 +290,7 @@ const make429 = (origin, retryAfterSec) => ({
 // the last 200–500 ms of simulated time before the retry deadline.
 async function pauseRetryClock(ctx) {
   await ctx.page.clock.pauseAt(new Date((await ctx.nowMs()) + 500));
+  ctx.freezeCatalog();
 }
 
 const report = { generatedAt: new Date().toISOString(), surfaces: { web: {}, mini: {} } };
@@ -603,6 +616,15 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
       assert.ok(r2 >= t429_2 + 89000, surface + ' Scenario C: second retryAt must respect 90s');
       assert.equal(ctx.counts.deliveryReads.length, 2);
 
+      // A verified Mini wallet must not consume the order's request budget
+      // by repeatedly fetching its already displayed holdings during backoff.
+      const refreshes = [];
+      const recordRefresh = req => {
+        const path = new URL(req.url()).pathname;
+        if (path.startsWith('/api/user/') || path === '/api/cards/mine' || path === '/api/chests/me')
+          refreshes.push(path.split('/')[2]);
+      };
+      if (surface === 'mini') ctx.page.on('request', recordRefresh);
       // 多次前后台切换确认无并行 timer 和提前重试
       for (let i = 0; i < 3; i++) {
         await ctx.setHidden(true);
@@ -610,6 +632,8 @@ test('P1 Web + Mini Scenarios A, B (order invariance) and C (consecutive 429) in
         await ctx.setHidden(false);
         await waitForResumedPanel(ctx);
       }
+      ctx.page.off('request', recordRefresh);
+      assert.deepEqual(refreshes, [], 'no automatic balance, card or chest reload during Retry-After');
       const waitSecond = Math.max(0, r2 - (await ctx.nowMs()) - 300);
       await ctx.page.clock.runFor(waitSecond);
       assert.equal(ctx.counts.deliveryReads.length, 2, surface + ' Scenario C: no early retry before second retryAt');

@@ -92,9 +92,9 @@ test('claim only once and separate vesting',async()=>{
   assert.equal(amount(),60200n*scale);
 });
 
-test('each chest order delivers tokens and fixed double capacity with or without an early round',async()=>{
+test('each blind box delivers the exact joint reward with or without an early round',async()=>{
   const {state,db,amount}=await setup('chest');
-  assert.equal(db.DEMO_CHEST_SKUS.length,6);
+  assert.equal(db.DEMO_CHEST_SKUS.length,4);
   state.user.tonBalance='5000';
   for(const early of [0,1,2]) for(const item of db.DEMO_CHEST_SKUS){
     state.round=early ? {earlyCloseAt: Math.floor(Date.now()/1000)+(early===1?1:-1)} : null;
@@ -102,15 +102,48 @@ test('each chest order delivers tokens and fixed double capacity with or without
     const cost=db.demoParseA9ToRaw(item.priceGram)+60000000n;
     assert.equal(db.demoParseA9ToRaw(item.totalPayGram),cost);
     const gramBefore=db.demoParseA9ToRaw(state.user.tonBalance);
-    const result=db.demoBuyChest(state,item.skuId);
+    const order=db.demoBuyChest(state,item.skuId,1);
+    assert.equal(amount(),before);
+    assert.equal(order.boxes[0].reward,null);
+    const result=db.demoOpenBoxes(state,order.boxes);
     assert.equal(db.demoParseA9ToRaw(state.user.tonBalance),gramBefore-cost);
-    assert.equal(amount()-before,BigInt(item.baseA9)*scale);
-    assert.equal(result.issuedCards.reduce((n,c)=>n+BigInt(c.faceValueRaw),0n),2n*(amount()-before));
-    assert.ok(result.issuedCards.every(c=>['T2','T3','T4'].includes(c.tier)));
-    for(const group of item.guaranteedCardsZh.split(' + ')){
-      const [count,tier]=group.split('×');
+    const reward=item.blindRewards.find(r=>BigInt(r.a9Raw)===amount()-before);
+    assert.deepEqual(result.boxes[0].reward,reward);
+    assert.equal(BigInt(result.boxes[0].reward.a9Raw),amount()-before);
+    assert.equal(BigInt(state.market.records[0].cardQuotaA9Raw),result.issuedCards.reduce((n,c)=>n+BigInt(c.faceValueRaw),0n));
+    assert.ok(result.issuedCards.every(c=>c.tradable && c.fusable===(c.tier!=='T5') && ['T1','T2','T3','T4','T5'].includes(c.tier)));
+    for(const {tier,count} of reward.cards){
       assert.equal(result.issuedCards.filter(card=>card.tier===tier).length, Number(count));
     }
+  }
+});
+
+test('V9.1 · ten separate demo openings charge once, issue once, and reject overlap atomically',async()=>{
+  const {state,db,amount}=await setup('ten');
+  const sku=db.DEMO_CHEST_SKUS[0];
+  const before=amount(),gram=db.demoParseA9ToRaw(state.user.tonBalance);
+  const inventory=()=>db.demoQuestCardsMine().cards.length;
+  const initial=inventory();
+  for (const invalid of [0,1.1,'2',11]) assert.ok(db.demoBuyChest(state,sku.skuId,invalid).error);
+  const batch=db.demoBuyChest(state,sku.skuId,10);
+  for(const selection of [null,[],batch.boxes.slice(0,2),batch.boxes])
+    assert.throws(()=>db.demoOpenBoxes(state,selection),/INVALID_BOX_SELECTION/);
+  assert.ok(db.demoBoxes(state).every(box=>box.status==='SEALED'));
+  assert.equal(amount(),before);
+  assert.equal(inventory(),initial);
+  assert.equal(batch.priceRaw,19960000000n);
+  const balance=gram-batch.priceRaw;
+  let a9=before, count=initial;
+  for (const [index,box] of batch.boxes.entries()) {
+    assert.equal(box.reward,null);
+    const receipt=db.demoOpenBoxes(state,[box]);
+    a9+=BigInt(receipt.boxes[0].reward.a9Raw);
+    count+=receipt.issuedCards.length;
+    assert.throws(()=>db.demoOpenBoxes(state,[box,...batch.boxes.slice(index+1)]));
+    assert.equal(amount(),a9);
+    assert.equal(inventory(),count);
+    assert.equal(db.demoParseA9ToRaw(state.user.tonBalance),balance);
+    assert.equal(db.demoBoxes(state).filter(item=>item.status==='SEALED').length,9-index);
   }
 });
 
@@ -163,7 +196,7 @@ test('the demo ledger reconciles all actions, in both currencies, once',async()=
   const ticket=db.demoBuildVaultTickets(state)[0];
   db.demoFundsClaim(state,ticket.ticketAddress,ticket.asOf);
   db.demoFundsClaim(state,ticket.ticketAddress,ticket.asOf);
-  db.demoBuyChest(state,'chest_diamond');
+  db.demoBuyChest(state,'chest_v3_resonance');
   db.demoBuyQuestCardListing('qcl_demo_1',state);
   db.demoFuseQuestCards(state,cards.slice(1,11));
   assert.deepEqual(state.movements.map(m=>m.kind),['fuse','buy','chest','claim','exit','stake']);
@@ -319,10 +352,12 @@ test('rare serials advance separately and survive transfer, listing and cancella
   const {db,state,amount}=await setup('serial');
   t.mock.method(Math,'random',()=>0);
   state.user.tonBalance='100000000.000000001';
-  const {issuedCards}=db.demoBuyChest(state,'chest_legendary');
-  assert.equal(db.demoParseA9ToRaw(state.user.tonBalance),99999499940000001n);
+  t.mock.method(crypto,'getRandomValues',a=>a.fill(9999));
+  const order=db.demoBuyChest(state,'chest_v3_prism',1);
+  const {issuedCards}=db.demoOpenBoxes(state,order.boxes);
+  assert.equal(db.demoParseA9ToRaw(state.user.tonBalance),99999899950000001n);
   assert.deepEqual(issuedCards.map(c=>[c.tier,c.serialNo]),[
-    ...Array.from({length:20},(_,i)=>['T4',55+i]), ...Array.from({length:5},()=>['T3',null])
+    ['T5',6], ...Array.from({length:2},(_,i)=>['T4',55+i]), ...Array.from({length:20},()=>['T3',null]), ...Array.from({length:10},()=>['T2',null])
   ]);
   assert.throws(()=>db.demoCancelQuestCardListing('qcl_demo_3'));
   assert.throws(()=>db.demoBuyQuestCardListing('qcl_demo_3'));

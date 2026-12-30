@@ -5,6 +5,7 @@ import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './read
 import { addressKey, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { formatUnits, parseDecimalUnits } from './money.mjs';
 import { readCheckoutQuote } from './presale-checkout-quote.mjs';
+import { sealedReward, BLIND_CHEST_VERSION, blindChestSpec, blindRewardForBonus } from './paid-chest-rewards.mjs';
 import {
   computeRefundReserve,
 } from './refund-reserve.mjs';
@@ -30,6 +31,25 @@ function orderQuote(o) {
   });
 }
 
+// Count the maximum commitment between payment and the atomic draw. Once
+// drawn, only the recorded joint award (including a zero bonus) is payable.
+export function orderDeliveryRaw(o) {
+  const spec = blindChestSpec(o.sku_id);
+  if (!spec) return big(o.a9_amount_raw);
+  const quote = orderQuote(o);
+  if (quote?.chestRewardVersion !== BLIND_CHEST_VERSION) return null;
+  if (quote.quantity) {
+    if (o.bonus_rolled === 0 && o.bonus_a9_raw === '0' && ['PAYMENT_CONFIRMED','NEEDS_REVIEW'].includes(o.status))
+      return BigInt(quote.baseA9Raw)+BigInt(quote.maxBoostA9Raw);
+    if (o.bonus_rolled!==1 || big(o.bonus_a9_raw)===null || BigInt(o.bonus_a9_raw)>BigInt(quote.maxBoostA9Raw)) return null;
+    return BigInt(quote.baseA9Raw)+BigInt(o.bonus_a9_raw);
+  }
+  if (o.bonus_rolled === 0 && o.bonus_a9_raw === '0' &&
+      ['PAYMENT_CONFIRMED','NEEDS_REVIEW'].includes(o.status)) return BigInt(spec.blindRewards.at(-1).a9Raw);
+  if (o.bonus_rolled !== 1) return null;
+  return big(blindRewardForBonus(o.sku_id, o.bonus_a9_raw)?.a9Raw);
+}
+
 // Automated refunds are passive returns after expiry or closure. Only the
 // original quote can establish the deducted fee. Never infer it from the
 // order's recorded refund or today's configuration.
@@ -44,6 +64,22 @@ export function quotedRefundDue(o, i, network) {
   const received = BigInt(i.value_nano);
   const fee = BigInt(q.refundFeeNano);
   return received > fee ? received - fee : 0n;
+}
+
+// Sealed items and queued payouts are disjoint obligations. Opened rows
+// stay represented by the payout until a verified sender debit is recorded.
+export const activeBoxSql = `SELECT i.*,
+    p.status AS payout_status,b.recipient_tx_hash
+    FROM presale_box_items i JOIN presale_orders o ON o.order_id=i.order_id
+      LEFT JOIN presale_box_openings b ON i.opening_id=b.opening_id
+      LEFT JOIN presale_payouts p ON p.payout_id='a9:'||b.opening_id
+    WHERE o.status='BOX_STORED' ORDER BY i.order_id,i.box_no`;
+export function attachBoxes(orders,boxes) {
+  const map = new Map(orders.map(o=>[o.order_id,o]));
+  for (const item of boxes) {
+    const o = map.get(item.order_id);
+    if (o) (o.vaultItems ??= []).push(item);
+  }
 }
 
 // The order, inbound and payout are three views of one liability. Key A9 by
@@ -85,10 +121,33 @@ export function ledgerObligations(orders, inbound, payouts, add, network = 'main
       add('REFUND_INBOUND_MISMATCH', 'refund has no matching receipt', o.order_id);
       if (receipt) claim('REFUND', receipt.tx_hash, receipt.value_nano);
     }
+    const quantity = blindChestSpec(o.sku_id) && orderQuote(o)?.quantity;
+    if (quantity && o.status==='COMPLETED') continue;
+    if (o.status==='BOX_STORED') {
+      const items=o.vaultItems ?? [];
+      if (!quantity || items.length!==quantity || items.some((r,i)=>r.box_no!==i+1 ||
+          !sealedReward(o.sku_id,r.a9_raw,r.reward_id) ||
+          (r.opening_id && !r.payout_status)) ||
+          items.reduce((s,r)=>s+BigInt(r.a9_raw),0n)!==orderDeliveryRaw(o)) {
+        add('INVALID_OBLIGATION','unverified vault liability',o.order_id);
+        claim('A9',o.order_id,orderDeliveryRaw(o));
+      } else {
+        for (const item of items) if (!item.opening_id) claim('A9',o.order_id+':'+item.box_no,item.a9_raw);
+      }
+      continue;
+    }
+    if (quantity && o.status==='PAYMENT_CONFIRMED') {
+      for (let i=0;i<quantity;i++) claim('A9',o.order_id+':'+i,blindChestSpec(o.sku_id).blindRewards.at(-1).a9Raw);
+      continue;
+    }
     if (['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT','PAYOUT_NEEDS_REVIEW','PAYOUT_FAILED'].includes(o.status) ||
         (o.status === 'COMPLETED' && !finalized.has(key('A9', o.order_id))) ||
         (o.status === 'NEEDS_REVIEW' && o.inbound_tx_hash && big(o.refund_ton_nano) === 0n && receipt?.decision !== 'REFUND')) {
-      claim('A9', o.order_id, o.a9_amount_raw, o.status === 'PAYOUT_SENT');
+      const delivery = orderDeliveryRaw(o);
+      claim('A9', o.order_id, delivery, o.status === 'PAYOUT_SENT');
+      if (delivery === null && blindChestSpec(o.sku_id)) {
+        claim('A9', o.order_id, blindChestSpec(o.sku_id).blindRewards.at(-1).a9Raw, o.status === 'PAYOUT_SENT');
+      }
     }
     if (['REFUND_PENDING','REFUND_SENT'].includes(o.status) ||
         (['REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE','NEEDS_REVIEW'].includes(o.status) &&
@@ -135,7 +194,7 @@ export function ledgerObligations(orders, inbound, payouts, add, network = 'main
       continue;
     }
     if (i.decision === 'CONFIRM') {
-      const expected = ['PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT','PAYOUT_NEEDS_REVIEW','PAYOUT_FAILED','NEEDS_REVIEW','COMPLETED','PAID_A9'];
+      const expected = ['BOX_STORED','PAYMENT_CONFIRMED','PAYOUT_PENDING','PAYOUT_RETRY','PAYOUT_SENT','PAYOUT_NEEDS_REVIEW','PAYOUT_FAILED','NEEDS_REVIEW','COMPLETED','PAID_A9'];
       if (!linked || !expected.includes(o.status)) {
         add('INBOUND_ORDER_MISMATCH', 'inbound does not match a payable order', hash);
         if (!finalized.has(key('REFUND', hash))) claim('REFUND', hash, value);
@@ -396,7 +455,7 @@ export async function buildOperatorOverview({
   if (!obligations) {
     // Exclude settled sales. Refunds require their original fee snapshot and
     // payment even if a row claims that nothing remained to return.
-    const orders = await rows(`SELECT order_id, status, inbound_tx_hash, payout_tx_hash, a9_amount_raw, refund_ton_nano,
+    const orders = await rows(`SELECT order_id, status, inbound_tx_hash, payout_tx_hash, a9_amount_raw, refund_ton_nano, bonus_rolled, bonus_a9_raw,
       wallet_key, wallet_address, sku_id, open_mode, memo, created_at, expires_at, ton_nano, checkout_quote_json
       FROM presale_orders o WHERE status NOT IN ('COMPLETED','EXPIRED','CANCELLED','PENDING_PAYMENT','PENDING_TON')
         OR (status='COMPLETED' AND NOT EXISTS (SELECT 1 FROM presale_payouts p WHERE p.order_id=o.order_id
@@ -411,6 +470,7 @@ export async function buildOperatorOverview({
           WHERE p.inbound_tx_hash=i.tx_hash AND kind='REFUND' AND p.status='CONFIRMED' AND p.tx_hash IS NOT NULL))`);
     const payouts = await rows(`SELECT payout_id, order_id, inbound_tx_hash, kind, amount, status, ambiguous, tx_hash, recipient
       FROM presale_payouts WHERE kind='REFUND' OR status!='CONFIRMED' OR tx_hash IS NULL`);
+    if (orders.some(o=>o.status==='BOX_STORED')) attachBoxes(orders,await rows(activeBoxSql));
     obligations = ledgerObligations(orders, inbound, payouts, (code, detail, key) => anomalies.push({ code, detail, key }), network);
   }
   if (anomalies.some(a => ['INVALID_OBLIGATION','INBOUND_BAD_AMOUNT','PAYOUT_BAD_AMOUNT','ORDER_BAD_AMOUNT'].includes(a.code))) errors.push('INVALID_OBLIGATION');

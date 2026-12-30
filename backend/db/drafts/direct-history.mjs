@@ -6,7 +6,8 @@ import {PresaleEngine,conflictingScan,fullChainHash,inboundHashKeys} from '../..
 import {pinnedWalletAddress} from '../../src/v175/address.mjs';
 import {parseTonAddress,normalizeTonAddress} from '../../src/ton-address.mjs';
 import {readCheckoutQuote} from '../../src/presale-checkout-quote.mjs';
-import {CHEST_MALL_CATALOG,CHEST_REFUND_GAS_NANO} from '../../src/chest-engine.mjs';
+import {ALL_CHEST_CATALOG,CHEST_REFUND_GAS_NANO} from '../../src/chest-engine.mjs';
+import {BLIND_CHEST_VERSION,blindRewardForBonus} from '../../src/paid-chest-rewards.mjs';
 import {directSchemaCheck,directManifest} from '../../src/direct-schema.mjs';
 
 function keyOf(address){
@@ -55,14 +56,15 @@ const invalidLegacy=`EXISTS (SELECT 1 FROM direct_receipts r WHERE r.legacy_bind
     LEFT ${reviewJoin}
     WHERE (o.order_id=r.order_id AND o.direct_entry=0 AND o.status='COMPLETED' AND o.last_error IS NULL)
       AND (o.wallet_address=o.wallet_key AND o.wallet_key=r.recipient AND o.checkout_quote_json=r.quote)
-      AND (o.open_mode=json_extract(r.quote,'$.openMode') AND o.bonus_a9_raw='0' AND o.refund_ton_nano='0')
+      AND (o.open_mode=json_extract(r.quote,'$.openMode') AND o.refund_ton_nano='0')
       AND (o.created_at=json_extract(r.quote,'$.createdAt') AND o.expires_at=json_extract(r.quote,'$.expiresAt')
         AND o.sku_id=json_extract(r.quote,'$.skuId') AND o.ton_nano=json_extract(r.quote,'$.principalNano'))
       AND (i.tx_hash=r.inbound AND i.memo=o.memo AND i.decision='CONFIRM'
         AND i.value_nano=json_extract(r.quote,'$.payTonNano'))
       AND (p.status='CONFIRMED' AND p.ambiguous=0 AND p.last_error IS NULL AND p.kind='A9')
       AND (p.inbound_tx_hash=r.inbound AND p.recipient=r.recipient AND p.amount=r.amount)
-      AND (o.a9_amount_raw=r.amount AND p.query_id=r.query_id AND p.tx_hash=r.debit AND o.payout_tx_hash=r.credit)
+      AND EXISTS (SELECT 1 FROM direct_order_rewards a WHERE a.order_id=o.order_id AND a.amount=r.amount)
+      AND (p.query_id=r.query_id AND p.tx_hash=r.debit AND o.payout_tx_hash=r.credit)
       AND (p.payout_id=json_extract(r.legacy_binding,'$.payout') AND i.created_at=json_extract(r.legacy_binding,'$.paidAt'))
       AND CASE WHEN json_type(r.legacy_binding,'$.review')='null' THEN
         i.sender=o.wallet_key AND i.to_address=json_extract(r.quote,'$.payTo')
@@ -78,8 +80,11 @@ export async function restoreReceipt(db,id,{hot,master,sale,scan,verify}){
   const o=await repo.getOrder(id),p=await repo.getPayout('a9:'+id);
   if(!o || o.direct || o.status!=='COMPLETED'||o.walletAddress!==o.walletKey||keyOf(o.walletKey)!==o.walletKey
     || !p || p.kind!=='A9'||p.status!=='CONFIRMED'||p.ambiguous||p.orderId!==id||p.inboundTxHash!==o.inboundTxHash
-    || p.recipient!==o.walletKey||o.memo!=='buy:'+id||o.bonusA9Raw!==0n||p.amount!==String(o.a9AmountRaw))return false;
-  const q=readCheckoutQuote(o),sku=CHEST_MALL_CATALOG[o.skuId];
+    || p.recipient!==o.walletKey||o.memo!=='buy:'+id)return false;
+  const q=readCheckoutQuote(o),sku=ALL_CHEST_CATALOG[o.skuId];
+  if(q?.chestRewardVersion===BLIND_CHEST_VERSION){
+    if(!o.bonusRolled||blindRewardForBonus(o.skuId,o.bonusA9Raw)?.a9Raw!==p.amount)return false;
+  }else if(o.bonusA9Raw!==0n||p.amount!==String(o.a9AmountRaw))return false;
   const legacy=/^[A-Za-z0-9+/]{43}=$/.test(o.inboundTxHash),hash=fullChainHash(o.inboundTxHash);
   const target=legacy ? evidenceKey(q?.payTo) : q?.payTo;
   if(!hash||(!legacy&&hash!==o.inboundTxHash)||!sku||q?.version!==2||q.network!=='mainnet'||q.expiresAt!==o.expiresAt
@@ -118,13 +123,14 @@ export async function restoreReceipt(db,id,{hot,master,sale,scan,verify}){
     ${legacy?reviewJoin:''}
     WHERE o.order_id=? AND o.direct_entry=0 AND o.status='COMPLETED' AND o.refund_ton_nano='0'
       AND o.last_error IS NULL AND o.checkout_quote_json=? AND o.wallet_key=? AND o.wallet_address=o.wallet_key
-      AND o.memo=? AND o.created_at=? AND o.expires_at=? AND o.sku_id=? AND o.bonus_a9_raw='0'
+      AND o.memo=? AND o.created_at=? AND o.expires_at=? AND o.sku_id=?
       AND o.ton_nano=? AND o.open_mode=?
       AND i.tx_hash=? AND i.memo=o.memo AND i.decision='CONFIRM' AND i.sender=? AND i.to_address=?
       ${legacy?'AND '+reviewBytes+'=?':''}
       AND i.value_nano=? AND i.created_at=? AND p.payout_id=? AND p.kind='A9' AND p.status='CONFIRMED'
       AND p.ambiguous=0 AND p.last_error IS NULL AND p.inbound_tx_hash=i.tx_hash AND p.recipient=o.wallet_key
-      AND p.amount=o.a9_amount_raw AND p.amount=? AND p.query_id=? AND p.tx_hash=? AND o.payout_tx_hash=?
+      AND EXISTS (SELECT 1 FROM direct_order_rewards a WHERE a.order_id=o.order_id AND a.amount=p.amount)
+      AND p.amount=? AND p.query_id=? AND p.tx_hash=? AND o.payout_tx_hash=?
       AND (SELECT count(*) FROM presale_payouts WHERE order_id=o.order_id)=1
       AND (SELECT count(*) FROM presale_inbound_txs WHERE order_id=o.order_id OR memo=o.memo)=1
       AND NOT EXISTS (SELECT 1 FROM presale_inbound_txs WHERE tx_hash<>i.tx_hash AND ${duplicate('tx_hash')})

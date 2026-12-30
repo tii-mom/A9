@@ -1,3 +1,4 @@
+import { businessNetwork } from './v175/business.mjs';
 import { checkStandaloneD1 } from './v175/database.mjs';
 import { createV175ChainReader } from './v175/chain-reader.mjs';
 import {
@@ -576,6 +577,16 @@ export function validateCandidateEnv(env = {}) {
   }
   const launchStageError = validateLaunchStageEnv(env);
   if (launchStageError) return launchStageError;
+  // A joint rehearsal is read-only and local. It cannot select a different
+  // migration policy through request headers, a deployment or an open gate.
+  if (env.A9_BUSINESS_VERSION && (!businessNetwork(env) || env.A9_D1_JOINT_REHEARSAL==='1'))
+    return {ok:false,code:'BUSINESS_PROFILE_INVALID',missing:['A9_BUSINESS_VERSION']};
+  if (env.A9_D1_JOINT_REHEARSAL === '1' &&
+      (env.A9_ENVIRONMENT !== 'local' || env.A9_NETWORK !== 'testnet' ||
+       env.A9_PROTOCOL_VERSION !== 'v17.5' || env.A9_LAUNCH_STAGE !== 'closed' ||
+       env.A9_LIVE_FUNDS_ENABLED !== '0' || env.A9_PUBLIC_READ_ONLY !== '1')) {
+    return { ok:false, code:'JOINT_CANDIDATE_ONLY', missing:['A9_D1_JOINT_REHEARSAL'] };
+  }
   const fastErrors = fastBindingErrors(env);
   if (fastErrors.length) return { ok: false, missing: fastErrors, code: 'CANDIDATE_CONFIG_INCOMPLETE' };
   // 灰度白名单语法校验：非空非法条目属于部署配置错误，必须在入口直接拦截（fail-closed）。
@@ -753,8 +764,10 @@ const RATE_LIMIT_RULES = Object.freeze([
   { method: 'GET', prefix: '/api/warmup/rewards', limit: 60, windowSec: 60 },
   { method: 'POST', prefix: '/api/prediction/bet', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/prediction/activate', limit: 20, windowSec: 60 },
+  { method: 'POST', prefix: '/api/t9/rewards/', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/direct-intent', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/intent', limit: 20, windowSec: 60 },
+  { method: 'POST', prefix: '/api/presale/boxes/open', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/orders/', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/promo/intent', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/team/bind-tg', limit: 20, windowSec: 60 },
@@ -1644,6 +1657,7 @@ export default {
     const presaleEngine = (needPresaleEngine && presaleHotAddr)
       ? (() => {
           const presaleOpts = {
+            businessNetwork:businessNetwork(env),
             hotWalletAddress: presaleHotAddr,
             saleWalletAddress: presaleSaleAddr || undefined,
             promoHotWalletAddress: env.A9_PROMO_HOT_WALLET_ADDRESS || null,
@@ -1657,6 +1671,7 @@ export default {
             maxOrderTon: BigInt(env.A9_PRESALE_MAX_ORDER_TON || '500'),
             defaultQuotaTon: env.A9_PRESALE_DEFAULT_QUOTA_TON ? BigInt(env.A9_PRESALE_DEFAULT_QUOTA_TON) : null,
             open: env.A9_PRESALE_OPEN === '1',
+            chestRewardVersion: env.A9_CHEST_REWARD_VERSION,
             bronzeLaunchOnly: env.A9_BRONZE_LAUNCH_ONLY === '1',
             deliveryFeeNano: env.A9_PRESALE_DELIVERY_FEE_NANO || undefined,
             refundFeeNano: env.A9_PRESALE_REFUND_FEE_NANO || undefined,
@@ -1782,7 +1797,7 @@ export default {
           if (!present.has('d1_migrations')) {
             missingMigrations.push('MIGRATION_TRACKING_MISSING');
           } else if (isV175Protocol(env.A9_PROTOCOL_VERSION)) {
-            missingMigrations.push(...await checkStandaloneD1(env.DB));
+            missingMigrations.push(...await checkStandaloneD1(env.DB, {jointCandidate: env.A9_D1_JOINT_REHEARSAL === '1',businessNetwork:businessNetwork(env)}));
           } else {
             const migrationRecords = [
               ['0032_reconcile_genesis_card_counts.sql', '0032'],
