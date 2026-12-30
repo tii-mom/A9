@@ -1,3 +1,4 @@
+import {approveT9,t9Entry} from './t9-consent.mjs';
 import {handleT9Reward} from './routes/t9-reward.mjs';
 import { BLIND_CHEST_TIERS, hasRewardIds, SINGULARITY_SKU } from './paid-chest-rewards.mjs';
 import { healthSummary } from './health-summary.mjs';
@@ -1007,6 +1008,7 @@ export function createApiRouter({
           captainMinTgMembers: CAPTAIN_MIN_TG_MEMBERS,
           captainMinTeamMembers: CAPTAIN_MIN_TEAM_MEMBERS,
         };
+        if(t9Entry(env))base.t9Entry=t9Entry(env);
         base.questCards = {
           enabled: Boolean(questCardEngine),
           marketEnabled: env.A9_CARD_MARKET_ENABLED === '1',
@@ -1244,7 +1246,7 @@ export function createApiRouter({
             }
           }
         }
-        const menu = formal ? mainnetMenu({entry,command,safePayload,isEn,blindShop})
+        const menu = formal ? mainnetMenu({entry,command,safePayload,isEn,blindShop,t9:t9Entry(env)})
           : testnetBotMenu({ env, botHandle, chatType, command, rawArg, isEn });
         if (menu) {
           ({ replyText, inlineKeyboard, welcomePhoto } = menu);
@@ -1867,6 +1869,8 @@ export function createApiRouter({
         }
       }
 
+      if(pathname==='/api/t9/rewards/link')return approveT9(routeCtx,dbHandle);
+      if(env.A9_T9_ACCOUNT_ONLY==='1'&&pathname.startsWith('/api/t9/rewards/'))return err('PAUSED','奖励未开放',503);
       const rewardReply=await handleT9Reward(routeCtx,dbHandle);
       if(rewardReply)return rewardReply;
       const chestPresaleRes = await handleChestPresaleRoutes(routeCtx);

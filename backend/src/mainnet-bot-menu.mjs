@@ -12,7 +12,7 @@ export function isMainnetPrivate(env,type,handle) {
     handle==='A9_TonBot' && env.A9_TG_BOT_HANDLE?.replace(/^@/,'')===handle &&
     String(env.A9_PUBLIC_ORIGIN).replace(/\/+$/,'')==='https://app.a9.lat';
 }
-export function mainnetMenu({entry,command,safePayload,isEn,blindShop}) {
+export function mainnetMenu({entry,command,safePayload,isEn,blindShop,t9=null}) {
   const t=(zh,en)=>isEn?en:zh;
   const labels={...commands,round:['冲关','Quest'],market:blindShop?['秘境','Realms']:['宝箱商城','Chests'],
     warmup:['预热','Warm-up'],claim:['领奖','Claim'],boxes:['我的秘境','My realms']};
@@ -23,13 +23,14 @@ export function mainnetMenu({entry,command,safePayload,isEn,blindShop}) {
     const first=Object.hasOwn(labels,hint)&&!['start','help','status'].includes(hint)?hint:'round';
     const action=hint.startsWith('assist_ch_') ? t('为好友助力','Help a friend') :
       hint.startsWith('shop_chest_') ? t('查看秘境','View realm') : t('进入','Open ')+label(first);
-    const primary=entry(action,safePayload||'a9_round','success');
+    const primary=entry(action,t9&&safePayload==='t9'?'a9_round':safePayload||'a9_round','success');
     const rows=[['market','vault','orders'],['trade','sell','fusion'],['team','rules','site']];
     // Keep the original invite/assist payload on the primary action. Swap the
     // selected shortcut for Quest instead of showing the same action twice.
     return {replyText:t('A9 · 冲关与战队\n购买订单在金库，交易订单在市场。','A9 · Quest & Squad\nFind purchases in Vault and trades in Market.'),
       inlineKeyboard:[[primary], ...rows.map(row=>row.map(k=> k==='site'
-        ? {text:t('A9 官网','A9 Website'),url:'https://a9.lat'} : tile(k===first?'round':k)))],
+        ? {text:t('A9 官网','A9 Website'),url:'https://a9.lat'} : tile(k===first?'round':k))),
+        ...(t9?[[{text:t('打开 T9','Open T9'),web_app:{url:'https://t9.lat/'}}]]:[])],
       welcomePhoto:'https://a9.lat/share/a9-mainnet-1200x630.png'};
   }
   if (!shortcut(command)) return null;

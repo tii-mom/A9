@@ -813,6 +813,25 @@ function walletMenu() {
     link.insertAdjacentHTML('beforeend',icon('chevronRight',16));
     sheet.append(link);
   }
+  if(settings?.t9Entry==='https://t.me/A9_TonBot?start=t9'){
+    const wallet=me.walletKey;
+    if(me.telegramBound===false){
+      const open=el('a','wallet-option',t('在 A9 小程序关联 T9','Link T9 in the A9 Mini App'));
+      open.href='https://t.me/A9_TonBot?startapp=a9_vault';
+      sheet.append(open);
+    }else{
+      const info=el('p','',t('仅同一 Telegram 账号可用，最长 15 分钟。断开钱包即失效。','Same Telegram account only. Expires in 15 minutes or on disconnect.'));
+      const approve=btn(t('同意关联 T9','Link T9'),async ()=>{
+        const result=await verifiedPost(wallet,'/api/t9/rewards/link',{confirm:true});
+        requireThat(result.entry===settings.t9Entry,'SESSION_CHANGED');
+        const open=el('a','wallet-option',t('前往机器人打开 T9','Open T9 in Telegram'));
+        open.href=result.entry;
+        approve.replaceWith(open);
+        info.textContent=t('已关联 T9','T9 linked');
+      },'wallet-option');
+      sheet.append(info,approve);
+    }
+  }
   const change = btn(t('换一个钱包','Switch wallet'),async ()=>{
     const error = await logout();
     return error || signIn();
