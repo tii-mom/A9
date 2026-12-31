@@ -913,20 +913,23 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 @media(max-width:370px){
  #app .m-page.m-compact .blind-grid .m-limit{grid-area:3/2;justify-self:start}
 }
-/* Give the overview and the odds a shared footprint. Retain hidden, and hide
-   the sizing content from input, focus and accessibility APIs as well. */
-.box-offer:has(#bo-invite){
- display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto
+/* In a short window checkout already scrolls. Don't reserve extra height for a hidden table. */
+@media(min-height:500px){
+ /* Give the overview and the odds a shared footprint. Retain hidden, and hide
+    the sizing content from input, focus and accessibility APIs as well. */
+ .box-offer:has(#bo-invite){
+  display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto
+ }
+ .box-offer:has(#bo-invite)>[role=tabpanel]{grid-area:2/1}
+ .box-offer:has(#bo-invite)>#bo-buy{grid-row:2/4;display:flex;flex-direction:column}
+ .box-offer:has(#bo-invite) .bo-hero{flex:auto}
+ .box-offer:has(#bo-invite)>.bo-back{grid-area:3/1}
+ #modal .box-offer:has(#bo-invite)>:is(#bo-buy,#bo-odds,.bo-back)[hidden]{
+  /* Match the global important [hidden] rule and preserve each row's own display. */
+  display:var(--row-display,flex)!important;visibility:hidden;pointer-events:none
+ }
+ .box-offer>#bo-odds{--row-display:block}
 }
-.box-offer:has(#bo-invite)>[role=tabpanel]{grid-area:2/1}
-.box-offer:has(#bo-invite)>#bo-buy{grid-row:2/4;display:flex;flex-direction:column}
-.box-offer:has(#bo-invite) .bo-hero{flex:auto}
-.box-offer:has(#bo-invite)>.bo-back{grid-area:3/1}
-#modal .box-offer:has(#bo-invite)>:is(#bo-buy,#bo-odds,.bo-back)[hidden]{
- /* Match the global important [hidden] rule and preserve each row's own display. */
- display:var(--row-display,flex)!important;visibility:hidden;pointer-events:none
-}
-.box-offer>#bo-odds{--row-display:block}
 .box-offer [hidden] .bo-art:after{animation-play-state:paused}
 .bo-due,.bo-shared{display:flex;align-items:center;gap:8px;line-height:1.4;font-size:13px;color:var(--muted)}
 .bo-due{margin:0 0 var(--bo-gap);padding-block:4px}

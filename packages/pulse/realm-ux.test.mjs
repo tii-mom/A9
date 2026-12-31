@@ -79,6 +79,13 @@ test('realm overview, keyboard quantity and direct payment summary stay in sync 
   assert.equal(await overview.locator('output').innerText(),'10');
   await preset.press('Home');
   assert.equal(await overview.locator('output').innerText(),'1');
+  await page.setViewportSize({width:568,height:320});
+  assert.equal(await page.locator('#bo-odds').evaluate(e=>e.getClientRects().length),0,
+    'a short screen must not reserve checkout space for inactive odds');
+  await overview.locator('.primary').scrollIntoViewIfNeeded();
+  await overview.locator('.primary').click({trial:true,timeout:2500});
+  await page.setViewportSize({width:320,height:568});
+  assert.equal(await overview.locator('output').innerText(),'1');
   assert.equal(state.requests.some(r=>r.method==='POST'),false);
   assert.deepEqual(state.submissions,[]);
   assert.deepEqual(errors,[]);
