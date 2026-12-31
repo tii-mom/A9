@@ -306,9 +306,11 @@ for(const [surface,lang,width,height] of [['web','zh',1380,1000],['mini','zh',39
       const overview=modal.locator('#bo-buy');
       assert.doesNotMatch(await overview.locator('.bo-hero').innerText(),/%/);
       assert.match(await overview.locator('.bo-pricing').innerText(),/0\.06 GRAM/);
-      assert.ok(await overview.locator('.realm-earn strong').isVisible());
-      assert.ok(await overview.locator('.make-poster').isVisible());
-      const share=new URL(await overview.locator('.realm-send').getAttribute('href'));
+      const invite=modal.locator('#bo-invite');
+      assert.equal(await overview.locator('.realm-share,.realm-earn,.make-poster').count(),0);
+      assert.doesNotMatch(await overview.innerText(),/邀请|分享|Invite|Share|Telegram/i);
+      assert.equal(await invite.isVisible(),false);
+      const share=new URL(await invite.locator('.realm-send').getAttribute('href'));
       assert.equal(share.origin+share.pathname,'https://t.me/share/url');
       assert.equal(share.searchParams.get('url'),chestLink({surface:'mini',code:'CAND01',skuId:sku.skuId}));
       const fit=async view=>{
@@ -318,6 +320,17 @@ for(const [surface,lang,width,height] of [['web','zh',1380,1000],['mini','zh',39
       await modal.locator('.box-pick').getByRole('button',{name:'10',exact:true}).click();
       if (sku.tier==='bronze') await capture('overview');
       await fit('purchase');
+      await modal.locator('#bo-tab-buy').press('End');
+      assert.ok(await invite.locator('.realm-earn strong').isVisible());
+      assert.ok(await invite.locator('.make-poster').isVisible());
+      assert.equal(await overview.isVisible(),false);
+      assert.equal(await modal.locator('button.primary.wide:visible').count(),0);
+      assert.deepEqual(await invite.locator('.realm-card').allTextContents(),
+        state.config.questCards.chestReferralDrops[sku.skuId].map(c=>c.tier+' × '+c.count));
+      await fit('invite');
+      if (sku.tier==='bronze') await capture('invite');
+      await modal.locator('#bo-tab-invite').press('Home');
+      assert.equal(await overview.locator('output').innerText(),'10');
       assert.equal(await modal.locator('.blind-odds').isVisible(),false);
       await modal.locator('#bo-tab-odds').click();
       assert.ok(await modal.locator('.blind-odds').isVisible());
@@ -421,15 +434,18 @@ for (const surface of ['web','mini']) {
     assert.deepEqual(orders(),[]);
     assert.equal(await overview.locator('.realm-send,.realm-link').count(),0);
     await overview.getByRole('button',{name:'5',exact:true}).click();
-    await overview.getByRole('button',{name:'登录分享'}).click();
-    await overview.locator('.realm-link').waitFor();
+    const invite=sheet.locator('#bo-invite');
+    await sheet.locator('#bo-tab-invite').click();
+    await capture('invite-guest');
+    await invite.getByRole('button',{name:'登录分享'}).click();
+    await invite.locator('.realm-link').waitFor();
     await capture('member');
     assert.equal(await sheet.locator('#modal-title').innerText(),sku.zh);
-    assert.equal(await overview.locator('.box-pick output').innerText(),'5');
-    await overview.locator('.realm-link').click();
+    assert.equal(await overview.locator('.box-pick output').textContent(),'5');
+    await invite.locator('.realm-link').click();
     const own=type=>chestLink({surface:type,code:'CAND01',skuId:sku.skuId});
     assert.equal(await page.evaluate(()=>window.copied),own('web'));
-    const sender=overview.locator('.realm-send');
+    const sender=invite.locator('.realm-send');
     const tg=await sender.getAttribute('href');
     if (mini) {
       await sender.click();
@@ -438,11 +454,15 @@ for (const surface of ['web','mini']) {
       assert.equal(await sender.getAttribute('target'),'_blank');
     }
     assert.equal(new URL(tg).searchParams.get('url'),own('mini'));
-    assert.equal(await overview.locator('.realm-copy-note').innerText(),'邀请链接已复制');
+    assert.equal(await invite.locator('.realm-copy-note').innerText(),'邀请链接已复制');
     await page.evaluate(()=>{window.refuseCopy=true;});
-    await overview.locator('.realm-link').click();
-    assert.equal(await overview.locator('textarea').inputValue(),own('web'));
-    await overview.locator('.realm-copy-note button').click();
+    await invite.locator('.realm-link').click();
+    assert.equal(await invite.locator('textarea').inputValue(),own('web'));
+    await invite.locator('.realm-copy-note button').click();
+    await sheet.locator('.bo-back').click();
+    assert.equal(await overview.locator('.box-pick output').innerText(),'5');
+    assert.equal(await sheet.locator('#bo-tab-buy').getAttribute('aria-selected'),'true');
+    await capture('purchase');
     assert.deepEqual(state.requests.filter(r=>r.path==='/api/referral/attribution').map(r=>r.body),[{ref:'INV123'}]);
     assert.deepEqual(orders(),[]);
     assert.deepEqual(state.submissions,[]);
@@ -465,7 +485,10 @@ test('Web purchase login keeps the selected realm, shows sharing and never pays 
   const panel=page.locator('#modal[open] #bo-buy');
   await panel.locator('button.primary.wide').click();
   await page.locator('[data-wallet][data-linked]').waitFor();
-  assert.equal(await panel.locator('.realm-link').count(),1,await panel.innerText());
+  assert.equal(await panel.locator('.realm-link').count(),0);
+  assert.equal(await page.locator('#bo-tab-buy').getAttribute('aria-selected'),'true');
+  await page.locator('#bo-tab-invite').click();
+  await page.locator('#bo-invite .realm-link').waitFor();
   assert.equal(await page.locator('#modal-title').innerText(),sku.zh);
   assert.equal(state.requests.some(r=>r.method==='POST' && r.path.startsWith('/api/presale/')),false);
   assert.deepEqual(state.submissions,[]);

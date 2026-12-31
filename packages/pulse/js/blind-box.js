@@ -15,7 +15,9 @@ export function pickQuantity(t,initial,onChange) {
   const picker=document.createElement('fieldset');
   picker.className='box-pick';
   const label=document.createElement('legend');
-  label.textContent=t('购买数量 · 每单最多 10 个','Quantity · up to 10 per order');
+  const limit=document.createElement('span');
+  limit.textContent=t('每单最多 10 个','Max 10 per order');
+  label.append(t('购买数量','Quantity'),limit);
   picker.append(label);
   let current=initial;
   const step=(text,delta,aria)=>{

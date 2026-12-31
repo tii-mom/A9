@@ -74,28 +74,42 @@ export function ruleItem(title,hint,body) {
     <div class="reading-body">${body}</div></details>`;
 }
 
+const offerTab=(key,label)=>`<button type="button" role="tab" id="bo-tab-${key}" aria-controls="bo-${key}"
+  aria-selected="${key==='buy'}" tabindex="${key==='buy'?0:-1}">${label}</button>`;
+const panel=(key,body)=>`<div id="bo-${key}" role="tabpanel" aria-labelledby="bo-tab-${key}"${key==='buy'?'':' hidden'}>${body}</div>`;
+
+// Called only for a current, purchasable realm, before the tab handlers bind.
+export function addInviteTab(modal,t) {
+  const offer=modal.querySelector('.box-offer');
+  if (!offer) return;
+  offer.querySelector('.bo-tabs').insertAdjacentHTML('beforeend',offerTab('invite',t('邀请奖励','Invite')));
+  offer.querySelector('.bo-back').insertAdjacentHTML('beforebegin',panel('invite',''));
+  return offer.querySelector('#bo-invite');
+}
+
 export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',recipient='',alert=''}={}) {
-  const tabs=[['buy',t('概览','Overview')],['odds',t('奖励概率','Odds')],['rules',t('规则','Rules')]];
-  if (billing) tabs.push(['bill',t('付款说明','Payment')]);
-  const panel=(key,body)=>`<div id="bo-${key}" role="tabpanel" aria-labelledby="bo-tab-${key}"${key==='buy'?'':' hidden'}>${body}</div>`;
+  const tabs=[['buy',t('概览','Overview')],['odds',t('概率','Odds')],['rules',t('规则','Rules')]];
+  if (billing) tabs.push(['bill',t('付款','Payment')]);
   const main=`${alert}<div class="bo-hero buy-total" data-metal="${sku.tier}">
+      <div class="bo-range">
+        <span>${t('单个奖励范围','Rewards per realm')}</span>
+        <b>${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} <small>A9</small></b>
+        <span class="bo-unit">${raw(sku.priceNano)} GRAM${t(' / 个',' each')}</span>
+      </div>
       <span class="bo-art"><span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${sku.tier}" aria-hidden="true"></span></span>
-      <div><span>${t('单个保底 · 最高','Per realm · Min / max')}</span>
-        <b>${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} <small>A9</small></b></div>
     </div>
     <div class="box-cost">
       <div class="bo-pricing">
         <div><span class="bo-price">${t('单价','Unit price')}</span><b>${raw(sku.priceNano)} GRAM</b></div>
-        <div><span>${t('发货费 · 每单一次','Delivery per order')}</span><b>${raw(sku.deliveryFeeNano)} GRAM</b></div>
+        <div><span>${t('发货费（每单）','Delivery per order')}</span><b>${raw(sku.deliveryFeeNano)} GRAM</b></div>
+        ${recipient}
       </div>
-      ${recipient}
-      <div class="bo-note">${icon('vault',16)}<span>${demo?t('存入金库，每次免费开 1 个。模拟免网络费。','Sent to your Vault. Open one at a time for free. No demo network fee.'):t('确认收款后入库，每次免费开 1 个。付款不可撤销。','Stored on payment confirmation. Open one at a time for free. Payment is final.')}</span></div>
+      <div class="bo-note">${icon('vault',16)}<span>${demo?t('存入金库，每次免费开 1 个。模拟免网络费。','Sent to your Vault. Open one at a time for free. No demo network fee.'):t('收款后入库，逐个免费开。付款不可撤销。','Stored on payment. Free to open one by one. Sales are final.')}</span></div>
       ${notice}
       ${action}
     </div>`;
   return `<div class="box-offer${demo?' bo-demo':' m-live-detail'}${billing?' direct-detail':''}">
-    <div class="bo-tabs" role="tablist" aria-label="${t('秘境详情','Realm details')}">${tabs.map(([key,label],i)=>
-      `<button type="button" role="tab" id="bo-tab-${key}" aria-controls="bo-${key}" aria-selected="${!i}" tabindex="${i?-1:0}">${label}</button>`).join('')}</div>
+    <div class="bo-tabs" role="tablist" aria-label="${t('秘境详情','Realm details')}">${tabs.map(([key,label])=>offerTab(key,label)).join('')}</div>
     ${panel('buy',main)}
     ${panel('odds',outcomes(sku,t))}
     ${panel('rules',rules(sku,t,tiers))}
@@ -110,12 +124,15 @@ export function bindBoxTabs(modal) {
   const tabs=[...offer.querySelectorAll('[role=tab]')];
   const back=offer.querySelector('.bo-back');
   function select(next) {
+    // Anchor the tab bar to the overview, even on a shorter invitation panel.
+    if (!next) offer.style.removeProperty('--overview-height');
+    else if (back.hidden) offer.style.setProperty('--overview-height',offer.offsetHeight+'px');
     tabs.forEach((tab,i)=>{
       tab.setAttribute('aria-selected',String(i===next));
       tab.tabIndex=i===next ? 0 : -1;
       offer.querySelector('#'+tab.getAttribute('aria-controls')).hidden=i!==next;
     });
-    if (next!==2) offer.querySelectorAll('#bo-rules details[open]').forEach(item=>{item.open=false;});
+    if (tabs[next].id!=='bo-tab-rules') offer.querySelectorAll('#bo-rules details[open]').forEach(item=>{item.open=false;});
     back.hidden=next===0;
     modal.scrollTop=0;
     tabs[next].focus({preventScroll:true});
@@ -139,7 +156,7 @@ export function bindBoxQuote(modal,t,pricing,initial,onChange) {
   function update(value) {
     quantity=value;
     const quote=boxQuote(pricing,quantity);
-    line.textContent=raw(pricing.priceNano)+' × '+value+t(' 个','');
+    line.textContent=t('小计','Subtotal')+' · '+raw(pricing.priceNano)+' × '+value;
     const subtotal=raw(quote.priceNano);
     line.nextElementSibling.textContent=subtotal.replace(/\.\d$/,'$&0')+' GRAM';
     onChange(quote,value);

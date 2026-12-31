@@ -6,7 +6,7 @@ import {boxShelf,checkedBoxes,closeBoxes} from '../js/box-shelf.js';
 import {deliveryObserver,expandDelivery,renderDelivery} from './delivery.js';
 import {workbench,element as el,billRow} from './workbench.js';
 import {panel,newbieReceipt,chestReceipt,showNewbie,showFreeChest,showFusion,showReceipt,nextFusion,shareableSku,receiptSku,receiptCards} from './milestones.js';
-import {boxOffer,bindBoxQuote,outcomes,ruleItem} from '../js/box-offer.js';
+import {boxOffer,bindBoxQuote,outcomes,addInviteTab} from '../js/box-offer.js';
 import {buySummary,boxRisk} from '../js/live-market.js';
 import {openPoster} from './poster.js';
 import {supplyPanel} from './supply.js';
@@ -19,7 +19,7 @@ import {manualSafariReturn} from './return-policy.js';
 import {readTelegramInitData, readTelegramStartParam, botDestination, readLaunch, buildInviteLinks, chestLink, teamInvite} from './launch.js';
 import {reports,reportLink,teamIssue} from './team.js';
 import {raw,fullAmount,a9Display,a9Line,overview} from '../js/money.js';
-import {bindSheet,icon,illuminate} from '../js/primitives.js';
+import {bindSheet,cardFace,icon,illuminate} from '../js/primitives.js';
 import {walletButton, connectionFeedback, showAmount} from './controls.js';
 import {dashboard, priceStatus, guide, guidePool, pricePanel, questFrame, resources} from './dashboard.js';
 import {about, reference, foldedReference, bindReferenceIcons} from './verification.js';
@@ -593,6 +593,7 @@ function mountOffers(app,data,openChest) {
   if (!sku || document.querySelector('dialog[open]')) return;
   if (resume && (!me || Date.now()>=resume.until || !available(sku,data.config))) return;
   openChest(id,recover,resume?.quantity);
+  if (resume?.invite && !recover) document.querySelector('#modal[open] #bo-tab-invite')?.click();
   if (__A9_DIRECT_CHECKOUT_V1__) document.querySelector('#direct-recovery')?.remove();
 }
 
@@ -707,7 +708,7 @@ async function connect(payload) {
     throw error;
   }
 }
-async function signIn(skuId,quantity) {
+async function signIn(skuId,quantity,invite=false) {
   if (me || signingIn || leaving) return;
   signingIn = true;
   resumeVersion++;
@@ -715,13 +716,13 @@ async function signIn(skuId,quantity) {
   client.clear();
   try {
     connectionFeedback(t,true);
-    return await login(skuId,quantity);
+    return await login(skuId,quantity,invite);
   } finally {
     signingIn = false;
     connectionFeedback(t,false);
   }
 }
-async function login(skuId,quantity) {
+async function login(skuId,quantity,invite) {
   const here = visit;
   const until = Date.now()+300000;
   await provider();
@@ -751,7 +752,7 @@ async function login(skuId,quantity) {
   signedOut = false;
   suspended = document.hidden;
   me = user;
-  if (skuId && here===visit && Date.now()<until) returnSku={id:skuId,until,quantity};
+  if (skuId && here===visit && Date.now()<until) returnSku={id:skuId,until,quantity,invite};
   render();
   document.querySelector('#header [data-linked]')?.classList.add('wallet-arrived');
   // Referral attribution never delays or blocks sign-in: submit once in the
@@ -2705,7 +2706,7 @@ function directDetail(sku, config, pricing, t) {
     const payer=me?.walletKey ? shortWallet(me.walletKey) : t('连接后由本人确认','Confirm after connecting');
     const fault=pricing.userFaultFeeNano;
     return boxOffer({...sku,...pricing},t,config.questCards?.tiers,{
-      recipient:`<div class="bo-recipient">${detailRow(t('收款方','Recipient'),recipientText)}</div>`,
+      recipient:detailRow(t('收款方','Recipient'),recipientText),
       notice:boxRisk(config,t),
       action:'<p class="m-final" role="status"></p>',
       billing:`<div class="bo-copy">
@@ -2716,8 +2717,8 @@ function directDetail(sku, config, pricing, t) {
         ${detailRow(t('退款扣费','Refund fee'),refund)}
         ${fault==null?'':detailRow(t('用户原因扣费','User error fee'),raw(fault)+' GRAM')}
         <p>${t('退款只扣一项。仅因本人操作退款时，按较高一项扣费。','One fee applies. Only refunds caused by your action use the higher fee.')}</p></div>
-        <p>${t('付款前核对钱包、网络、金额、收款方、备注和有效期。','We recheck wallet, network, amount, recipient, memo and expiry.')}</p>
-        <p class="pay-hold">${t('待确认时保留原单，不自动撤单、解锁或重复付款。','While pending, no automatic cancellation, unlock or repeat payment.')}</p>
+        <p>${t('付款前请核对双方钱包、网络、金额、备注和有效期。','We recheck wallet, network, amount, recipient, memo and expiry.')}</p>
+        <p class="pay-hold">${t('待确认时保留原单，不自动撤单或解锁。请勿重复付款。','While pending, no automatic cancellation, unlock or repeat payment.')}</p>
       </div>`,
     });
   }
@@ -2777,25 +2778,34 @@ function quantityControl(modal,sku,pricing,onChange=()=>{},initial=1) {
 // The invitation contains only the selected SKU and the signed-in user's public code.
 // Opening either link previews the offer. A purchase still needs its own confirmation.
 function realmReferral(modal,sku,config,selection) {
-  const overview=modal.querySelector('#bo-buy');
-  if (!overview) return;
+  const panel=addInviteTab(modal,t);
+  if (!panel) return;
   const reward=referralDrops(config,sku.skuId);
-  const row=el('div','realm-share');
-  const info=el('div','realm-earn');
   if (reward) {
-    info.append(el('span','',t('邀请奖励','Invite reward')),inviteReward(sku,config,reward));
-    const rules=modal.querySelector('#bo-rules .reading-list');
-    rules?.insertAdjacentHTML('beforeend',ruleItem(t('邀请奖励','Invite rewards'),t('每个秘境','Per realm'),rewardTerms()));
-  } else info.textContent=t('分享秘境','Share realm');
-  row.append(info);
-  overview.append(row);
+    const banner=el('div','realm-earn');
+    const info=el('div','');
+    info.append(el('span','',t('好友每购 1 个，你可得','Your reward per realm purchased')),inviteReward(sku,config,reward));
+    const art=el('div','realm-gift');
+    art.setAttribute('aria-hidden','true');
+    // Use the verified referral cards only. The buyer's odds and card values are unrelated.
+    for (const {tier,count} of config.questCards.chestReferralDrops[sku.skuId]) {
+      const sample=cardFace(tier,0n,true);
+      art.insertAdjacentHTML('beforeend',sample.repeat(Math.min(count,2)));
+      if (art.childElementCount>=2) break;
+    }
+    banner.append(info,art);
+    panel.append(banner,el('p','realm-terms',rewardTerms()));
+  } else panel.append(el('p','realm-terms',t('分享同款秘境','Share this realm')));
+  const row=el('div','realm-share');
+  panel.append(row);
   if (!me) {
-    const login=el('button','btn',t('登录分享','Sign in to share'));
+    const login=el('button','btn primary',t('登录分享','Sign in to share'));
+    login.insertAdjacentHTML('afterbegin',icon('share',18));
     login.type='button';
     login.onclick=()=>run(()=>{
       if (me || !modal.open || !login.isConnected) return;
       modal.close();
-      return signIn(sku.skuId,selection.quantity);
+      return signIn(sku.skuId,selection.quantity,true);
     });
     row.dataset.awaitShare=sku.skuId;
     row.append(login);
@@ -2818,7 +2828,8 @@ function signedRealmActions(row,sku) {
   }
   const current=()=>me?.walletKey===walletKey && me.referralCode===referralCode &&
     !leaving && !suspended && !document.hidden && modal.open && row.isConnected;
-  const send=el('a','btn realm-send','Telegram');
+  const send=el('a','btn primary realm-send',t('分享到 Telegram','Share on Telegram'));
+  send.insertAdjacentHTML('afterbegin',icon('send',18));
   send.setAttribute('aria-label',t('分享到 Telegram','Share on Telegram'));
   send.href='https://t.me/share/url?url='+encodeURIComponent(telegram)+'&text='+encodeURIComponent('A9 · '+t(sku.zh,sku.en));
   send.target='_blank';
@@ -2836,17 +2847,13 @@ function signedRealmActions(row,sku) {
   notice.setAttribute('role','status');
   const copy=el('button','btn realm-link',t('复制链接','Copy link'));
   copy.type='button';
+  copy.insertAdjacentHTML('afterbegin',icon('link',17));
   copy.title=t('复制邀请链接','Copy invite link');
   copy.setAttribute('aria-label',copy.title);
   copy.onclick=()=>copyWalletField(copy,web,current,notice,t('邀请链接','Invite link'));
   row.append(send,copy);
-  const poster=posterButton(sku);
-  if (poster) {
-    poster.title=poster.textContent;
-    poster.setAttribute('aria-label',poster.title);
-    poster.replaceChildren(poster.querySelector('svg'));
-    row.append(poster);
-  }
+  const poster=posterButton(sku,t('邀请海报','Poster'));
+  if (poster) row.append(poster);
   row.append(notice);
 }
 function legacyChest(sku,modal,config,render,reward,initial=1) {
@@ -2928,10 +2935,10 @@ function directChest(sku,modal,config,render,reward,initial=1) {
     if (locked) return;
     const wallet=currentWallet(), connected=directConnected(wallet);
     button.textContent=connected ? t('立即购买 · '+amountLabel,'Buy now · '+amountLabel)
-      : t('连接钱包，继续购买 · '+amountLabel,'Connect wallet to continue · '+amountLabel);
-    status.textContent=connected ? t('钱包已连接，付款需在钱包内确认。','Wallet connected. Confirm payment in your wallet.')
+      : t('连接钱包，继续购买 · '+amountLabel,'Connect wallet · '+amountLabel);
+    status.textContent=connected ? t('付款需本人在钱包确认','Payment requires wallet confirmation')
       : wallet ? t('已登录。连接钱包后仍须本人确认付款。','Signed in. Connect your wallet and confirm payment.')
-      : t('先连接钱包登录。付款仍需本人确认。','Connect your wallet to sign in. Payment requires separate confirmation.');
+      : t('连接后仍需在钱包中确认付款','Confirm payment separately in your wallet');
   }
   const button = btn('',async ()=>{
     if (locked) return;

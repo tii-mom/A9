@@ -1028,38 +1028,48 @@ nav:has(>.nav-glide) a[aria-current]:after{content:none}
 #modal .sheet:has(.box-offer) .sheet-head{position:relative;top:auto;padding-block:16px 0;margin-bottom:9px}
 #modal .box-offer [hidden]{display:none}
 .box-offer{line-height:1.4;font-variant-numeric:tabular-nums}
-.bo-tabs{display:flex;align-items:center;border-bottom:1px solid var(--line);gap:24px;margin-bottom:var(--bo-gap)}
-.bo-tabs button{flex:none;position:relative;min-height:42px;color:var(--muted);font-weight:500;font-size:14px;padding:0 2px}
-.bo-tabs [aria-selected=true]{color:var(--ink);font-weight:600}
-.bo-tabs [aria-selected=true]::after{content:"";position:absolute;inset:auto 0 -1px;height:2px;border-radius:2px;background:var(--accent)}
+/* Keep each detail tab visible, including the fifth one on direct checkout. */
+.bo-tabs{display:flex;align-items:stretch;gap:2px;border-bottom:1px solid var(--line);margin:0 0 var(--bo-gap)}
+.bo-tabs button{flex:1 0 auto;position:relative;min-height:44px;color:var(--muted);font-size:14px;padding:0 3px;white-space:nowrap}
+.bo-tabs [aria-selected=true]{color:var(--accent)}
+.bo-tabs [aria-selected=true]::after{content:"";position:absolute;inset:auto 20% -1px;height:3px;border-radius:3px;background:currentColor}
 .box-offer [role=tabpanel]{min-width:0}
+.box-offer:has(#bo-invite){
+ display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;
+ min-height:min(var(--overview-height,0px),calc(100dvh - 100px))
+}
 #modal .box-offer .bo-hero{
-  display:grid;grid-template-columns:31% 1fr;align-items:center;position:relative;isolation:isolate;
-  padding:8px 10px 8px 3px;gap:10px;min-height:100px;margin:0;border:0;border-radius:19px;
-  background:radial-gradient(ellipse 63% 172% at 12% 0,color-mix(in srgb,var(--metal) 21%,transparent),transparent 83%),var(--well);
-  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--metal) 18%,var(--line))
+ display:grid;grid-template-columns:minmax(0,1fr) 34%;align-items:center;position:relative;isolation:isolate;
+ padding:8px 8px 8px 17px;gap:2px;min-height:106px;margin:0;border:0;border-radius:18px;
+ background:radial-gradient(ellipse 48% 120% at 84% 63%,color-mix(in srgb,var(--metal) 27%,transparent),transparent),
+   linear-gradient(120deg,var(--well),color-mix(in srgb,var(--metal) 8%,var(--well)));
+ box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--metal) 26%,var(--line))
 }
 .bo-art{display:grid;place-items:center;position:relative}
 .bo-art::before{content:"";position:absolute;width:82%;height:19%;bottom:7%;border-radius:50%;
-  border:1px solid color-mix(in srgb,var(--metal) 44%,transparent);box-shadow:0 0 17px color-mix(in srgb,var(--metal) 17%,transparent),inset 0 0 10px #0002}
-#modal .bo-art .m-chest-art{display:block;width:min(100%,120px);min-height:0;aspect-ratio:6/5;filter:drop-shadow(0 6px 5px #0004)}
-#modal .bo-hero>div{display:grid;justify-items:start;min-width:0;gap:4px}
-#modal .bo-hero>div span{color:var(--muted);font-size:12px}
-#modal .bo-hero b{font-size:clamp(16px,4.95vw,22px);line-height:1.22;font-weight:620;letter-spacing:-.04em;white-space:nowrap}
-#modal .bo-hero b small{font-size:.72em;letter-spacing:0;color:var(--ink)}
-.bo-hero em{font-size:13px;font-style:normal;color:var(--accent);font-weight:550}
-.box-offer .box-pick{margin-top:var(--bo-gap);gap:7px}
-.box-offer .box-pick legend{font-size:13px;margin-bottom:8px}
-.box-offer .box-pick button{border-radius:13px;min-height:44px}
-.box-offer .box-pick output{text-align:center}
-.bo-pricing{display:grid;gap:6px;margin-top:var(--bo-gap)}
-.bo-pricing>div,#modal .bo-recipient .buy-line{display:flex;gap:5px;justify-content:space-between;align-items:baseline;color:var(--muted);font-size:14px}
-.bo-pricing b,#modal .bo-recipient strong{font-weight:550;color:var(--ink)}
-#modal .bo-recipient .buy-line{margin-top:6px}
-.bo-note{display:flex;align-items:center;gap:7px;border-top:1px solid var(--line);margin-top:var(--bo-gap);padding-top:12px;color:var(--muted);font-size:13px}
-.bo-note svg{color:var(--accent)}
-.bo-risk,.box-offer .box-cost .m-final{margin:5px 0 0;font-size:12px;line-height:1.4}
-.box-offer .box-cost .m-final[role=status]{color:var(--muted);font-weight:400}
+ border:1px solid color-mix(in srgb,var(--metal) 44%,transparent);box-shadow:0 0 17px color-mix(in srgb,var(--metal) 17%,transparent),inset 0 0 10px #0002}
+#modal .bo-art .m-chest-art{display:block;width:min(100%,132px);min-height:0;aspect-ratio:6/5;filter:drop-shadow(0 6px 6px #0004)}
+#modal .bo-hero .bo-range{display:grid;justify-items:start;gap:4px;text-align:left;min-width:0;z-index:1;font-size:13px;color:var(--muted)}
+#modal .bo-range b{font-size:clamp(15px,4.85vw,22px);line-height:1.25;letter-spacing:-.04em;white-space:nowrap;color:var(--ink)}
+#modal .bo-range b small{font-size:.68em;letter-spacing:0}
+#modal .bo-range .bo-unit{font-weight:550;color:var(--ink)}
+.box-offer .box-pick{margin-top:var(--bo-gap);gap:6px}
+.box-offer .box-pick legend{width:100%;font-size:14px;margin-bottom:9px;color:var(--ink);font-weight:550}
+.box-offer .box-pick legend span{float:right;font-size:12px;font-weight:450;color:var(--muted);line-height:1.65}
+.box-offer .box-pick button{min-height:44px}
+.box-offer .box-pick output{text-align:center;background:var(--well);align-self:stretch;align-content:center;margin-inline:-6px;font-size:18px}
+#modal .box-offer .box-pick button:first-of-type{border-radius:12px 0 0 12px}
+#modal .box-offer .box-pick button:nth-of-type(2){border-radius:0 12px 12px 0}
+.box-offer .box-pick button:not([aria-pressed]){background:var(--well);font-size:20px;font-weight:500}
+.box-offer .box-pick button:not([aria-pressed]):disabled{opacity:1;color:color-mix(in srgb,var(--muted) 40%,transparent)}
+.box-offer .box-pick button[aria-pressed=false]{background:none;box-shadow:inset 0 0 0 1px var(--edge)}
+.bo-pricing{display:grid;gap:8px;margin-top:var(--bo-gap);padding-block:var(--bo-gap);border-block:1px solid var(--line)}
+#modal .bo-pricing>div{display:flex;gap:6px;justify-content:space-between;align-items:baseline;color:var(--muted);font-size:14px;margin:0;line-height:1.36}
+#modal .bo-pricing :is(b,strong){font-weight:550;color:var(--ink)}
+.bo-note{display:flex;align-items:center;gap:6px;margin-top:var(--bo-gap);color:var(--muted);font-size:13px}
+.bo-note svg{color:var(--accent);flex:none}
+.bo-risk,.box-offer .box-cost .m-final{margin:6px 0 0;font-size:12px;line-height:1.45}
+.box-offer .box-cost .m-final[role=status]{color:var(--muted);font-weight:400;text-align:center}
 .bo-risk{color:var(--risk)}
 #modal .box-offer .btn.wide,#modal .box-offer .bo-back{width:100%;margin-top:var(--bo-gap);line-height:1.26;min-height:49px;white-space:normal;padding:10px}
 #modal .box-offer .bo-back{min-height:42px}
@@ -1080,24 +1090,32 @@ nav:has(>.nav-glide) a[aria-current]:after{content:none}
 @media(max-width:370px),(max-height:685px){
  #modal:has(.box-offer){--bo-gap:10px;--pad:14px}
  #modal .sheet:has(.box-offer) .sheet-head{padding-top:12px;margin-bottom:1px}
- #modal .box-offer .bo-hero{min-height:78px;grid-template-columns:28% 1fr;gap:7px;padding-block:6px}
- #modal .bo-hero>div{gap:2px}
- #modal .bo-hero b{font-size:clamp(15px,4.8vw,19px)}
- .box-offer .box-pick{gap:5px}
+ #modal .box-offer .bo-hero{min-height:80px;grid-template-columns:minmax(0,1fr) 30%;padding:6px 5px 6px 11px}
+ #modal .bo-hero .bo-range{gap:2px;font-size:12px}
  .box-offer .box-pick button{min-height:40px}
- .box-offer .box-pick legend{margin-bottom:5px}
- .bo-tabs{gap:16px}
- .bo-tabs button{font-size:13px;min-height:37px}
- .bo-pricing{gap:4px}
- .bo-pricing>div,#modal .bo-recipient .buy-line{font-size:13px}
- .bo-note{font-size:12px;padding-top:7px}
+ .box-offer .box-pick legend{margin-bottom:5px;font-size:13px}
+ .bo-tabs button{font-size:13px;min-height:38px;padding:0 1px}
+ #modal .bo-pricing>div{font-size:13px}
+ .bo-note{font-size:12px}
  #modal .box-offer .btn.wide{min-height:44px}
  #modal .box-offer .blind-odds :is(th,td){font-size:12px;padding:4px 0}
  #modal .box-offer .blind-odds table{margin-block:6px}
  #modal .box-offer .bo-copy{font-size:12px;gap:7px;line-height:1.4}
  #modal .box-offer .bo-example :is(h3,.bill-row,p){font-size:12px;line-height:1.32}
- #modal .box-offer .referral-strip{margin:7px 0;padding:7px;gap:5px}
- #modal .box-offer .referral-strip small{font-size:12px;line-height:1.28}
+ #modal .box-offer .bo-hero .m-chest-art{max-width:95px}
+}
+@media(max-height:600px){
+ #modal:has(.box-offer){--bo-gap:7px}
+ #modal .sheet:has(.box-offer) .sheet-head{padding-top:7px}
+ .bo-tabs button{min-height:36px}
+ #modal .bo-pricing>div{font-size:12px}
+ #modal .box-offer .btn.wide{padding:6px 10px}
+ .box-offer .bo-note,.box-offer .bo-risk,.box-offer .box-cost .m-final{font-size:12px;line-height:1.28;margin-top:5px}
+}
+@media(max-width:350px){
+ .bo-tabs:lang(en) button{font-size:12px}
+ .box-offer .box-pick{gap:4px}
+ .box-offer .box-pick output{margin-inline:-4px}
 }
 
 

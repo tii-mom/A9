@@ -677,23 +677,32 @@ button.btn.disconnect{color:#ff8383}
  .chest-offer .referral-strip .realm-tier:after{display:none}
 }
 
-/* One offer at a time. Keep invite actions separate from the payment control. */
-#modal .realm-share{
- display:flex;align-items:center;flex-wrap:wrap;gap:6px;
- margin-top:var(--bo-gap);border-top:1px solid var(--line);padding-top:9px;
- font-size:12px;color:var(--muted)
+/* Referral rewards use the inviter's card artwork, independent of the prize table. */
+#bo-invite:has(.realm-earn){display:grid;grid-template-rows:1fr auto auto}
+#bo-invite .realm-earn{
+ display:grid;grid-template-columns:minmax(0,1fr) 34%;align-items:center;
+ gap:10px;overflow:hidden;min-height:132px;padding:16px 20px;border-radius:18px;
+ background:radial-gradient(ellipse 54% 114% at 86% 55%,color-mix(in srgb,var(--green) 18%,transparent),transparent),var(--well);
+ box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--green) 15%,var(--line))
 }
-.realm-earn{display:grid;gap:2px;margin-inline-end:auto;line-height:1.32}
-.realm-earn strong{display:flex;align-items:center;gap:4px;color:var(--ink);font-size:14px}
-#modal .realm-share .btn{width:auto;min-height:40px;border-radius:14px;margin:0;padding:0 11px;font-size:13px;line-height:1.2}
-#modal .realm-share .realm-send{color:var(--accent)}
-#modal .realm-share .make-poster{width:40px;padding:0}
+.realm-earn>div:first-child{display:grid;gap:10px;justify-items:start;font-size:14px;color:var(--muted)}
+.realm-earn strong{line-height:1;display:flex}
+.realm-earn .realm-card{font-size:26px;gap:9px;background:transparent;padding:0;box-shadow:none}
+.realm-earn .realm-tier{font-size:19px;width:38px;height:46px;border-radius:7px}
+.realm-gift{display:grid;place-items:center}
+.realm-gift .pass{grid-area:1/1;width:min(77%,90px);transform:rotate(8deg);box-shadow:0 6px 15px #0006}
+.realm-gift .pass:has(+.pass){transform:translateX(-17%) rotate(-12deg)}
+.realm-gift .pass+.pass{transform:translateX(19%) rotate(11deg)}
+#modal .realm-terms{margin:12px 2px var(--bo-gap);font-size:13px;line-height:1.55;color:var(--muted)}
+.realm-share{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+#modal .realm-share .btn{min-width:0;min-height:46px;margin:0;gap:6px;font-size:14px;padding:8px;line-height:1.3;border-radius:14px}
+#modal .realm-share .primary{grid-column:1/-1;font-size:15px;min-height:49px}
+#modal .realm-share .realm-link:not(:has(+.make-poster)){grid-column:1/-1}
 .realm-copy-note:empty{display:none}
-.realm-copy-note{display:flex;align-items:center;gap:5px;flex-wrap:wrap;width:100%;color:var(--accent)}
+.realm-copy-note{grid-column:1/-1;display:flex;align-items:center;justify-content:center;gap:5px;flex-wrap:wrap;color:var(--accent);font-size:13px}
 .realm-copy-note .circle{margin-inline-start:auto}
 .realm-copy-note textarea{width:100%;padding:8px;font-size:16px;overflow-wrap:anywhere;color:var(--ink);background:var(--bg)}
-@media(max-width:375px){
- #modal .realm-share{gap:4px}
- #modal .realm-share .btn{padding-inline:6px;font-size:12px}
- #modal .realm-share .make-poster{width:34px}
+@media(max-height:600px),(max-width:350px){
+ #bo-invite .realm-earn{padding:12px 16px;min-height:112px}
+ #modal .realm-terms{font-size:12px}
 }

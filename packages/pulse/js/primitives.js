@@ -2,6 +2,7 @@ import { icon as originalIcon } from './icons.js';
 import {views} from '../box-film/plate.js';
 import { a9Markup } from './money.js';
 const custom = {
+  send:'<path d="M21 3 3 10.4l7.7 2.9L14 21l7-18Z"/><path d="M10.7 13.3 21 3"/>',
   book: '<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>',
   share:'<path d="M12 3v12m-5-7 5-5 5 5M5 11H3v10h18V11h-2"/>',
   download:'<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>',
