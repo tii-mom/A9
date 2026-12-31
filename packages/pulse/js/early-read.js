@@ -53,6 +53,14 @@
     Object.assign(art, {rel:'preload', as:'image', type:'image/webp', fetchPriority:'high',
       href:transactionArt || './foil/crystal.webp'});
     document.head.append(art);
+    // The three crops can otherwise each trigger a full WebP decode. Share
+    // the existing preload URL and let CSS paint normally on slow or failed
+    // decodes. Never await this work or hold the image past its first use.
+    if (transactionArt && typeof Image === 'function') {
+      const sheet = new Image();
+      sheet.src = art.href;
+      sheet.decode?.().catch(() => {});
+    }
   }
   const controller = new AbortController();
   const { signal } = controller;

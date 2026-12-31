@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { compactStyle, release, releaseAssets, releaseWorker, transactionMarketStyles, transactionShellStyles, writeTree } from './release.mjs';
+import { transactionPruner } from './transaction-pruning.mjs';
 
 const cli = fileURLToPath(new URL('release.mjs', import.meta.url));
 const appMetadata = ['a9.json', 'tonconnect-manifest.json', 'assets/token/a9-token-2048.png'];
@@ -595,13 +596,46 @@ async function checkTransactionStyles(files, html, surface, version, worker, sta
   assert.deepEqual(sheets.sort(), ['finish.css','greenpaper/reader.css','legal.css','live.css']);
   const links = page => [...page.matchAll(/<link rel="stylesheet"(?: data-finish)? href="([^"]+)">/g)].map(m=>m[1]);
   assert.deepEqual(links(html), ['./live.css?v='+version('live.css'),'./finish.css?v='+version('finish.css')]);
-  assert.equal(String(files.get('finish.css')),await compact(['transactions/visual/finish.css']));
+  const entry=String(files.get('live.js'));
+  const prune=transactionPruner(entry,html);
+  // Independently verify the final pass against the bundled entry and markup.
+  // The gradient ID and the legend tag are not class names.
+  const used=new Set((entry+'\n'+html).replace(/id="strip"|url\(#strip\)|createElement\("legend"\)/g,' ').match(/[\w-]+/g));
+  const demoTokens=new Set((demo+'\n'+await source(['vault-account','practice'])).match(/[\w-]+/g));
+  const legacyArt=new Set(('ticket-caption awaiting to-a9 social round-label roundstrip headline hero orbit fireworks '+
+    'progress-caption mutelink prizeglow side-link eyebrow rankrow podium-rank section-title launch-tag launch-line '+
+    'launch-links a-packet b-packet rewardline info inside').split(' '));
+  // Only the details sheet has mini-round. Neither that sheet nor the
+  // offline ticket contains the transaction stage, CTA or the prices chart.
+  const separateViews=new Map([
+    ['mini-round',['quest-entry','chart','quest-stage','entry-risk','ticket-hero']],
+    ['quest-grid',['quest-entry','chart','quote']],
+    ['quest-entry',['entry-risk']], ['public-ticket',['quest-facts']],
+  ]);
+  function auditFinal(original,shipped) {
+    assert.ok(prune(original)===shipped,'final export matches the pruned cascade');
+    const retained=new Set([...shipped.matchAll(/[^{}]+\{[^{}]*\}/g)].map(m=>m[0]));
+    const rebuilt=original.replace(/([^{}]+)\{[^{}]*\}/g,(rule,selectors)=>{
+      if (retained.has(rule)) return rule;
+      const plain=selectors.replace(/:[\w-]+\([^()]*\)|\[[^\]]*\]/g,' ');
+      assert.doesNotMatch(plain,/[()\[\]\\]/);
+      for (const branch of plain.split(',')) {
+        const classes=[...branch.matchAll(/\.([\w-]+)/g)].map(m=>m[1]);
+        const obsolete=classes.some(name=>!used.has(name) && (demoTokens.has(name)||legacyArt.has(name)));
+        const separate=separateViews.get(classes[0])?.includes(classes[1]);
+        assert.ok(obsolete||separate,selectors);
+      }
+      return '';
+    });
+    assert.ok(rebuilt===shipped,'only entire reviewed rules removed in original cascade order');
+  }
+  auditFinal(await compact(['transactions/visual/finish.css']),String(files.get('finish.css')));
   const unstamp = name => String(files.get(name)).replace(/url\(([^)]+)\?v=([a-f0-9]{16})\)/g, (_,path,hash) => {
     if (name !== 'live.css') assert.ok(path.startsWith('/'),path);
     assert.equal(hash,version(path.replace(/^\.?\//,'')));
     return 'url('+path+')';
   });
-  assert.ok(unstamp('live.css')===await compactStyle(expected), 'entire ordered shell cascade');
+  auditFinal(await compactStyle(expected),unstamp('live.css'));
   const readability=await compact(['transactions/visual/reader.css']);
   assert.equal(unstamp('legal.css'),await compact(['reader.css','policy.css']) + readability);
   for (const doc of ['terms.html','privacy.html']) {

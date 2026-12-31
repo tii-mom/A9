@@ -18,7 +18,12 @@ function addPwa(files){
    !files.get('live.js').includes('directCheck='))throw Error('Review direct Web package')
  let page=String(files.get('index.html'))
  if(!page.includes("worker-src 'none'"))throw Error('Review A9 CSP')
- files.set('index.html',page.replace("worker-src 'none'","worker-src 'self'"))
+ // The header always uses this same-origin mark. Prioritize it alongside
+ // the Web shell, without competing with Mini's earlier first paint.
+ assert(page.includes('<script data-art=') && page.includes('src="mark.svg"'))
+ const logo='<link rel="preload" href="./mark.svg" as="image" fetchpriority="high">'
+ files.set('index.html',page.replace("worker-src 'none'","worker-src 'self'")
+   .replace('<script data-art=',logo+'\n<script data-art='))
 
 
  const app='A9', home='/',disabled=false

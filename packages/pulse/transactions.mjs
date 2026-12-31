@@ -7,6 +7,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {publicRewards,commonAssetsFor,collectAssets,compactStyle,workerParts,versionAssets,writeTree} from './release.mjs';
+import {transactionPruner} from './transaction-pruning.mjs';
 import { writeReleaseManifest } from './release-manifest.mjs';
 const root = fileURLToPath(new URL('.',import.meta.url));
 const deps = resolve(root,'../../.github/ci-tools/node_modules');
@@ -369,9 +370,12 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   // grid, focus treatment and reader typography active in both themes.
   const styles=shared?.styles ?? {};
   styles.readability ??= await compactStyle(await readFile(resolve(root,'transactions/visual/reader.css'),'utf8'));
-  const finish=await compactStyle(await readFile(resolve(root,'transactions/visual/finish.css'),'utf8'));
+  // Prune after flattening but before fingerprinting. Check each actual
+  // client independently, even when the two surfaces share parsed sheets.
+  const prune=transactionPruner(compiled,files.get('index.html'));
+  const finish=prune(await compactStyle(await readFile(resolve(root,'transactions/visual/finish.css'),'utf8')));
   const fingerprint=createHash('sha256').update(finish).digest('hex').slice(0,16);
-  const versions = await versionAssets(files,styles);
+  const versions = await versionAssets(files,styles,prune);
   versions['/finish.css']=fingerprint;
   files.set('finish.css',finish);
   files.set('index.html',files.get('index.html').replace('</head>',

@@ -557,7 +557,7 @@ async function transactionSheets(files, cache) {
 
 // Called only after the transaction graph and its dependency checks complete.
 // Fingerprint leaves first so CSS and JS hashes cover their final nested URLs.
-export async function versionAssets(files, cache = {}) {
+export async function versionAssets(files, cache = {}, prune = css => css) {
   const versions = Object.create(null);
   const record = name => {
     versions['/'+name] = createHash('sha256').update(files.get(name)).digest('hex').slice(0,16);
@@ -578,7 +578,7 @@ export async function versionAssets(files, cache = {}) {
     files.set(name, markup.replace(/<img crossorigin (?=(?:alt="" )?src="mark\.svg")/g, '<img '));
   }
   for (const name of shellSheets) if (name !== 'live.css') files.delete(name);
-  files.set('live.css',shell);
+  files.set('live.css',prune(shell));
   files.set(readerSheet,reader + (cache.readability || ''));
   // Terms and privacy use one root-relative cascade, including their translated
   // and light variants. Keep standalone documents inline on read-only builds.

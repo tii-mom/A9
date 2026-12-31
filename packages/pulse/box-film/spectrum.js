@@ -230,7 +230,7 @@ function rimPlate(tone){
 export function tabletop(plate,tier,width) {
   return plate('tray',()=>trayPlate(tier,width),tier+'/'+width);
 }
-export function createSpectrum(screen,tier,plate) {
+export function createSpectrum(screen,tier,plate,backing) {
   const rim=plate('rim',()=>rimPlate(chamber[tier]),tier);
   let field,ambient,ambientTop,ambientBottom;
   let tray, broad, narrow, silk, glint, fringe;
@@ -239,17 +239,25 @@ export function createSpectrum(screen,tier,plate) {
     ctx.globalAlpha=Math.min(opacity,1);
     ctx.drawImage(plate,x,y,w,h);
   }
-  function table({time=0,top=0,bottom=960,opening=0}){
+  function table({time=0,top=0,bottom=960,opening=0,settled=false}){
     const ctx=screen;
     tray??=tabletop(plate,tier,screen.canvas.width);
     ctx.save();
-    if(top < -272 || bottom > 1136){
+    // The zoom has stopped, but its last sine sample can be a tiny
+    // nonzero number. Keep the original subpixel offset on tall phones
+    // and filter the fixed print once, before the moving rim and dust.
+    const fixed=settled && backing && backing(top,c=>{
+      c.fillStyle='#020709';c.fillRect(0,top,540,bottom-top);
+      c.translate(270,432);
+      c.drawImage(tray,-270,-704,540,tray.height*540/tray.width);
+    });
+    if(!fixed && (top < -272 || bottom > 1136)){
       ctx.fillStyle='#020709';ctx.fillRect(0,top,540,bottom-top);
     }
     ctx.translate(270,432);
     const zoom=1+opening*.046;
     ctx.scale(zoom,zoom);
-    if(!opening && screen.canvas.width===tray.width){
+    if(!fixed && !opening && screen.canvas.width===tray.width){
       // Once the lid is gone the tray is fixed. Blit opaque device pixels
       // without rescaling a full-screen print on every frame.
       ctx.save();
@@ -257,7 +265,7 @@ export function createSpectrum(screen,tier,plate) {
       ctx.scale(1/scale,1/scale);
       ctx.drawImage(tray,-tray.width/2,-704*scale+Math.round(offset)-offset);
       ctx.restore();
-    }else ctx.drawImage(tray,-270,-704,540,tray.height*540/tray.width);
+    }else if(!fixed)ctx.drawImage(tray,-270,-704,540,tray.height*540/tray.width);
     ctx.globalCompositeOperation='lighter';
     // A moving caustic travels along the machined rim, followed by its reflection.
     for(const k of [-1,1]){
@@ -402,7 +410,7 @@ export function createSpectrum(screen,tier,plate) {
     c.restore();
   }
 
-  function behind({age:t,x,y,w,alpha=1,top=0,bottom=960}){
+  function behind({age:t,x,y,w,covered=false,alpha=1,top=0,bottom=960}){
     if(alpha<=.001||t<=0)return;
     // Volumetric light contains no hard edges or glyphs. Composite this
     // layer once on a small sensor to bound overdraw at high pixel ratios.
@@ -415,7 +423,16 @@ export function createSpectrum(screen,tier,plate) {
       if(field.canvas.height!==frame)field.canvas.height=frame;
     }
     field.setTransform(scale,0,0,scale,0,-top*scale);
+    // Leave a generous margin around the bevel, rotation, pressure and
+    // bilinear footprint. The full-resolution corona remains untouched.
+    if(covered){
+      field.save();field.beginPath();
+      field.rect(-4,top-4,548,bottom-top+8);
+      field.rect(x-.39*w,y-.55*w,.78*w,1.1*w);
+      field.clip('evenodd');
+    }
     light(field,t,x,y,w,top,bottom);
+    if(covered)field.restore();
     screen.save();
     image(screen,field.canvas,0,top,540,bottom-top,screen.globalAlpha*alpha*smooth(t,0,.25));
     corona(screen,t,x,y,alpha*.84);

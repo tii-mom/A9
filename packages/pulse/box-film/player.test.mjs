@@ -1159,3 +1159,65 @@ test('replay shares only immutable art, replaces another finish and releases all
   });
   assert.deepEqual(stats,{sizes:['448x336','540x1408','540x1408','640x896'],trayWidths:[1,540],released:true});
 });
+
+test('tray and collection use one disposable native backing, with a live fallback on loss',async t=>{
+  const {page,begin,draw,click,complete}=await player(t,{width:390,height:844});
+  await page.evaluate(async()=>{
+    await document.fonts.load('610 40px Rubik');
+    Math.random=()=>.39;
+    Object.defineProperty(navigator,'hardwareConcurrency',{value:4});
+    Object.defineProperty(navigator,'deviceMemory',{get:()=>window.low?2:4});
+    const context=HTMLCanvasElement.prototype.getContext,paint=CanvasRenderingContext2D.prototype.drawImage;
+    window.sheets=[];
+    HTMLCanvasElement.prototype.getContext=function(kind,opts){
+      if(kind==='2d' && opts?.alpha===false && this.width===300 && this.height===150){
+        sheets.push(this);
+        if(window.deny)return null;
+      }
+      return context.apply(this,arguments);
+    };
+    CanvasRenderingContext2D.prototype.drawImage=function(sheet,...args){
+      if(this.canvas.isConnected && sheets.includes(sheet))window.hits++;
+      return paint.call(this,sheet,...args);
+    };
+    window.sample=()=>{
+      const c=get('canvas');
+      const rgba=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+      let hash=0;
+      for(let i=0;i<rgba.length;i++)hash=Math.imul(hash^rgba[i],16777619);
+      return hash;
+    };
+  });
+  let reference;
+  for(const route of ['normal','loss','denied','low']){
+    await page.evaluate(mode=>{
+      window.hits=0;sheets.length=0;
+      window.deny=mode==='denied';window.low=mode==='low';
+    },route);
+    await begin('reveal',{items:[highest]});
+    await draw(2700);
+    assert.equal(await page.evaluate(()=>sheets.length),route==='low'?0:1);
+    if(route==='loss')await page.evaluate(()=>{
+      sheets[0].dispatchEvent(new Event('contextlost'));
+      sheets[0].dispatchEvent(new Event('contextrestored'));
+      window.hits=0;
+    });
+    await click('[data-all]');
+    const hashes=[];
+    for(const elapsed of [3200,3800,6800]){
+      await draw(elapsed);
+      hashes.push(await page.evaluate(()=>sample()));
+    }
+    await click('[data-cue]');
+    for(const elapsed of [550,500,1210,300]){
+      await draw(elapsed);
+      hashes.push(await page.evaluate(()=>sample()));
+    }
+    if(route==='normal')reference=hashes;
+    if(route!=='low')assert.deepEqual(hashes,reference);
+    assert.equal(await page.evaluate(()=>hits>0),route==='normal');
+    await draw(700);
+    await complete('done');
+    if(route==='normal'||route==='loss')assert.ok(await page.evaluate(()=>sheets[0].width===1 && sheets[0].height===1));
+  }
+});

@@ -40,8 +40,8 @@ function rotation(t,start,end) {
   return .5+.5*Math.sign(u)*Math.abs(u)**1.38*(2.38-1.38*Math.abs(u));
 }
 
-export function tableScene(ctx,board,targets,front,reduced,bounds,tier) {
-  const ink=createDeckArt(ctx,front,plate),light=createSpectrum(ctx,tier,plate);
+export function tableScene(ctx,board,targets,front,reduced,bounds,tier,backing) {
+  const ink=createDeckArt(ctx,front,plate),light=createSpectrum(ctx,tier,plate,backing);
   const {slots,start}=board;
   const hero=slots.find(v=>v.level===5);
   const leaves=[];
@@ -102,7 +102,7 @@ export function tableScene(ctx,board,targets,front,reduced,bounds,tier) {
   ctx.restore();
 
   function backdrop(time) {
-    light.table({time,...bounds,opening:bump(time,start-1.24,start-.26)});
+    light.table({time,...bounds,settled:time>=start-.26,opening:bump(time,start-1.24,start-.26)});
   }
   function draw(time,touch,backLayer) {
     const now=reduced?0:time;
@@ -186,7 +186,9 @@ export function tableScene(ctx,board,targets,front,reduced,bounds,tier) {
       if(!alpha)return;
       const p={x,y,w,age,level,alpha,duration};
       if(charged)ink.charge({...p,tilt,t:reduced?0:time-grip.since,alpha:charged,steady:reduced});
-      if(isHero && heroActive)light.behind({...p,...bounds,alpha:1-smooth(time,release,release+.38)});
+      // Only a square, opaque face or back can conceal the field.
+      const covered=alpha===1 && (turn===0 || turn===1) && Math.abs(tilt)<.08;
+      if(isHero && heroActive)light.behind({...p,...bounds,covered,alpha:1-smooth(time,release,release+.38)});
       else if(active && level<5)ink.halo({...p,alpha:1-smooth(age,duration*.64,duration)});
       // The chamber comes into view just before the face is square. Once
       // the hero covers the board, hidden cards do not repaint their worlds.

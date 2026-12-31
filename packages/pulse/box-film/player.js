@@ -1669,26 +1669,41 @@ const drawTransfer = (()=>{
   }
   return [accepted/n,signal]
  }
- return function drawTransfer(t,inventory,amount){
+ return function drawTransfer(t,inventory,amount,backing){
   ctx.save();
   ctx.setTransform(ctx.canvas.width/540,0,0,ctx.canvas.height/960,0,0);
   ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
-  ctx.fillStyle='#03090c';ctx.fillRect(0,0,540,960);
   const ranks=inventory.filter(([id,n])=>n>0),total=ranks.reduce((s,[,n])=>s+Number(n),0);
   const rise=ease(t,0,.256),lift=ss(t,1.578,1.999);
   const settle=bell(t,1.851,2.097)**2;
   const Y=488+105*(1-rise)-154*lift-5*settle;
   const xL=151,xR=389,yL=Y+bell(t,1.457,1.68)**2*5,yR=Y+bell(t,1.57,1.776)**2*4.7;
   const volume=ss(t,1.213,1.74);
-  halo(270,Y-61,433,350,'#115d4a',.32);
-  halo(270,Y+129,333,147,'#89ffdc',.071);
+  // The pools are fixed during flight. After the very last bounce
+  // we can include the settled metalwork too. Always set type live.
+  const settled=t>=2.097;
+  function hardware(){
+   module(t,xL,yL,0,false,ss(t,.64,1.55),volume);
+   module(t,xR,yR,0,true,ss(t,.84,1.6),volume);
+   const [vc,sc]=stream(t,ranks,total,xL,yL);
+   const [vm,sm]=current(t,xR,yR,amount);
+   front(t,xL,yL,false,vc,sc);
+   front(t,xR,yR,true,vm,sm);
+  }
+  function ground(c){
+   const dest=ctx;
+   try{
+    ctx=c;
+    ctx.fillStyle='#03090c';ctx.fillRect(0,0,540,960);
+    halo(270,Y-61,433,350,'#115d4a',.32);
+    halo(270,Y+129,333,147,'#89ffdc',.071);
+    if(settled)hardware();
+   }finally{ctx=dest}
+  }
+  const fixed=settled || (t>=.256 && t<=1.578);
+  if(!fixed || !backing?.(Y,ground))ground(ctx);
   ctx.save();ctx.globalAlpha=rise;
-  module(t,xL,yL,0,false,ss(t,.64,1.55),volume);
-  module(t,xR,yR,0,true,ss(t,.84,1.6),volume);
-  const [vc,sc]=stream(t,ranks,total,xL,yL);
-  const [vm,sm]=current(t,xR,yR,amount);
-  front(t,xL,yL,false,vc,sc);
-  front(t,xR,yR,true,vm,sm);
+  if(!settled)hardware();
   for(const side of [-1,1]){
    const isCard=side<0,ctr=isCard?xL:xR,caption=isCard?tr('冲关卡 · 金库','Cards · Vault'):tr('A9 · 钱包','A9 · Wallet');
    const val='+'+format(isCard?total:Number(amount));
@@ -2327,6 +2342,39 @@ function present(initial,options) {
     let position=0,offset=0,from=0,ready=false,atEnd=false,thumb,touch,scene;
     let previous=0,slow=0,events=[],edge=0,lastUI=-1,nextPaint=0;
     const staticMode=reduced.matches;
+    // One optional, per-playback opaque surface. Populate at device
+    // resolution, invalidate on a resize, and discard on every exit.
+    let buffer,painted;
+    function discard(){
+      if(!buffer)return;
+      const sheet=buffer.canvas;
+      buffer=null;
+      sheet.width=sheet.height=1;
+    }
+    function reuse(key,paint){
+      if(!buffer)return false;
+      const sheet=buffer.canvas;
+      try{
+        if(buffer.isContextLost?.()){discard();return false}
+        if(painted!==key || sheet.width!==canvas.width || sheet.height!==canvas.height){
+          if(sheet.width!==canvas.width)sheet.width=canvas.width;
+          if(sheet.height!==canvas.height)sheet.height=canvas.height;
+          buffer.save();
+          buffer.setTransform(ctx.getTransform());
+          paint(buffer);
+          buffer.restore();
+          if(buffer.isContextLost?.()){discard();return false}
+          painted=key;
+        }
+        ctx.save();
+        try{ctx.resetTransform();ctx.drawImage(sheet,0,0)}
+        finally{ctx.restore()}
+        return true;
+      }catch{
+        discard();
+        return false;
+      }
+    }
     // Only the standalone render tool pre-schedules a standard cut.
     const exportCut=options.replay===true && options.exportCut===true;
     // Keep input geometry in a centred 540 × 960 field. On long phones
@@ -2364,6 +2412,7 @@ function present(initial,options) {
         controller.abort();fx.close();
         if(dialog.open)dialog.close();
         scene?.dispose();
+        discard();
         canvas.width=canvas.height=1;
         studioSurface.width=studioSurface.height=1;
         if(swatches)swatches.sheet.width=swatches.sheet.height=1;
@@ -2421,7 +2470,7 @@ function present(initial,options) {
     }
     function draw(){
       if(mode==='store')return storageFrame(thumb,data.quantity,position);
-      if(mode==='collect')return drawTransfer(Math.min(2.25,position),data.inventory,data.amount);
+      if(mode==='collect')return drawTransfer(Math.min(2.25,position),data.inventory,data.amount,reuse);
       const scale=canvas.width/540;
       ctx.setTransform(scale,0,0,scale,0,-bounds.top*scale);
       ctx.globalAlpha=1;ctx.globalCompositeOperation='source-over';
@@ -2541,7 +2590,14 @@ function present(initial,options) {
       }
       fitStage();
       thumb=prewarm(mode,data,staticMode);
-      if(board)scene=tableScene(ctx,board,packSlots(),ticketImage,staticMode,bounds,tier);
+      if(!staticMode && mode!=='store' && !(navigator.deviceMemory<=2 || navigator.hardwareConcurrency<=2) && ctx.getTransform){
+        try{
+          const layer=document.createElement('canvas');
+          buffer=layer.getContext('2d',{alpha:false});
+          if(buffer)listen(layer,'contextlost',discard);
+        }catch{discard()}
+      }
+      if(board)scene=tableScene(ctx,board,packSlots(),ticketImage,staticMode,bounds,tier,reuse);
       ready=true;
       canvas.hidden=false;
       status.className='off';

@@ -50,8 +50,16 @@ function decorate(){
   let rnd=()=>{seed=(seed*16807)%2147483647;return seed/2147483647}
   return Array.from({length:n},(_,i)=>{let x=rnd()*w,y=rnd()*h,z=.22+rnd()*.6,o=.15+rnd()*.72;return '<g class="mote" opacity="'+o+'" style="--i:'+(i%9)+'" transform="translate('+x+' '+y+') scale('+z+')" color="'+shade+'">'+(i%9?'<circle fill="currentColor" r="'+(.65+rnd()*1.4)+'"/>':star)+'</g>'}).join('')
  }
- function ticks(r1,r2,count,cy){
- let lines='';for(let i=0;i<count;i++)lines+='<line x1="180" y1="'+(cy-r1)+'" x2="180" y2="'+(cy-r2+(i%6?0:-4))+'" transform="rotate('+(360*i/count)+' 180 '+cy+')" stroke-opacity="'+(i%6?.4:.96)+'"/>';return lines
+ // Each tick is a disjoint segment. Batch by opacity, preserving all
+ // 144 angles, both lengths, the inherited stroke and the rotating group.
+ function ticks(){
+   const segments=['',''];
+   for(let i=0;i<144;i++){
+     const angle=i*Math.PI/72, major=i%6===0;
+     const point=r=>(180+r*Math.sin(angle))+' '+(-r*Math.cos(angle));
+     segments[major ? 1 : 0]+='M'+point(140)+'L'+point(major?153:149);
+   }
+   return segments.map((d,i)=>`<path d="${d}" stroke-opacity="${i ? .96 : .4}"/>`).join('');
  }
  let stage=$('.tx-quest .quest-stage,.mini-round .ticket-hero')
  if(stage&&!stage.querySelector(".rig")){
@@ -70,7 +78,7 @@ function decorate(){
  <ellipse cx="180" cy="250" rx="159" ry="35" fill="#041913" stroke="url(#strip)" stroke-width="1.5"/>
  <ellipse cx="180" cy="246" rx="159" ry="34" fill="#061c17" stroke="url(#steel)" stroke-width="2"/>
  <ellipse cx="180" cy="246" rx="158" ry="34.5" fill="url(#lume)" stroke="url(#strip)" stroke-width=".95"/>
- <g transform="translate(0 246) scale(1 .222)" fill="none"><g class="indexwheel" stroke="#6effc3" stroke-width="1.2">${ticks(140,149,144,0)}</g>
+ <g transform="translate(0 246) scale(1 .222)" fill="none"><g class="indexwheel" stroke="#6effc3" stroke-width="1.2">${ticks()}</g>
  <circle cx="180" cy="0" r="133" stroke="#31de82" stroke-width="2"/><circle cx="180" cy="0" r="124" stroke="#66ebad" opacity=".46" stroke-width="3"/></g>
  <ellipse cx="180" cy="246" rx="120" ry="24" fill="url(#lume)"/>
  <path d="M94 280 Q180 291.5 266 280" fill="none" stroke="url(#strip)" stroke-width="2"/>
@@ -103,5 +111,7 @@ new MutationObserver(changes=>{
    }
  }
 }).observe(document.body,{childList:true,subtree:true});
-decorate();
+// Coalesce the initial shell and a fast public response into the same
+// pre-paint pass. A slow response still gets a decorated placeholder.
+schedule();
 }

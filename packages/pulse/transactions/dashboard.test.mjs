@@ -146,6 +146,13 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   assert.equal(await find('.tx-quest .fan .pass:last-child .stamp').count(),1);
   assert.equal(await find('.tx-quest .fan :is(.pass b,.pass:not(:last-child) .stamp)').count(),0);
   assert.equal(requests.filter(p=>p==='/finish.css').length,1,'finish.css');
+  const wheel=find('.tx-quest .quest-stage .indexwheel');
+  await wheel.waitFor({state:'attached'});
+  const segments=await wheel.locator('path').evaluateAll(paths=>paths.map(p=>[
+    p.getAttribute('stroke-opacity'),p.getAttribute('d').split('M').length-1,
+  ]));
+  assert.deepEqual(segments,[['0.4',120],['0.96',24]]);
+  assert.equal(await find('.tx-quest .quest-stage .rig .mote').count(),70);
   const baseline=[...requests];
   await find('[data-action=guide]').click();
   assert.equal(await find('.start-guide article:visible').getAttribute('aria-labelledby'),'guide-cards');

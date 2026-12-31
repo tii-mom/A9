@@ -5,7 +5,7 @@ import {Script} from 'node:vm';
 import {transactionShellStyles} from './release.mjs';
 
 const early = new Script(await readFile(new URL('./js/early-read.js',import.meta.url),'utf8'));
-function start(url, {hidden=false, online=true, transaction=true}={}) {
+function start(url, {hidden=false, online=true, transaction=true, Image}={}) {
   const links=[], requests=[];
   const root={lang:'zh-CN',dataset:{theme:'dark'}};
   const meta={content:'#03090c'};
@@ -18,7 +18,7 @@ function start(url, {hidden=false, online=true, transaction=true}={}) {
   });
   const window=Object.assign(new EventTarget(),{location:new URL(url,'https://local.invalid')});
   early.runInNewContext({
-    document,window,navigator:{onLine:online},URLSearchParams,AbortController,performance,setTimeout,clearTimeout,
+    document,window,Image,navigator:{onLine:online},URLSearchParams,AbortController,performance,setTimeout,clearTimeout,
     MutationObserver:class {
       constructor(callback){change=callback;}
       observe(node){assert.equal(node,document.head);}
@@ -76,4 +76,20 @@ test('prune only required demo classes, keeping live, negative, mixed and dynami
   for(const code of ['m-compact joint-quote try-round progress-overview',
     'm-${layout} joint-${state} try-${page} progress-${key}'])
     assert.equal(transactionShellStyles(demo+keep,code,true),demo+keep);
+});
+
+
+test('Quest decodes the exact preloaded sheet once without delaying public reads or other entries',async()=>{
+  const urls=[];
+  class Image {
+    decode(){urls.push(this.src);return Promise.reject(new Error('decode unavailable'));}
+  }
+  const main=start('#/round',{Image});
+  assert.deepEqual(urls,[main.links[0].href]);
+  assert.deepEqual(main.requests,['/api/config','/api/rounds']);
+  for(const options of [{transaction:false},{hidden:true},{online:false}])start('/',{Image,...options});
+  for(const url of ['?sku=test','?startapp=shop','#/rewards','#/market'])start(url,{Image});
+  await Promise.resolve();
+  assert.equal(urls.length,1);
+  assert.equal(start('/',{Image:class {}}).requests.length,2);
 });
