@@ -15,6 +15,8 @@ let phone=false;
 globalThis.matchMedia=query=>({matches:phone && query==='(max-width:760px)',addEventListener(){}});
 const {dashboard,openRoundInfo}=await import('./js/views.js');
 const {state,fixture,now}=await import('./js/ui.js');
+const {DEMO_CHEST_SKUS}=await import('./js/demo-market.js');
+const {blindLabel}=await import('./js/blind-box.js');
 const {market,marketAction,pageMarket,marketView}=await import('./js/market.js');
 // The app bundles account.css as text. Layout checks run separately in a browser.
 const styleHook=registerHooks({load(url,context,next){
@@ -72,14 +74,23 @@ test('all blind box prices, minimums and odds and the route to orders survive th
   phone=true;
   const page=market();
   assert.match(page,/data-action="m-chest-info"/);
-  assert.match(page,/#\/market\?tab=trade&view=orders/);
+  assert.match(page,/href="#\/market\?tab=trade"/);
+  assert.doesNotMatch(page,/view=orders/);
+  assert.match(market({tab:'trade'}),/#\/market\?tab=trade&view=orders/);
   marketAction('m-chest-info',{dataset:{}});
   const products=Array.from(page.matchAll(/data-action="m-chest"[^>]*data-id="([^"]+)"\s+aria-label="([^"]+)"/g));
   assert.equal(products.length,4);
   for(const [,id,label] of products){
-    const [name,amount,maximum,grant,total]=label.split(' · ');
+    const sku=DEMO_CHEST_SKUS.find(entry=>entry.skuId===id);
+    const [name,unit,minimum,maximum,total]=label.split(' · ');
+    assert.equal(name,sku.zh);
+    assert.equal(unit,'单价 '+sku.priceGram+' GRAM');
+    assert.equal(total,'买 1 个应付 '+sku.totalPayGram+' GRAM');
+    const tile=plain(page.split('data-id="'+id+'"')[1].split('</button>')[0]);
+    assert.ok(tile.includes(sku.priceGram+' GRAM'));
     const item=plain(modal.innerHTML.split('data-id="'+id+'"')[1].split('</button>')[0]);
-    for(const part of [name,amount,maximum,grant,total.replace('应付 ','')])assert.ok(item.includes(part),part);
+    for(const part of [name,minimum,maximum,'单个应付 '+sku.totalPayGram+' GRAM',blindLabel(sku,zh=>zh)])
+      assert.ok(item.includes(part),part+' missing in '+item);
   }
   assert.doesNotMatch(modal.innerHTML,/data-action="m-open"/);
   document.documentElement.dataset.surface='web';

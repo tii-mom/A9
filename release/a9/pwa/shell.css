@@ -13,6 +13,7 @@ html[data-pwa-offline] :is(.btn.primary,[data-connect]){opacity:.55}
 @media(max-width:760px){
  .tx-quest .phone-goal>span{white-space:nowrap;width:max-content;justify-self:center}
  .tx-quest .phone-goal strong{font-size:clamp(18px,calc((100vw - 52px) / var(--digits) * 1.44),46px)}
+ .pwa-notice:not(:empty) ~ #app:has(>.tx-quest){padding-bottom:calc(76px + env(safe-area-inset-bottom))}
 }
 @media(max-width:360px){
  #header .tools{gap:2px}

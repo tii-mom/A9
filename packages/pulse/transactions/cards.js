@@ -787,7 +787,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
     return blocks.length ? blocks.sort((a,b)=>Number(b.classList.contains('ready'))-Number(a.classList.contains('ready'))) : [note(readOnly)];
   }
 
-  if(tab==='fusion') root.append(node('p','fusion-hint',t('同级卡 10 合 1 · 新人卡单独合成，产出绑定卡','Fuse 10 of one tier into 1. Starter cards fuse separately into a bound card.')));
+  if(tab==='fusion') root.append(node('p','fusion-hint',t('每轮最多 3 张卡。同级 10 合 1，单卡额度升至 10 倍。新人卡单独合成，结果不可交易。','Up to 3 cards per round. Fuse 10 of one tier for 10× the limit. Fuse starters separately for a non-tradable card.')));
   if(!signedIn){root.append(note(login));return;}
   if(tab==='trade' && view==='orders'){
     bindReferenceIcons(root,refs=>{

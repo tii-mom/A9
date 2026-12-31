@@ -25,6 +25,11 @@ function privateAuth(source,site){
   ].join('\n'));
   auth=swap(auth,'parsed.workchain === 0 && !parsed.testOnly','parsed.workchain === 0 && parsed.testOnly !== false');
   auth=swap(auth,'formatTonAddress(mainnetKey(address))','formatTonAddress(mainnetKey(address),{testnet:true})');
+  // The two signing checks are now in the session module. The login-only
+  // client above the review boundary never calls them. Keep them out of QA.
+  const cut='export function signerGuard(';
+  if(auth.split(cut).length!==2) throw Error('Review session signing boundary');
+  auth=auth.split(cut)[0]+'export function signerGuard(){throw Error("QA_LOGIN_ONLY")} export {signerGuard as sendReviewed};';
   return swap(auth,"'-239'","'-3'",6);
 }
 async function compile(surface,entry) {
