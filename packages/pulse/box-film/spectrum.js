@@ -246,6 +246,11 @@ export function createSpectrum(screen,tier,plate,backing) {
     const scale=width<600?2/5:8/15;
     field=surface(Math.ceil(540*scale),Math.ceil((bottom-top)*scale));
     if(!field)throw Error('Missing optical field');
+  }
+  // The opening needs the tray, but not the T5 optics. Warm their prints
+  // after the first frames and also cover a seek straight into the light.
+  function prepareOptics(){
+    if(!field || broad)return;
     broad=plate('broad',()=>facets(false));
     narrow=plate('narrow',()=>facets(true));
     silk=plate('silk',silkPlate);
@@ -257,6 +262,7 @@ export function createSpectrum(screen,tier,plate,backing) {
     ctx.drawImage(plate,x,y,w,h);
   }
   function table({time=0,top=0,bottom=960,opening=0,settled=false}){
+    if(time>.3)prepareOptics();
     const ctx=screen;
     ctx.save();
     // Once the zoom ends, the device-aligned print replaces the large
@@ -432,6 +438,7 @@ export function createSpectrum(screen,tier,plate,backing) {
     if(alpha<=.001||t<=0)return;
     // Volumetric light contains no hard edges or glyphs. Composite this
     // layer once on a small sensor to bound overdraw at high pixel ratios.
+    prepareOptics();
     const scale=screen.canvas.width<600 ? 2/5 : 8/15;
     const frame=Math.ceil((bottom-top)*scale);
     const width=Math.ceil(540*scale);

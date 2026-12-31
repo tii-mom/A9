@@ -1061,7 +1061,7 @@ function landing(age,grade){
 // Mint a single revolution off the reveal clock. The dies repeat every
 // half-turn. Trajectory, rim glints and angular velocity stay continuous.
 // The main coin still gets the full-resolution moving reflection.
-let mintSheet,flightSheet,landedDie,coinTrail,mintRow=16;
+let mintSheet,flightSheet,landedDie,coinTrail;
 const mintCell=128,flightCell=72;
 // In flight, a glint travels around each side of the coin. The projected
 // die repeats every half turn, the silver rim once per full revolution.
@@ -1083,51 +1083,35 @@ function primeMint(reduced){
    landedDie=ctx.canvas;
   }
   if(reduced)return;
-  mintSheet=ticketLayer(mintCell*8,mintCell*8);
-  if(!mintSheet)throw Error('Missing coin sheet');
-  flightSheet=ticketLayer(flightCell*16,flightCell*8);
-  // Finish the source in a single pass while the other assets decode.
-  // Spreading edits to this large surface over frames costs more resident
-  // memory. The flying highlights can sample the finished source later.
-  mintRow=0;
-  printMintRows(8);
+  ctx=ticketLayer(mintCell*8,mintCell*8);
+  for(let i=0;i<64;i++){
+   const yaw=PI*i/64;
+   drawA9Coin(((i%8)+.5)*mintCell,((i>>3)+.5)*mintCell,mintCell-4,yaw,.5+.5*S(yaw*2+.42))
+  }
+  mintSheet=ctx.canvas;
+  // Composite the distant coins once per player. Retain live highlights
+  // for the close passes and as a fallback if the extra surface is unavailable.
+  ctx=ticketLayer(flightCell*16,flightCell*8);
+  if(ctx){
+   for(let i=0;i<128;i++){
+    const yaw=PI*i/64;
+    ctx.save();ctx.translate((i%16+.5)*flightCell,((i>>4)+.5)*flightCell);
+    flyingCoin(flightCell-6,yaw);
+    silverEdge(flightCell-6,S(yaw),Math.abs(C(yaw)));ctx.restore()
+   }
+   flightSheet=ctx.canvas
+  }
   ctx=ticketLayer(112,56);
   ctx.fillStyle=grad(0,0,112,0,'#a8dfef00','#bbf1ff15','#b6fff640');
   shape([[0,9],[106,0],[112,56],[0,47]],ctx.fillStyle);
   coinTrail=ctx.canvas;
  }finally{ctx=old}
 }
-// Rows 0–7 hold the base angles, 8–15 the flight composites.
-// A seek can jump straight to the shower, so always finish before sampling.
-function printMintRows(rows){
- const dest=ctx;
- try{
-  const end=Math.min(16,mintRow+rows);
-  for(;mintRow<end;mintRow++){
-   const row=mintRow;
-   if(row<8){
-    ctx=mintSheet;
-    for(let col=0;col<8;col++){
-     const yaw=PI*(row*8+col)/64;
-     drawA9Coin((col+.5)*mintCell,(row+.5)*mintCell,mintCell-4,yaw,.5+.5*S(yaw*2+.42))
-    }
-   }else if(flightSheet){
-    ctx=flightSheet;
-    for(let col=0;col<16;col++){
-     const yaw=PI*((row-8)*16+col)/64;
-     ctx.save();ctx.translate((col+.5)*flightCell,(row-8+.5)*flightCell);
-     flyingCoin(flightCell-6,yaw);
-     silverEdge(flightCell-6,S(yaw),Math.abs(C(yaw)));ctx.restore()
-    }
-   }
-  }
- }finally{ctx=dest}
-}
 function flyingCoin(size,yaw,rest=false){
  const frame=Math.round(yaw*64/PI)&63;
  const span=size*mintCell/(mintCell-4);
  if(rest)ctx.drawImage(landedDie,-span/2,-span/2,span,span);
- else ctx.drawImage(mintSheet.canvas,(frame%8)*mintCell,(frame>>3)*mintCell,mintCell,mintCell,-span/2,-span/2,span,span)
+ else ctx.drawImage(mintSheet,(frame%8)*mintCell,(frame>>3)*mintCell,mintCell,mintCell,-span/2,-span/2,span,span)
 }
 // Orthographic cylinder with a reeded edge and two outward-facing dies.
 function drawA9Coin(x,y,diameter,yaw=0,gleam=0){
@@ -1289,7 +1273,7 @@ const mint=(()=>{
   ctx.save();ctx.translate(x,y);ctx.rotate(roll);ctx.globalAlpha=alpha;
   if(flightSheet&&size<=flightCell-6){
    const frame=Math.round(yaw*64/PI)&127,d=size*flightCell/(flightCell-6);
-   ctx.drawImage(flightSheet.canvas,(frame%16)*flightCell,(frame>>4)*flightCell,flightCell,flightCell,-d/2,-d/2,d,d)
+   ctx.drawImage(flightSheet,(frame%16)*flightCell,(frame>>4)*flightCell,flightCell,flightCell,-d/2,-d/2,d,d)
   }else{
    flyingCoin(size,yaw);
    silverEdge(size,S(yaw),Math.abs(C(yaw)))
@@ -2067,11 +2051,11 @@ function releasePrints() {
   releaseFoley();
   atlas.length=0;
   foil=new Image();
-  for(const sheet of [...ticketCache.values(),mintSheet?.canvas,flightSheet?.canvas,landedDie,coinTrail,drawA9Coin.die,coinPiles?.sheet]){
+  for(const sheet of [...ticketCache.values(),mintSheet,flightSheet,landedDie,coinTrail,drawA9Coin.die,coinPiles?.sheet]){
     if(sheet)sheet.width=sheet.height=1;
   }
   ticketCache.clear();
-  mintLights.clear();mintRow=16;
+  mintLights.clear();
   mintSheet=flightSheet=landedDie=coinTrail=drawA9Coin.die=coinPiles=mintInk=undefined;
 }
 
@@ -2501,7 +2485,6 @@ function present(initial,options) {
         if(swatches){swatches.sheet.width=swatches.sheet.height=1;swatches=null}
       }
       const age=staticMode&&Number.isFinite(board.finish)?1.57:position-board.finish-1.2;
-      if(!staticMode && mintRow<16 && position>.12)printMintRows(age>=-.46?16:1);
       const glow=scene.draw(position,touch,!staticMode && age>=-.46?()=>mint.draw(age,false):null);
       if(touch&&!staticMode&&!touch.latched && position-touch.since>.19){
         touch.latched=true;

@@ -1237,13 +1237,18 @@ test('tray and collection use one disposable native backing, with a live fallbac
   }
 });
 
-test('cold T5 batches coin angles, finishes a partial atlas on seek and keeps replay identical',async t=>{
+test('cold T5 prints the flight atlas once, seeks straight to the shower and reuses it on replay',async t=>{
   const {page,begin,draw,click,complete}=await player(t,{width:390,height:844});
   await page.evaluate(async()=>{
     await document.fonts.load('610 40px Rubik');
     Math.random=()=>.39;
     const proto=CanvasRenderingContext2D.prototype,paint=proto.drawImage;
-    window.baseFaces=0;window.flightAngles=0;
+    window.baseFaces=0;window.flightAngles=0;window.opticalSheets=0;
+    const context=HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext=function(...args){
+      if(this.width===448 && this.height===336)opticalSheets++;
+      return context.apply(this,args);
+    };
     proto.drawImage=function(sheet,...args){
       if(this.canvas.width===1024 && this.canvas.height===1024 && sheet.width===384)baseFaces++;
       if(this.canvas.width===1152 && this.canvas.height===576 && sheet.width===1024)flightAngles++;
@@ -1255,14 +1260,14 @@ test('cold T5 batches coin angles, finishes a partial atlas on seek and keeps re
     await begin('reveal',{items:[highest],replay:true});
     // One of the 64 base angles is edge-on and needs no face.
     assert.equal(await page.evaluate(()=>baseFaces),63);
+    assert.equal(await page.evaluate(()=>flightAngles),128);
     if(partial){
-      assert.equal(await page.evaluate(()=>flightAngles),0);
+      assert.equal(await page.evaluate(()=>opticalSheets),0);
       await draw(200);
-      assert.equal(await page.evaluate(()=>flightAngles),16);
       await draw(25);
-      assert.equal(await page.evaluate(()=>flightAngles),32);
       await draw(2475);
     }else await draw(2700);
+    assert.equal(await page.evaluate(()=>opticalSheets),1);
     await click('[data-all]');await draw(9117);
     assert.equal(await page.evaluate(()=>flightAngles),128);
     const frame=await page.evaluate(()=>get('canvas').toDataURL());
