@@ -392,7 +392,7 @@ async function serve(request, env) {
     return new Response(NOT_FOUND, {status: 404, headers: {...headers, 'content-type':'text/html; charset=utf-8', 'cache-control':'no-store, no-transform'}});
   }
   // Never mix a still-open Mini client with another release's private views.
-  if (page==='/account-actions.js' && url.search!=='?v='+VERSIONS[page]) return fail(404);
+  if ((page==='/account-actions.js' || page==='/stake-actions.js') && url.search!=='?v='+VERSIONS[page]) return fail(404);
   // Only the illustrated transaction bundle shares light and dark sources.
   // Keep the public URL and CSP, fetch a fixed path without client headers,
   // and never copy the dark asset's length, encoding or validators.
@@ -537,7 +537,7 @@ function stripDemoRules(css, used, candidates, phone = false) {
 // A pair has independent checkout builds. Reuse the expensive final cascade
 // only for identical source sheets and exactly the same pruning decisions.
 async function transactionSheets(files, cache) {
-  const used = demoUsage(files.get('index.html'), files.get('live.js'), files.get('wallet.js'), files.get('account-actions.js') || '');
+  const used = demoUsage(files.get('index.html'), files.get('live.js'), files.get('wallet.js'), files.get('account-actions.js') || '', files.get('stake-actions.js') || '');
   const key = [...shellSheets.map(name => files.get(name)), ...demoNames.map(used)];
   if (cache.key?.every((part, i) => key[i] === part)) return cache.output;
   files.set('market.css', stripDemoRules(files.get('market.css'), used, demoMarket));
@@ -565,10 +565,10 @@ export async function versionAssets(files, cache = {}, prune = css => css) {
     versions['/'+name] = createHash('sha256').update(files.get(name)).digest('hex').slice(0,16);
   };
   for (const name of files.keys()) {
-    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|wallet\.js|poster-art\.js|account-actions\.js|greenpaper\/reader\.js)$/.test(name)) record(name);
+    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|wallet\.js|poster-art\.js|(?:account|stake)-actions\.js|greenpaper\/reader\.js)$/.test(name)) record(name);
   }
   // Keep external metadata and URLs with their own query strings untouched.
-  const stamp = text => text.replace(/(url\(["']?|(?:src|srcset|href|data-art)=["']|import\(["'])(\.\/|\/)?([\w./-]+)(?=["')])/g,
+  const stamp = text => text.replace(/(url\(["']?|(?:src|srcset|href|data-art|data-rare)=["']|import\(["'])(\.\/|\/)?([\w./-]+)(?=["')])/g,
     (match, prefix, base, path) => versions['/'+path] ? match+'?v='+versions['/'+path] : match);
   // These sheets share a base URL. Preserve their exact order and all media
   // rules. The four reader variants share their own sheet with root URLs.
@@ -588,11 +588,12 @@ export async function versionAssets(files, cache = {}, prune = css => css) {
   if (!legal?.[1] || !files.get('privacy.html').includes(legal[0])) throw Error('Review policy stylesheet');
   files.set(policySheet,legal[1] + (cache.readability || ''));
   // Bind the literal import and its retry path to the same reviewed bytes.
-  if (files.has('account-actions.js')) {
-    const version=versions['/account-actions.js'];
-    const parts=files.get('live.js').split('"./account-actions.js"');
-    if (!version || parts.length!==3) throw Error('Review account module URLs');
-    files.set('live.js',parts.join('"./account-actions.js?v='+version+'"'));
+  for (const name of ['account-actions.js','stake-actions.js']) {
+    if (!files.has(name)) continue;
+    const version=versions['/'+name];
+    const parts=files.get('live.js').split('"./'+name+'"');
+    if (!version || parts.length!==3) throw Error('Review lazy module URLs for '+name);
+    files.set('live.js',parts.join('"./'+name+'?v='+version+'"'));
   }
   if (files.has('poster-art.js')) {
     const url='./poster-art.js?v='+versions['/poster-art.js'];
@@ -600,7 +601,7 @@ export async function versionAssets(files, cache = {}, prune = css => css) {
     if (parts.length!==3 || !versions['/poster-art.js']) throw Error('Review poster module URLs');
     // Match the image cache keys used by live.css and the quest preload.
     // Only literal local artwork is eligible. Preserve URLs with queries.
-    const code=parts.join('"'+url+'"').replace(/"(\/(?:foil\/crystal|chests\/(?:cases|realm-\d+))\.webp)"/g,(_,path)=>{
+    const code=parts.join('"'+url+'"').replace(/"(\/(?:foil\/(?:crystal|deal)|chests\/(?:cases|realm-\d+))\.webp)"/g,(_,path)=>{
       if (!versions[path]) throw Error('Missing poster image: '+path);
       return '"'+path+'?v='+versions[path]+'"';
     });
@@ -620,7 +621,10 @@ export async function versionAssets(files, cache = {}, prune = css => css) {
       if (!html.includes(shellLinks)) throw Error('Review shell stylesheets');
       // Let the early public requests start before the larger JS transfer.
       // The async controller sits below all the nodes it needs.
-      html = html.replace('<script>', '<link rel="preload" href="./live.css" as="style">\n<script data-art="./foil/crystal.webp">')
+      const print=files.has('foil/deal.webp')
+        ? 'data-art="./foil/deal.webp" data-rare="./foil/rare.webp"'
+        : 'data-art="./foil/crystal.webp"';
+      html = html.replace('<script>', '<link rel="preload" href="./live.css" as="style">\n<script '+print+'>')
         .replace(shellLinks, '')
         .replace('</script>', '</script>\n'+stylesheet('./live.css')+'\n<link rel="modulepreload" href="./live.js">')
         .replace('<script type="module" src="./live.js"', '<script async type="module" src="./live.js"');

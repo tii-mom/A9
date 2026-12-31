@@ -101,3 +101,92 @@ export function drawPoster(t,code,link,offer,mark,foil,realm=false) {
   scanCode(ctx,link);
   return canvas;
 }
+
+// Keep gallery encoding and platform-specific save controls alongside the
+// artwork. The caller retains session ownership and supplies its live guard.
+export async function presentPoster(t,code,sku,canvas,valid,panel,icon) {
+  let file;
+  try {
+    if(!valid())return;
+    file=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+  } finally {
+    canvas.width=canvas.height=0;
+  }
+  if(!valid())return;
+  if(!file)throw Error('PNG');
+  const name='A9-'+(sku?sku.tier+'-':'')+code+'.png';
+  const mobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) ||
+    (navigator.maxTouchPoints>0 && (navigator.platform==='MacIntel' || matchMedia('(pointer:coarse)').matches));
+  const apple=/iPhone|iPad|iPod|Mac/i.test(navigator.userAgent);
+  const image=new Image();
+  image.alt=canvas.getAttribute('aria-label');
+  // The release policy allows data images. A blob preview is blocked by some WebViews.
+  let dialog,url;
+  const dispose=()=>{image.removeAttribute('src'); if(url) URL.revokeObjectURL(url);};
+  try {
+    image.src=await new Promise((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(reader.result);
+      reader.onerror=reject;
+      reader.readAsDataURL(file);
+    });
+    await image.decode();
+    if(!valid())return dispose();
+    dialog=panel(t,t('邀请海报','Invitation poster'),'poster');
+    dialog.addEventListener('close',dispose,{once:true});
+    const buttons=document.createElement('div');
+    const hint=document.createElement('p');
+    hint.setAttribute('role','status');
+    const saveTip=apple?t('在系统菜单中选「存储图像」','Choose “Save Image” in the share sheet'):
+      t('在系统菜单中选择相册或保存图片','Choose your gallery or Save image');
+    const hold=t('长按上方图片即可保存。若没有选项，请在系统浏览器打开。','Touch and hold the image to save. If unavailable, open in your browser.');
+    let share;
+    try {
+      const data={files:[new File([file],name,{type:'image/png'})]};
+      if(navigator.share && navigator.canShare?.(data))share=data;
+    } catch {} // Some embedded browsers expose only part of the file sharing API.
+    function action(save) {
+      const button=document.createElement('button');
+      button.className=save?'btn primary':'btn';
+      button.innerHTML=icon(save?'download':'share',17)+(save?t('保存到相册','Save to Photos'):t('分享海报','Share poster'));
+      button.onclick=async()=>{
+        if(!dialog.open || !valid(dialog))return dialog.close();
+        if(!share){
+          hint.textContent=save?hold:t('长按图片分享，或保存后发送给朋友。','Hold the image to share, or save and send it.');
+          return;
+        }
+        if(buttons.hasAttribute('aria-busy'))return;
+        buttons.setAttribute('aria-busy','true');
+        hint.textContent=save?saveTip:t('请选择分享方式。','Choose how to share.');
+        try {
+          await navigator.share(share);
+          hint.textContent=save?t('请在相册中查看。','Check your photos.'):'';
+        } catch(e){
+          hint.textContent=e?.name==='AbortError'?t('已取消，可重新选择。','Canceled. Try again anytime.'):
+            mobile?hold:t('请先下载图片再分享。','Download the image to share it.');
+        } finally {buttons.removeAttribute('aria-busy');}
+      };
+      buttons.append(button);
+    }
+    if(mobile) {
+      action(true);
+      hint.textContent=share?saveTip:t('长按海报可保存高清原图。','Touch and hold the poster to save the full image.');
+    } else {
+      const download=document.createElement('a');
+      download.href=url=URL.createObjectURL(file);
+      download.download=name;
+      download.className='btn primary';
+      download.innerHTML=icon('download',17)+t('下载 PNG','Download PNG');
+      download.onclick=e=>{if(!dialog.open || !valid(dialog)){e.preventDefault();dialog.close();}};
+      buttons.append(download);
+    }
+    if(mobile || share)action(false);
+    const title=document.createElement('h3');
+    title.textContent=dialog.getAttribute('aria-label');
+    const dimensions=document.createElement('small');
+    dimensions.textContent='PNG · '+image.naturalWidth+' × '+image.naturalHeight;
+    title.append(dimensions);
+    dialog.append(title,image,buttons,hint);
+    dialog.showModal();
+  } catch(e){dialog?.remove();dispose();throw e;}
+}

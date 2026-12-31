@@ -1,8 +1,4 @@
-import { a9Line } from '../js/money.js';
-import { cardFace } from '../js/primitives.js';
-import { element, billRow as line, note, transactionList } from './workbench.js';
-import { reference } from './verification.js';
-import { failureNotice } from './notices.js';
+import * as accountUI from './account-ui.js';
 import { V175_CODE } from '../../../backend/src/v175/constants.mjs';
 import { pinnedTicketAddress, pinnedWalletAddress } from '../../../backend/src/v175/address.mjs';
 import { parseTonAddress, normalizeTonAddress } from '../../../backend/src/ton-address.mjs';
@@ -10,7 +6,6 @@ import { buildV15StakeTx, buildV17EarlyExitTx, buildV175ClaimTx } from '../../..
 
 const now = () => Math.floor(Date.now() / 1000);
 const uint = value => typeof value === 'string' && /^(0|[1-9]\d{0,36})$/.test(value);
-const amount = value => uint(value) ? a9Line(value) : ['—'];
 const fresh = (at, ttl) => Number.isSafeInteger(at) && at <= Date.now() + 5000 && Date.now() - at < ttl;
 const settled = new Set(['SUCCEEDED','FAILED_PERMANENT','TECHNICAL_ABORTED']);
 const stakePath = '/api/cards/stake-intent';
@@ -48,7 +43,11 @@ function claimQuote(ticket) {
 
 // The wallet callback is only a cue to refresh. The server resolves the deposit
 // from the original intent ID. No client-provided amount or wallet BOC is proof.
-export async function renderRound({ host, t, client, config, rounds, wallet, canPay, present, onMine }) {
+// The standalone entry supplies its own UI. The Mini loader passes the one it already has.
+export const renderRound = ctx => renderRoundView(ctx,accountUI);
+export async function renderRoundView({ host, t, client, config, rounds, wallet, canPay, present, onMine }, ui) {
+  const {a9Line,cardFace,element,billRow:line,note,transactionList,reference,failureNotice}=ui;
+  const amount = value => uint(value) ? a9Line(value) : ['—'];
   const notice = note('');
   notice.setAttribute('role','status');
   const {root,active,button} = transactionList(host,'tx-list stake-list',feedback,notice);

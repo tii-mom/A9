@@ -62,6 +62,8 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   const fits=async()=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth && document.body.scrollWidth<=innerWidth),true);
   await page.goto(origin+'/#/round');
   await find('.price-wait').waitFor({state:'attached'});
+  await page.waitForFunction(()=>performance.getEntriesByType('resource').some(e=>e.name.includes('/foil/deal.webp?')));
+  assert.deepEqual(requests.filter(p=>p.startsWith('/foil/')),['/foil/deal.webp']);
   if(mini) {
     assert.match(await find('.phone-goal').innerText(),/\$0.00174[\s\S]*\$0.00116/);
     assert.equal(await find('.target-scale').isVisible(),false);
@@ -136,8 +138,8 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   assert.equal(await find('link[rel=modulepreload]').getAttribute('href'),await find('script[type=module]').getAttribute('src'));
   const preload=await find('link[rel=preload][as=style][href*="live.css"]').getAttribute('href');
   assert.equal(preload,await find('link[rel=stylesheet]:not([data-finish])').getAttribute('href'));
-  assert.equal(await find('link[rel=preload][as=image][href*="crystal.webp"]').getAttribute('fetchpriority'),'high');
-  for (const path of ['/live.js','/live.css','/fonts/rubik-ui.woff2','/foil/crystal.webp']) {
+  assert.equal(await find('link[rel=preload][as=image][href*="deal.webp"]').getAttribute('fetchpriority'),'high');
+  for (const path of ['/live.js','/live.css','/fonts/rubik-ui.woff2','/foil/deal.webp']) {
     assert.equal(requests.filter(p=>p===path).length,1,path);
   }
   // The decorative fan keeps its front stamp and all three emblems. It

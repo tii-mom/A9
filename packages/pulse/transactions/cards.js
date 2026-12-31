@@ -1,8 +1,4 @@
-import { a9Line, raw, scale } from '../js/money.js';
-import {workbench,element,billRow,note,transactionList} from './workbench.js';
-import { cardFace, icon } from '../js/primitives.js';
-import { reference, foldedReference, bindReferenceIcons } from './verification.js';
-import { failureNotice } from './notices.js';
+import * as accountUI from './account-ui.js';
 import {
   V15_GAS, buildA9FusionFeeTx, buildDualA9MarketTransferTx, canonicalTonAddress, parseTonAddress,
 } from '../../../backend/src/vendor/v15-tx.js';
@@ -15,10 +11,6 @@ const listingId = /^qcl_[a-f0-9]{12}$/;
 const intentId = /^qpi_[a-f0-9]{24}$/;
 const now = () => Math.floor(Date.now() / 1000);
 const amount = value => typeof value === 'string' && /^[1-9]\d{0,36}$/.test(value) && BigInt(value) < 1n << 120n;
-// A tooltip cannot be opened reliably on touch screens. Keep compact numbers
-// on the shelf, but show every decimal in quotes, reviews and receipts.
-const a9 = value => amount(value) || value==='0' ? [raw(value)+' A9',a9Line(value)[1]] : ['—'];
-const gas = count => raw(BigInt(V15_GAS.A9_JETTON_TRANSFER_NANO) * count) + ' GRAM';
 const fee = (value, bps) => (BigInt(value) * BigInt(bps) / 10000n).toString();
 const randomId = () => (crypto.getRandomValues(new BigUint64Array(1))[0] || 1n).toString();
 // Keep the device time zone. The UI language, not the browser locale, selects the format.
@@ -41,13 +33,6 @@ function address(value) {
     const parsed = parseTonAddress(value);
     return parsed.workchain === 0 && !parsed.testOnly && parsed.hash.some(Boolean) ? canonicalTonAddress(value) : null;
   } catch { return null; }
-}
-
-function price(input) {
-  if (!/^[1-9]\d{0,27}(?:\.\d{1,9})?$/.test(input)) return null;
-  const [whole, fraction = ''] = input.split('.');
-  const value = (BigInt(whole) * scale + BigInt(fraction.padEnd(9, '0'))).toString();
-  return amount(value) ? value : null;
 }
 
 // Some keyboards resize only the visual viewport. Never retain a card or
@@ -113,23 +98,37 @@ export function lockedPlan(original, response, wallet, settings) {
   return { seller, team, memo, deadline, lockUntil };
 }
 
-const node = (tag, css, text) => element(tag, css || null, text);
-const row = (label, value, exact) => billRow(label, value, exact, null);
-function panel(title, spec, badge) {
-  const el = node('section', badge ? 'panel tx-block trade-order' : 'panel tx-block');
-  const head = badge ? el : node('div', 'between');
-  const heading = node('h3', '', title);
-  if (badge) heading.append(' ',badge);
-  head.append(heading);
-  if (tiers.includes(spec?.tier) && amount(spec.faceValueRaw)) {
-    // cardFace uses a fixed tier list and converts the amount through BigInt.
-    head.insertAdjacentHTML('beforeend',cardFace(spec.tier, spec.faceValueRaw));
+// The standalone entry supplies its own UI. The Mini loader passes the one it already has.
+export const renderCards = ctx => renderCardsView(ctx,accountUI);
+export async function renderCardsView({ host, t, client, config, tab, view, wallet, canPay, present, onFusion, onChange, tier:filter }, ui) {
+  const {raw,a9Line,scale,element,billRow,workbench,note,cardFace,icon,
+    transactionList,reference,foldedReference,bindReferenceIcons,failureNotice}=ui;
+  // A tooltip cannot be opened reliably on touch screens. Keep compact numbers
+  // on the shelf, but show every decimal in quotes, reviews and receipts.
+  const a9 = value => amount(value) || value==='0' ? [raw(value)+' A9',a9Line(value)[1]] : ['—'];
+  const gas = count => raw(BigInt(V15_GAS.A9_JETTON_TRANSFER_NANO) * count) + ' GRAM';
+  function price(input) {
+    if (!/^[1-9]\d{0,27}(?:\.\d{1,9})?$/.test(input)) return null;
+    const [whole, fraction = ''] = input.split('.');
+    const value = (BigInt(whole) * scale + BigInt(fraction.padEnd(9, '0'))).toString();
+    return amount(value) ? value : null;
   }
-  if (!badge) el.append(head);
-  return el;
-}
 
-export async function renderCards({ host, t, client, config, tab, view, wallet, canPay, present, onFusion, onChange, tier:filter }) {
+  const node = (tag, css, text) => element(tag, css || null, text);
+  const row = (label, value, exact) => billRow(label, value, exact, null);
+  function panel(title, spec, badge) {
+    const el = node('section', badge ? 'panel tx-block trade-order' : 'panel tx-block');
+    const head = badge ? el : node('div', 'between');
+    const heading = node('h3', '', title);
+    if (badge) heading.append(' ',badge);
+    head.append(heading);
+    if (tiers.includes(spec?.tier) && amount(spec.faceValueRaw)) {
+      // cardFace uses a fixed tier list and converts the amount through BigInt.
+      head.insertAdjacentHTML('beforeend',cardFace(spec.tier, spec.faceValueRaw));
+    }
+    if (!badge) el.append(head);
+    return el;
+  }
   const {root,active,button} = transactionList(host,'tx-list exchange',failure);
   const settings = config?.questCards || {};
   const team = address(settings.teamWalletAddress);
@@ -1005,7 +1004,7 @@ export async function renderCards({ host, t, client, config, tab, view, wallet, 
         field.append(label,copy);
         block.append(field);
       }else details(block,t('卡号明细','Card ID'),'id',item.cardId);
-      if(enabled('marketEnabled'))priceEditor(block,item,null,()=>renderCards({host,t,client,config,tab,view,wallet,canPay,present,onFusion,onChange,tier}),picker);
+      if(enabled('marketEnabled'))priceEditor(block,item,null,()=>renderCardsView({host,t,client,config,tab,view,wallet,canPay,present,onFusion,onChange,tier},ui),picker);
       if(tier===filter)groups.unshift(block);
       else groups.push(block);
     }

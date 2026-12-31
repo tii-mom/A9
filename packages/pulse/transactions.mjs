@@ -216,6 +216,36 @@ function compactWalletShaders(code) {
   return code.replace(glsl, literal=>literal.replace(/^ +/gm,'').replace(/ *\/\/.*$/gm,''));
 }
 
+// Some contract libraries also export unrelated dispatch tables. Their
+// top-level Object.freeze / Map calls would otherwise keep all that data
+// in both clients. Only annotate the reviewed, immutable initializers. If
+// a source changes, leave it intact until its new top-level effects are checked.
+const tableSources = new Set([
+  'd45238d778d1d89cfadd31344f4d6c6feb9b2b21c2f218b3c7479b6ac6f67fb4', // ton-cell.mjs
+  '9db5b4c63fa09e30fe40c11e30bb577b52bb6bc751ada80b85a6b9dfac5bbde1', // v175/codec.mjs
+  '33bee847ac47f4a4fa6acd46ae93c03a78bd8e659a7a99a3f1f6cc8c31cbc4a9', // v175/constants.mjs
+  'ebcc63a47119c33c467316b42e6f4a75db87286d22f1e6c7ff0f3508f7c61ec7', // vendor/v15-constants.js
+]);
+const actionModules=['account-actions.js','stake-actions.js'];
+const actionEntries=new Set(actionModules.map(name=>'transactions/'+name));
+function shareAccountUI(b, entry) {
+  if (actionEntries.has(entry)) {
+    // Only the standalone renderers use this re-export module. The lazy
+    // entry receives the host's helpers explicitly, with no global state.
+    b.onResolve({filter:/^\.\/account-ui\.js$/},()=>({
+      path:resolve(root,'transactions/account-ui.js'),sideEffects:false
+    }));
+  }
+  b.onLoad({filter:/\/backend\/src\/(?:ton-cell\.mjs|v175\/(?:codec|constants)\.mjs|vendor\/v15-constants\.js)$/},async ({path})=>{
+    const source=await readFile(path,'utf8');
+    if (!tableSources.has(digest(source))) return;
+    const contents=source
+      .replace(/^((?:export )?const \w+ = )(Object\.freeze\(\{[^]*?^\}\));$/gm,'$1/* @__PURE__ */ (()=>$2)();')
+      .replace(/^(const SPECS_BY_OPCODE = )(.+);$/m,'$1/* @__PURE__ */ (()=>$2)();');
+    return {contents,loader:'js'};
+  });
+}
+
 async function compile(surface,entry,direct=false) {
   const result = await build({absWorkingDir:root,entryPoints:[entry],nodePaths:[deps],write:false,bundle:true,
     format:'esm',platform:'browser',minify:true,metafile:true,charset:'utf8',target:'es2022',
@@ -227,7 +257,8 @@ async function compile(surface,entry,direct=false) {
       __A9_NETWORK__:'"mainnet"',__A9_SURFACE__:JSON.stringify(surface),__A9_DIRECT_CHECKOUT_V1__:String(surface==='web' && direct)},
     plugins:[publicRewards,{name:'candidate-only',setup(b){
       if (entry === 'transactions/wallet.js') privateWalletLinks(b);
-      if (surface==='mini' && entry==='js/live.js') b.onResolve({filter:/^\.\/account-actions\.js$/},args=>{
+      if (entry==='js/live.js' || actionEntries.has(entry)) shareAccountUI(b,entry);
+      if (surface==='mini' && entry==='js/live.js') b.onResolve({filter:/^\.\/(?:account|stake)-actions\.js$/},args=>{
         if (args.importer!==resolve(root,'transactions/experience.js') || args.kind!=='dynamic-import')
           throw Error('Unexpected account import');
         return {path:args.path,external:true};
@@ -252,7 +283,7 @@ async function compile(surface,entry,direct=false) {
   for(const [path,input] of Object.entries(result.metafile.inputs)) {
     if (path !== 'transactions/poster-art.js' && input.imports.some(i=>i.path==='js/vendor/qrcode.mjs'))
       throw Error('Review additional QR consumer: '+path);
-    if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','./poster-art.js','./account-actions.js','<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
+    if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','./poster-art.js','./account-actions.js','./stake-actions.js','<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
   }
   if(result.warnings.length || result.outputFiles.length!==1) throw Error('Review bundle');
   const code = result.outputFiles[0].text;
@@ -373,10 +404,14 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   if (!compiled.includes('/api/wallet/signing-review') || !compiled.includes('/api/auth/ton-proof/verify')) throw Error('Missing client');
   files.set('wallet.js',wallet);
   files.set('poster-art.js',art);
-  if (surface==='mini') files.set('account-actions.js',await compile(surface,'transactions/account-actions.js'));
+  if (surface==='mini') {
+    for (const name of actionModules) files.set(name,await compile(surface,'transactions/'+name));
+  }
   // No film assets on read-only pages. Keep the payment and initial page bundles independent.
   for (const name of boxFilmAssets) files.set(name,shared?.previous?.files.get(name) ?? await readFile(resolve(root,name)));
-  const filmPaths=boxFilmAssets.map(name=>JSON.stringify('/'+name)).join(',')+',';
+  const cardPrints=['foil/deal.webp','foil/rare.webp'];
+  for (const name of cardPrints) files.set(name,shared?.previous?.files.get(name) ?? await readFile(resolve(root,name)));
+  const filmPaths=[...boxFilmAssets,...cardPrints].map(name=>JSON.stringify('/'+name)).join(',')+',';
   const web = surface==='web';
   files.set('live.css',files.get('live.css')+css);
   if (web) {
@@ -398,7 +433,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   styles.readability ??= await compactStyle(await readFile(resolve(root,'transactions/visual/reader.css'),'utf8'));
   // Prune after flattening but before fingerprinting. Check each actual
   // client independently, even when the two surfaces share parsed sheets.
-  const prune=transactionPruner(compiled+(files.get('account-actions.js') || ''),files.get('index.html'));
+  const prune=transactionPruner([compiled,...actionModules.map(name=>files.get(name))].join('\n'),files.get('index.html'));
   const finish=prune(await compactStyle(await readFile(resolve(root,'transactions/visual/finish.css'),'utf8')));
   const fingerprint=createHash('sha256').update(finish).digest('hex').slice(0,16);
   const versions = await versionAssets(files,styles,prune);
@@ -415,7 +450,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   }
   const [settings,handler]=workerParts(network,surface,versions,standalone?null:lightPaper);
   const worker=policy(settings)
-    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/finish.css","/wallet.js","/poster-art.js",'+filmPaths+(web?'"/tonconnect-manifest.json",':'"/account-actions.js",'))
+    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/finish.css","/wallet.js","/poster-art.js",'+filmPaths+(web?'"/tonconnect-manifest.json",':'"/account-actions.js","/stake-actions.js",'))
     .replace("object-src 'none'", "object-src 'none'; frame-ancestors "+(web?"'none'":"https://web.telegram.org https://*.telegram.org"));
   if(!worker.includes('"/wallet.js"') || !worker.includes('frame-ancestors') || !worker.includes(connect)) throw Error('Review Pages policy');
   const resultCode = await transform(handler,{format:'esm',minify:true,charset:'utf8',target:'es2022',

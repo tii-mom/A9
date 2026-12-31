@@ -1,3 +1,2 @@
-// Authenticated views only. Importing this module performs no account reads.
-export {renderCards} from './cards.js';
-export {renderRound} from './round.js';
+// Trading and fusion share the same card inventory and order controls.
+export {renderCardsView} from './cards.js';

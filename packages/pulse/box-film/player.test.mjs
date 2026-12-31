@@ -3,6 +3,7 @@ import test from 'node:test';
 import {plan,deal} from './deal.js';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
+import {createHash} from 'node:crypto';
 import {readFile,mkdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {BLIND_CHEST_TIERS,BLIND_CHEST_HISTORY} from '../../../backend/src/paid-chest-rewards.mjs';
@@ -22,7 +23,16 @@ async function snapshot(page,name) {
   await mkdir(output,{recursive:true});
   await page.screenshot({path:fileURLToPath(new URL(name+'.png',output))});
 }
-async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dropFoil=false,dropAtlas=false}={}) {
+async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dropFoil=false,dropAtlas=false,
+                         splitPrints=false,missingPrint,invalidCase}={}) {
+  const versions=new Map();
+  if(splitPrints)for(const name of ['deal','rare']){
+    const file='/foil/'+name+'.webp';
+    const bytes=await readFile(new URL('..'+file,import.meta.url));
+    versions.set(file,'?v='+createHash('sha256').update(bytes).digest('hex').slice(0,16));
+  }
+  const tags=splitPrints?'<script type="application/json" data-art="./foil/deal.webp'+versions.get('/foil/deal.webp')+
+    '" data-rare="./foil/rare.webp'+versions.get('/foil/rare.webp')+'">{}</script>':'';
   const browser=await engine.launch(engine===chromium?{args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND','--enable-unsafe-swiftshader']}:undefined);
   const page=await browser.newPage({viewport:{width,height},serviceWorkers:'block',hasTouch:true,isMobile:true});
   const errors=[],requests=[];
@@ -38,11 +48,19 @@ async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dro
     const path=url.pathname;
     requests.push(path);
     if (url.origin!==origin || route.request().method()!=='GET' ||
-      !/^\/(?:box-film\/(?:(?:player|audio|crystal|emerald|eclipse|plate|deck-art|spectrum|deal|table|foley)\.js|fallback[0-3]\.webp)|foil\/crystal\.webp|chests\/(?:cases|realm-[0-3])\.webp|fonts\/rubik-ui\.woff2|mark\.svg)?$/.test(path)) {
+      !/^\/(?:box-film\/(?:(?:player|audio|crystal|emerald|eclipse|plate|deck-art|spectrum|deal|table|foley)\.js|fallback[0-3]\.webp)|foil\/(?:crystal|deal|rare)\.webp|chests\/(?:cases|realm-[0-3])\.webp|fonts\/rubik-ui\.woff2|mark\.svg)?$/.test(path)) {
       errors.push('Unexpected request: '+url.href);
       return route.abort();
     }
-    if (path==='/') return route.fulfill({contentType:'text/html',headers:{'Content-Security-Policy':policy},body:shell});
+    if (path==='/') return route.fulfill({contentType:'text/html',headers:{'Content-Security-Policy':policy},body:shell+tags});
+    if(path==='/foil/deal.webp'||path==='/foil/rare.webp'){
+      if(!splitPrints || url.search!==versions.get(path)){
+        errors.push('Unversioned or unexpected sheet: '+url.href);
+        return route.abort();
+      }
+      if(path===missingPrint)return route.abort();
+    }
+    if(invalidCase && path.startsWith('/box-film/fallback'))return route.fulfill(invalidCase);
     if (dropAtlas && path.startsWith('/box-film/fallback')) return route.abort();
     if (dropFoil && path==='/foil/crystal.webp') return route.abort();
     return route.fulfill({contentType:types[path.split('.').at(-1)],body:await readFile(new URL('..'+path,import.meta.url))});
@@ -325,6 +343,89 @@ test('a delayed mobile audio unlock joins the current frame, muting cancels all 
   assert.equal(await page.evaluate(()=>playing.length),0);
   await click('cancel-dialog');
   await complete('skip');
+});
+
+test('a turn selected before the staggered sound timers fire still starts every chosen gesture',async t=>{
+  const {page,begin,draw,click,complete}=await player(t);
+  await page.evaluate(()=>{
+    const later=window.setTimeout;
+    window.heldCues=window.syntheticCount=0;
+    window.setTimeout=(fn,ms,...args)=>{
+      if(ms>220 && ms<500 && (ms-220)%24===0){heldCues++;ms=60000}
+      return later(fn,ms,...args);
+    };
+    window.AudioContext=class {
+      state='running';
+      currentTime=0;
+      createGain(){return {gain:{setValueAtTime(){},linearRampToValueAtTime(){}},connect(){}}}
+      createBufferSource(){
+        return {connect(){},disconnect(){},stop(){},start(){if(this.buffer instanceof AudioBuffer)syntheticCount++}};
+      }
+      async decodeAudioData(){return {duration:1}}
+      async close(){this.state='closed'}
+    };
+  });
+  await begin('reveal',{items:[highest],replay:true});
+  await page.waitForFunction(()=>syntheticCount===1,null,{polling:20}); // neutral deal
+  assert.ok(await page.evaluate(()=>heldCues>=5));
+  await draw(2700);await click('[data-all]');
+  await page.waitForFunction(()=>syntheticCount===6,null,{polling:20});
+  const end=await draw(15000);
+  assert.ok(countShown(end,'T5',1));
+  await click('[data-cue]');await complete('done');
+});
+
+const dealPrint='/foil/deal.webp',rarePrint='/foil/rare.webp',fullPrint='/foil/crystal.webp';
+const low=rows.find(row=>row.cards.some(c=>c.tier==='T1')&&row.cards.every(c=>c.tier<'T4'));
+for(const [label,item,missingPrint,expected] of [
+  ['T1 uses only the deal print',low,null,[dealPrint]],
+  ['T5 uses the two prints without the combined sheet',highest,null,[dealPrint,rarePrint]],
+  ['T1 falls back to the full sheet if deal is missing',low,dealPrint,[dealPrint,fullPrint]],
+  ['T5 falls back to the full sheet if rare is missing',highest,rarePrint,[dealPrint,rarePrint,fullPrint]]
+])test('versioned reveal · '+label,async t=>{
+  const {page,requests,begin,draw,click,complete}=await player(t,{splitPrints:true,missingPrint});
+  await page.evaluate(()=>{
+    const proto=CanvasRenderingContext2D.prototype,paint=proto.drawImage;
+    window.printed=new Set();
+    proto.drawImage=function(img,...args){
+      if(img.src?.includes('/foil/') && this.canvas.width===432 && this.canvas.height===600)
+        printed.add(new URL(img.src).pathname);
+      return paint.call(this,img,...args);
+    };
+  });
+  await begin('reveal',{items:[item],replay:true});
+  const used=await page.evaluate(()=>Array.from(printed).sort());
+  assert.deepEqual(used,missingPrint?[fullPrint]:expected.toSorted());
+  await draw(2700);await click('[data-all]');
+  const end=await draw(15000);
+  for(const card of item.cards)assert.ok(countShown(end,card.tier,card.count));
+  assert.ok(end.includes('+'+Number(BigInt(item.a9Raw)/1000000000n).toLocaleString('en-US')));
+  assert.deepEqual(requests.filter(x=>x.startsWith('/foil/')).sort(),expected.toSorted());
+  await click('[data-cue]');await complete('done');
+});
+
+for(const damage of ['truncated WebP header','one-pixel placeholder'])test('a '+damage+' cannot replace the decoded case',async t=>{
+  const invalidCase=damage.startsWith('truncated')
+    ? {contentType:'image/webp',body:(await readFile(new URL('./fallback3.webp',import.meta.url))).subarray(0,36)}
+    : {contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'};
+  const {page,requests,begin,draw,click,complete}=await player(t,{invalidCase});
+  await page.evaluate(()=>{
+    window.paintedCases=[];
+    const proto=CanvasRenderingContext2D.prototype,paint=proto.drawImage;
+    proto.drawImage=function(img,...args){
+      if(this.canvas.isConnected && img.src)paintedCases.push(new URL(img.src).pathname);
+      return paint.call(this,img,...args);
+    };
+  });
+  await begin('reveal',{items:[highest],replay:true});
+  await draw(200);
+  const shown=await page.evaluate(()=>paintedCases);
+  assert.ok(requests.includes('/box-film/fallback3.webp'));
+  assert.ok(shown.includes('/chests/realm-3.webp'));
+  assert.ok(!shown.some(url=>url.includes('fallback')));
+  await draw(2500);await click('[data-all]');
+  assert.ok(countShown(await draw(15000),'T5',1));
+  await click('[data-cue]');await complete('done');
 });
 
 test('missing card sheet returns to the server result without showing blank rewards',async t=>{
@@ -1072,11 +1173,15 @@ test('quick replay reuses the atlas, idle release frees coin canvases and a late
       return timeout(fn,ms,...args);
     };
     // The browser can reuse encoded data after the player releases its Image.
-    const decode=Image.prototype.decode;
+    const paint=CanvasRenderingContext2D.prototype.drawImage;
     window.atlases=new Set();
-    Image.prototype.decode=function(...args){
-      if(this.src.endsWith('/box-film/fallback3.webp'))atlases.add(this);
-      return decode.apply(this,args);
+    window.probeFrames=0;
+    CanvasRenderingContext2D.prototype.drawImage=function(img,...args){
+      if(img.src?.endsWith('/box-film/fallback3.webp')){
+        atlases.add(img);
+        if(this.canvas.width===49 && this.canvas.height===1)probeFrames++;
+      }
+      return paint.call(this,img,...args);
     };
     window.sheets=[];
     HTMLCanvasElement.prototype.getContext=function(...args){
@@ -1090,6 +1195,7 @@ test('quick replay reuses the atlas, idle release frees coin canvases and a late
     assert.equal(await page.evaluate(()=>sheets.at(-1).width),1152);
     assert.equal(await page.evaluate(()=>sheets.length),round===3?2:1);
     assert.equal(await page.evaluate(()=>atlases.size),round===3?2:1);
+    assert.equal(await page.evaluate(()=>probeFrames),round===3?98:49);
     if(round<=2)assert.equal(requests.filter(p=>p==='/box-film/fallback3.webp').length,1);
     await draw(2700);await click('[data-all]');await draw(9117);
     const end=await draw(4000);
@@ -1124,20 +1230,27 @@ test('slow fonts do not block a reveal and an incomplete case never replaces its
   const {page,begin,draw,click,complete}=await player(t);
   await page.evaluate(()=>{
     document.fonts.load=()=>new Promise(()=>{});
-    const decode=Image.prototype.decode,paint=CanvasRenderingContext2D.prototype.drawImage;
+    const proto=CanvasRenderingContext2D.prototype,paint=proto.drawImage,read=proto.getImageData;
     window.sources=[];
-    Image.prototype.decode=function(){
-      if(this.src.includes('/box-film/fallback'))return new Promise(()=>{});
-      return decode.call(this);
+    window.checked=false;
+    proto.getImageData=function(...args){
+      const sample=read.apply(this,args);
+      // Pretend the last decoded pose is blank even though dimensions are valid.
+      if(this.canvas.width===49&&this.canvas.height===1){
+        checked=true;
+        sample.data[47*4+3]=0;
+      }
+      return sample;
     };
-    CanvasRenderingContext2D.prototype.drawImage=function(img,...args){
-      if(img.src)sources.push(new URL(img.src).pathname);
+    proto.drawImage=function(img,...args){
+      if(img.src && this.canvas.isConnected)sources.push(new URL(img.src).pathname);
       return paint.call(this,img,...args);
     };
   });
   await begin('reveal',{items:[highest],replay:true});
   await draw(250);
   const sources=await page.evaluate(()=>window.sources);
+  assert.ok(await page.evaluate(()=>checked));
   assert.ok(sources.includes('/chests/realm-3.webp'));
   assert.ok(!sources.some(p=>p.includes('/box-film/fallback')));
   await draw(2400);await click('[data-all]');
