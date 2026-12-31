@@ -25,6 +25,10 @@ export function jointService({origin,resolvePair,continuity,upstream}){
    // All requests re-check both sessions. Status is never permission to claim.
    const reply=await continuity.withPair(pair,async ports=>{
     const link=linkedRewards(ports)
+    const walletStatus=async ref=>{
+     const r=(await ports.a9('/api/t9/rewards/mine',{}))?.data?.registration
+     return r?.ref===ref?r.delivery:'UNVERIFIED'
+    }
     if(starter){
      const g=await link.starter()
      if(!valid(g.ref)||g.amount!=='100000000000')throw Error('GRANT')
@@ -35,7 +39,7 @@ export function jointService({origin,resolvePair,continuity,upstream}){
       if(previous){
        const saved=previous.status==='CREDITED'?previous:await link.recover(g.ref)
        if(saved.ref!==g.ref)throw Error('ORDER')
-       return {ref:g.ref,eligible:false,status:saved.status}
+       return {ref:g.ref,eligible:false,status:saved.status,...(saved.status==='CREDITED'?{delivery:await walletStatus(g.ref)}:{})}
       }
      }
      return {ref:g.ref,eligible:g.eligible===true}
@@ -48,7 +52,7 @@ export function jointService({origin,resolvePair,continuity,upstream}){
      if(status.status==='PENDING')status=await link.recover(ref)
     }
     if(status.ref!==ref||!['PENDING','CREDITED'].includes(status.status))throw Error('ORDER')
-    return {ref,status:status.status}
+    return {ref,status:status.status,...(!claim&&status.status==='CREDITED'?{delivery:await walletStatus(ref)}:{})}
    })
    return json(reply,claim?202:200)
   }catch(e){return fail(['SESSION_CHANGED','ACCOUNT_CONFLICT','ACCOUNT_REQUIRED'].includes(e.code)?403:503)}

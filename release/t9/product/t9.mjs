@@ -58,7 +58,7 @@ export function signedEntry(source, peer, formal=false) {
     if(info.code==='PAUSED'){toast('等待 A9 开放本轮领取');break}
     if(!r.ok||!/^[a-f0-9]{32}$/.test(info.ref))throw Error()
     if(check){
-     modal('起步奖励',info.eligible===true?'<p>每人限一次，无需付款、入队或邀请好友。领取后登记在 A9，转入钱包后才计入交易余额。</p>'+cta('jointCollect:'+info.ref,'领取 100 A9'):info.status==='CREDITED'?'<p>100 A9 已登记，请以钱包实际到账为准。</p>':'<p>当前没有可领名额。仅限余额不足 100 A9 且未领过的账户。</p>')
+     modal('起步奖励',info.eligible===true?'<p>每人限一次，无需付款、入队或邀请好友。领取后登记在 A9，转入钱包后才计入交易余额。</p>'+cta('jointCollect:'+info.ref,'领取 100 A9'):info.status==='CREDITED'?(info.delivery==='DELIVERED'?'<p>100 A9 已到账</p>':info.delivery==='PENDING'?'<p>100 A9 已登记，待到账</p>':'<p>已登记，到账待核对</p>'):info.status==='PENDING'?'<p>领取待确认，请稍后核对</p>':'<p>暂无可领取的起步奖励</p>')
     }else{
      if(info.ref!==key)throw Error()
      shut();toast(info.status==='CREDITED'?'100 A9 已登记，以钱包到账为准':'等待 A9 确认，请稍后核对')
@@ -74,11 +74,11 @@ export function signedEntry(source, peer, formal=false) {
     edit("if(response.status===401||response.status===403)throw Object.assign(Error('请从已授权的 T9 入口重新登录'),{code:'NO_SESSION'});", "if(response.status===401||response.status===403){const v=await response.json().catch(()=>({}));throw Object.assign(Error('请从 Telegram 登录'),{code:'NO_SESSION',entry:v.entry})}")
     edit("function landing(){",`function accountPanel(){
  const linked=state.a9Linked===true;
- return '<section class="load"><img src="/t9.svg" width="60" alt="T9"><h2>'+(linked?'已关联 A9':'关联 A9 账户')+'</h2><p>'+(linked?(state.round?'第 '+state.round+' 轮':'等待 A9 新一轮开启'):'在 A9 登录后，点钱包，选择「同意关联 T9」。')+'</p><a class="btn primary big" href="https://t.me/A9_TonBot?startapp=a9_vault">'+(linked?'打开 A9':'去 A9 关联')+'</a>'+cmd('retry','刷新状态','btn')+(tab()==='me'?cmd('accountExit','退出 T9','btn'):'')+'</section>'
+ return '<section class="load"><img src="/t9.svg" width="60" alt="T9"><h2>'+(linked?'已关联 A9':'关联 A9 账户')+'</h2><p>'+(linked?(state.round?'第 '+state.round+' 轮':'等待 A9 新一轮开启'):'在 A9 登录后，点钱包，选择「同意关联 T9」。')+'</p><a class="btn primary big" href="https://t.me/A9_TonBot?startapp=a9_vault">'+(linked?'打开 A9':'去 A9 关联')+'</a>'+(linked&&state.starterOnly?cmd('jointStarter','核对起步奖励','btn'):'')+cmd('retry','刷新状态','btn')+(tab()==='me'?cmd('accountExit','退出 T9','btn'):'')+'</section>'
 }
 function landing(){
- if(state.accountOnly)return accountPanel();`)
-    edit("function profile(){","function profile(){if(state.accountOnly)return accountPanel();")
+ if(state.accountOnly||state.starterOnly)return accountPanel();`)
+    edit("function profile(){","function profile(){if(state.accountOnly||state.starterOnly)return accountPanel();")
     edit("case 'starter':verify();break;",`case 'accountExit':{
       const out=await fetch('/api/v43/exit',{method:'POST',headers:{'content-type':'application/json'},body:'{}',credentials:'same-origin',redirect:'error',cache:'no-store'});
       if(out.ok&&(await out.json()).revoked)location.replace('/');else toast('退出未确认，请重试');

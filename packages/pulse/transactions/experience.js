@@ -830,6 +830,15 @@ function walletMenu() {
         info.textContent=t('已关联 T9','T9 linked');
       },'wallet-option');
       sheet.append(info,approve);
+      if(settings.t9Starter===true){
+        const check=btn(t('核对起步奖励','Check starter reward'),async ()=>{
+          const {registration:r}=await verifiedPost(wallet,'/api/t9/rewards/mine',{});
+          check.textContent=!r?t('暂无领取记录','No claim yet'):
+            r.delivery==='DELIVERED'?t('100 A9 已到账','100 A9 received'):
+            r.delivery==='PENDING'?t('100 A9 待到账','100 A9 pending'):t('已登记，稍后核对','Registered, check again');
+        },'wallet-option');
+        sheet.append(check);
+      }
     }
   }
   const change = btn(t('换一个钱包','Switch wallet'),async ()=>{

@@ -15,7 +15,7 @@ export async function edgeFixture({authority,room,namespace,signer,a9PublicKey})
    current(...a){return this.call('current',a)}
    sign(...a){return this.call('sign',a)}
  }`
- const scope={...authority}
+ const scope=signer?{...authority,sign:signer.sign}:{...authority}
  const local=async req=>{
   const {op,args}=await req.json()
   assert(Object.hasOwn(scope,op))
@@ -24,8 +24,10 @@ export async function edgeFixture({authority,room,namespace,signer,a9PublicKey})
  const base={compatibilityDate:'2026-07-01',compatibilityFlags:['nodejs_compat'],modules:true,outboundService:()=>new Response(null,{status:503})}
  const options=()=>({workers:[
   {...base,name:'t9',script:worker,durableObjects:{CAMPAIGNS:{className:'Campaign',useSQLite:true}},
-    serviceBindings:{A9_AUTHORITY:'test'},
-    bindings:{T9_NAMESPACE:namespace,T9_ROOM:String(room),T9_ACCOUNT_ONLY:'1',T9_STARTER:'0'}},
+    serviceBindings:{A9_AUTHORITY:'test',...(signer?{T9_SIGNER:'test'}:{})},
+    bindings:{T9_NAMESPACE:namespace,T9_ROOM:String(room),...(signer?
+     {T9_ACCOUNT_ONLY:'0',T9_STARTER:'1',A9_VERIFY_KEY:a9PublicKey,T9_VERIFY_KEY:signer.publicKey}:
+     {T9_ACCOUNT_ONLY:'1',T9_STARTER:'0'})}},
   {...base,name:'test',script:binding,serviceBindings:{LOCAL:local}}
  ]})
  const mf=new Miniflare(options())

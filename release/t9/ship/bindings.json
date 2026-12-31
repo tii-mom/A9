@@ -1,0 +1,10 @@
+{
+ "A9": {
+  "vars": {"A9_T9_LINK":"1","A9_T9_DOMAIN":"t9.lat","A9_T9_ROOM":"1","A9_T9_ACCOUNT_ONLY":"1","A9_T9_INTAKE":"0","A9_STARTER_BALANCE":"wallet-v1","T9_VERIFY_KEY":"","A9_T9_REWARD_SENDER":""},
+  "services": [{"binding":"A9_RECEIPT_SIGNER","service":"a9-starter-signer","entrypoint":"RewardSigner"}]
+ },
+ "T9": {
+  "vars": {"T9_ROOM":"1","T9_ACCOUNT_ONLY":"1","T9_STARTER":"0","T9_VERIFY_KEY":"","A9_VERIFY_KEY":""},
+  "services": [{"binding":"T9_SIGNER","service":"t9-starter-signer","entrypoint":"RewardSigner"}]
+ }
+}

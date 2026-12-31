@@ -15,6 +15,7 @@ import {activitySource} from './t9-activity.mjs'
 import {starterPort} from './t9-consent.mjs'
 export class T9Authority extends WorkerEntrypoint {
   paired(user,ref){return starterPort(this.env).paired(user,ref)}
+  reward(user,ref,path,body){return starterPort(this.env).reward(user,ref,path,body)}
   verify(raw){return t9Identity(this.env).verify(raw)}
   current(){
     const configuration=async()=>{

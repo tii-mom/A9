@@ -1,4 +1,4 @@
-import {approveT9,t9Entry} from './t9-consent.mjs';
+import {approveT9,t9Entry,myStarter} from './t9-consent.mjs';
 import {handleT9Reward} from './routes/t9-reward.mjs';
 import { BLIND_CHEST_TIERS, hasRewardIds, SINGULARITY_SKU } from './paid-chest-rewards.mjs';
 import { healthSummary } from './health-summary.mjs';
@@ -1008,7 +1008,10 @@ export function createApiRouter({
           captainMinTgMembers: CAPTAIN_MIN_TG_MEMBERS,
           captainMinTeamMembers: CAPTAIN_MIN_TEAM_MEMBERS,
         };
-        if(t9Entry(env))base.t9Entry=t9Entry(env);
+        if(t9Entry(env)){
+          base.t9Entry=t9Entry(env);
+          if(env.A9_T9_ACCOUNT_ONLY==='0')base.t9Starter=true;
+        }
         base.questCards = {
           enabled: Boolean(questCardEngine),
           marketEnabled: env.A9_CARD_MARKET_ENABLED === '1',
@@ -1871,6 +1874,9 @@ export function createApiRouter({
 
       if(pathname==='/api/t9/rewards/link')return approveT9(routeCtx,dbHandle);
       if(env.A9_T9_ACCOUNT_ONLY==='1'&&pathname.startsWith('/api/t9/rewards/'))return err('PAUSED','奖励未开放',503);
+      if(pathname==='/api/t9/rewards/mine')return myStarter(routeCtx,dbHandle);
+      // Mainnet claims and signed certificates stay on the private T9Authority binding.
+      if(env.A9_NETWORK==='mainnet'&&pathname.startsWith('/api/t9/rewards/'))return err('CONSENT','请在 T9 核对奖励',403);
       const rewardReply=await handleT9Reward(routeCtx,dbHandle);
       if(rewardReply)return rewardReply;
       const chestPresaleRes = await handleChestPresaleRoutes(routeCtx);

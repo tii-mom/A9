@@ -27,9 +27,13 @@ export class Campaign extends DurableObject {
  constructor(ctx,env){
   super(ctx,env)
   const room=Number(env.T9_ROOM)
-  if(env.T9_ACCOUNT_ONLY!=='1'||env.T9_STARTER!=='0'||!env.A9_AUTHORITY||!env.T9_NAMESPACE)throw Error('T9_UNCONFIGURED')
+  const accountOnly=env.T9_ACCOUNT_ONLY==='1',enabled=env.T9_STARTER==='1'
+  if(!env.A9_AUTHORITY||!env.T9_NAMESPACE||!(accountOnly&&env.T9_STARTER==='0'||
+     env.T9_ACCOUNT_ONLY==='0'&&['0','1'].includes(env.T9_STARTER)&&env.T9_SIGNER&&env.A9_VERIFY_KEY))
+    throw Error('T9_UNCONFIGURED')
   this.app=startT9({authority:env.A9_AUTHORITY,room,namespace:env.T9_NAMESPACE,
-    database:sqlite(ctx.storage),dbPath:'/t9.lat',accountOnly:true,enabled:false})
+    database:sqlite(ctx.storage),dbPath:'/t9.lat',accountOnly,enabled,a9PublicKey:env.A9_VERIFY_KEY,
+    signer:accountOnly?null:{role:'T9',room,publicKey:env.T9_VERIFY_KEY,sign:raw=>env.T9_SIGNER.sign(raw)}})
  }
  fetch(req){return this.app.T9_V43.fetch(req)}
 }

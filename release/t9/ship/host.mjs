@@ -101,7 +101,7 @@ export function mount({telegram,activity,signer,a9PublicKey,room,namespace,dbPat
      return json({authenticated:true},200,login.cookies)
     }
     const t=actor.auth.read(h)
-    if(!t)return json({code:'NO_SESSION',entry:accountOnly?'https://t.me/A9_TonBot?start=t9':linkBase},401)
+    if(!t)return json({code:'NO_SESSION',entry:linkBase||'https://t.me/A9_TonBot?start=t9'},401)
     if(path==='exit'){
      const bye=await actor.auth.exit(t)
      s.run('DELETE FROM device_context WHERE session=?',t.hash)
@@ -125,12 +125,13 @@ export function mount({telegram,activity,signer,a9PublicKey,room,namespace,dbPat
      let data
      try{data=s.state(key,ctx.invite||'')}
      catch(e){if(e.code!=='INVITE_EXPIRED')throw e;data=s.state(key);data.inviteExpired=true}
-     if(accountOnly){
+     if(accountOnly||!envelopes){
       let paired=null
       try{paired=await pairing.resolve(t.hash,t.uid.slice(3))}catch{}
       if(actor.auth.read(h)?.hash!==t.hash)return deny(401,'NO_SESSION')
       data.state.a9Linked=Boolean(paired)
-      data.state.accountOnly=true
+      data.state.accountOnly=accountOnly
+      if(!accountOnly)data.state.starterOnly=true
       data.state.canHelp=false
      }
      data.state.linkBase=linkBase
@@ -138,7 +139,7 @@ export function mount({telegram,activity,signer,a9PublicKey,room,namespace,dbPat
      if(!envelopes&&data.invite){data.invite.available=false;data.invite.reason='红包活动暂未开放'}
      return json({...data,view:ctx.view})
     }
-    if(!next||!enabled)return deny(503,'PAUSED')
+    if((!next||!enabled)&&path!=='rewards/starter')return deny(503,'PAUSED')
     if(path==='action'){
      const raw=await req.text()
      if(raw.length>512||actor.auth.read(h)?.hash!==t.hash)return deny()

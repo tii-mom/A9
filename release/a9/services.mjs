@@ -12,7 +12,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const baseline = {
-  api: 'c54af59da7b392b1944fb070e9ce549e4068023b32c14b6c9a99eb9f5c51a846',
+  api: 'dfd60ced040c97abbbcc3f72200d0702be322e2bbd04d19b69cbcbe6204c0ce1',
   runner: '85de6b8edb68b12f96fee89f7ebe59654bcd3e87513f200057181be9a26ad584',
   context: '9ccd9eee5dbe443dfafb509276d00dec09e5cd116e4eb3e81d1784d027d846c7',
 };

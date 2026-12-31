@@ -1,0 +1,11 @@
+{
+ "domain":"t9.lat","network":"mainnet","room":1,"bot":"A9_TonBot","source":"treasury",
+ "sourceApproval":"confirmed","payoutMode":"owner-external-per-receipt","disbursementEnabled":false,
+ "registrationEnabled":false,"starterOnly":true,"asset":"A9",
+ "budgetA9":10000,"amountRaw":"100000000000","maxRegistrations":100,
+ "firstRoundCap":20,"rounds":53,"teamCeiling":50,
+ "eligibility":"wallet-v1","maxBalanceExclusiveRaw":"100000000000",
+ "countPending":true,"perTelegramUser":1,"perWallet":1,
+ "memo":"T9:{ref}","memoIdPattern":"^[0-9a-f]{32}$","receiptKey":"starter-final:{receipt}",
+ "deliveryRequired":"DELIVERED","freshRoundSeconds":90,"decisionRevision":57
+}

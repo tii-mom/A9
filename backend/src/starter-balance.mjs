@@ -1,4 +1,4 @@
-// A9-only settlement. The authenticated wallet pays on chain. The D1 mirror is
+// A9 wallet settlement. The authenticated wallet pays on chain. The D1 mirror is
 // replaced at each decision, never added to holdings or treated as a signer.
 import {QuestCardError} from './quest-card-engine.mjs';
 import {canTrade} from './season.mjs';
@@ -12,9 +12,13 @@ const walletKey = /^0:[0-9a-f]{64}$/;
 // fulfillment. Unpaid locks do not reserve the 100 A9 threshold.
 const settled = `
   EXISTS (SELECT 1 FROM p0_market WHERE id=1 AND active=1)
-  AND EXISTS (SELECT 1 FROM business_profile WHERE id=1 AND network='mainnet' AND starter_limit=0)
-  AND EXISTS (SELECT 1 FROM p3_scope WHERE id=1 AND enabled=0)
-  AND NOT EXISTS (SELECT 1 FROM p0_receipts WHERE wallet=b.wallet)
+  AND EXISTS (SELECT 1 FROM business_profile WHERE id=1 AND network='mainnet' AND starter_limit IN (0,100))
+  AND EXISTS (SELECT 1 FROM p3_scope WHERE id=1 AND (enabled=0 OR (domain='t9.lat' AND room>0)))
+  AND NOT EXISTS (SELECT 1 FROM p0_receipts r WHERE r.wallet=b.wallet AND
+    (r.kind<>'starter' OR NOT EXISTS(SELECT 1 FROM t9_starters t WHERE t.ref=r.ref
+       AND t.domain='t9.lat' AND t.wallet=r.wallet AND t.receipt=r.receipt
+       AND r.account=r.wallet AND r.amount='100000000000' AND r.card IS NULL
+       AND r.scope=t.room AND r.club=t.club AND r.round=t.round)))
   AND NOT EXISTS (SELECT 1 FROM p1_deferred_credit WHERE wallet=b.wallet AND posted=0)
   AND NOT EXISTS (SELECT 1 FROM quest_card_stake_intents WHERE wallet_key=b.wallet
       AND status IN ('PENDING','REVIEW') AND signing_prepared_at IS NOT NULL)
@@ -69,13 +73,19 @@ export function starterGuard() {
       AND c.as_of BETWEEN unixepoch()-30 AND unixepoch()+3 AND ${settled})`;
 }
 
+export async function starterSnapshot(db,env,tc,wallet){
+  if (env.A9_STARTER_BALANCE!=='wallet-v1'||businessNetwork(env)!=='mainnet'||env.A9_PROTOCOL_VERSION!=='v17.5'||
+      env.A9_LEDGER||env.A9_BOOK_VERIFY_KEY||!env.A9_JETTON_MASTER_ADDRESS) throw pending();
+  return checkpoint(db,w=>tc.fetchStarterBalance(env.A9_JETTON_MASTER_ADDRESS,w),wallet);
+}
+
 export function walletMarket(env, tc) {
   if (env.A9_STARTER_BALANCE !== 'wallet-v1') return null;
   return async function check(db, cardId, seller, buyer=null, ask=null) {
     const card = await db.prepare('SELECT source_kind,tier FROM quest_cards WHERE card_id=?').bind(cardId).first();
     if (card?.source_kind!=='NEWBIE_FREE') return [];
     if (card.tier!=='T1' || businessNetwork(env)!=='mainnet' || env.A9_PROTOCOL_VERSION!=='v17.5' ||
-        env.A9_T9_INTAKE!=='0' || env.A9_LEDGER || env.A9_BOOK_VERIFY_KEY || !env.A9_JETTON_MASTER_ADDRESS ||
+        !['0','1'].includes(env.A9_T9_INTAKE) || env.A9_LEDGER || env.A9_BOOK_VERIFY_KEY || !env.A9_JETTON_MASTER_ADDRESS ||
         !tc || !seller || buyer===seller) throw pending();
     const read = wallet => tc.fetchStarterBalance(env.A9_JETTON_MASTER_ADDRESS,wallet);
     const results = await Promise.allSettled((buyer ? [seller,buyer] : [seller]).map(w=>checkpoint(db,read,w)));
