@@ -285,6 +285,7 @@ test('a delayed mobile audio unlock joins the current frame, muting cancels all 
       state='suspended';
       currentTime=0;
       resume(){
+        window.outputDevice=this;
         return new Promise(done=>{
           window.unlock=()=>{this.state='running';this.onstatechange?.();done()};
         });
@@ -308,6 +309,18 @@ test('a delayed mobile audio unlock joins the current frame, muting cancels all 
   // Only the shell mechanism and neutral deal can play before user input.
   await page.waitForFunction(()=>playing.length===2,null,{polling:25});
   assert.ok(await page.evaluate(()=>playing[0]>.65 && playing[0]<.70));
+  await click('[data-pause]');
+  await page.evaluate(()=>{
+    outputDevice.state='interrupted';
+    outputDevice.onstatechange();
+    window.unlock=null;
+  });
+  await click('[data-pause]');
+  assert.equal(await page.evaluate(()=>typeof unlock),'function');
+  await draw(200);
+  await page.evaluate(()=>unlock());
+  await page.waitForFunction(()=>playing.length===2,null,{polling:25});
+  assert.ok(await page.evaluate(()=>playing[0]>.85 && playing[0]<.9));
   await click('[data-sound]');
   assert.equal(await page.evaluate(()=>playing.length),0);
   await click('cancel-dialog');
@@ -1068,4 +1081,81 @@ test('quick replay reuses the atlas, idle release frees coin canvases and a late
     await click('[data-cue]');await complete('done');
     if(round===2)assert.equal(await page.evaluate(()=>{expire();return sheets[0].width}),1);
   }
+});
+
+for(const engine of [chromium,webkit])test(engine.name()+' resumes a backgrounded coin shower without auto-collection',async t=>{
+  const {page,begin,draw,click,complete}=await player(t,{engine,width:390,height:844});
+  await begin('reveal',{items:[highest]});
+  await draw(2700);await click('[data-all]');
+  assert.ok((await draw(9750)).includes('+1,100,000'));
+  const visibility=value=>page.evaluate(hidden=>{
+    Object.defineProperty(document,'hidden',{value:hidden,configurable:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  },value);
+  await visibility(true);
+  assert.deepEqual(await draw(10000),[]);
+  await visibility(false);
+  assert.equal(await page.locator('[data-pause]:visible').innerText(),'继续');
+  assert.ok(!await page.locator('[data-cue]').isVisible());
+  await page.locator('[data-pause]').tap();
+  const end=await draw(3000);
+  assert.ok(end.includes('+1,100,000') && countShown(end,'T5',1) && countShown(end,'T4',2));
+  assert.equal(await page.locator('[data-cue]:visible').innerText(),'收下');
+  await click('[data-cue]');await draw(3000);await complete('done');
+});
+
+test('slow fonts do not block a reveal and an incomplete case never replaces its decoded backup',async t=>{
+  const {page,begin,draw,click,complete}=await player(t);
+  await page.evaluate(()=>{
+    document.fonts.load=()=>new Promise(()=>{});
+    const decode=Image.prototype.decode,paint=CanvasRenderingContext2D.prototype.drawImage;
+    window.sources=[];
+    Image.prototype.decode=function(){
+      if(this.src.includes('/box-film/fallback'))return new Promise(()=>{});
+      return decode.call(this);
+    };
+    CanvasRenderingContext2D.prototype.drawImage=function(img,...args){
+      if(img.src)sources.push(new URL(img.src).pathname);
+      return paint.call(this,img,...args);
+    };
+  });
+  await begin('reveal',{items:[highest],replay:true});
+  await draw(250);
+  const sources=await page.evaluate(()=>window.sources);
+  assert.ok(sources.includes('/chests/realm-3.webp'));
+  assert.ok(!sources.some(p=>p.includes('/box-film/fallback')));
+  await draw(2400);await click('[data-all]');
+  assert.ok((await draw(15000)).includes('+1,100,000'));
+  await click('[data-cue]');await complete('done');
+});
+
+test('replay shares only immutable art, replaces another finish and releases all plates on idle',async t=>{
+  const {page,begin,draw,click,complete}=await player(t);
+  await page.evaluate(()=>{
+    const context=HTMLCanvasElement.prototype.getContext,timer=window.setTimeout;
+    window.plates=[];
+    window.setTimeout=(fn,ms,...rest)=>{
+      if(ms===10000)window.expire=fn;
+      return timer(fn,ms,...rest);
+    };
+    HTMLCanvasElement.prototype.getContext=function(...args){
+      const size=this.width+'x'+this.height;
+      if(['640x896','540x1408','448x336'].includes(size))plates.push({size,canvas:this});
+      return context.apply(this,args);
+    };
+  });
+  for(const item of [highest,highest,rows[0]]){
+    await begin('reveal',{items:[item],replay:true});
+    await draw(2800);await click('[data-all]');
+    const end=await draw(15000);
+    assert.equal(end.includes('T5'),hasT5(item));
+    await click('[data-cue]');await complete('done');
+  }
+  const stats=await page.evaluate(()=>{
+    const sizes=plates.map(p=>p.size).sort();
+    const trayWidths=plates.filter(p=>p.size==='540x1408').map(p=>p.canvas.width);
+    expire();
+    return {sizes,trayWidths,released:plates.every(p=>p.canvas.width===1 && p.canvas.height===1)};
+  });
+  assert.deepEqual(stats,{sizes:['448x336','540x1408','540x1408','640x896'],trayWidths:[1,540],released:true});
 });

@@ -3,6 +3,9 @@
 import {beats,manualBeats} from './deal.js';
 const cache=new Map();
 const sr=48000;
+export function releaseFoley(){
+  cache.clear();
+}
 export function foley(id) {
   if(cache.has(id))return cache.get(id);
   const level=Number(id.slice(-1));

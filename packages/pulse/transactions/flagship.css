@@ -285,15 +285,16 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
 .buy-controls,.tier-filter,.listing-face,.manage,.price-chips,.forge-info b{display:flex;align-items:center;gap:5px;min-width:0}
 .tier-filter{flex:1;gap:2px}
 .tier-filter button,.price-chips button{font-size:13px;font-weight:550;flex:1;min-height:33px;background:var(--panel);color:var(--muted);border-radius:16px}
-.tier-filter button[aria-pressed=true],.price-chips button[aria-pressed=true],.ratio{
+.tier-filter button[aria-pressed=true],.price-chips button[aria-pressed=true]{
  color:var(--on-green);background:var(--green);font-weight:650
 }
+.exchange .tier-filter button,.exchange .buy-controls select{min-height:39px}
 .buy-controls select{flex:none;font:500 12px Rubik,sans-serif;min-height:34px;max-width:34%;padding:0 4px;border-radius:17px;background:var(--panel);border-color:var(--line)}
 .listing.panel{display:grid;gap:8px;padding:12px;grid-template-columns:minmax(0,1fr);box-shadow:var(--panel-rim);border-radius:19px;overflow-wrap:anywhere}
 .listing:has(.manage){box-shadow:inset 0 0 0 1px var(--green),inset 0 0 18px var(--glow-soft)}
 .manage .btn:first-child{background:var(--limebg);color:var(--accent)}
 .listing .between{gap:4px;font-size:14px;line-height:1.2}
-.listing-info{display:grid;place-items:center;width:25px;height:25px;color:var(--muted)}
+.listing-info{flex:none;display:grid;place-items:center;width:38px;height:38px;margin:-7px;color:var(--muted)}
 .listing-face{gap:10px}
 .small-face{width:48px;flex:none}
 .listing-face .small-face{width:36%;max-width:62px;transform:rotate(-6deg);margin:3px 0 3px 3px}
@@ -302,18 +303,26 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
 .offer-grid .listing:nth-child(n+13) .small-face>.pass{content-visibility:auto}
 .listing-face>span{display:grid;gap:7px;min-width:0}
 .listing-face small{font-size:12px;color:var(--muted)}
-.ratio{font-size:11px;padding:4px 5px;border-radius:7px;width:fit-content}
+.ratio{font-size:11px;padding:4px 5px;border-radius:7px;width:fit-content;background:var(--limebg);color:var(--accent);font-weight:600}
 .ask{font-size:clamp(17px,5vw,24px);letter-spacing:-.04em}
-.listing .btn,.forge-row .btn,.sale-card .btn{min-height:37px;font-size:14px;line-height:1.2;padding:8px 4px;border-radius:12px;align-self:end}
+.listing .btn,.forge-row .btn,.sale-card .btn{min-height:42px;font-size:14px;line-height:1.2;padding:8px 4px;border-radius:12px;align-self:end}
 .manage .btn{flex:1;font-size:12px}
 .exchange .caps{padding:14px}
 .exchange .caps summary{font-size:14px;font-weight:550}
-.sale-card,.set-price,.proceeds{display:grid;gap:9px;grid-template-columns:minmax(0,1fr)}
-.exchange .sale-card{gap:8px;padding:16px}
-.sale-card .between .pass{width:38px;margin-left:auto}
+.sale-card,.set-price,.proceeds{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+.exchange .sale-card{gap:6px;padding:14px 16px}
+.exchange .sale-card .between .pass{width:36px;margin-left:auto}
+.sale-card>.bill-row,.proceeds .bill-row{min-height:30px;padding:5px 0;border:0;font-size:14px}
+.proceeds{gap:0}
+.sale-picker,.sale-picker label{display:flex;align-items:center;gap:3px;min-width:0}
+.sale-picker label{flex:1;justify-content:space-between;color:var(--muted);font-size:13px}
+.sale-picker select{max-width:69%;min-width:0;min-height:40px;font:12px ui-monospace,monospace;color:var(--ink);background:var(--tile);border:0;border-radius:10px;padding:0 4px}
+.sale-picker button{display:grid;place-items:center;width:36px;height:40px;color:var(--muted);flex:none}
+.sale-picker button[aria-disabled=true]{color:var(--accent)}
+.sale-picker .copy-failed{color:var(--risk)}
 .price-chips button{background:var(--tile);font-size:12px}
 .set-price p{font-size:12px;color:var(--muted)}
-.set-price input{width:100%;font-size:16px}
+.set-price input{width:100%;font-size:16px;min-height:44px}
 .set-price input:focus{outline:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--glow-soft)}
 .proceeds .bill-row:last-child strong,.clock{color:var(--accent)}
 .forge-row{display:grid;grid-template-columns:34px minmax(0,1fr) auto;align-items:center;padding:9px 12px;gap:12px;box-shadow:var(--panel-rim);border-radius:17px;min-height:70px}
@@ -332,6 +341,14 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
 .forge-info progress::-webkit-progress-bar{background:var(--line)}
 .forge-info progress::-webkit-progress-value{background:var(--green);border-radius:4px}
 .forge-info progress::-moz-progress-bar{background:var(--green);border-radius:4px}
+.card-selection{position:relative}
+.card-selection summary{padding-right:80px;cursor:pointer}
+.card-selection>.inline{position:absolute;right:0;top:0;min-height:36px;padding:0 6px}
+.exchange .workbench .sheet:has(.forge-preview,.purchase-summary){gap:9px}
+.exchange .workbench .sheet:has(.forge-preview,.purchase-summary)>.btn{margin-top:0}
+.exchange .workbench .sheet:has(.forge-preview)>.bill-row{min-height:34px;padding-block:6px}
+.card-choices{max-height:clamp(108px,82dvh - 510px,276px);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;font:13px ui-monospace,monospace}
+.exchange .card-choices .bill-row:has(input:disabled){color:var(--muted);cursor:default}
 /* Keep order art, status and price together above the fold. */
 .exchange .trade-order{grid-template-columns:auto minmax(0,1fr);gap:4px 13px;align-items:center;padding:14px 16px 8px}
 .tx-block>.between>.pass{width:58px}
@@ -382,7 +399,7 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
 .purchase-summary{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:16px;align-items:center}
 .exchange .purchase-summary .small-face{grid-row:1 / 3;width:60px}
 .purchase-summary .bill-row{min-height:40px;padding-block:7px;gap:6px}
-.purchase-summary .bill-row:last-child strong{font-size:18px;color:var(--accent)}
+.purchase-summary .bill-row:last-child strong{font-size:clamp(16px,4.7vw,18px);color:var(--accent);max-width:78%}
 .tx-review .sheet{gap:8px;grid-template-columns:minmax(0,1fr)}
 .review-head{
  position:sticky;top:0;z-index:2;gap:8px;background:var(--panel);margin-block:-9px -5px;padding-block:9px 5px;
@@ -482,7 +499,7 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
  .listing-face .small-face{width:31px;margin:1px 3px}
  .listing .between{height:21px}
  .listing .ask{font-size:16px;line-height:1.15}
- .listing .btn{min-height:32px;font-size:12px;padding:4px 2px}
+ .listing .btn{min-height:38px;font-size:13px;padding:4px 2px}
  .listing-face>span{gap:2px}
  .ratio{padding:2px 4px}
 }

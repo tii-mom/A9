@@ -20,29 +20,42 @@ export function pickQuantity(t,initial,onChange) {
   label.append(t('购买数量','Quantity'),limit);
   picker.append(label);
   let current=initial;
+  const select=next=>{
+    if (picker.disabled || !validQuantity(next) || current===next) return;
+    current=next;
+    sync();
+    onChange(current);
+  };
   const step=(text,delta,aria)=>{
     const button=document.createElement('button');
     button.type='button';
     button.textContent=text;
     if (aria) button.setAttribute('aria-label',aria);
-    button.onclick=()=>{
-      const next=delta ? current+delta : Number(text);
-      if (picker.disabled || !validQuantity(next) || current===next) return;
-      current=next;
-      sync();
-      onChange(current);
-    };
+    button.onclick=()=>select(delta ? current+delta : Number(text));
     return button;
   };
   const down=step('−',-1,t('减少一个','Remove one realm'));
   const up=step('+',1,t('增加一个','Add one realm'));
   const qty=document.createElement('output');
-  const options=['1','5','10'].map(n=>step(n));
+  qty.setAttribute('aria-label',t('已选数量','Selected quantity'));
+  const amounts=[1,5,10];
+  const options=amounts.map(n=>step(n));
+  picker.onkeydown=event=>{
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat) return;
+    const next={ArrowLeft:current-1,ArrowRight:current+1,Home:1,End:10}[event.key];
+    if (next===undefined) return;
+    event.preventDefault();
+    select(next);
+    if (event.target.disabled) options[amounts.indexOf(current)]?.focus({preventScroll:true});
+  };
   function sync() {
     qty.textContent=String(current);
     down.disabled=current===1;
     up.disabled=current===10;
-    options.forEach(el=>el.setAttribute('aria-pressed',String(el.textContent===String(current))));
+    options.forEach((el,i)=>{
+      const pressed=String(amounts[i]===current);
+      if (el.getAttribute('aria-pressed')!==pressed) el.setAttribute('aria-pressed',pressed);
+    });
   }
   picker.append(down,qty,up,...options);
   sync();
@@ -110,9 +123,11 @@ export function blindLabel(sku,t) {
 }
 
 export function blindDescription(sku,t) {
+  const price=sku.priceNano==null?sku.priceGram:raw(sku.priceNano);
   const total=sku.totalPayNano==null?sku.totalPayGram:raw(sku.totalPayNano);
-  return [t(sku.zh,sku.en),t('保底 ','Min ')+raw(sku.baseA9Raw)+' A9',t('最高 ','Max ')+raw(sku.maxA9Raw)+' A9',
-    t('应付 ','Total ')+total+' GRAM'].join(' · ');
+  return [t(sku.zh,sku.en),t('单价 ','Unit price ')+price+' GRAM',
+    t('保底 ','Min ')+raw(sku.baseA9Raw)+' A9',t('最高 ','Max ')+raw(sku.maxA9Raw)+' A9',
+    t('买 1 个应付 ','Total for one ')+total+' GRAM'].join(' · ');
 }
 
 export function blindCard(sku,t) {

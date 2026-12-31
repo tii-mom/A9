@@ -1,10 +1,14 @@
 import {realmIndex} from '../js/realm-art.js';
 import {BLIND_CHEST_HISTORY} from '../../../backend/src/paid-chest-rewards.mjs';
-const isRealm=id=>BLIND_CHEST_HISTORY.some(row=>row.skuId===id);
 import {element as el,billRow} from './workbench.js';
 import {icon} from '../js/primitives.js';
 import {raw} from '../js/money.js';
 import {reference} from './verification.js';
+
+const blindChestSpec=id=>BLIND_CHEST_HISTORY.find(row=>row.skuId===id);
+const validAmount=n=>typeof n==='string' && /^[1-9]\d{0,38}$/.test(n);
+const validFlow=f=>validAmount(f?.raw) && ['in','out','lock','unlock'].includes(f.direction) &&
+  ['A9','GRAM'].includes(f.asset);
 
 // This is a receipt viewer, never a source of spendable balances. The
 // server links legs of one purchase; do not add currencies or infer receipts.
@@ -18,7 +22,8 @@ export function ledger(host, t, client, wallet, current, masked) {
     PAYOUT_RETRY:t('重新核对发货','Rechecking delivery'),PENDING_FEE:t('等待费用确认','Fee unconfirmed'),
     FEE_CONFIRMED:t('费用已确认','Fee confirmed'),
     PAYMENT_CONFIRMED:t('已付款','Paid'),PAYOUT_PENDING:t('待发货','Awaiting delivery'),PAYOUT_SENT:t('已发货','Dispatched'),
-    REFUNDED:t('退款已登记','Refund recorded'),REFUND_PENDING:t('待退款','Refund pending'),REFUND_SENT:t('退款已发出','Refund sent'),
+    REFUNDED:t('退款已登记','Refund recorded'),REFUND_PENDING:t('待退款','Refund pending'),REFUND_SENT:t('退款待核实','Refund sent · Verifying'),
+    REVIEW:t('待核对','Under review'),NEEDS_REVIEW:t('待核对','Under review'),
     SUBMITTED:t('已发起，到账待核实','Submitted · Receipt unverified'),PENDING_PAYMENT:t('待核对付款','Payment unconfirmed')};
   const unknown=t('待核实','Unconfirmed');
   const filter=el('select','ledger-filter');
@@ -38,12 +43,16 @@ export function ledger(host, t, client, wallet, current, masked) {
   const page=el('span');
   const retry=el('button','',t('重试','Retry'));
   pages.append(back,page,more,retry);
-  host.querySelector('h2').append(filter);
+  const heading=host.querySelector('h2');
+  const title=heading.textContent;
+  const fold=el('button','ledger-fold');
+  fold.type='button';
+  heading.append(filter);
   host.append(body,note,pages);
   // Remember only earlier page IDs. Back and retry must be able to show
   // the same rows again, without flattening the full history on every read.
   const trail=new Map(), earlier=new Set();
-  let loading=false, generation=0, cursor='', next='', rows=[];
+  let loading=false, generation=0, cursor='', next='', rows=[], expanded=false;
   const money=(n,symbol)=>masked()?'••••':typeof n==='string' && /^\d+$/.test(n)?raw(n)+' '+symbol:unknown;
   let dateFormat;
   const metadata=new Map();
@@ -59,11 +68,23 @@ export function ledger(host, t, client, wallet, current, masked) {
   }
   function paint(){
     metadata.clear();
+    // Keep the first transaction visible above the Vault tabs. The rest of
+    // this page can be read without a second request or another account cache.
+    const canFold=rows.length>2 && retry.hidden;
+    const folded=canFold && !expanded;
+    if (canFold) {
+      fold.textContent=t('最近交易','Activity')+(folded?' +'+(rows.length-1):'');
+      fold.setAttribute('aria-expanded',String(!folded));
+      fold.setAttribute('aria-label',folded?t('展开本页 '+rows.length+' 笔交易','Show all '+rows.length+' transactions on this page'):
+        t('收起最近交易','Collapse activity'));
+      if (!fold.isConnected) heading.replaceChildren(fold,filter);
+    } else if (fold.isConnected) heading.replaceChildren(title,filter);
+    pages.hidden=loading || folded || (back.disabled && more.disabled && retry.hidden);
     if(!rows.length) return body.replaceChildren();
     const frag=document.createDocumentFragment();
     const arrow=el('i');
     arrow.innerHTML=icon('arrowRight',15);
-    for(const item of rows) {
+    for(const item of folded?rows.slice(0,1):rows) {
       const {type,status,time,flows,detail:d={}}=item;
       const entry=el('details','ledger-entry');
       const header=el('summary');
@@ -72,11 +93,12 @@ export function ledger(host, t, client, wallet, current, masked) {
       const incomplete=type==='purchase' && status==='COMPLETED' &&
         (d.deliveryStatus!=='DONE' || !flows?.some(f=>f.direction==='in' && f.asset==='A9'));
       const state=incomplete?t('到账或赠卡待核实','Receipt or cards unverified'):statuses[status]||unknown;
-      when.append(el('b','',type==='purchase' && isRealm(d.sku)?(realmIndex(d.sku)>=0?t('购买秘境','Realm purchase'):t('购买秘境（旧版）','Realm purchase (previous edition)')):kinds[type]||t('交易','Transaction')),el('small','',(date??t('时间未知','Time unknown'))+' · '+state));
+      const pack=type==='purchase' && blindChestSpec(d.sku);
+      const name=pack?t(pack.zh,pack.en)+(realmIndex(d.sku)<0?t(' · 旧版',' · Original'):''):kinds[type]||t('交易','Transaction');
+      when.append(el('b','',name),el('small','',(date??t('时间未知','Time unknown'))+' · '+state));
       const amounts=el('span','ledger-flow');
-      for(const f of flows||[]){
+      for(const f of flows){
         const prefix={in:'+',out:'−',lock:t('锁定 ','Lock '),unlock:t('解锁 ','Unlock ')}[f.direction];
-        if(!prefix || !['GRAM','A9'].includes(f.asset) || !/^\d+$/.test(f.raw)) continue;
         amounts.append(el('b',f.direction,masked()?'••••':prefix+money(f.raw,f.asset)));
       }
       if(!amounts.childElementCount) amounts.textContent=d.cardCount>0?d.cardCount+t(' 张',' cards'):t('查看详情','Details');
@@ -87,6 +109,11 @@ export function ledger(host, t, client, wallet, current, masked) {
     }
     body.replaceChildren(frag);
   }
+  fold.onclick=()=>{
+    if (!current() || loading) return;
+    expanded=!expanded;
+    paint();
+  };
   // Native disclosure stays keyboard accessible. Only the current paint's
   // original elements can resolve a row; never look up a DOM-provided ID.
   body.addEventListener('toggle',({target:entry})=>{
@@ -104,10 +131,11 @@ export function ledger(host, t, client, wallet, current, masked) {
     }
     if(d.orderId)lines.insertAdjacentHTML('beforeend',reference(t,t('订单号','Order ID'),'order',d.orderId));
     const receipts=Array.isArray(d.boxReceipts)?d.boxReceipts:[];
+    const realm=blindChestSpec(d.sku);
     for(const receipt of receipts){
-      if(!receipt?.txHash || typeof receipt.txHash!=='string' || !/^\d+$/.test(receipt.raw))continue;
-      lines.append(billRow(isRealm(d.sku)?t('本单秘境到账','Realm rewards received'):t('本单开盒到账','Received for this order'),money(receipt.raw,'A9')));
-      lines.insertAdjacentHTML('beforeend',reference(t,isRealm(d.sku)?t('秘境开启回执','Realm receipt'):t('开盒回执','Opening receipt'),'tx',receipt.txHash));
+      if(!receipt?.txHash || typeof receipt.txHash!=='string' || !validAmount(receipt.raw))continue;
+      lines.append(billRow(realm?t('本单秘境到账','Realm rewards received'):t('本单开盒到账','Received for this order'),money(receipt.raw,'A9')));
+      lines.insertAdjacentHTML('beforeend',reference(t,realm?t('秘境开启回执','Realm receipt'):t('开盒回执','Opening receipt'),'tx',receipt.txHash));
     }
     if(d.txHash&&!receipts.some(r=>r?.txHash===d.txHash))lines.insertAdjacentHTML('beforeend',reference(t,t('链上记录','Transaction'),'tx',d.txHash));
     if(!flows?.length && status!=='SUBMITTED')lines.append(el('p','',t('没有可核实的收支金额。','No verified amount available.')));
@@ -135,8 +163,7 @@ export function ledger(host, t, client, wallet, current, masked) {
         if(!item?.id || earlier.has(item.id) || ids.has(item.id))return false;
         ids.add(item.id);
         return true;
-      });
-      paint();
+      }).map(item=>({...item,detail:item.detail??{},flows:Array.isArray(item.flows)?item.flows.filter(validFlow):[]}));
       next=result.nextCursor&&!trail.has(result.nextCursor)?result.nextCursor:'';
       note.textContent=result.status==='unavailable'||result.partial
         ?t('部分记录暂时查不到，请稍后再试。','Some records are unavailable. Try again later.')
@@ -155,16 +182,17 @@ export function ledger(host, t, client, wallet, current, masked) {
     page.textContent=String(trail.size+1);
     back.disabled=!trail.size;
     more.disabled=!next;
-    pages.hidden=back.disabled && more.disabled && retry.hidden;
+    paint();
   }
   const reset=()=>{trail.clear();earlier.clear();cursor='';void load();};
-  filter.onchange=reset;
+  filter.onchange=()=>{expanded=true;reset();};
   back.onclick=()=>{
     const previous=trail.get(cursor);
     if(!previous)return;
     for(const id of previous.ids) earlier.delete(id);
     trail.delete(cursor);
     cursor=previous.cursor;
+    expanded=true;
     void load();
   };
   more.onclick=()=>{
@@ -173,6 +201,7 @@ export function ledger(host, t, client, wallet, current, masked) {
     for(const id of ids) earlier.add(id);
     trail.set(next,{cursor,ids});
     cursor=next;
+    expanded=true;
     void load();
   };
   retry.onclick=load;

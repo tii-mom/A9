@@ -136,6 +136,12 @@ function closeMoments() {
   for (const popup of document.querySelectorAll('dialog.moment[open]')) popup.close();
 }
 function reset() {
+  // A revoked account cannot finish a wallet prompt in the next account.
+  // Only detach the UI lock. The client still guards the outstanding intent.
+  if (busy?.signing) {
+    busy=false;
+    say();
+  }
   cancelVaultCopy?.();
   closeBoxes();
   snapshot=null;
@@ -460,7 +466,12 @@ const delivery=deliveryObserver({
 // Cookie sessions are shared between tabs. Send an invalidation only, never an identity.
 const sessionBus=!mini && typeof BroadcastChannel==='function' ? new BroadcastChannel('a9-session') : null;
 if (sessionBus) sessionBus.onmessage=()=>{
-  if (me && !leaving) { signedOut=true; reset(); }
+  if (leaving || !(me || checkingSession || signingIn)) return;
+  // Another tab changed the shared cookie. Retire both automatic and
+  // explicit logins, without revoking the other tab's session.
+  signedOut=true;
+  if (signingIn || reconnecting) sdk?.cancel?.();
+  reset();
 };
 
 const celebrations=[];
@@ -598,7 +609,7 @@ function mountOffers(app,data,openChest) {
 }
 
 function invitePanel(host, query, write) {
-  const section = box(t('个人邀请 · 邀请好友','Invite friends'),host);
+  const section = box(t('邀请好友','Invite friends'),host);
   section.classList.add('squad-invite');
   const code = String(me?.referralCode || '').toUpperCase();
   if (!/^[A-Z0-9]{6}$/.test(code)) {
@@ -636,7 +647,7 @@ function invitePanel(host, query, write) {
   } else {
     section.append(btn(t('复制邀请码','Copy code'),copyCode));
   }
-  section.append(el('p','muted',t('好友首次用链接登录后永久绑定。邀请码不能用作战队 ID。','Your friend’s first sign-in via this link binds you permanently. Invite codes are not squad IDs.')));
+  section.append(el('p','muted',t('好友首次通过链接登录后永久绑定。邀请码与战队 ID 不同。','Friends who sign in through your link are linked to you permanently. Invite codes differ from squad IDs.')));
   const status = referralMessage();
   if (status) section.append(el('p','muted',status));
   // Manual invite-code entry remains available (also prefilled from a web ref link).
@@ -725,7 +736,9 @@ async function signIn(skuId,quantity,invite=false) {
 async function login(skuId,quantity,invite) {
   const here = visit;
   const until = Date.now()+300000;
+  const generation=client.generation();
   await provider();
+  requireThat(generation===client.generation(), 'SESSION_CHANGED');
   // Keep the initData captured at page load: in-app hash navigation replaces
   // the Telegram launch fragment, so re-reading location.hash at sign-in would
   // lose it. Only fill an initially missing value from still-current sources
@@ -888,6 +901,7 @@ function present({title,rows,prepare,after,existing=false,config,purchase,orderM
   const wallet = me?.walletKey;
   verifySession(wallet);
   requireThat((existing || canPay(config)) && !dialog?.open,'CHECKOUT_CHANNEL_CLOSED');
+  const owner = me;
   const review = dialog = el('dialog',purchase?'tx-dialog buy-review':'tx-dialog tx-review');
   review.setAttribute('aria-label',title);
   const body = el('div','sheet tx-block');
@@ -910,7 +924,7 @@ function present({title,rows,prepare,after,existing=false,config,purchase,orderM
       // Vault recovery can skip the market sheet. Keep the same per-box odds accessible here.
       const odds = el('details','review-odds');
       odds.append(el('summary','',t('查看秘境奖励概率','View realm odds')));
-      odds.insertAdjacentHTML('beforeend',outcomes(sku,t));
+      odds.insertAdjacentHTML('beforeend',outcomes(sku,t,config?.chestMall?.legacySkus));
       body.append(odds);
     }
   }
@@ -946,13 +960,14 @@ function present({title,rows,prepare,after,existing=false,config,purchase,orderM
     try {
       await reviewAndSend({client,wallet,current:sdk.current,intent,strictReview:__A9_DIRECT_CHECKOUT_V1__,send:tx=>{
         if (purchase) returned=delivery.arm({wallet,config,...purchase});
-        attempted = true;
+        attempted = action.signing = true;
         if (orderMemo) action.market={wallet,orderMemo};
         say(returnNote());
         message.dataset.signing='';
         return sdk.send(tx);
       }});
-      if (action.market?.confirmed) return;
+      if (busy!==action || leaving || me!==owner || action.market?.confirmed) return;
+      action.walletReturned=true;
       say(t('已提交，正在更新记录…','Submitted. Updating records…'));
       verifySession(wallet);
       if (returned) {
@@ -961,6 +976,7 @@ function present({title,rows,prepare,after,existing=false,config,purchase,orderM
       }
       state = await after?.();
     } catch (error) {
+      if (busy!==action || leaving || me!==owner) return;
       if (!attempted) throw error;
       returned?.();
       if (orderMemo) {
@@ -1106,7 +1122,9 @@ async function watchOrders(wallet,host,refreshHoldings,focus=false,onList) {
       if(at>=0 && at<slots.length) {
         const fragment=document.createDocumentFragment();
         slots[at]=orderActions(fragment,item,wallet);
-        host.querySelectorAll(':scope > article')[at]?.replaceWith(fragment);
+        const previous=host.querySelectorAll(':scope > article')[at];
+        if (previous?.querySelector('details[open]')) fragment.querySelector('details').open=true;
+        previous?.replaceWith(fragment);
         if (slots[at]) paintOrderShare(slots[at],item,wallet,new Map());
       }
       if (finished) void refreshHoldings();
@@ -1410,7 +1428,9 @@ function orderActions(host,o,wallet,shared) {
   const closed=['CANCELLED','EXPIRED'].includes(o.status) &&
     (o.checkoutQuoteVersion!==3 || o.directClosed===true) && !o.inboundTxHash && !o.payoutTxHash;
   const stored=batch && ['BOX_STORED','COMPLETED'].includes(o.status);
+  const refund=['REFUND_PENDING','REFUND_SENT','REFUNDED'].includes(o.status);
   const compact=closed || stored || step===3;
+  if (!compact) item.classList.add('order-active');
   if (step && shared?.progress[step]) item.append(shared.progress[step].cloneNode(true));
   else if (step) {
     const bar = el('ol','delivery-steps');
@@ -1445,27 +1465,32 @@ function orderActions(host,o,wallet,shared) {
       refs.insertAdjacentHTML('beforeend',address);
     }
     const amounts=compact?refs:item;
-    row(amounts,t('应付','Amount due'),raw(o.payTonNano)+' GRAM');
+    row(amounts,o.status==='PENDING_PAYMENT' && o.paymentAvailable===true
+      ? t('应付','Amount due') : t('订单金额','Order total'),raw(o.payTonNano)+' GRAM');
     if (isBlind(pack)) {
       if (batch) {
         row(amounts,t('本单数量','Quantity'),t(o.quantity+' 个',String(o.quantity)));
         row(amounts,t('发货费 · 每单一次','Delivery · once per order'),raw(o.deliveryFeeNano)+' GRAM');
       }
-      row(amounts,t('保底','Minimum'),...a9Line(BigInt(pack.baseA9Raw)*BigInt(batch?o.quantity:1)));
+      // Use the original order's floor, including retired versions and batch quantities.
+      const minimum=o.baseA9Raw ?? o.a9AmountRaw ?? (o.chestRewardVersion &&
+        o.chestRewardVersion===pack.chestRewardVersion ? String(BigInt(pack.baseA9Raw)*BigInt(batch?o.quantity:1)) : null);
+      row(refs,t('保底','Minimum'),...a9Line(typeof minimum==='string' && /^[1-9]\d{0,38}$/.test(minimum)?minimum:null));
       if (step===3 && result) {
         row(amounts,t('加赠','Bonus'),...a9Line(o.bonusA9Raw));
         amounts.insertAdjacentHTML('beforeend',realmReward(t,result.reward.a9Raw,result.reward.cards));
         row(amounts,t('卡面合计','Total card value'),...a9Line(o.cardQuotaA9Raw));
         row(amounts,t('本次奖励单轮可锁','Max stake from this realm'),...a9Line(result.stakeRaw));
       }
-    } else row(amounts,t('预计收到 · 以到账为准','Expected · Check receipt'),...a9Line(o.totalA9Raw));
+    } else row(refs,step===3?t('已到账','Received'):
+      t('原单预计 · 以到账为准','Original estimate · Check receipt'),...a9Line(o.totalA9Raw));
     if (step===3) shared?.details.set(verified,{rewardId,payTo:o.payTo,pay:o.payTonNano,total:o.totalA9Raw,refs:refs.cloneNode(true)});
   }
   refs.firstElementChild.insertAdjacentHTML('afterend',foldedReference(t,t('订单号 · 可复制','Order ID · Copy'),'order',o.orderId));
   if (o.inboundTxHash || o.payoutTxHash) refs.insertAdjacentHTML('beforeend',
     (o.inboundTxHash ? foldedReference(t,t('付款记录','Payment receipt'),'tx',o.inboundTxHash) : '')+
-    (o.payoutTxHash ? foldedReference(t,t('发货记录','Payout receipt'),'tx',o.payoutTxHash) : ''));
-  if (o.refundTonNano !== '0') row(item,t('退回金额','Refund amount'),raw(o.refundTonNano)+' GRAM');
+    (o.payoutTxHash ? foldedReference(t,refund?t('退款记录','Refund record'):t('发货记录','Payout receipt'),'tx',o.payoutTxHash) : ''));
+  if (o.refundTonNano && o.refundTonNano !== '0') row(item,t('退款金额','Refund amount'),raw(o.refundTonNano)+' GRAM');
   if (o.status==='PENDING_PAYMENT') unpaidOrder(item,heading,o,wallet,shared?.orderStarted);
   if (o.checkoutQuoteVersion===3 && o.status==='EXPIRED' && o.directClosed!==true) {
     heading.textContent=t('付款已停止，等待核对','Payment stopped · Checking');
@@ -1498,7 +1523,7 @@ function orderActions(host,o,wallet,shared) {
     const status=stored ? o.sealedCount>0 ? t('待开 '+o.sealedCount,o.sealedCount+' sealed') :
       o.status==='BOX_STORED'?t('待发放','Pending'):t('已开启','Opened') :
       closed?orderState(o,t):t('已到账','Received');
-    outcome.append(el('b',closed?'closed':'',status),el('small','',raw(o.payTonNano)+' GRAM'));
+    outcome.append(el('b',closed?'closed':stored?'stored':'',status),el('small','',raw(o.payTonNano)+' GRAM'));
     summary.replaceChildren(facts,outcome);
     summary.title=t('订单明细','Order details');
     const progress=item.querySelector('.delivery-steps');
@@ -1509,8 +1534,12 @@ function orderActions(host,o,wallet,shared) {
   if (stored) {
     const link=el('a','btn',t('我的秘境','My realms'));
     link.href='#/rewards?view=boxes';
-    link.onclick=()=>document.querySelector('.vault-tabs [data-view=boxes]')?.click();
-    (o.sealedCount>0?item:refs).append(link);
+    link.onclick=event=>{
+      if (location.hash!==link.hash || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const tab=document.querySelector('.vault-tabs [data-view=boxes]');
+      if (tab) {event.preventDefault();tab.click();tab.focus({preventScroll:true});tab.scrollIntoView({block:'center'});}
+    };
+    (o.status==='BOX_STORED'?item:refs).append(link);
     return;
   }
   if (step!==3) {
@@ -1520,7 +1549,7 @@ function orderActions(host,o,wallet,shared) {
         const waiting=el('p','muted',t('正在等候商品信息，暂时无法查看交付。请勿重复付款。','Waiting for product details before tracking delivery. Do not pay again.'));
         waiting.setAttribute('role','status');
         item.append(waiting);
-      } else item.append(btn(t('查看原单交付进度','Track delivery'),()=>{
+      } else item.append(btn(refund?t('查看退款进度','Track refund'):t('查看原单交付进度','Track delivery'),()=>{
         verifySession(wallet);
         const sku=orderSku(settings,o.skuId);
         if (!sku) return failure();
@@ -1582,6 +1611,8 @@ function form(host,label,fields,send) {
     input.setAttribute('aria-label',title);
     input.value = value || '';
     if (key==='teamId') {
+      input.autocomplete='off';
+      input.spellcheck=false;
       // Clean pasted line breaks/spaces before length validation. Never silently cut an ID.
       input.removeAttribute('maxlength');
       input.pattern='.{1,100}';
@@ -1749,7 +1780,7 @@ function renderSquad(host,wallet,query,write) {
   const actions = el('div','tx-actions');
   actions.append(btn(t('刷新账户记录','Refresh records'),()=>render()),btn(t('断开当前连接','Disconnect'),logout,'disconnect'));
   header.append(actions);
-  const group = box(id?t('队长绑定群','Link a group'):t('队员加入 · 填战队 ID','Join with squad ID'),host);
+  const group = box(id?t('队长绑定群','Link a group'):t('加入战队','Join with squad ID'),host);
   const rechecking = busy?.checkingJoin?.owner===owner && busy.checkingJoin.teamId;
   const checking = rechecking ? t('入队结果待确认，正在重新查询本队。','Join unconfirmed. Checking your squad again.') :
     t('正在核对你的战队…','Checking your squad…');
@@ -1799,7 +1830,7 @@ function renderSquad(host,wallet,query,write) {
     hint.textContent = same ? t('已加入本队。','Already a member.') :
       membership ? t('当前战队 ','Current squad ')+membership.teamId+t('。满 7 天可换队，确认后离开原队。','. After 7 days, switching leaves your current squad.') :
       id ? t('向队长核对队号。入队满 7 天可换队。','Verify the ID with the captain. Switch after 7 days.') :
-        t('向队长索取战队 ID。仅队长需填群资料。','Ask the captain for the squad ID. Only captains enter group details.');
+        t('向队长索取战队 ID。群资料由队长填写。','Ask your captain for the squad ID. Only captains enter group details.');
   }
   input.addEventListener('input',updateJoin);
   if (panel) {
@@ -1836,8 +1867,15 @@ function renderSquad(host,wallet,query,write) {
     if (!team) {
       if (panel) { profile.remove(); return; }
       const empty=el('div','bill-row squad-empty');
-      empty.append(el('strong','',t('尚未加入战队','No squad yet')),
-        el('span','',t('到「战队与邀请」填写战队 ID。','Enter the squad ID in Squad and invites.')));
+      const jump=el('button','squad-jump',t('填写战队 ID','Enter squad ID'));
+      jump.type='button';
+      jump.insertAdjacentHTML('beforeend',icon('arrowRight',16));
+      jump.onclick=()=>{
+        if (!current()) return;
+        input.focus({preventScroll:true});
+        join.scrollIntoView({block:'center'});
+      };
+      empty.append(el('strong','',t('尚未加入战队','No squad yet')),jump);
       profile.append(empty);
       return;
     }
@@ -1970,18 +2008,42 @@ function personal(host,wallet,query,team,config,hasDraft) {
   goStake.insertAdjacentHTML('beforeend',icon('upRight',13));
   held.firstElementChild.replaceChildren(goStake);
   function showPending(list,showPage) {
-    const verifying=o=>o.status==='EXPIRED' && o.checkoutQuoteVersion===3 && !o.directClosed;
-    const index=list?.findIndex(o=>verifying(o) || !['CANCELLED','EXPIRED','REFUNDED'].includes(o.status) && deliveryStep(o)!==3);
-    const found=index>=0;
-    pending.classList.toggle('active',found);
+    // Unopened realms are safe to leave in the Vault. Surface payment,
+    // refund and delivery checks first without reordering the history.
+    let ready=-1;
+    const index=list?.findIndex((o,i)=>{
+      if (o.status==='REFUNDED') return false;
+      if (o.status==='EXPIRED' || o.status==='CANCELLED')
+        return o.checkoutQuoteVersion===3 && o.directClosed!==true;
+      if (validQuantity(o.quantity)) {
+        if (o.status==='BOX_STORED' && o.sealedCount>0) {
+          if (ready<0) ready=i;
+          return false;
+        }
+        return o.status!=='COMPLETED' || o.sealedCount!==0 || o.openedCount!==o.quantity;
+      }
+      return deliveryStep(o)!==3 || !Array.isArray(o.issuedCards) || !o.issuedCards.length;
+    });
+    const found=index>=0, open=!found && ready>=0;
+    const order=found?list[index]:open?list[ready]:null;
+    pending.classList.toggle('active',!!order);
+    pending.classList.toggle('ready',open);
     pending.disabled=false;
-    pendingInfo.textContent=!list?t('待处理 · 订单加载失败','Orders unavailable'):found
-      ? (verifying(list[index])?t('付款待核对','Payment check pending'):orderState(list[index],t)):t('暂无待处理的订单','No pending orders');
-    jump.textContent=!list?t('重试','Retry'):found?t('查看原单','View order'):t('查看订单','Orders');
+    pendingInfo.textContent=!list?t('订单加载失败','Orders unavailable'):
+      !order?t('暂无待处理的订单','No pending orders'):
+      order.status==='COMPLETED'?t('到账或发卡待确认','Receipt or cards pending'):orderState(order,t);
+    jump.textContent=!list?t('重试','Retry'):open?t('我的秘境','My realms'):found?t('查看原单','View order'):t('查看订单','Orders');
     jump.insertAdjacentHTML('beforeend',icon('arrowRight',15));
     pending.onclick=()=>{
       if (!current()) return;
       if (!list) return refresh.click();
+      if (open) {
+        const tab=tabs.querySelector('[data-view=boxes]');
+        tab.click();
+        tab.focus({preventScroll:true});
+        if (!boxes.querySelector('.loading-sheen')) tabs.scrollIntoView({block:'start'});
+        return;
+      }
       select('orders');
       const target=found?showPage(index):orders;
       if(target){target.tabIndex=-1;target.focus({preventScroll:true});target.scrollIntoView({block:'center'});}
@@ -2040,7 +2102,15 @@ function personal(host,wallet,query,team,config,hasDraft) {
     const version=++shelfVersion;
     const valid=()=>current() && !boxes.hidden && version===shelfVersion;
     boxes.replaceChildren(el('p','loading-sheen',t('正在核对秘境…','Checking your realms…')));
-    if (focus) requestAnimationFrame(()=>{if(valid())tabs.scrollIntoView({block:'start'});});
+    // The loading placeholder can be shorter than the viewport. Realign
+    // after the batches arrive unless the user has already scrolled away.
+    let aligned;
+    const align=()=>{
+      if (!valid() || aligned!=null && Math.abs(scrollY-aligned)>2) return;
+      tabs.scrollIntoView({block:'start',behavior:'instant'});
+      aligned=scrollY;
+    };
+    if (focus) requestAnimationFrame(align);
     try {
       verifySession(wallet);
       const list=await client.get('/api/presale/boxes?walletAddress='+encodeURIComponent(wallet));
@@ -2048,6 +2118,7 @@ function personal(host,wallet,query,team,config,hasDraft) {
       verifySession(wallet);
       shelfSnapshot=checkedBoxes(list);
       shelf.paint(boxes,shelfSnapshot);
+      if (focus) requestAnimationFrame(align);
     } catch (error) {
       if (!valid()) return;
       boxes.replaceChildren(el('p','',failureNotice(error,t) ||
@@ -2056,7 +2127,7 @@ function personal(host,wallet,query,team,config,hasDraft) {
     }
   }
   const views={boxes,orders,benefits,settings:prefs};
-  const select=key=>{
+  const select=(key,focus=false)=>{
     saved.tab=key;
     if(key==='settings') loadSettings?.();
     if(key==='benefits' && !slot) {
@@ -2065,16 +2136,16 @@ function personal(host,wallet,query,team,config,hasDraft) {
     }
     for(const [id,pane] of Object.entries(views)) pane.hidden=key!==id;
     for(const b of tabs.children) b.setAttribute('aria-pressed',String(b.dataset.view===key));
-    if (key==='boxes') void loadBoxes(query.view==='boxes');
+    if (key==='boxes') void loadBoxes(focus);
   };
-  for(const [key,label] of [['boxes',t('秘境','Realms')],['orders',t('订单','Orders')],['benefits',t('福利与助力','Gifts & assists')],['settings',t('设置与通知','Settings')]]){
+  for(const [key,label] of [['boxes',t('秘境','Realms')],['orders',t('订单','Orders')],['benefits',t('福利','Gifts')],['settings',t('设置','Settings')]]){
     const tab=el('button','',label);
     tab.dataset.view=key;
     tab.onclick=()=>{
       if (saved.tab===key) return;
-      select(key);
+      select(key,true);
       views[key].classList.add('tab-arrived');
-      if (tabs.getBoundingClientRect().bottom>innerHeight*.48) tabs.scrollIntoView({block:'start'});
+      if (key!=='boxes' && tabs.getBoundingClientRect().bottom>innerHeight*.48) tabs.scrollIntoView({block:'start'});
     };
     tabs.append(tab);
   }
@@ -2354,26 +2425,36 @@ function personal(host,wallet,query,team,config,hasDraft) {
     openBenefits();
     gifts();
   }
-  select(initialTab);
+  select(initialTab,query.view==='boxes');
   if (query.view==='orders') requestAnimationFrame(()=>{
     if (current() && saved.tab==='orders') tabs.scrollIntoView({block:'start'});
   });
   host.append(layout);
 }
-// Carry editable text through a single repaint. Never retain a preview, a
+// Carry a card selection and editable text through a single repaint. Never retain a preview, a
 // confirmation, or a value from another route, session or mutation.
 function captureDraft(app) {
   if (!me || suspended || busy || document.hidden) return;
   const owner = me, revision = client.revision(), route = location.hash;
   const values = new Map();
-  for (const field of app.querySelectorAll('input[data-draft]:enabled')) {
-    const selection = field === document.activeElement ? [field.selectionStart,field.selectionEnd] : null;
+  const editable=':is(input,select)[data-draft]:enabled';
+  for (const field of app.querySelectorAll(editable)) {
+    const selection = field === document.activeElement && field.tagName==='INPUT' ? [field.selectionStart,field.selectionEnd] : null;
     if (field.value || selection) values.set(field.dataset.draft,{value:field.value,selection});
   }
   if (!values.size) return;
   return host=>{
     if (me !== owner || revision !== client.revision() || suspended || busy || document.hidden ||
         location.hash !== route || !host.isConnected) return;
+    // The selector changes the key of the associated quote. Restore it
+    // before looking up prices, and never move a price to a different card.
+    for (const field of host.querySelectorAll('select[data-draft]:enabled')) {
+      const draft=values.get(field.dataset.draft);
+      if (!draft || field===document.activeElement || field.value===draft.value ||
+          !Array.from(field.options).some(option=>option.value===draft.value && !option.disabled)) continue;
+      field.value=draft.value;
+      field.dispatchEvent(new Event('change'));
+    }
     for (const field of host.querySelectorAll('input[data-draft]:enabled')) {
       const draft = values.get(field.dataset.draft);
       if (!draft || field === document.activeElement) continue;
@@ -2499,6 +2580,9 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
         const pending=busy?.market;
         if (pending?.wallet===wallet && pending.orderMemo===confirmedOrder) {
           pending.confirmed=true;
+          // A verified, matching fill can outlive a lost wallet callback.
+          // The signed intent stays locked. Only release this action's UI.
+          if (!busy.walletReturned) busy=false;
           say();
         } else if (confirmedOrder===noticeOrder) say();
       }
@@ -2706,6 +2790,7 @@ function directDetail(sku, config, pricing, t) {
     const payer=me?.walletKey ? shortWallet(me.walletKey) : t('连接后由本人确认','Confirm after connecting');
     const fault=pricing.userFaultFeeNano;
     return boxOffer({...sku,...pricing},t,config.questCards?.tiers,{
+      legacySkus:config.chestMall?.legacySkus,
       recipient:detailRow(t('收款方','Recipient'),recipientText),
       notice:boxRisk(config,t),
       action:'<p class="m-final" role="status"></p>',
@@ -2745,14 +2830,30 @@ function directConnected(wallet) {
 }
 async function reconnectDirectWallet(wallet) {
   if (directConnected(wallet)) return;
+  const owner = me;
   if (!sdk) await provider();
-  sdk.begin?.();
-  const user = await client.login(connect);
-  // Reauthentication replaces the shared cookie even for the same wallet.
-  // Invalidate peer views without sharing an account or any proof.
-  sessionBus?.postMessage(null);
-  requireThat(user?.walletKey === wallet && mainnetKey(sdk.current()?.address) === wallet, 'SESSION_CHANGED');
-  me = user;
+  verifySession(wallet);
+  requireThat(owner===me, 'SESSION_CHANGED');
+  reconnecting = true;
+  try {
+    sdk.begin?.();
+    const user = await client.login(connect);
+    requireThat(owner===me && !leaving, 'SESSION_CHANGED');
+    if (user?.walletKey!==wallet || !directConnected(wallet)) {
+      await logout();
+      requireThat(false, 'SESSION_CHANGED');
+    }
+    // Reauthentication replaces the shared cookie, even for the same wallet.
+    sessionBus?.postMessage(null);
+    me = user;
+  } catch (error) {
+    sdk.cancel?.();
+    if (me===owner && !leaving) {
+      signedOut=true;
+      reset();
+    }
+    throw error;
+  } finally { reconnecting=false; }
 }
 function showChest({sku,modal,data:{config},render,quantity}) {
   forgetSelection();
@@ -2762,8 +2863,7 @@ function showChest({sku,modal,data:{config},render,quantity}) {
   const selection=__A9_DIRECT_CHECKOUT_V1__ ? directChest(sku,modal,config,render,reward,quantity)
     : legacyChest(sku,modal,config,render,reward,quantity);
   if (listed && isBlind(sku) && selection) realmReferral(modal,sku,config,selection);
-  // Direct checkout replaces the original detail node. Bind to its final
-  // thumbnail and ignore a late decode after a different sheet has opened.
+  // Ignore a late decode after a different sheet has opened.
   const thumb=modal.querySelector('.buy-total .m-chest-art');
   if (thumb && !thumb.hasAttribute("data-realm")) void decodeChests().then(image=>{
     if (thumb.isConnected && image) thumb.style.setProperty('--atlas','url("'+image.src+'")');
@@ -2778,7 +2878,7 @@ function quantityControl(modal,sku,pricing,onChange=()=>{},initial=1) {
 // The invitation contains only the selected SKU and the signed-in user's public code.
 // Opening either link previews the offer. A purchase still needs its own confirmation.
 function realmReferral(modal,sku,config,selection) {
-  const panel=addInviteTab(modal,t);
+  const panel=addInviteTab(modal,t,sku);
   if (!panel) return;
   const reward=referralDrops(config,sku.skuId);
   if (reward) {
@@ -2907,9 +3007,7 @@ function directChest(sku,modal,config,render,reward,initial=1) {
     return;
   }
   const pricing = checkoutPricing(config,sku);
-  const detail = modal.querySelector('.m-live-detail');
-  if (!detail) return;
-  detail.outerHTML = directDetail(sku,config,pricing,t);
+  if (!modal.querySelector('.direct-detail')) return;
   if (reward) modal.querySelector('.direct-detail').after(reward);
   let locked = false;
   const currentWallet = () => me?.walletKey;
@@ -3090,6 +3188,11 @@ document.querySelector('#header').addEventListener('click',event=>{
 });
 export const experience = {
   captureDraft,updateOffers,
+  // Build the final sheet once. Read-only and retired offers keep the public layout.
+  detail(sku,config) {
+    if (__A9_DIRECT_CHECKOUT_V1__ && available(sku,config))
+      return directDetail(sku,config,checkoutPricing(config,sku),t);
+  },
   // Keep Telegram's original launch fragment in memory for wallet login.
   launchHash: target?.skuId ? '#/market' : mini && target?.chestId ? '#/rewards' : mini ? botDestination(readTelegramStartParam(undefined,initData)) : null,
   teamRewards,teamReturn,supplyPanel,guide,guidePool,

@@ -39,7 +39,7 @@ const navItems = [
 let data, error, pending, nextRead, refreshAt, expiry, received;
 // Only the read-only Squad is static. The transaction surface needs live referral drops.
 const staticTeam = match => !__A9_TRANSACTION_UI__ && (match || route()).route.tab === 'team';
-let onTeam = staticTeam();
+let onTeam = staticTeam(), disconnected = false;
 let chartMode = 'qualified';
 let retries = 0, retryUntil = 0, expiresAt = 0, retrying = false;
 const isAborted = r => r.state === 'TECHNICAL_ABORTED';
@@ -480,7 +480,7 @@ function report(r,fromList) {
 function openChest(id,recover=false,quantity) {
   const sku = data?.skus.find(s=>s.skuId === id) || (recover && data?.legacySkus?.find(s=>s.skuId===id));
   if (!sku) return;
-  show(t(sku.zh,sku.en),chestDetail(sku,t,(experience || sku.blindRewards) && data.config));
+  show(t(sku.zh,sku.en),experience?.detail(sku,data.config) ?? chestDetail(sku,t,(experience || sku.blindRewards) && data.config));
   experience?.chest({sku,t,modal,data,render,quantity});
   bindBoxTabs(modal);
 }
@@ -494,7 +494,7 @@ document.addEventListener('click',e=>{
     experience.supplyPanel(modal.querySelector('.verify-project'),t);
     return;
   }
-  if (__A9_TRANSACTION_UI__ && action === 'guide') return show(t('玩法指南','Guide'),experience.guide(t),'',button);
+  if (__A9_TRANSACTION_UI__ && action === 'guide') return show(t('玩法指南','Guide'),experience.guide(t,data?.config),'',button);
   if (__A9_TRANSACTION_UI__ && button.dataset.guide) {
     const guide=button.closest('.start-guide');
     if (button.getAttribute('aria-pressed') === 'true') return;
@@ -541,7 +541,7 @@ document.addEventListener('click',e=>{
     `<p class="live-note">${__A9_TRANSACTION_UI__ ? t('数据来自 A9 和链上。提交后请查订单确认到账。','Data from A9 and the blockchain. Check your order for receipt after submitting.') : t('本页只显示已确认的数据，不能连接钱包或付款。','Public data only. Wallet connection and transactions are disabled.')}</p>
       <button class="btn wide" data-action="refresh">${t('刷新','Refresh')}</button>${installGuide(t)}`);
   if (onTeam && (action === 'refresh' || (action === 'network' && !data))) {
-    if (!pending) refresh(false,true);
+    refresh(false,true);
     return;
   }
   if (action === 'refresh') { modal.close(); refresh(true); }
@@ -597,10 +597,11 @@ function clear(code) {
   }
   if (!onTeam && !activeVault() && !app.querySelector('.tx-squad')) render();
 }
-function stop() {
+function stop(code) {
   clearTimeout(nextRead);
+  clearTimeout(clockTick);
   pending?.abort();
-  clear();
+  if (data || error !== code || paintedHash === undefined || modal.open) clear(code);
 }
 function transactionView({config}) {
   return JSON.stringify([config.checkoutChannels,config.presaleHotWallet,config.presaleSaleWallet,
@@ -609,6 +610,11 @@ function transactionView({config}) {
 }
 async function refresh(reset = false, manual = false) {
   if (document.hidden || (onTeam && !manual)) return;
+  // Local networks can serve the first read even when onLine reports false.
+  if (disconnected) return stop('OFFLINE');
+  // A single foreground return may fire visibilitychange, pageshow and online.
+  // Share the two public GETs, including any Retry-After response already in flight.
+  if (pending && !pending.signal.aborted) return;
   clearTimeout(nextRead);
   // Manual retries and foreground resumes must also respect Retry-After.
   const cooldown = retryUntil - Date.now();
@@ -617,7 +623,6 @@ async function refresh(reset = false, manual = false) {
     if (!onTeam) nextRead = setTimeout(refresh,Math.min(cooldown,2147483647));
     return;
   }
-  pending?.abort();
   const current = pending = new AbortController();
   if (reset && (!data || Date.now() >= expiresAt)) clear();
   try {
@@ -731,9 +736,9 @@ window.addEventListener('hashchange',()=>{
   if (scrolled) window.scrollTo(0,0);
 });
 document.addEventListener('visibilitychange',()=>document.hidden ? stop() : refresh(true));
-window.addEventListener('offline',()=>{ stop(); clear('OFFLINE'); });
-window.addEventListener('online',()=>refresh(true));
-window.addEventListener('pagehide',stop);
+window.addEventListener('offline',()=>{ disconnected=true; stop('OFFLINE'); });
+window.addEventListener('online',()=>{ disconnected=false; refresh(true); });
+window.addEventListener('pagehide',()=>stop());
 window.addEventListener('pageshow',e=>{ if (e.persisted) refresh(true); });
 // The display clock is independent of polling and expiry. Re-anchor to every
 // fresh server timestamp, and sleep on pages without a visible countdown.

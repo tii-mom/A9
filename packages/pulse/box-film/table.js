@@ -1,6 +1,6 @@
 import {manualBeats} from './deal.js';
-import {createDeckArt} from './deck-art.js';
-import {createSpectrum} from './spectrum.js';
+import {createDeckArt,deckBack} from './deck-art.js';
+import {createSpectrum,tabletop} from './spectrum.js';
 
 const clamp=n=>Math.min(1,Math.max(0,n));
 const mix=(a,b,t)=>a+(b-a)*t;
@@ -11,6 +11,29 @@ function smooth(n,a,b) {
 }
 const bump=(t,a,b)=>Math.sin(Math.PI*clamp((t-a)/(b-a)))**2;
 
+// One bounded set of immutable art across adjacent reveals. A new finish
+// replaces the last one. Faces, quantities and moving lenses stay per board.
+const plates=new Map();
+function plate(key,paint,version) {
+  const last=plates.get(key);
+  if(last && last.version===version)return last.sheet;
+  if(last){
+    last.sheet.width=last.sheet.height=1;
+    plates.delete(key);
+  }
+  const sheet=paint();
+  plates.set(key,{version,sheet});
+  return sheet;
+}
+export function releaseTablePrints(){
+  for(const {sheet} of plates.values())sheet.width=sheet.height=1;
+  plates.clear();
+}
+// Split the two large, independent raster jobs across tasks during decode.
+export function warmTable(tier,width) {
+  return [()=>deckBack(plate),()=>tabletop(plate,tier,width)];
+}
+
 // Slowly crossing edge-on makes the silhouette readable before the foil appears.
 function rotation(t,start,end) {
   const u=clamp((t-start)/(end-start))*2-1;
@@ -18,7 +41,7 @@ function rotation(t,start,end) {
 }
 
 export function tableScene(ctx,board,targets,front,reduced,bounds,tier) {
-  const ink=createDeckArt(ctx,front),light=createSpectrum(ctx,tier);
+  const ink=createDeckArt(ctx,front,plate),light=createSpectrum(ctx,tier,plate);
   const {slots,start}=board;
   const hero=slots.find(v=>v.level===5);
   const leaves=[];
@@ -65,8 +88,14 @@ export function tableScene(ctx,board,targets,front,reduced,bounds,tier) {
   // Warm all printed quantities and spectral plates before accepting input.
   ctx.save();ctx.translate(-2000,0);
   light.table({time:0,...bounds});
-  for(const slot of slots)ink.card({...slot,turn:1,world:0});
-  if(hero){
+  const warmed=new Set();
+  for(const slot of slots){
+    const key=slot.level*100+slot.count;
+    if(warmed.has(key))continue;
+    warmed.add(key);
+    ink.card({...slot,turn:1,world:reduced?undefined:0});
+  }
+  if(hero&&!reduced){
     const params={...bounds,age:2.5,x:270,y:448,w:364,alpha:1};
     light.behind(params);light.above(params);
   }

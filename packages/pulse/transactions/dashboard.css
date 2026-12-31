@@ -483,6 +483,46 @@ dialog .supply>div{grid-template-columns:1fr}
 .buy-review .bill-row strong{word-break:break-word}
 .order-status{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 8px}
 .order-tier{font-size:13px;font-weight:500;color:var(--muted)}
+/* Keep the overview and navigation within reach, even with a full history. */
+.tx-vault.tx-member.tx-private>.member-wallet{min-height:148px}
+.tx-vault.tx-member.tx-private>.member-locked{min-height:76px;padding-block:10px}
+.tx-vault .member-wallet .member-amount{min-height:40px}
+.tx-vault .wallet-line .gram{min-height:32px;font-variant-numeric:tabular-nums}
+.tx-vault .stake-jump{position:relative;display:inline-flex;align-items:center;gap:3px}
+.tx-vault .stake-jump:before{content:"";position:absolute;inset:-14px -5px}
+.tx-vault .member-assets h2 a{min-width:40px;justify-content:center}
+.tx-vault .vault-ledger .ledger-note:empty{display:none}
+.tx-vault .vault-ledger .ledger-fold{
+  display:inline-flex;align-items:center;gap:9px;min-height:44px;font:inherit;color:inherit;letter-spacing:inherit
+}
+.ledger-fold:after{
+  content:"";width:7px;height:7px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;
+  transform:translateY(-2px) rotate(45deg)
+}
+.ledger-fold[aria-expanded=true]:after{transform:translateY(2px) rotate(225deg)}
+.tx-vault .vault-ledger .ledger-filter{max-width:48%;padding-inline:8px;font-size:13px}
+.tx-vault .ledger-flow b{overflow-wrap:anywhere}
+.tx-vault .ledger-entry>summary{padding-block:10px}
+.tx-vault .ledger-info .bill-row{min-height:36px;padding-block:6px;font-size:13px}
+.tx-vault .vault-next.active:not(.ready) strong:before{background:var(--risk);box-shadow:none}
+.tx-vault #chest-orders{scroll-margin-top:76px}
+.tx-vault #chest-orders .tx-item.order-active{padding:14px 14px 6px;gap:8px;grid-template-columns:minmax(0,1fr)}
+#chest-orders .order-active>.bill-row{padding:3px 0;min-height:26px;border:0;font-size:14px}
+#chest-orders .order-active>.bill-row strong{font-weight:600}
+#chest-orders .order-active>.tx-actions:empty{display:none}
+#chest-orders .order-active>.refs>summary{min-height:44px}
+#chest-orders .order-active>.refs{border-top:1px solid var(--line)}
+#chest-orders .order-active>.muted{font-size:13px;line-height:1.5;margin:0}
+#chest-orders .order-outcome .stored{color:var(--ink)}
+#chest-orders .tx-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.instant-panel .instant-heading h2{overflow-wrap:anywhere;text-wrap:balance}
+.instant-panel .instant-assets{grid-template-columns:minmax(0,auto) minmax(35%,1fr)}
+.instant-panel .instant-assets dt{overflow-wrap:anywhere}
+@media(max-width:374px){
+  .tx-vault .vault-ledger .ledger-filter{max-width:45%;font-size:12px}
+  .tx-vault.tx-member .vault-ledger h2{font-size:15px}
+  .tx-vault .member-assets h2{gap:8px}
+}
 .order-share:empty{display:none}
 .order-share{display:flex;flex-wrap:wrap;gap:8px;min-width:0;width:min(100%,420px);margin:0 auto 6px;justify-content:center}
 .order-share .btn:is(.make-poster,.share-action){flex:1 1 94px;min-width:0;gap:5px;min-height:42px;padding:7px 5px;font-size:13px;justify-content:center;border-radius:14px}

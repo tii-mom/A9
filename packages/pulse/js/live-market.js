@@ -140,6 +140,7 @@ export function boxRisk(config,t) {
 export function chestDetail(sku,t,config) {
   const cards = guaranteed(sku,t);
   if (isBlind(sku)) return boxOffer(sku,t,config?.questCards?.tiers,{
+    legacySkus:config?.chestMall?.legacySkus,
     notice:boxRisk(config,t),
     action:`<p class="m-final">${icon('shieldAlert',17)}${t('暂不能下单，请勿转账。','Ordering unavailable. Do not send funds.')}</p>`,
   });

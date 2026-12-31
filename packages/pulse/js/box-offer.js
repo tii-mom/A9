@@ -2,19 +2,37 @@ import {realmAttr} from './realm-art.js';
 // The same order sheet serves the offline demo and both checkout paths.
 // Keep the quantity controls mounted while reading the odds or rules.
 import {blindLabel,tierOdds,cardValue,pickQuantity,boxQuote} from './blind-box.js';
+import {fixedCards} from './public-data.js';
 import {tierBadge,realmCards} from './realm-rewards.js';
 import {raw} from './money.js';
 import {icon} from './primitives.js';
 
-export function outcomes(sku,t) {
+// Compare only a verified, retired fixed offer at the same unit price. A past
+// reward never supplies the new floor, price, card mix or checkout SKU.
+function fixedComparison(sku,legacySkus) {
+  if (!Array.isArray(legacySkus)) return;
+  const old=legacySkus.find(s=>s?.chestRewardVersion==='fixed-2x-v1' &&
+    String(s.priceNano)===String(sku.priceNano));
+  const label=old && fixedCards[old.tier];
+  if (typeof label!=='string' || old.skuId!=='chest_'+old.tier || label!==old.guaranteedCardsZh || old.guaranteedCardsEn!==label ||
+      String(old.maxBoostA9Raw)!=='0' || !/^[1-9]\d{0,35}$/.test(old.baseA9Raw)) return;
+  const cards=label.split(' + ').map(group=>{
+    const [count,tier]=group.split('×');
+    return {tier,count:Number(count)};
+  });
+  const quota=cardValue(cards);
+  if (String(quota)===String(old.cardQuotaA9Raw) && quota===2n*BigInt(old.baseA9Raw))
+    return {amount:raw(old.baseA9Raw),cards};
+}
+
+export function outcomes(sku,t,legacySkus) {
   const rows=sku.blindRewards;
   const minimum=rows.map(r=>cardValue(r.cards)).reduce((a,b)=>a<b?a:b);
   const tiers=[...new Set(rows.flatMap(r=>r.cards.map(c=>c.tier)))].sort().reverse();
-  const previous=sku.tier==='diamond' ? ['17,500',[{tier:'T3',count:3},{tier:'T2',count:5}]] :
-    sku.tier==='legendary' ? ['195,000',[{tier:'T4',count:3},{tier:'T3',count:9}]] : null;
+  const previous=fixedComparison(sku,legacySkus);
   return `<section class="blind-odds">
-    <p>${t('每个秘境独立抽取一行奖励。','Each realm independently awards one row below.')}</p>
-    <table>
+    <p>${t('每个秘境独立抽取一行奖励。','One independent draw per realm.')}</p>
+    <table aria-label="${t('单个秘境的奖励概率','Odds per realm')}">
       <thead><tr><th scope="col">${t('概率','Odds')}</th><th scope="col" class="realm-currency">${t('实收 A9','Total A9')}</th>
         ${tiers.map(tier=>`<th scope="col" aria-label="${tier} ${t('冲关卡张数','card count')}">${tierBadge(tier)}</th>`).join('')}</tr></thead>
       <tbody>${rows.map(r=>`<tr${r.cards.some(c=>c.tier==='T5')?' class="has-t5"':''}><td>${r.weightBps/100}%</td><td>${raw(r.a9Raw)}</td>${tiers.map(tier=>{
@@ -22,26 +40,38 @@ export function outcomes(sku,t) {
         return card ? `<td class="realm-qty">${card.count}</td>` : '<td class="realm-none">–</td>';
       }).join('')}</tr>`).join('')}</tbody>
     </table>
-    <p>${t('卡片单位为张。冲关额度至少 ','Card counts by tier. Minimum entry value ')}${raw(minimum)} A9${t('，高阶卡可替代低阶卡。','. Higher tiers can replace lower ones.')}</p>
+    <p>${t('卡片张数按等级列出。卡面总额度至少 ','Card counts by tier. Combined card limits from ')}${raw(minimum)} A9${t('。按选用卡片的面额锁仓。','. Stake the value of the cards you use.')}</p>
     ${previous ? `<div class="blind-change">
-      <p>${t('旧版对照 · 本次可能更少，以下不是保底。','Previous fixed reward · You may receive less.')}</p>
-      <span>${previous[0]} A9</span>${realmCards(previous[1])}
-    </div>` : ''}
+      <p>${t('同价旧版对照 · 本次可能更少，以下不是保底。','Previous fixed reward · You may receive less.')}</p>
+      <span>${previous.amount} A9</span>${realmCards(previous.cards)}
+    </div>` : !legacySkus?.length ? `<p>${t('旧版奖励不作为本次保底。','Past rewards are not guaranteed.')}</p>` : ''}
   </section>`;
+}
+
+function fusionExample(rows,tiers,t) {
+  const example=rows.find(({cards})=>cards.length===3 && cards.some(c=>c.tier==='T4'&&c.count===1) &&
+    cards.some(c=>c.tier==='T3'&&c.count===9) && cards.some(c=>c.tier==='T2'&&c.count===10));
+  if (!example) return '';
+  const odds=example.weightBps/100+'%';
+  const fee=raw(BigInt(tiers.T2.fusionFeeA9Raw)+BigInt(tiers.T3.fusionFeeA9Raw));
+  return `<p>${t('以 '+odds+' 这组为例，10 张 T2 合成 1 张 T3，再与另 9 张 T3 合成第二张 T4。共需 '+fee+' A9。',
+    'For the '+odds+' outcome, fuse 10 T2s into a T3, then combine it with the other 9 T3s for a second T4. Total fee '+fee+' A9.')}</p>`;
 }
 
 function rules(sku,t,tiers) {
   const t5=tierOdds(sku,'T5');
   const twins=tierOdds(sku,'T4',2);
+  const withT5=sku.blindRewards.reduce((bps,r)=>bps+(r.cards.some(c=>c.tier==='T4'&&c.count>=2) &&
+    r.cards.some(c=>c.tier==='T5') ? r.weightBps : 0),0)/100;
+  const limit=raw(cardValue([{tier:'T5',count:1}]));
   const drop=t5
-    ? t('开出 T5 的概率为 '+t5+'%。使用 1 张 T5 需锁仓 1,000,000 A9。',
-        'A T5 drops in '+t5+'% of realms of this tier. Using one requires a stake of 1,000,000 A9.')
+    ? t('开出 T5 的概率为 '+t5+'%。使用 1 张 T5 需锁仓 '+limit+' A9。',
+        'A T5 drops in '+t5+'% of draws. Using one requires a stake of '+limit+' A9.')
     : t('本档不直接开出 T5。','This tier does not drop T5.');
   const ranks=['T1','T2','T3','T4'];
   const known=ranks.every((tier,i)=>tiers?.[tier]?.fusionInputCount===10 &&
     tiers[tier].fusableTo==='T'+(i+2) && typeof tiers[tier].fusionFeeA9Raw==='string' &&
     /^[1-9]\d{0,29}$/.test(tiers[tier].fusionFeeA9Raw));
-  const split=known?raw(BigInt(tiers.T2.fusionFeeA9Raw)+BigInt(tiers.T3.fusionFeeA9Raw)):'';
   const fees=known ? `<div class="rule-fees">${ranks.map(tier=>
     `<div>${tierBadge(tier)}${icon('arrowRight',14)}${tierBadge(tiers[tier].fusableTo)}
       <b>${raw(tiers[tier].fusionFeeA9Raw)} <small>A9</small></b></div>`).join('')}</div>`
@@ -60,11 +90,10 @@ function rules(sku,t,tiers) {
          <p>${t('未用卡可交易。T1–T4 可合成，T5 最高。','Trade unused cards. Fuse T1–T4 up to T5.')}</p>`)}
       ${ruleItem(t('合成费用','Fusion fees'),t('同级 10 合 1','10 of one tier → 1'),
         fees+`<p>${t('10 张 T4 可合成 1 张 T5。','Fuse 10 T4s into a T5.')}</p>`)}
-      ${twins?ruleItem(t('奇点奖励','Singularity'),twins+'% '+t('双 T4','twin T4')+(t5?t(' · 含 ',' incl. ')+t5+'% T5':''),
-        `<p>${t('保底 1 张 T4。'+(twins-t5)+'% 开出双 T4。','At least one T4. '+(twins-t5)+'% give two T4s.')}
-         ${t5?t('另有 '+t5+'% 开出双 T4 和 1 张 T5。使用 T5 需锁仓 1,000,000 A9。','Another '+t5+'% give two T4s and a T5. Using T5 requires staking 1,000,000 A9.'):''}</p>`+
-        (known?`<p>${t('若抽中 30% 的组合，先将 10 张 T2 合成 1 张 T3，再用它与另 9 张 T3 合成第二张 T4。共需 '+split+' A9。','In the 30% outcome, fuse 10 T2 into 1 T3, then combine it with the other 9 T3 for a second T4. Total fee '+split+' A9.')}</p>`:'')):
-        ruleItem(t('冲关卡奖励','Card rewards'),blindLabel(sku,t),`<p>${drop}</p>`)}
+      ${ruleItem(t('冲关卡奖励','Card rewards'),blindLabel(sku,t),
+        `<p>${twins?t(twins+'% 开出至少 2 张 T4。',twins+'% give at least two T4s. '):''}${drop}
+        ${withT5?t('同时获得双 T4 和 T5 的概率为 '+withT5+'%，已计入上述概率。',withT5+'% give both. This is included in both rates.'):''}</p>`+
+        (known&&twins?fusionExample(sku.blindRewards,tiers,t):''))}
     </div>
   </div>`;
 }
@@ -76,18 +105,23 @@ export function ruleItem(title,hint,body) {
 
 const offerTab=(key,label)=>`<button type="button" role="tab" id="bo-tab-${key}" aria-controls="bo-${key}"
   aria-selected="${key==='buy'}" tabindex="${key==='buy'?0:-1}">${label}</button>`;
-const panel=(key,body)=>`<div id="bo-${key}" role="tabpanel" aria-labelledby="bo-tab-${key}"${key==='buy'?'':' hidden'}>${body}</div>`;
+const panel=(key,body)=>`<div id="bo-${key}" role="tabpanel" aria-labelledby="bo-tab-${key}"${key==='buy'?'':' hidden inert'}>${body}</div>`;
 
 // Called only for a current, purchasable realm, before the tab handlers bind.
-export function addInviteTab(modal,t) {
+export function addInviteTab(modal,t,sku) {
   const offer=modal.querySelector('.box-offer');
   if (!offer) return;
   offer.querySelector('.bo-tabs').insertAdjacentHTML('beforeend',offerTab('invite',t('邀请奖励','Invite')));
-  offer.querySelector('.bo-back').insertAdjacentHTML('beforebegin',panel('invite',''));
+  const preview=`<div class="bo-shared">
+    <span class="m-chest-art"${realmAttr(sku.skuId)} aria-hidden="true"></span>
+    <span>${t('好友直达同款秘境','Link to this realm')}</span>
+    <b>${raw(sku.priceNano)} GRAM${t(' / 个',' each')}</b>
+  </div>`;
+  offer.querySelector('.bo-back').insertAdjacentHTML('beforebegin',panel('invite',preview));
   return offer.querySelector('#bo-invite');
 }
 
-export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',recipient='',alert=''}={}) {
+export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',recipient='',alert='',legacySkus}={}) {
   const tabs=[['buy',t('概览','Overview')],['odds',t('概率','Odds')],['rules',t('规则','Rules')]];
   if (billing) tabs.push(['bill',t('付款','Payment')]);
   const main=`${alert}<div class="bo-hero buy-total" data-metal="${sku.tier}">
@@ -111,10 +145,10 @@ export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',
   return `<div class="box-offer${demo?' bo-demo':' m-live-detail'}${billing?' direct-detail':''}">
     <div class="bo-tabs" role="tablist" aria-label="${t('秘境详情','Realm details')}">${tabs.map(([key,label])=>offerTab(key,label)).join('')}</div>
     ${panel('buy',main)}
-    ${panel('odds',outcomes(sku,t))}
+    ${panel('odds',outcomes(sku,t,legacySkus))}
     ${panel('rules',rules(sku,t,tiers))}
-    ${billing?panel('bill',billing):''}
-    <button type="button" class="btn bo-back" hidden>${icon('arrowLeft',16)}${t('返回概览','Back to overview')}</button>
+    ${billing?panel('bill','<div class="bo-due"><span></span><b></b></div>'+billing):''}
+    <button type="button" class="btn bo-back" hidden inert>${icon('arrowLeft',16)}${t('返回概览','Back to overview')}</button>
   </div>`;
 }
 
@@ -122,18 +156,21 @@ export function bindBoxTabs(modal) {
   const offer=modal.querySelector('.box-offer');
   if (!offer) return;
   const tabs=[...offer.querySelectorAll('[role=tab]')];
+  const panels=tabs.map(tab=>offer.querySelector('#'+tab.getAttribute('aria-controls')));
   const back=offer.querySelector('.bo-back');
+  let active=0;
   function select(next) {
-    // Anchor the tab bar to the overview, even on a shorter invitation panel.
-    if (!next) offer.style.removeProperty('--overview-height');
-    else if (back.hidden) offer.style.setProperty('--overview-height',offer.offsetHeight+'px');
-    tabs.forEach((tab,i)=>{
-      tab.setAttribute('aria-selected',String(i===next));
-      tab.tabIndex=i===next ? 0 : -1;
-      offer.querySelector('#'+tab.getAttribute('aria-controls')).hidden=i!==next;
-    });
-    if (tabs[next].id!=='bo-tab-rules') offer.querySelectorAll('#bo-rules details[open]').forEach(item=>{item.open=false;});
-    back.hidden=next===0;
+    if (active===next) return;
+    if (panels[active].id==='bo-rules')
+      panels[active].querySelectorAll('details[open]').forEach(item=>{item.open=false;});
+    for (const i of [active,next]) {
+      tabs[i].setAttribute('aria-selected',String(i===next));
+      tabs[i].tabIndex=i===next ? 0 : -1;
+      panels[i].hidden=i!==next;
+      panels[i].inert=i!==next;
+    }
+    if (!active || !next) back.inert=back.hidden=next===0;
+    active=next;
     modal.scrollTop=0;
     tabs[next].focus({preventScroll:true});
   }
@@ -152,13 +189,19 @@ export function bindBoxTabs(modal) {
 export function bindBoxQuote(modal,t,pricing,initial,onChange) {
   const cost=modal.querySelector('.box-cost');
   const line=cost.querySelector('.bo-price');
+  const unit=raw(pricing.priceNano);
+  const due=modal.querySelector('.bo-due');
   let quantity=initial;
   function update(value) {
     quantity=value;
     const quote=boxQuote(pricing,quantity);
-    line.textContent=t('小计','Subtotal')+' · '+raw(pricing.priceNano)+' × '+value;
+    line.textContent=t('小计','Subtotal')+' · '+unit+' × '+value;
     const subtotal=raw(quote.priceNano);
     line.nextElementSibling.textContent=subtotal.replace(/\.\d$/,'$&0')+' GRAM';
+    if (due) {
+      due.firstElementChild.textContent=t(value+' 个 · 含发货费','× '+value+' incl. delivery');
+      due.lastElementChild.textContent=raw(quote.totalPayNano)+' GRAM';
+    }
     onChange(quote,value);
   }
   const picker=pickQuantity(t,initial,update);

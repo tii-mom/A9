@@ -477,7 +477,12 @@ const demoPhone = [...demoMarket,...demoShell,...(
   'world-desk world-panel world-links world-nav world-meta world-metrics world-offer world-line ' +
   'world-owner world-meter world-back world-book starter-info flow-bar flow-live flow-data ' +
   'flow-switch flow-figures flow-news flow-own flow-recent flow-trend joint-limits joint-link ' +
-  'joint-strip joint-exact joint-squad vault-identity vault-tools squad-invitation'
+  'joint-strip joint-exact joint-squad vault-identity vault-tools squad-invitation ' +
+  // Offline practice, progress chart, simulated T9 grants and market limits.
+  // The live catalog, orders and limits use their own controls.
+  'try-round get-pass quest-route progress-overview compact-price pool-fact time-progress ' +
+  't9-switch starter-vault a9-receipts squad-self starter-turn catalog-terms box-choice box-stored ' +
+  'm-limit m-limit-note m-availability joint-quote over-limit'
 ).split(' ')];
 // Only js/live.js's public quest, squad and vault or testnet timing
 // templates create these classes. Keep each one if a client uses it again.
@@ -514,9 +519,11 @@ function stripDemoRules(css, used, candidates, phone = false) {
     if (previewClasses.has(preview)) return !used(preview);
     // Only recognized contexts. Ignore everything inside modifiers, including
     // negative conditions. Unrecognized modifiers and nested syntax fail closed.
-    const chain = selector.replace(/^:where\(\[data-mini\]\) /,'').replace(/:(?:not|has|lang|nth-child)\([.:\w+-]+\)|:has\(#timer\)| #timer$|\[data-level\]|\[(?:data-size|aria-pressed)=[\w-]+\]/g,' ');
+    const chain = selector.replace(/^:where\(\[data-mini\]\) /,'')
+      .replace(/^(?:#app (?=\.m-page\b)|#modal |#header \.top |main (?=\.quest-heading\b))/,'')
+      .replace(/:(?:not|has|lang|nth-child)\([.:\w+-]+\)|:has\(#timer\)| #timer$|\[(?:data-level|aria-current|hidden|data-max="0")\]|\[(?:data-size|aria-pressed)=[\w-]+\]/g,' ');
     if (/^[\w. >+~:-]+$/.test(chain) && unused.has(/^a?\.([\w-]+)/.exec(chain)?.[1])) return true;
-    if (!/^(?:\.(?:mini-round|public-ticket|m-page|m-phone|vault-info|m-pager|quest-grid|ranges|chart|expanded|quest-entry|sheet|claim|funds|squad|vault|offer|bill-row|m-compact|m-live|record|collectible|loss-guide|trace)(?![\w-])|main +\.vault(?![\w-]))[\w. >+~:-]*$/.test(chain)) return false;
+    if (!/^(?:\.(?:mini-round|public-ticket|m-page|m-phone|vault-info|m-pager|quest-grid|quest-heading|ranges|chart|expanded|quest-entry|sheet|claim|funds|squad|vault|offer|box-offer|bill-row|m-compact|m-live|record|collectible|loss-guide|trace)(?![\w-])|main +\.vault(?![\w-]))[\w. >+~:-]*$/.test(chain)) return false;
     return chain.match(/\.[\w-]+/g).some(token => unused.has(token.slice(1)));
   }
   // Commas inside a simple selector function do not separate rules. Ignore

@@ -110,17 +110,27 @@ function printFace(base,count){
 }
 
 const palette=['#fffaff','#c8dcf3','#4cff52','#59bdff','#ffa932','#33fbb4','#25eaff','#ac6eff','#ff71ba'];
-export function createDeckArt(ctx,front){
+export function deckBack(plate){
+  const metal=plate('metal',titanium);
+  const small=plate('small',()=>{
+    const c=surface(320,448);
+    c.drawImage(metal,0,0,320,448);
+    return c.canvas;
+  });
+  return {metal,small};
+}
+export function createDeckArt(ctx,front,plate){
   // The compact raster uses prefiltered shadow and gate textures so
   // bright, fast-moving glows never change the sampling of the card print.
   const compact=ctx.canvas.width<=540;
-  const metal=titanium(),shadow=contact(compact?2:1),faces=new Map();
-  const lights=palette.map((color,i)=>light(color,compact&&(i===4||i===5)?320:148));
-  // A downsampled plate keeps the fine engraving steady on a five-card deal.
-  const small=surface(320,448);
+  const {metal,small}=deckBack(plate);
+  const shadow=plate('shadow',()=>contact(compact?2:1),compact),faces=new Map();
+  const lights=palette.map((color,i)=>{
+    const size=compact&&(i===4||i===5)?320:148;
+    return plate('light'+i,()=>light(color,size),size);
+  });
   // One shared turning surface per board, allocated before interacting.
   const lens=surface(432,600);
-  small.drawImage(metal,0,0,320,448);
   function stock(level,count){
     const key=level*100+count;
     if(!faces.has(key))faces.set(key,printFace(front(level),count));
@@ -244,7 +254,7 @@ export function createDeckArt(ctx,front){
   function card({x,y,w,turn=0,tilt=0,sweep=0,level,count=1,alpha=1,press=0,world,energy=1}){
     if(alpha<.001||w<.2)return;
     const face=turn>.5;
-    let src=face?stock(level,count):w<212?small.canvas:metal;
+    let src=face?stock(level,count):w<212?small:metal;
     const yaw=clamp(turn)*pi,sin=Math.sin(yaw),cos=Math.abs(Math.cos(yaw));
     const moving=face&&Number.isFinite(world)&&energy>.002&&cos>.1;
     const view=moving?Math.max(-1,Math.min(1,tilt*6-sin)):0;
@@ -414,7 +424,7 @@ export function createDeckArt(ctx,front){
   function dispose(){
     faces.clear();
     if(field)field.canvas.width=field.canvas.height=1;
-    for(const c of [metal,small.canvas,lens.canvas,shadow,...lights])c.width=c.height=0;
+    lens.canvas.width=lens.canvas.height=1;
   }
   return {card,gate,halo,charge,link,dispose};
 }

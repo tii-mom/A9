@@ -127,7 +127,8 @@ test('catalog detail escapes both languages, names and attributes, with localize
 test('progress never claims receipt or card delivery before both receipts and DONE',()=>{
   for (const [status,step] of Object.entries({PENDING_PAYMENT:0,PAYMENT_CONFIRMED:1,PAYOUT_PENDING:2,PAYOUT_SENT:2,
     COMPLETED:0,REFUND_SENT:0,CANCELLED:0,PAYOUT_RETRY:0})) assert.equal(deliveryStep({status}),step);
-  const done = {status:'COMPLETED',inboundTxHash:hash,payoutTxHash:hash,cardDeliveryStatus:'DONE'};
+  const done = {status:'COMPLETED',inboundTxHash:hash,payoutTxHash:'b2'.repeat(32),cardDeliveryStatus:'DONE'};
   assert.equal(deliveryStep(done),3);
+  assert.equal(deliveryStep({...done,payoutTxHash:hash}),0);
   for (const key of Object.keys(done)) assert.equal(deliveryStep({...done,[key]:null}),0);
 });

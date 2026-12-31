@@ -7,20 +7,22 @@ export function detailButton(action, symbol, name) {
 }
 
 export function priceStatus(t, r) {
+  const count=Math.min(6,r.rounds.length);
   return `<div class="verified-prices">
-    <span>A9 / USD · ${t('暂无实时行情','No live quote')}</span>
-    <span>${icon('target',16)} ${t('目标价','Target')} <b>${usd(r.targetPriceUsdE8)}</b></span>
+    <span>${count===1 ? t('本轮战报','Round report') : t('最近 '+count+' 轮','Last '+count+' rounds')}</span>
+    <span>${t('点柱形看战报','Select a bar for details')}</span>
   </div>`;
 }
 
+const quote=value=>value.replace(/0+$/,'').replace(/\.$/,'');
+
 // A frozen launch reference and a target are not an executable quote.
-export function pricePanel(t, r, phone=false) {
+export function pricePanel(t, r, includePhone=false) {
   const c=r.config;
   const preset=!r.roundId && String(c?.p0UsdE8)==='116000' && c.targetMultiplierBps===15000 &&
     String(c.estimatedTargetPriceUsdE8)==='174000';
   const base=r.roundId ? r.roundBasePriceUsdE8 : preset ? c.p0UsdE8 : null;
   const target=r.roundId ? r.targetPriceUsdE8 : preset ? c.estimatedTargetPriceUsdE8 : null;
-  const quote=value=>value.replace(/0+$/,'').replace(/\.$/,'');
   const openPrice=usd(base), targetPrice=usd(target);
   const start=quote(openPrice),goal=quote(targetPrice);
   // Keep both prices exact. The display size adapts even at eight decimals.
@@ -32,17 +34,19 @@ export function pricePanel(t, r, phone=false) {
   const filled=hits??0;
   const total=hits!=null ? `<b class="score">${t('累计达标','Hits')} ${hits}</b>`
     : r.state==='OBSERVING' ? `<span>${t('待确认','Pending')}</span>` : '';
-  const caption=total ? t('A9 开轮价','A9 opening price') : 'A9';
-  const text=r.roundId ? t('开轮价 · 暂无实时报价','Opening price · No live price')
+  const caption=r.roundId ? t('A9 开轮价','A9 opening price') : 'A9';
+  const text=r.roundId ? t('暂无实时报价','No live quote')
     : preset ? t('首轮参考价 · 暂无实时价格','Round 1 reference · No live price')
     : t('首轮参考价待确认','Round 1 reference pending');
-  if(phone) {
+  let phone='';
+  if(includePhone) {
     // These are verified round inputs. An opening price is never a live quote.
     const title=r.roundId ? t('A9 目标价','A9 target') : t('首轮参考目标价','Indicative first target');
-    return `<div class="phone-goal" style="--digits:${Math.max(10,goal.length)}">
+    phone=`<div class="phone-goal" style="--digits:${Math.max(10,goal.length)}">
       <span>${icon('target',16)} ${title}</span><strong>${goal}</strong>
       <small>${base==null?text:(r.roundId?t('开轮价','Open'):t('首轮参考价','Reference'))+' '+start+' · '+t('暂无实时报价','No live quote')}</small>
       <small>${total} ${t('12 小时内，至少 8 小时均价达标','8 hourly averages on target in 12 hours')}</small>
+      ${hits==null?'':'<i class="quest-progress" aria-hidden="true" style="--hits:'+hits+'"></i>'}
     </div>`;
   }
   return `<section class="target-scale${r.roundId?'':' price-wait'}">
@@ -51,9 +55,9 @@ export function pricePanel(t, r, phone=false) {
       <b title="${targetPrice}">${goal}</b></div>
     <div class="hour-track" aria-hidden="true">${'<i class="hit"></i>'.repeat(filled)}${'<i></i>'.repeat(12-filled)}</div>
     <div class="scale-caption">
-      <span>${total || text}</span><b role="img" aria-label="${t('12 小时中至少 8 小时达标即可通关','Meet the target in at least 8 of 12 hours to pass')}">${t('12 小时中至少 8 小时达标','Pass 8 of 12 hours')}</b>
+      <span>${total ? total+' · '+text : text}</span><b role="img" aria-label="${t('12 小时中至少 8 小时达标即可通关','Meet the target in at least 8 of 12 hours to pass')}">${t('12 小时中至少 8 小时达标','Pass 8 of 12 hours')}</b>
     </div>
-  </section>`;
+  </section>${phone}`;
 }
 
 function entry(t,r,signedIn) {
@@ -75,7 +79,7 @@ export function questFrame(t,content) {
     <div class="quest-stage" aria-hidden="true"${deal?' data-deal':''}>
       <div class="halo"></div>${content?.art||''}
     </div>
-    <div class="quest-scale">${content?.prices||''}${content?.goal||''}</div>
+    <div class="quest-scale">${content?.prices||''}</div>
     ${content?.gift||''}
     <div class="quest-entry">${content?.cta||''}</div>
     <div class="quest-tools">${content?.tools||''}</div>
@@ -90,7 +94,7 @@ export function dashboard({t,data:r,fan,roundName,label,clock,historyRows},signe
   if(!details) return questFrame(t,{
     status:`<strong><i${['FAILED_PERMANENT','TECHNICAL_ABORTED'].includes(r.state)?' class="miss"':''}></i>${name}${r.roundId?' · '+label(r.state):''}${active?` <b id="timer" role="timer">${clock(r)}</b>`:''}</strong>
       <button data-action="expand-price" aria-haspopup="dialog">${icon('chart',16)}${t('行情','Prices')}</button>`,
-    art:fan(),prices:pricePanel(t,r),goal:pricePanel(t,r,true),cta:entry(t,r,signedIn),
+    art:fan(),prices:pricePanel(t,r,true),cta:entry(t,r,signedIn),
     gift:`<div class="phone-gift"><a href="#/rewards?view=benefits">${icon('cards',17)}${t('查看新人领卡资格','Check starter cards')}${icon('arrowRight',15)}</a><span>${t('在金库核对','In Vault')}</span></div>`,
     tools:`<button data-action="guide" aria-haspopup="dialog">${icon('help',17)}${t('玩法指南','Guide')}</button>
       <button data-action="round-info" aria-haspopup="dialog">${icon('trophy',17)}${t('本轮详情','Details')}</button>
@@ -98,13 +102,13 @@ export function dashboard({t,data:r,fan,roundName,label,clock,historyRows},signe
     risk:`<button data-action="rules" aria-haspopup="dialog">${icon('shieldAlert',14)}<span>${t('未通关损失本金 <b>5% / 10%</b> · 提前解押损失 <b>15%</b>','Stake loss · Failure <b>5% / 10%</b> · Early exit <b>15%</b>')}</span>${icon('chevronRight',13)}</button>`
   });
   const tile = (key,title,value) => `<button class="tile" ${more} aria-haspopup="dialog">
-    <i class="instrument ${key}" aria-hidden="true"></i>
+    ${key==='target'?icon('target',28):'<i class="instrument '+key+'" aria-hidden="true"></i>'}
     <span>${title}${icon('chevronRight',15)}</span>
     <span><strong>${value}</strong></span></button>`;
   const stats = `<section class="quest-facts" aria-label="${t('本轮数据','Round data')}">
     ${tile('trophy',t('尚未分配的奖池','Unallocated pool'),a9Markup(r.poolRemainingRaw)+' A9')}
     ${tile('layers',t('本轮锁仓','Staked'),r.roundId?a9Markup(r.totalAcceptedStakeRaw)+' A9':t('开轮后启用','Awaiting round'))}
-    ${r.roundId ? tile('target',t('开轮基准价 / 目标价','Open / Target'),usd(r.roundBasePriceUsdE8)+' / '+usd(r.targetPriceUsdE8)):''}
+    ${r.roundId ? tile('target',t('开轮基准价 / 目标价','Open / Target'),quote(usd(r.roundBasePriceUsdE8))+' / '+quote(usd(r.targetPriceUsdE8))):''}
     </section>`;
   const previous = r.rounds.slice(-4,-1).reverse();
   const past = `<section class="panel past"><div class="between"><h2>${t('已结算战报','Past rounds')}</h2>
@@ -112,7 +116,7 @@ export function dashboard({t,data:r,fan,roundName,label,clock,historyRows},signe
     ${previous.length ? historyRows(previous) : `<div class="empty-reports">${icon('flag',22)}
       <div>${t('还没有已确认的往期战报','No verified reports yet')}<small>${t('结算后显示达标次数和锁仓量','Qualifying hours and stakes appear after settlement')}</small></div></div>`}</section>`;
   return `<div class="quest-grid mini-round round-info">${questHeading(t,name,'',true)}${stats}${past}
-    <a class="inline" href="#/round?view=stakes">${t('我的锁仓和待确认订单','Stakes & pending orders')}</a></div>`;
+    <a class="inline" href="#/round?view=stakes">${t('我的锁仓和待确认订单','Stakes & pending orders')}${icon('arrowRight',16)}</a></div>`;
 }
 
 export function resources(t) {
@@ -127,14 +131,18 @@ function steps(items) {
 }
 
 // A guide links to existing flows. It cannot grant cards or submit an order.
-export function guide(t) {
+export function guide(t, config) {
+  const count=config?.questCards?.newbieFreeCount;
+  const starter=Number.isSafeInteger(count) && count>0 && config.questCards.enabled===true
+    ? t('新人免费领 '+count+' 张 T1','Claim '+count+' free T1 cards')
+    : t('在金库查看新人卡资格','Check starter cards in Vault');
   return `<section class="start-guide">
     <nav class="segments" aria-label="${t('玩法指南','Guide')}">
       <button id="guide-cards" data-guide="0" aria-pressed="true">${t('拿 A9 与冲关卡','A9 & cards')}</button>
       <button id="guide-pool" data-guide="1" aria-pressed="false">${t('70 亿奖池规则','7B pool rules')}</button></nav>
     <article class="panel" aria-labelledby="guide-cards">
       ${steps([
-        [t('新人免费领 20 张 T1','Claim 20 free T1 cards'),t('每人一次，领完即止。秘境按公示概率发 A9 和卡。','One pack each, while available. Realms use the published odds.')],
+        [starter,t('每人一次，领完即止。秘境按公示概率发 A9 和卡。','One pack each, while available. Realms use the published odds.')],
         [t('合成 · 同级卡 10 合 1','Fuse 10 cards into 1'),t('升一级，单卡额度变为 10 倍。','Move up one tier for 10× the card limit.')],
         [t('邀请好友开启秘境','Invite friends to open realms'),t('好友绑定邀请并完成整单后，你按购买数量得卡，送完为止。','Friends must link your invite. Earn cards per realm after the entire order completes, while supplies last.')],
       ])}

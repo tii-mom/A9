@@ -706,32 +706,32 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
  to{transform:scaleY(.82) rotate(360deg)}
 }
 
-/* V10. A single receipt-like hierarchy on the demo, public and order surfaces.
-   The highlights live behind the atlas; only a composited light layer moves. */
+/* The catalog shares one set of type sizes and metal colors in both themes. */
 #app .m-page .m-grid.blind-grid {
- --art:min(87%,194px);--tile-pad:16px;--tile-gap:6px;
- --heading:23px;--price:23px;--range:14px;
+ --art:min(87%,194px);--tile-pad:21px;--tile-gap:8px;
+ --heading:20px;--price:25px;--range:14px;
  --case-height:calc(100svh - env(safe-area-inset-bottom) - env(safe-area-inset-top));
  grid-template-columns:repeat(2,minmax(0,1fr));gap:14px
 }
 #app .m-page .m-grid.blind-grid .m-sku {
  --halo:var(--metal);
- --bevel:color-mix(in srgb,var(--halo) 27%,var(--edge));
- --glint:color-mix(in srgb,var(--halo) 27%,var(--muted));
+ --bevel:color-mix(in srgb,var(--halo) 22%,var(--line));
+ --glint:color-mix(in srgb,var(--halo) 50%,var(--edge));
  display:grid;position:relative;isolation:isolate;overflow:hidden;
  grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto;
- padding:var(--tile-pad) 4px;gap:var(--tile-gap);border-radius:21px;
+ padding:var(--tile-pad) 4px;gap:var(--tile-gap);border-radius:18px;
  place-items:center;text-align:center;
  border:1px solid transparent;
- background:radial-gradient(ellipse 96% 73% at 50% 9%,color-mix(in srgb,var(--halo) 9%,transparent),transparent) padding-box,
-   linear-gradient(173deg,var(--panel),color-mix(in srgb,var(--panel) 50%,var(--bg)) 78%,var(--panel)) padding-box,
-   linear-gradient(152deg,var(--glint),var(--bevel) 26%,var(--line) 47%,var(--edge)) border-box;
- box-shadow:inset 0 1px 0 var(--quiet),0 4px 8px -5px #0004
+ background:radial-gradient(ellipse 85% 63% at 50% 34%,color-mix(in srgb,var(--halo) var(--tint,21%),transparent),transparent) padding-box,
+   linear-gradient(var(--panel),color-mix(in srgb,var(--panel) 55%,var(--bg))) padding-box,
+   linear-gradient(155deg,var(--glint),var(--bevel) 41%,var(--line) 84%) border-box;
+ box-shadow:0 5px 12px -9px #0005
 }
+[data-theme=light] .blind-grid{--tint:10%}
 #app .m-page .m-grid.blind-grid .m-sku[data-metal=legendary]{--halo:#18e798}
 #app .m-page .m-grid.blind-grid .m-sku[data-metal=gold]{--halo:#ffc86f}
 #app .m-page .m-grid.blind-grid .m-title{
- font-size:var(--heading);font-weight:650;line-height:1.24;letter-spacing:.035em
+ font-size:var(--heading);font-weight:620;line-height:1.24;letter-spacing:.07em
 }
 #app .m-page .m-grid.blind-grid .m-title:lang(en){letter-spacing:-.018em}
 #app .m-page .m-grid.blind-grid .m-title:before{display:none}
@@ -753,15 +753,15 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 }
 #app .m-page .m-grid.blind-grid .m-chest-art{filter:drop-shadow(0 7px 5px #0009)}
 #app .m-page .m-grid.blind-grid .m-sku-info{
- display:grid;justify-items:center;align-items:center;gap:var(--tile-gap);
+ display:grid;justify-items:center;align-items:center;gap:var(--tile-gap);font-family:var(--meter,inherit);
  font-variant-numeric:tabular-nums
 }
 #app .m-page .m-grid.blind-grid .m-sku-info>b{
  color:var(--ink);font-size:var(--price);font-weight:680;letter-spacing:-.026em;line-height:1.16
 }
-#app .m-page .m-grid.blind-grid .m-sku-info>b small{font-size:.92em;color:inherit;font-weight:inherit;letter-spacing:-.02em}
+#app .m-page .m-grid.blind-grid .m-sku-info>b small{font-size:clamp(11px,.56em,14px);letter-spacing:0;font-weight:550;color:var(--muted)}
 #app .m-page .m-grid.blind-grid .blind-high{
- display:block;color:var(--muted);font-size:var(--range);letter-spacing:-.015em;font-weight:500;line-height:1.25
+ display:block;color:color-mix(in srgb,var(--ink) 34%,var(--muted));font-size:var(--range);letter-spacing:-.015em;font-weight:500;line-height:1.35
 }
 #app .m-page.m-compact .m-grid.blind-grid .m-sku{
  padding:12px;gap:3px 12px;grid-template-columns:76px minmax(0,1fr) auto;
@@ -770,11 +770,13 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 #app .m-page.m-compact .m-grid.blind-grid .m-plinth{grid-area:1/1/3;width:100%}
 #app .m-page.m-compact .m-grid.blind-grid .m-sku-info{display:contents}
 #app .m-page.m-compact .m-grid.blind-grid .blind-high{grid-area:2/2}
-#app .m-page.m-compact .m-grid.blind-grid .m-sku-info>b{grid-area:2/3}
-#app .m-page.m-compact .m-grid.blind-grid .m-sku-info>b{justify-self:end}
+#app .m-page.m-compact .m-grid.blind-grid .m-sku-info>b{grid-area:2/3;justify-self:end}
 #app .m-page.m-compact .m-grid.blind-grid{--heading:17px;--price:16px;--range:13px}
 @media(min-width:1000px){
- #app .m-page:not(.m-compact) .blind-grid{grid-template-columns:repeat(4,minmax(0,1fr));--art:min(91%,212px)}
+ #app .m-page:not(.m-compact) .blind-grid{grid-template-columns:repeat(4,minmax(0,1fr));--art:min(96%,218px)}
+}
+@media(min-width:761px){
+ #app .m-live .m-grid.blind-grid{margin-top:16px}
 }
 @media(max-width:960px){
  #app .m-page.m-compact .m-grid.blind-grid{grid-template-columns:minmax(0,1fr)}
@@ -796,13 +798,13 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
  #app .m-page .m-grid.blind-grid{
    --tile-pad:clamp(5px,var(--case-height)*.024 - 10px,17px);
    --tile-gap:clamp(2px,var(--case-height)*.012 - 5px,6px);
-   --heading:clamp(15px,min(5.7vw,2.65svh),23px);
-   --price:clamp(15px,min(5.45vw,2.54svh),23px);
-   --range:clamp(11px,3.31vw,15px);
+   --heading:clamp(15px,min(4.9vw,2.65svh),20px);
+   --price:clamp(17px,min(5.65vw,2.85svh),23px);
+   --range:clamp(11.5px,3.4vw,15px);
    --art:clamp(52px,var(--case-height)*.31 - 104px,min(85%,206px));
    gap:clamp(6px,2.35vw,11px)
  }
- #app .m-page .m-grid.blind-grid .m-sku{border-radius:clamp(14px,4.6vw,21px)}
+ #app .m-page .m-grid.blind-grid .m-sku{border-radius:clamp(14px,4.25vw,18px)}
  #app .m-page:not(.m-live).m-phone .m-grid.blind-grid{
    --art:clamp(60px,var(--case-height)*.25 - 57px,min(85%,206px));
    --tile-pad:clamp(6px,var(--case-height)*.024 - 7px,20px)
@@ -878,8 +880,6 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 .joint-limits strong:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--accent)}
 .joint-limits b{color:var(--muted);font-weight:500}
 .joint-limits:hover b{color:var(--accent)}
-#app .m-page .m-grid.blind-grid .m-sku-info>b small{font-size:.68em;letter-spacing:0;font-weight:550;color:var(--muted)}
-#app .m-page .m-grid.blind-grid .m-sku{border-radius:17px;--glint:color-mix(in srgb,var(--halo) 28%,var(--edge))}
 #app .m-page:not(.m-compact) .blind-grid .m-sku:has(.m-availability){
  grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto 1fr auto auto auto;column-gap:0
 }
@@ -904,7 +904,6 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
  }
  #app .m-page:has(.m-availability) .m-caption{min-height:36px}
  #app .m-page:has(.m-availability) .m-caption a{min-height:36px}
- #app .m-page .m-grid.blind-grid .m-sku{border-radius:14px}
 }
 @media(max-height:650px) and (max-width:760px){
  #app .m-page:not(.m-compact) .m-sku:has(.m-availability) .m-limit{margin:0;padding:3px 0 0}
@@ -913,15 +912,40 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 }
 @media(max-width:370px){
  #app .m-page.m-compact .blind-grid .m-limit{grid-area:3/2;justify-self:start}
- #app .m-page .m-grid.blind-grid .blind-high{font-size:11px}
+}
+/* Give the overview and the odds a shared footprint. Retain hidden, and hide
+   the sizing content from input, focus and accessibility APIs as well. */
+.box-offer:has(#bo-invite){
+ display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr auto
+}
+.box-offer:has(#bo-invite)>[role=tabpanel]{grid-area:2/1}
+.box-offer:has(#bo-invite)>#bo-buy{grid-row:2/4;display:flex;flex-direction:column}
+.box-offer:has(#bo-invite) .bo-hero{flex:auto}
+.box-offer:has(#bo-invite)>.bo-back{grid-area:3/1}
+#modal .box-offer:has(#bo-invite)>:is(#bo-buy,#bo-odds,.bo-back)[hidden]{
+ /* Match the global important [hidden] rule and preserve each row's own display. */
+ display:var(--row-display,flex)!important;visibility:hidden;pointer-events:none
+}
+.box-offer>#bo-odds{--row-display:block}
+.box-offer [hidden] .bo-art:after{animation-play-state:paused}
+.bo-due,.bo-shared{display:flex;align-items:center;gap:8px;line-height:1.4;font-size:13px;color:var(--muted)}
+.bo-due{margin:0 0 var(--bo-gap);padding-block:4px}
+.bo-due b,.bo-shared b{margin-left:auto;font-weight:600;white-space:nowrap;color:var(--ink)}
+.bo-due b{font-size:18px}
+.bo-shared{grid-row:2;margin-top:var(--bo-gap)}
+.bo-shared .m-chest-art{width:44px;flex:none}
+@media(max-width:370px){
+ .bo-shared,.bo-due{gap:6px;font-size:12px}
+ .bo-shared .m-chest-art{width:34px}
+ .bo-due b{font-size:16px}
 }
 /* A compact order slip. Keep exact amounts and confirmation controls visible. */
 #modal .box-offer .bo-tabs button{font-weight:550}
+#modal .box-offer .bo-risk{text-wrap:pretty}
 #modal .box-offer .box-pick button{border-radius:10px}
 #modal .box-offer .box-pick button.over-limit:not([aria-pressed=true]){color:var(--muted)}
 #modal .box-offer .box-pick button.over-limit[aria-pressed=true]{background:none;color:var(--risk)}
 #modal .box-offer .bo-pricing b{font-weight:600}
-#modal .box-offer .bo-pricing{gap:8px}
 #modal .box-offer .bo-balance:not(:empty){margin-top:5px}
 #modal .joint-quote{font-size:12px;line-height:1.45;color:var(--muted);margin-top:4px}
 #modal .joint-quote:empty{display:none}

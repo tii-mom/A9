@@ -1,8 +1,8 @@
 // A9 V10.6. Presentation of a verified single receipt, never a reward draw.
 import {plan} from './deal.js';
 import {printCrystal} from './plate.js';
-import {tableScene} from './table.js';
-import {foley,tension} from './foley.js';
+import {tableScene,warmTable,releaseTablePrints} from './table.js';
+import {foley,tension,releaseFoley} from './foley.js';
 // The only valid frames are settled V3 rows. A mismatch returns control to the receipt.
 const canvas=document.createElement('canvas');
 const skuIds=['chest_v3_bronze','chest_v3_diamond','chest_v3_gold','chest_v3_singularity'];
@@ -545,7 +545,11 @@ function loadAtlas(id=tier){
  }
  return atlas[id]
 }
-studioSurface.addEventListener('webglcontextlost',e=>{e.preventDefault();if(caseImage)loadAtlas()});
+const decodedCases=new WeakSet();
+studioSurface.addEventListener('webglcontextlost',e=>{
+ e.preventDefault();
+ if(caseImage)decodeCase(loadAtlas()).catch(()=>{});
+});
 studioSurface.addEventListener('webglcontextrestored',()=>{drawObject=null;caseFail=false});
 // Baked from the same meshes. Denser sampling near the release preserves
 // the change of direction when WebGL is unavailable.
@@ -555,17 +559,17 @@ studioSurface.addEventListener('webglcontextrestored',()=>{drawObject=null;caseF
 
 function projectAtlas(op,y){
  loadAtlas();const img=atlas[tier];
- if(img&&img.naturalWidth){
+ if(decodedCases.has(img)){
   const legacy=img.naturalWidth===img.naturalHeight;
   const columns=legacy?4:8,side=img.naturalWidth/columns;
   const nearest=op<0?Math.round(20*(1+op/openAt)):20+Math.round(op*27/.66);
   const frame=legacy?(op<0?0:Math.min(15,1+Math.round(op*32))):Math.min(47,Math.max(0,nearest));
   ctx.drawImage(img,(frame%columns)*side,Math.floor(frame/columns)*side,side,side,10,y-260,520,520)
- }else if(caseImage.naturalWidth){
+ }else if(decodedCases.has(caseImage)){
   const w=caseImage.naturalWidth/3,h=caseImage.naturalHeight/2;
   if(realmFallback) ctx.drawImage(caseImage,67,y-168,406,338);
   else ctx.drawImage(caseImage,w*[0,1,2,2][tier],h*[0,1,0,1][tier],w,h,67,y-168,406,338)
- }
+ }else throw Error('Case image unavailable');
 }
 // A brief refracted edge follows the moving lid on ordinary results.
 // The trajectory identifies the mechanism even in the 600ms edit.
@@ -1925,29 +1929,45 @@ function graphics(surface) {
   } catch {return null}
 }
 
-function decode(image,src) {
-  if (!image.src) image.src=imageFor(src);
-  return image.decode().catch(()=>{});
+async function decodeCase(image) {
+  if(decodedCases.has(image))return;
+  await image.decode();
+  if(!image.complete || !image.naturalWidth)throw Error('Incomplete case');
+  decodedCases.add(image);
 }
 
 async function prepareCase(signal) {
   const image=caseImage=new Image();
   const src=realmFallback?'../chests/realm-'+tier+'.webp':'../chests/cases.webp';
   // A live WebGL context can fail mid-frame, so keep its instant backup.
-  if (studioGL && !caseFail && !studioGL.isContextLost()) return decode(image,src);
-  for(const id of atlas.keys())if(id!==tier)delete atlas[id];
-  const sheet=loadAtlas(tier);
-  // Give a slow atlas a head start while keeping the original 1.8s deadline.
   let backup;
-  const reserve=()=>!signal.aborted && (backup??=decode(image,src));
+  const reserve=()=>{
+    if (!signal.aborted && !backup) {
+      image.src=imageFor(src);
+      backup=decodeCase(image).catch(()=>{});
+    }
+    return backup;
+  };
+  if (studioGL && !caseFail && !studioGL.isContextLost()) {
+    // A fully working 3D case can animate even if its backup never arrives.
+    let timer;
+    try {await Promise.race([reserve(),new Promise(resolve=>{timer=setTimeout(resolve,240)})])}
+    finally {clearTimeout(timer)}
+    return;
+  }
+  for(const id of atlas.keys())if(id!==tier)delete atlas[id];
+  if(atlas[tier]?.complete && !decodedCases.has(atlas[tier]))delete atlas[tier];
+  const sheet=loadAtlas(tier);
+  // Only promote an image after decoding. WebP dimensions can arrive
+  // long before its pixels, even when the transfer ultimately fails.
   let timer;
   const still=new Promise(resolve=>{
     timer=setTimeout(async()=>{
       await reserve();
-      if (signal.aborted || (image.complete && image.naturalWidth>0)) resolve();
+      if (signal.aborted || decodedCases.has(image)) resolve();
     },300);
   });
-  try { await Promise.race([sheet.decode(),still]) }
+  try { await Promise.race([decodeCase(sheet),still]) }
   catch { await reserve() }
   finally { clearTimeout(timer) }
 }
@@ -1978,7 +1998,9 @@ async function prepareScene(mode,reduced,signal) {
     economySky=true;canvas.width=540;
   }
   if (mode!=='store') queue.push(preparePrint(signal));
-  if (document.fonts) queue.push(document.fonts.load('610 40px Rubik').catch(()=>{}));
+  // Rubik is font-display:swap. The fallback stack can draw a complete
+  // receipt while the optional font is still in transit.
+  document.fonts?.load('610 40px Rubik').catch(()=>{});
   await Promise.all(queue);
 }
 
@@ -2013,6 +2035,8 @@ let idleTimer;
 // Reuse prints on an immediate replay, then release the player's own surfaces.
 function releasePrints() {
   if(active)return;
+  releaseTablePrints();
+  releaseFoley();
   atlas.length=0;
   foil=new Image();
   for(const sheet of [...ticketCache.values(),mintSheet,flightSheet,landedDie,coinTrail,drawA9Coin.die,coinPiles?.sheet]){
@@ -2054,7 +2078,10 @@ function makeSound(onState) {
         gain.gain.value=.74;
         gain.connect(audio.destination);
       }
-      if (audio.state==='suspended') resuming=audio.resume().catch(()=>{});
+      if (audio.state==='suspended'||audio.state==='interrupted') {
+        const pending=resuming=audio.resume().catch(()=>{});
+        pending.then(()=>{if(resuming===pending)resuming=null});
+      }
     } catch {}
   }
 
@@ -2072,7 +2099,11 @@ function makeSound(onState) {
       if(Number.isFinite(board.finish))events.push(['c'+coinBand(prize[1]),board.finish+.76]);
     }
     for(const key of synthetic){
-      if(!buffers.has(key)) buffers.set(key,Promise.resolve().then(()=>foley(key)).catch(()=>null));
+      if(buffers.has(key))continue;
+      // Don't generate all the possible turns in one blocking microtask.
+      // Keep one promise per cue, including one-key and manual variants.
+      buffers.set(key,new Promise(resolve=>setTimeout(resolve,0))
+        .then(()=>audio.state!=='closed' && buffers.has(key)?foley(key):null).catch(()=>null));
     }
     const files=mode==='collect'?['closing']:reduced?[]:['t'+tier,'c'+coinBand(prize[1]),...(prism?['prism']:[])];
     for(const key of files) {
@@ -2092,7 +2123,9 @@ function makeSound(onState) {
     const at=performance.now();
     if (audio.state!=='running') {
       // iOS may finish decoding before a tap has unlocked the output.
+      // The context can also be interrupted again while in the background.
       // Join at the current frame only if this scene is still playing.
+      if(!resuming)open();
       resuming?.then(()=>{
         if (valid() && audio.state==='running') {
           play(mode,time+(performance.now()-at)*rate/1000,limit,events,valid,rate);
@@ -2202,7 +2235,11 @@ function overlay(mode,data,options) {
     '@media(max-height:610px){footer{bottom:max(env(safe-area-inset-bottom),8px)}[data-hint]{padding:0;font-size:13px}}',
     '@media(max-height:420px){[data-hint]{display:none}footer{gap:3px}}',
     '[data-sound]{padding:0;display:grid;place-items:center}',
-    'output{position:absolute;top:47%;color:#afb7bd;font-size:15px}',
+    'output{position:absolute;top:47%;color:#d2dcd9;font-size:15px}',
+    'output:not(.off)::before{content:"";display:block;margin:0 auto 15px;width:28px;height:28px;',
+    'border:2px solid #b4efdb33;border-top-color:#75ff77;border-radius:50%}',
+    '@media(prefers-reduced-motion:no-preference){output:not(.off)::before{animation:turn .85s linear infinite}}',
+    '@keyframes turn{to{transform:rotate(1turn)}}',
     'output.off{width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}',
     '@media(max-height:520px){header{top:4px}footer{bottom:6px}button[data-cue]{min-height:42px}}',
     '@media(max-width:370px){header,footer{gap:5px;padding:0 10px}button{padding:0 10px}button[data-cue]{font-size:15px;padding:0 17px}}',
@@ -2223,7 +2260,7 @@ function overlay(mode,data,options) {
     if (options.demo) badges.push(tr('演示','Demo'));
     if(state==='reveal' && options.replay) badges.push(tr('回放','Replay'));
     else if(state==='store'||state==='collect') badges.push(tr(data.quantity+' 个',data.quantity+(data.quantity===1?' realm':' realms')));
-    pause.hidden=speed.hidden=state!=='reveal';
+    pause.hidden=speed.hidden=true;
     get('small').textContent=badges.join(' · ');
   }
   function audioUI(enabled) {
@@ -2235,6 +2272,7 @@ function overlay(mode,data,options) {
   heading(mode);
   audioUI(soundEnabled);
   status.textContent=tr('准备中…','Preparing…');
+  canvas.hidden=true;
   canvas.setAttribute('aria-hidden','true');
   dialog.prepend(canvas);
   shadow.append(style,dialog);
@@ -2287,7 +2325,7 @@ function present(initial,options) {
   return new Promise(resolve=>{
     let mode=initial, frame=0, timeout=0, generation=0;
     let position=0,offset=0,from=0,ready=false,atEnd=false,thumb,touch,scene;
-    let previous=0,slow=0,events=[],edge=0,lastUI=-1,lastPaint=-Infinity;
+    let previous=0,slow=0,events=[],edge=0,lastUI=-1,nextPaint=0;
     const staticMode=reduced.matches;
     // Only the standalone render tool pre-schedules a standard cut.
     const exportCut=options.replay===true && options.exportCut===true;
@@ -2332,7 +2370,8 @@ function present(initial,options) {
         swatches=lockerLayer=null;
       } finally {
         caseImage=null;
-        idleTimer=setTimeout(releasePrints,10000);
+        if(result==='fallback'||navigator.deviceMemory<=2)releasePrints();
+        else idleTimer=setTimeout(releasePrints,10000);
         host.remove();
         resolve(initial==='reveal' && mode==='collect' && result==='skip'?'done':result);
       }
@@ -2367,15 +2406,16 @@ function present(initial,options) {
       for(const [i,b] of buttons.entries()) b.disabled=Number.isFinite(board.slots[i].at);
       hint.hidden=!canChoose || !!touch || remain===board.slots.length;
       all.disabled=!!touch;
-      hint.textContent=touch?tr('松手翻开 · 滑开取消','Release to turn · Slide to cancel'):
-        remain===board.slots.length?'':
-        tr('还有 '+remain+' 组待揭晓',remain+' left to reveal');
+      hint.textContent=hint.hidden?'':tr('还有 '+remain+' 组待揭晓',remain+' left to reveal');
       next.hidden=!wait;
       all.hidden=!canChoose&&!(wait&&remain>0);
       all.textContent=remain===board.slots.length?tr('一键翻开本盒','Reveal this realm'):tr('翻开本盒剩余卡','Reveal remaining');
-      ui.pause.hidden=ui.speed.hidden=staticMode||canChoose||wait||atEnd||reward;
+      // A background interruption can pause the final coin shower, too.
+      // Its only way back is Resume, even when the timeline hides Speed.
+      ui.speed.hidden=staticMode||canChoose||wait||atEnd||reward;
+      ui.pause.hidden=!paused && ui.speed.hidden;
       if(!paused && !touch && canChoose && board.shots.length===0){
-        status.textContent=hint.textContent;
+        status.textContent=tr('选择卡片或一键翻开','Choose a card or reveal all');
       }
       if(wait)status.textContent=tr('幻彩 T5','Prismatic T5');
     }
@@ -2434,10 +2474,14 @@ function present(initial,options) {
         canvas.width=486;fitStage();
       }
       position=Math.min(offset+(now-from)*rate/1000,duration());
-      const idle=mode==='reveal' && position>=board.edge && !Number.isFinite(board.finish);
-      const interval=idle&&!touch?64:1000/60-1;
-      if(now-lastPaint>=interval || position===offset || position>=duration()){
-        draw();lastPaint=now;
+      // Enter the slower idle cadence only after the choices are visible.
+      // Anchor the active cadence to its deadline so small RAF jitter does
+      // not turn a 60 Hz animation into a sequence of skipped frames.
+      const idle=mode==='reveal' && !touch && position>=board.edge &&
+        !Number.isFinite(board.finish) && (!stage.hidden || !next.hidden);
+      if(now+1>=nextPaint || position>=duration()){
+        draw();
+        nextPaint=idle?now+64:Math.max(nextPaint,now-8)+1000/60;
       }
       if(position>=duration()){done();return}
       if(!staticMode)frame=requestAnimationFrame(tick);
@@ -2447,7 +2491,7 @@ function present(initial,options) {
       stop();
       cue.hidden=true;
       offset=position;
-      previous=from=performance.now();
+      nextPaint=previous=from=performance.now();
       const run=generation;
       if(soundEnabled&&!staticMode)fx.play(mode,position,duration(),events,()=>current()&&generation===run,rate);
       tick();
@@ -2463,6 +2507,7 @@ function present(initial,options) {
     function grip(slot,id,x=0,y=0,tilt=0) {
       if(!ready||paused||touch||board.hold||board.bulk||position<board.start||Number.isFinite(slot.at))return false;
       touch={slot,id,x,y,tilt,since:position};
+      nextPaint=0;
       if(!staticMode)fx.pressure(slot.level);
       draw();
       return true;
@@ -2491,17 +2536,23 @@ function present(initial,options) {
       if(!current()||ready)return;
       clearTimeout(timeout);
       if(mode!=='store'&&!foil.naturalWidth){fallback();return}
-      if(!staticMode && mode!=='collect' && (!studioGL || caseFail || studioGL.isContextLost()) && !atlas[tier]?.naturalWidth && !caseImage.naturalWidth){
+      if(!staticMode && mode!=='collect' && (!studioGL || caseFail || studioGL.isContextLost()) && !decodedCases.has(atlas[tier]) && !decodedCases.has(caseImage)){
         fallback();return;
       }
       fitStage();
       thumb=prewarm(mode,data,staticMode);
       if(board)scene=tableScene(ctx,board,packSlots(),ticketImage,staticMode,bounds,tier);
       ready=true;
+      canvas.hidden=false;
       status.className='off';
       status.textContent=mode==='store'?tr('正在存入金库','Storing in Vault'):mode==='reveal'?boxName():tr('本次收获','Rewards');
       ui.audioUI(soundEnabled && fx.playing());
-      playback();
+      if(document.hidden && !staticMode){
+        if(!board){finish('skip');return}
+        paused=true;
+        ui.pause.textContent=tr('继续','Resume');
+        draw();
+      }else playback();
     }
     try{
       if(options.signal)listen(options.signal,'abort',abort);
@@ -2510,12 +2561,12 @@ function present(initial,options) {
         fitStage();draw();
       }));
       listen(reduced,'change',()=>{if(reduced.matches)fallback()});
-      listen(document,'visibilitychange',()=>{
+      listen(document,'visibilitychange',guarded(()=>{
         if(!document.hidden || !ready || atEnd)return;
         if(mode!=='reveal'){finish('skip');return}
         drop();
         if(!staticMode){paused=true;stop();ui.pause.textContent=tr('继续','Resume');controls()}
-      });
+      }));
       for(const event of ['pagehide','hashchange','popstate'])listen(window,event,abort);
       listen(dialog,'cancel',event=>{event.preventDefault();finish('skip')});
       listen(dialog,'close',abort);
@@ -2591,16 +2642,19 @@ function present(initial,options) {
         }));
       });
       dialog.showModal();
-      events=staticMode?[]:fx.load(mode,board);
       // A timeout cannot stand in for a decoded texture. Always retain the receipt.
       listen(canvas,'contextlost',fallback);
       timeout=setTimeout(guarded(fallback),3200);
-      const cap=new Promise(resolve=>setTimeout(resolve,150));
-      Promise.all([prepareScene(mode,staticMode,controller.signal),Promise.race([fx.prepared(),cap])]).then(guarded(begin),fallback);
-      // The coin plates need no images or fonts. Warm them while those decode.
-      if(mode==='reveal'&&!staticMode&&!mintSheet){
-        setTimeout(guarded(()=>{if(!ready)primeMint(false)}),0);
+      const assets=prepareScene(mode,staticMode,controller.signal);
+      if(board){
+        const jobs=warmTable(tier,canvas.width);
+        if(!staticMode&&!mintSheet)jobs.push(()=>primeMint(false));
+        for(const job of jobs)setTimeout(guarded(()=>{if(!ready)job()}),0);
       }
+      events=staticMode?[]:fx.load(mode,board);
+      // A late live cue joins at the elapsed sample. The offline renderer
+      // needs every buffer scheduled before it starts the export clock.
+      (exportCut?Promise.all([assets,fx.prepared()]):assets).then(guarded(begin),fallback);
     }catch{fallback()}
   });
 }

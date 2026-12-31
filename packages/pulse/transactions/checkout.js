@@ -152,10 +152,12 @@ function checkSnapshot(o,sku,config,wallet,channel,directReadback,quantity) {
   return o;
 }
 
+const transferHash = value => typeof value === 'string' && /^(?:[a-f\d]{64}|[a-z\d+/_-]{43}=?)$/i.test(value);
 export function deliveryStep(o) {
   if (o.status === 'PAYMENT_CONFIRMED') return 1;
   if (o.status === 'PAYOUT_PENDING' || o.status === 'PAYOUT_SENT') return 2;
-  return o.status === 'COMPLETED' && o.inboundTxHash && o.payoutTxHash && o.cardDeliveryStatus === 'DONE' ? 3 : 0;
+  return o.status === 'COMPLETED' && transferHash(o.inboundTxHash) && transferHash(o.payoutTxHash) &&
+    o.inboundTxHash !== o.payoutTxHash && o.cardDeliveryStatus === 'DONE' ? 3 : 0;
 }
 
 export function orderState(o,t) {

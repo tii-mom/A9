@@ -260,7 +260,7 @@ for (const promo of [false,true]) test('first card shortage allows tier change, 
   assert.equal(cap.meta.changes,1);
   await f.purchase();
   assert.deepEqual(f.intents.map(e=>[e.status,e.code]),[promo ? [400,promoLow] : [503,cardsLow]]);
-  assert.match(await f.notice.textContent(),/这一档的赠卡不够，未创建订单。请换一档或稍后再试。/);
+  assert.match(await f.notice.textContent(),/本档冲关卡暂不可用，未创建订单。请换档或稍后再试。/);
   assert.equal(await f.orders(),0);
   assert.equal(await f.saved(),null);
   assert.equal((await f.api.DB.prepare('SELECT COUNT(*) AS n FROM quest_card_supply_reservations').first()).n,0);

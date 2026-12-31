@@ -24,10 +24,10 @@ function matchesProtocol(config) {
     && config.contractCodeHashes.stakeTicket === '1ee238d2a4285bd144587705e6fafffbdd42596b9b53c6c6b865700271ddf627';
 }
 // Only advertise the approved composition in the isolated read-only build.
-const fixedCards = {
+export const fixedCards = Object.freeze({
   bronze: '3×T2', silver: '1×T3 + 6×T2', gold: '3×T3 + 5×T2',
   platinum: '7×T3 + 4×T2', diamond: '3×T4 + 9×T3', legendary: '20×T4 + 5×T3',
-};
+});
 const tiers = new Set(Object.keys(fixedCards));
 
 function requireField(valid, code) {

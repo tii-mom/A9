@@ -11,8 +11,24 @@ export function failureNotice(error, t) {
     case 'BLIND_INVITE_SHORTAGE':
       return t('本档邀请奖励卡不足，未下单。','Not enough referral cards. No order placed.');
     case 'CARD_SUPPLY_EXHAUSTED':
+      // A pause, first-purchase reserve and exhausted supply share this code.
+      return t('本档冲关卡暂不可用。如有原单，请先核对，勿重复付款。','Cards unavailable for this tier. Check any existing order before paying again.');
     case 'CHEST_CARD_SHORTAGE':
-      return t('本档冲关卡不足，暂不可下单。','Not enough cards. Orders paused for this tier.');
+      return t('本档冲关卡暂不可用，未创建订单。请换档或稍后再试。','Cards unavailable for this tier. No order created. Choose another tier or try later.');
+    case 'STARTER_MINIMUM':
+      return t('新人卡交易前，买卖双方的可用净余额各需至少 100 A9。','Both sides need a net available balance of at least 100 A9 before trading starter cards.');
+    case 'BALANCE_PENDING':
+      return t('余额待核对。请查看原单，勿重复付款。在售挂单仍可撤回。','Balance pending. Check your order. Do not pay again. Open listings can still be cancelled.');
+    case 'SIGNING_ORDER_RECHECK_REQUIRED':
+    case 'SIGNING_REVIEW_UNKNOWN':
+    case 'SUBMISSION_UNKNOWN':
+      return t('请核对原交易，勿重复签名。','Check the original transaction. Do not sign again.');
+    case 'CARD_NOT_AVAILABLE':
+    case 'CARD_NOT_FUSABLE':
+    case 'CARD_NOT_TRADABLE':
+      return t('卡片不可用。请刷新金库核对状态。','Card unavailable. Refresh your vault to check its status.');
+    case 'FUSION_MIXED_TRADABILITY':
+      return t('新人卡须单独合成，绑定卡不能与可交易卡混用。','Fuse starter cards separately. Do not mix bound and tradable cards.');
     case 'PROMO_BUDGET_EXHAUSTED':
       return t('本档加赠 A9 不足，暂停下单。','Not enough bonus A9. Orders paused for this tier.');
     case 'SOLD_OUT':

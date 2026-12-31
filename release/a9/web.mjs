@@ -37,7 +37,9 @@ function addPwa(files){
    const extras=['sw.js','offline.html','pwa/shell.css','pwa/peer.js','pwa/bootstrap.js','pwa/retry.js','pwa/push.mjs']
    files.set('_worker.js',original.replace("worker-src 'none'","worker-src 'self'").replace('const PUBLIC = new Set([','const PUBLIC = new Set(['+extras.map(k=>JSON.stringify('/'+k)).join(',')+','))
  const versions=sums(files),assets={}
- for(const n of ['offline.html','pwa/shell.css','pwa/retry.js','pwa/192.png','pwa/512.png'])assets['/'+n]=versions[n]
+ // The offline page and push badge use the versioned icons added below.
+ // Leave legacy icon URLs public without fetching duplicate aliases on install.
+ for(const n of ['offline.html','pwa/shell.css','pwa/retry.js'])assets['/'+n]=versions[n]
  const worker=source('pwa/sw.js')
  const config={app,root:'/',prefix:'nine-pwa-'+app+'-',assets,home,disabled,ver:digest(JSON.stringify(versions)+worker)}
  put(files,'sw.js','const config='+JSON.stringify(config)+';\n'+worker)

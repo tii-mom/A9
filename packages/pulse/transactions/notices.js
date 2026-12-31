@@ -2,8 +2,6 @@ import {failureNotice as commonNotice} from './notices-mini.js';
 
 export function failureNotice(error,t) {
   switch (String(error?.code || '')) {
-    case 'CHEST_CARD_SHORTAGE':
-      return t('这一档的赠卡不够，未创建订单。请换一档或稍后再试。','Not enough cards for this tier. No order was created. Choose a different tier or try later.');
     case 'HOT_WALLET_LOW_INVENTORY':
       return t('这一档暂时缺货，未开始购买。','This tier is out of stock. No new purchase started.');
     case 'HOT_WALLET_BELOW_HARD_STOP':

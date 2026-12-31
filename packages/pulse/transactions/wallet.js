@@ -21,7 +21,7 @@ export function walletProvider(onChange, surface = walletSurface(location.origin
   let selection, closing;
   return {
     begin() {
-      if (ui.connected) return;
+      if (ui.connected || selection) return;
       ui.uiOptions = {actionsConfiguration:actions()};
       ui.setConnectRequestParameters({state:'loading'});
       const attempt = selection = {controller:new AbortController()};
@@ -50,10 +50,10 @@ export function walletProvider(onChange, surface = walletSurface(location.origin
     },
     async connect(payload) {
       const attempt = selection;
-      selection = undefined;
       if (attempt) {
         if (!attempt.controller.signal.aborted) ui.setConnectRequestParameters({state:'ready',value:{tonProof:payload}});
-        return attempt.result;
+        try { return await attempt.result; }
+        finally { if (selection === attempt) selection = undefined; }
       }
       if (ui.connected) await ui.disconnect();
       ui.uiOptions = {actionsConfiguration:actions()};
@@ -62,6 +62,9 @@ export function walletProvider(onChange, surface = walletSurface(location.origin
     },
     current:()=>ui.account,
     send:transaction=>ui.sendTransaction(transaction,actions()),
-    async disconnect() { if (ui.connected) await ui.disconnect(); cache.clear(); },
+    async disconnect() {
+      try { if (ui.connected) await ui.disconnect(); }
+      finally { cache.clear(); }
+    },
   };
 }

@@ -1,11 +1,13 @@
-.pwa-offline{margin:0;background:#060d10;color:#f2f8f7;font:16px/1.7 -apple-system,system-ui,sans-serif;color-scheme:dark}
-.pwa-offline main{max-width:28rem;margin:12vh auto;padding:24px}.pwa-offline img{border-radius:16px}
-.pwa-offline p{color:#c4d1d6}.pwa-offline button{min-height:48px;padding-inline:32px;background:#5cff47;border:0;border-radius:15px;color:#032515;font:inherit;font-weight:650}
-.pwa-status{display:none}
-html[data-pwa-offline] .pwa-status,html[data-pwa-update] .pwa-status,html[data-pwa-disabled] .pwa-status{display:block;position:fixed;z-index:10000;top:env(safe-area-inset-top);left:0;right:0;text-align:center;padding:3px;background:#2c2515;color:#fff0cb;font:13px/1.4 system-ui;pointer-events:none}
-html[data-pwa-disabled] .pwa-status:before{content:"离线功能暂不可用"}
-html[data-pwa-update] .pwa-status:before{content:"有新版本，完成当前操作并关闭所有窗口后生效"}
-html[data-pwa-offline] .pwa-status:before{content:"已离线，请先核对原记录。不会自动重试"}
+.pwa-offline{margin:0;background:#060d10;color:#f2f8f7;font:16px/1.55 -apple-system,system-ui,sans-serif;color-scheme:dark}
+html[data-theme=light] .pwa-offline{background:#f4f7f4;color:#101919;color-scheme:light}
+.pwa-offline main{max-width:26rem;margin:auto;padding:max(8svh,env(safe-area-inset-top),20px) max(24px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left))}
+.pwa-offline img{display:block;border-radius:16px}
+.pwa-offline h1{font-size:1.8rem;line-height:1.2;letter-spacing:-.03em;margin:28px 0 16px}
+.pwa-offline p{opacity:.84;margin:12px 0}
+.pwa-offline #retry{display:flex;align-items:center;justify-content:center;min-height:48px;margin-top:24px;background:#5cff47;border-radius:15px;color:#032515;text-decoration:none;font-weight:650}
+.pwa-offline [role=status]{font-size:.91rem}
+.pwa-notice:not(:empty){text-align:center;text-wrap:balance;padding:6px 12px;background:#2c2515;color:#fff0cb;font:13px/1.45 system-ui}
+html[data-theme=light] .pwa-notice:not(:empty){background:#fff0cb;color:#4e3902}
 html[data-pwa-offline] :is(.btn.primary,[data-connect]){opacity:.55}
 .pwa-peer{display:inline-flex;justify-content:center;align-items:center;min-width:40px;min-height:44px;color:var(--accent,#4ffa42);font:italic 800 17px Rubik,system-ui;text-decoration:none}
 @media(max-width:760px){

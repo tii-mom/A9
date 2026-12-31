@@ -1,14 +1,57 @@
 // Classic head script. Hand both reads to the application once, or discard them together.
 (() => {
   const key = Symbol.for('a9.pulse.early');
-  if (document.hidden || key in document) return;
-  // Squad is static. The full router still decides which view to open.
-  if (/^#\/(?:team|squad|leaderboard)(?:[/?#]|$)/.test(window.location?.hash)) return;
-  // Prioritize the fan atlas only on Quest. Other tabs use different art.
-  if (document.head && /^(?:#\/?(?:round(?:[/?].*)?)?)?$/.test(window.location?.hash || '')) {
+  if (key in document) return;
+  const {hash = '', search = ''} = window.location || {};
+  const query = new URLSearchParams(search);
+  const transactionArt = document.currentScript?.dataset.art;
+  // Match live.js before the first paint. Its theme controller takes over
+  // after startup, but the dark accent sheet can arrive ahead of that module.
+  if (query.get('lang') === 'en') document.documentElement.lang = 'en';
+  if (query.get('theme') === 'light') {
+    document.documentElement.dataset.theme = 'light';
+    document.querySelector('meta[name=theme-color]').content = '#f4f7f4';
+    // Keep the sheet attached. Changing disabled during a fetch can leave
+    // the browser applying dark rules on a light page after the load.
+    if (transactionArt) {
+      const watch = new MutationObserver(() => {
+        const accent = document.querySelector('link[data-finish]');
+        if (!accent) return;
+        watch.disconnect();
+        accent.media = 'not all';
+      });
+      watch.observe(document.head, {childList:true});
+    }
+  }
+  // A failed entry module cannot render its own error. Replace only the
+  // initial placeholder, never an active view or a recovery notice.
+  function failed({target}) {
+    if (target.tagName !== 'SCRIPT' || target.type !== 'module' || new URL(target.src).pathname !== '/live.js') return;
+    const pending = document.querySelector('#app > .tx-quest[data-pending], #app > .loading');
+    if (!pending) return;
+    const en = document.documentElement.lang === 'en';
+    const panel = document.createElement('div');
+    panel.className = 'empty';
+    panel.setAttribute('role','alert');
+    const retry = document.createElement('button');
+    retry.className = 'btn primary';
+    retry.textContent = en ? 'Reload A9' : '重新加载 A9';
+    retry.addEventListener('click', () => window.location.reload());
+    panel.append(en ? 'Page failed to load. ' : '页面加载失败。',retry);
+    pending.replaceWith(panel);
+  }
+  document.addEventListener('error',failed,true);
+  window.addEventListener('load',()=>document.removeEventListener('error',failed,true),{once:true});
+  if (document.hidden || globalThis.navigator?.onLine === false) return;
+  // Only the read-only Squad is static. Transaction pages need referral data.
+  if (!transactionArt && /^#\/(?:team|squad|leaderboard)(?:[/?#]|$)/.test(hash)) return;
+  // A bare launch with a SKU or Telegram parameter can lead directly to
+  // the market or vault. Let the full router choose the art in that case.
+  const launch = !hash && ['sku','start','startapp','tgWebAppStartParam','tgWebAppData'].some(k => query.has(k));
+  if (document.head && !launch && /^(?:#\/?(?:round(?:[/?].*)?)?)?$/.test(hash)) {
     const art = document.createElement('link');
     Object.assign(art, {rel:'preload', as:'image', type:'image/webp', fetchPriority:'high',
-      href:document.currentScript?.dataset.art || './foil/crystal.webp'});
+      href:transactionArt || './foil/crystal.webp'});
     document.head.append(art);
   }
   const controller = new AbortController();

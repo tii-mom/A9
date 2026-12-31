@@ -1,5 +1,23 @@
 /* Shared transaction shell. Nominal target stays distinct from hourly data in Prices. */
 .tx-quest .phone-goal,.tx-quest .phone-gift{display:none}
+/* A loss or an aborted round must not share the green live indicator. */
+.tx-quest .quest-status i.miss{background:var(--risk)!important;box-shadow:none!important}
+.target-scale .hour-track i:nth-child(8):not(.hit){background:var(--line)!important}
+.round-info>.round-tools{grid-template-columns:repeat(2,1fr)}
+.round-info>.inline{display:flex;align-items:center;justify-content:space-between;min-height:44px;color:var(--accent)}
+.round-info .quest-facts .tile>svg{grid-area:1/2/3/3;align-self:center;justify-self:center;color:var(--accent)}
+.round-info .quest-facts .tile strong>span{font:inherit;color:inherit}
+.round-info .quest-facts strong{font-variant-numeric:tabular-nums}
+#app>.tx-list:has(>.stake-list),.tx-list.stake-list{width:min(100%,656px);margin-block:8px}
+.stake-list>[role=status]:empty{display:none}
+.stake-list .stake-total strong{color:var(--accent);font-size:1.12em}
+.stake-list .stake-picker .stake-slot select{flex:1;max-width:440px}
+.stake-list .stake-slot .slot-label{flex-direction:row;flex-basis:auto;gap:6px}
+.stake-list .stake-slot:has(.pass) select{background:color-mix(in srgb,var(--accent) 6%,var(--bg))}
+.stake-list .stake-ticket{gap:10px}
+.stake-list .stake-picker p,.stake-list .stake-ticket p,.stake-list .stake-recovery p{line-height:1.5;font-size:14px}
+.stake-list .stake-ticket .bill-row{min-height:36px;padding-block:6px}
+.stake-list .stake-ticket .bill-row strong,.stake-list .stake-picker .bill-row strong{flex-shrink:0}
 @media(max-width:760px){
  #app>.tx-quest{grid-template-rows:44px auto minmax(139px,1fr) 36px auto auto 46px;
    gap:4px;min-height:476px;max-height:850px;margin-inline:auto}
@@ -8,19 +26,22 @@
  .tx-quest>.quest-scale .target-scale{display:none}
  .tx-quest>.quest-stage{grid-row:3;overflow:clip}
  .tx-quest>.quest-stage .rig{inset:0 auto auto 50%;translate:-50% 0;width:112%;height:100%}
- .tx-quest>.quest-stage .fan{width:min(70cqw,87cqh);height:min(72cqw,86cqh)}
+ .tx-quest>.quest-stage .fan{width:min(70cqw,87cqh);height:min(65cqw,86cqh)}
  .tx-quest>.quest-stage .fan .pass{top:7%;height:74%}
  #app>.tx-quest .quest-stage .fan .pass:first-child{transform:translate(-57%,11%) rotate(-17deg)}
  #app>.tx-quest .quest-stage .fan .pass:nth-child(2){transform:translate(0,-3%) rotate(-3deg);z-index:2}
  #app>.tx-quest .quest-stage .fan .pass:last-child{transform:translate(58%,8%) rotate(15deg);z-index:3}
  .tx-quest .phone-goal{display:grid;gap:5px;text-align:center;font-variant-numeric:tabular-nums;line-height:1.36;color:var(--muted)}
  .phone-goal>span,.tx-quest .phone-gift,.phone-gift>a{display:flex;justify-content:center;align-items:center;gap:6px}
- .phone-goal>span{font-weight:550;font-size:14px}
+ .phone-goal>span{font-weight:550;font-size:14px;white-space:nowrap;width:max-content;justify-self:center}
  .phone-goal svg,.phone-gift>a{color:var(--accent)}
  .phone-goal>strong{color:var(--ink);font:700 clamp(17px,calc((100vw - 52px) / var(--digits) * 1.32),46px)/1.17 Rubik,system-ui;
    letter-spacing:-.04em;overflow-wrap:anywhere}
- .phone-goal small{font-size:clamp(11px,3.4vw,14px)}
+ .phone-goal small{font-size:clamp(12px,3.4vw,14px);text-wrap:balance}
  .phone-goal .score{color:var(--accent)}
+ .phone-goal .quest-progress{width:min(76%,238px);height:4px;margin:3px auto;border-radius:4px;position:relative;
+   background:linear-gradient(to right,var(--accent) calc(var(--hits)*100%/12),var(--line) 0)}
+ .phone-goal .quest-progress:after{content:"";position:absolute;left:66.6667%;width:2px;inset-block:-2px;background:var(--ink)}
  .tx-quest .phone-gift{grid-row:4;gap:10px;font-size:13px;font-weight:550}
  .phone-gift a{min-height:40px;text-decoration:underline;text-underline-offset:3px}
  .phone-gift span{color:var(--muted);font-size:12px;border-inline-start:1px solid var(--line);padding-inline-start:10px}
@@ -34,9 +55,36 @@
  .tx-quest>.quest-tools [data-action=round-info] svg{color:var(--accent)}
  .tx-quest>.quest-tools [data-action=guide],.tx-quest>.quest-tools a{color:var(--muted)}
  .tx-quest .quest-status strong{flex-wrap:wrap;row-gap:0}
- .tx-quest .quest-status button{flex-shrink:0}
+ .tx-quest .quest-status button{flex-shrink:0;min-height:44px}
  .tx-quest .quest-tools>*{white-space:nowrap}
+ .stake-list>.panel{padding:16px}
+ .stake-list>.stake-picker:has(.stake-slot){gap:6px}
+ .stake-list .stake-picker .bill-row.stake-slot{padding-block:3px}
+ .stake-list .stake-picker:has(.stake-slot)>.bill-row:not(.stake-slot){min-height:34px;padding-block:4px}
+ .stake-list .stake-picker p,.stake-list .stake-ticket p{font-size:13px}
+ .stake-list .stake-total{margin-top:2px}
+ .stake-list .stake-picker select{min-height:44px}
+ .stake-list .stake-picker .btn.primary{scroll-margin-bottom:calc(72px + env(safe-area-inset-bottom))}
+}
+@media(max-width:760px) and (max-height:665px){
+ #app>.tx-quest{gap:2px;grid-template-rows:40px auto minmax(94px,1fr) 40px auto 44px 44px;min-height:425px;height:calc(100dvh - 125px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}
+ .tx-quest .phone-goal{gap:2px}
+ .tx-quest>.quest-scale{min-height:92px}
+ .tx-quest .quest-entry .btn{height:45px}
+ /* In compact mode the back link and refresh can share a row, except
+    when there's a notice or a second return link to another app. */
+ #app:has(>.inline + .tx-list>.stake-list>[role=status]:empty + .between){position:relative;padding-top:4px}
+ #app>.inline:has(+ .tx-list>.stake-list>[role=status]:empty + .between){position:absolute;top:8px;left:0;min-height:44px}
+ #app>.inline + .tx-list>.stake-list>[role=status]:empty + .between h3{position:absolute;clip-path:inset(50%)}
+ #app>.inline + .tx-list>.stake-list>[role=status]:empty + .between{justify-content:flex-end}
+ #app>.tx-list:has(>.stake-list),.tx-list.stake-list{margin-block:2px;gap:6px}
+ .stake-list>.stake-picker:has(.stake-slot){padding:12px;gap:3px}
+ .stake-list .stake-picker .bill-row.stake-slot{padding:0;border:0}
+ .stake-list .stake-picker:has(.stake-slot)>.bill-row:not(.stake-slot){padding-block:1px;min-height:27px;font-size:13px}
+ .stake-list .stake-picker p{line-height:1.35}
+}
+@media(max-width:760px) and (max-height:560px){
+ #app:has(>.tx-quest){padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+ #app>.tx-quest{height:auto;min-height:460px}
 }
 @media(max-width:370px){.tx-quest>.quest-tools>*{font-size:12px;gap:4px}.tx-quest>.quest-tools [data-action=round-info]{padding:0 9px}}
-@media(max-width:760px) and (max-height:665px){#app>.tx-quest{gap:2px;grid-template-rows:40px auto minmax(94px,1fr) 40px auto 44px 44px;min-height:425px;height:calc(100dvh - 125px - env(safe-area-inset-top) - env(safe-area-inset-bottom))}.tx-quest .phone-goal{gap:2px}.tx-quest>.quest-scale{min-height:92px}.tx-quest .quest-entry .btn{height:45px}}
-

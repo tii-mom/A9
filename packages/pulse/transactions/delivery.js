@@ -7,7 +7,7 @@ import {mainnetKey, requireThat} from './client.js';
 import {creditSku, cardsMatch, receiptCards, stage} from './milestones.js';
 import {element} from './workbench.js';
 import {reference} from './verification.js';
-import {a9Display} from '../js/money.js';
+import {a9Display,raw} from '../js/money.js';
 import {icon, reduce} from '../js/primitives.js';
 
 const pending = new Set(['checking','paid','sending','credit','review','refund']);
@@ -429,13 +429,16 @@ export function expandDelivery(panel) {
 
 export function renderDelivery(panel,p,t,close,animate,offline) {
   const {sku,state,item:o}=p;
+  const stored=state==='stored', done=state==='done', credit=done||state==='credit';
+  const refund=state==='refund'||state==='closed' && o?.status==='REFUNDED';
+  const unopened=stored && o.sealedCount>0;
   const labels={
-    stored:t('秘境已入库','Realms in Vault'),checking:t('正在确认付款','Verifying payment'),paid:t('付款已确认','Payment confirmed'),
+    stored:unopened?t('秘境已入库','Realms in Vault'):t('秘境已开启','Realms opened'),
+    checking:t('正在确认付款','Verifying payment'),paid:t('付款已确认','Payment confirmed'),
     sending:t('A9 发放中','Sending A9'),credit:t('A9 已到账','A9 received'),
     done:t('冲关卡已入库','Cards in Vault'),review:t('等待确认','Under review'),
   };
   const label=labels[state]||orderState(o,t);
-  const stored=state==='stored', done=state==='done', credit=done||state==='credit';
   const make=(tag,cls,text)=>element(tag,cls,text||null);
   const remainSec = p?.retryAt > Date.now() ? Math.ceil((p.retryAt - Date.now()) / 1000) : 0;
   const note=(offline || remainSec > 0)
@@ -443,8 +446,11 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
         ? t('查询太频繁，约 '+remainSec+' 秒后自动查询原订单。请勿重复付款。','Too many requests. Rechecking this order in '+remainSec+'s. Do not pay again.')
         : t('正在重新连接，稍后自动查询原订单。请勿重复付款。','Reconnecting to this order. Do not pay again.')) :
     state==='credit' ? t('正在确认赠卡是否已放入金库。','Checking for your cards in the Vault.') :
-    stored ? t('可随时在金库开启，不再收取发货费。','Open anytime in your Vault at no extra charge.') : done ? '' : t('请勿重复付款。','Do not pay again.');
-  const signature=[state,!!(offline || remainSec > 0),remainSec > 0 ? 'wait:'+remainSec : '',t('zh','en'),o?.status,o?.openedCount,o?.inboundTxHash,o?.payoutTxHash].join('/');
+    unopened ? t('可随时开启，不再收取发货费。','Open anytime at no extra charge.') :
+    stored ? t('在「我的秘境」核对每个秘境的到账进度。','Check each receipt in My realms.') :
+    done ? '' : t('请勿重复付款。','Do not pay again.');
+  const signature=[state,!!(offline || remainSec > 0),remainSec > 0 ? 'wait:'+remainSec : '',t('zh','en'),
+    o?.status,o?.openedCount,o?.refundTonNano,o?.inboundTxHash,o?.payoutTxHash].join('/');
   if (panel.dataset.state===state && panel.signature===signature) return;
   stopFold(panel);
   panel.signature=signature;
@@ -477,11 +483,15 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
   }
   const waiting=t('待确认','Pending');
   const result=credit && blindResult(o,sku);
-  if (stored) {
+  if (refund) {
+    // A recorded refund does not prove the customer's wallet was credited.
+    const amount=o?.refundTonNano;
+    asset(t('退款金额','Refund amount'),typeof amount==='string' && /^[1-9]\d{0,38}$/.test(amount)?raw(amount)+' GRAM':waiting,false);
+  } else if (stored) {
     asset(t('本单未开 / 总数','Sealed / total'),o.sealedCount+' / '+o.quantity,true);
   } else if (done && result) {
     panel.insertAdjacentHTML('beforeend',realmReward(t,result.reward.a9Raw,result.reward.cards));
-  } else {
+  } else if (state!=='closed') {
     asset(t('A9 实收','A9 received'),credit ? a9Display(o.totalA9Raw).text+' A9' : waiting,credit);
     if (done) {
       const summary=make('dd','received');
@@ -496,12 +506,13 @@ export function renderDelivery(panel,p,t,close,animate,offline) {
       asset(t('本次奖励单轮可锁','Max stake from this realm'),a9Display(result.stakeRaw).text+' A9');
     }
   }
-  panel.append(assets);
+  if (assets.childElementCount) panel.append(assets);
   if (note) panel.append(make('p','instant-note',note));
   if (o?.inboundTxHash && ['stored','paid','sending','credit','done'].includes(state))
     panel.insertAdjacentHTML('beforeend',reference(t,t('付款记录','Payment'),'tx',o.inboundTxHash));
   if (credit) panel.insertAdjacentHTML('beforeend',reference(t,t('到账记录','A9 receipt'),'tx',o.payoutTxHash));
-  const vault=make('a','btn '+(done?'primary':''),t('查看金库','View Vault'));
+  if (refund && o?.payoutTxHash) panel.insertAdjacentHTML('beforeend',reference(t,t('退款记录','Refund record'),'tx',o.payoutTxHash));
+  const vault=make('a','btn '+(done?'primary':''),stored?t('我的秘境','My realms'):t('查看金库','View Vault'));
   vault.href=stored?'#/rewards?view=boxes':'#/rewards?view=orders';
   panel.append(vault);
   const fold=make('button','instant-fold',t('收起或展开','Collapse or expand'));

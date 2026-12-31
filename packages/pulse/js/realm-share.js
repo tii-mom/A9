@@ -42,30 +42,44 @@ export function shareClip({t,item,modal,body,demo,button,node,link}) {
   }
   actions.append(save);
   const controller=new AbortController();
-  let file;
+  let file,timeout;
   const fallback=()=>{status.textContent=t('请先保存视频，再从设备分享。','Save the video and share it from your device.');};
   if (canShareFile) {
-    const share=button(t('准备中…','Preparing…'),async()=>{
-      if (!file || !modal.open) return;
+    const share=button(t('准备分享','Prepare to share'),async()=>{
+      if (!modal.open) return;
+      if (!file) return prepare();
       video.pause();
       share.disabled=true;
       try { await navigator.share({files:[file]}); }
       catch (e) { if(e?.name!=='AbortError') fallback(); }
       finally { share.disabled=false; }
     },'btn realm-share');
-    share.disabled=true;
     actions.append(share);
-    // Prepare only when the user has requested export, before the next tap.
-    fetch(url,{signal:controller.signal,mode:'same-origin',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'})
-      .then(async r=>{
-        if (r.status!==200 || r.headers.get('content-type')?.split(';')[0]!=='video/mp4') throw Error();
+    // The browser needs a fresh tap to share the file. On metered or
+    // slow connections, don't download an entire movie just to show Save.
+    async function prepare(){
+      share.disabled=true;
+      share.textContent=t('准备中…','Preparing…');
+      timeout=setTimeout(()=>controller.abort(),15000);
+      try {
+        const r=await fetch(url,{signal:controller.signal,mode:'same-origin',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'});
+        if (r.status!==200 || r.headers.get('content-type')?.split(';')[0]!=='video/mp4' ||
+            Number(r.headers.get('content-length'))>12000000) throw Error();
         const blob=await r.blob();
-        if (!modal.open || !blob.size || blob.size>12000000) throw Error();
+        if (controller.signal.aborted || !modal.open || !blob.size || blob.size>12000000) throw Error();
         file=new File([blob],name,{type:'video/mp4'});
         if (!navigator.canShare({files:[file]})) throw Error();
         share.textContent=t('系统分享','Share');
         share.disabled=false;
-      }).catch(()=>{file=null;share.remove();if(modal.open)fallback();});
+      } catch {
+        controller.abort();
+        file=null;
+        share.remove();
+        if(modal.open)fallback();
+      } finally {clearTimeout(timeout)}
+    }
+    const connection=navigator.connection;
+    if(!connection?.saveData && !/2g$/.test(connection?.effectiveType))void prepare();
   }
   const other=link(t('打开原视频','Open video'),url.href);
   other.target='_blank';
@@ -79,6 +93,7 @@ export function shareClip({t,item,modal,body,demo,button,node,link}) {
   },'btn realm-story'));
   body.append(status,other);
   modal.addEventListener('close',()=>{
+    clearTimeout(timeout);
     controller.abort();
     file=null;
     video.onerror=null;

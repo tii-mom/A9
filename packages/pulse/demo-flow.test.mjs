@@ -333,7 +333,9 @@ test('interactive demo', async t => {
     assert.deepEqual(await find('.box-dialog .realm-grade>div>span').allTextContents(),['T5','T4','T3','T2']);
     assert.deepEqual(await find('.box-dialog .realm-grade b').allTextContents(),['1张','2张','20张','10张']);
     await click('.box-dialog .primary');
-    await click('.m-caption a[href*="view=orders"]');
+    // The realm catalog no longer has a footer. Use the visible order tab.
+    await click('.m-tabs a[href$="tab=trade"]');
+    await click('.m-subtabs a[href$="view=orders"]');
     await find('.m-orders summary').first().click();
     assert.match(await find('.m-orders').textContent(),/模拟已入账.*卡已入库/s);
     assert.match(await find('.m-orders').textContent(),/1,100,000 A9.*1,410,000 A9/s);

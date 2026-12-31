@@ -51,7 +51,7 @@ function claimQuote(ticket) {
 export async function renderRound({ host, t, client, config, rounds, wallet, canPay, present, onMine }) {
   const notice = note('');
   notice.setAttribute('role','status');
-  const {root,active,button} = transactionList(host,'tx-list',feedback,notice);
+  const {root,active,button} = transactionList(host,'tx-list stake-list',feedback,notice);
   const connected = () => requireState(active() && wallet && address(wallet) === wallet, 'WALLET_CHANGED');
   if (!wallet || address(wallet) !== wallet) {
     root.append(note(t('连接钱包查看冲关卡和锁仓记录。','Connect to see cards and stakes.')));
@@ -64,7 +64,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
   const userPath = '/api/user/' + encodeURIComponent(wallet);
   const cards = config?.questCards;
   const roundName = n => t('第 ' + n + ' 轮','Round ' + n);
-  const attached = t('随交易附带，另付网络费','Sent with the transaction, plus network fees');
+  const attached = t('随交易附带，另付网络费','Attached, plus network fees');
   const retry = t('请查看原订单，不要重复签名。','Check the original order. Do not sign again.');
   const viewOnly = t('现在只能查看锁仓记录、核对原订单。','You can only view your stake records and check existing orders.');
   const validConfig = c => c?.network === 'mainnet' && c.protocolVersion === 'v17.5' && c.stakeProtocolVersion === 'v17.5' &&
@@ -139,6 +139,8 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       return;
     }
     const tickets = portfolio.tickets;
+    const counts = new Map();
+    for (const ticket of tickets) counts.set(ticket?.roundId, (counts.get(ticket?.roundId) || 0) + 1);
     const busy = orders?.some(o => o?.roundId === id) || tickets.some(ticket => ticket?.roundId === id);
     if (to === id && !busy && orders && Array.isArray(data.cards)) {
       if (canStake && allowStake(config) && validRound(current,id) && windowOpen(current) && validWallet(portfolio)) {
@@ -147,17 +149,19 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
         root.append(note(t('锁仓暂停，历史记录可查。','Staking paused. Past stakes are still available.')));
       }
     }
-    if (!tickets.length) root.append(note(t('第 ' + from + '–' + to + ' 轮没有锁仓记录。','No stakes in rounds ' + from + '–' + to + '.')));
+    if (!tickets.length && !busy) root.append(note(t('第 ' + from + '–' + to + ' 轮没有锁仓记录。','No stakes in rounds ' + from + '–' + to + '.')));
+    if ([...counts].some(([n,count]) => !Number.isInteger(n) || n < from || n > to || count !== 1))
+      root.append(note(t('部分锁仓记录不一致，请刷新后核对。','Some stake records conflict. Refresh to check them.')));
     for (const ticket of [...tickets].sort((a,b) => b?.roundId - a?.roundId)) {
       if (!active() || seq !== revision) return;
       const n = ticket?.roundId;
-      if (!Number.isInteger(n) || n < from || n > to || tickets.filter(item => item?.roundId === n).length !== 1) continue;
-      ticketPanel(ticket, orders?.some(o => o.roundId === n), seq);
+      if (!Number.isInteger(n) || n < from || n > to || counts.get(n) !== 1) continue;
+      ticketPanel(ticket, orders?.some(o => o?.roundId === n), seq);
     }
     const pages = element('div','tx-actions');
     if (from > 1) pages.append(button(t('更早 8 轮','Older rounds'), () => refresh(from - 1)));
     if (to < id) pages.append(button(t('较新轮次','Newer rounds'), () => refresh(Math.min(id, to + 8))));
-    root.append(pages);
+    if (pages.hasChildNodes()) root.append(pages);
   }
 
   async function verify(order) {
@@ -174,9 +178,14 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
     const status = note(order.reconciliationStatus === 'REVIEW'
       ? t('正在核对，卡片仍锁定。','Under review. Cards stay locked.')
       : retry);
+    status.setAttribute('role','status');
+    block.classList.add('stake-recovery');
     block.insertAdjacentHTML('beforeend',reference(t,t('原订单','Order'),'intent',order.intentId));
     block.append(line(t('锁仓额度','Stake'), ...amount(order.totalFaceRaw)),status);
     block.append(button(t('核对原订单','Check original order'), async () => {
+      // A new check supersedes the previous unsigned result, even on a timeout.
+      block.querySelector('[data-cancel]')?.remove();
+      status.textContent = t('正在核对原订单…','Checking the original order…');
       try {
         notice.textContent = await verify(order);
         await refresh();
@@ -184,7 +193,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
         status.textContent = feedback(err);
         // The list intentionally hides whether signing started. Only an
         // explicit server response can identify a cancellable reservation.
-        if (canSign && err.code === 'STAKE_NOT_PREPARED' && order.reconciliationStatus === 'PENDING' && !block.querySelector('[data-cancel]')) {
+        if (canSign && err?.code === 'STAKE_NOT_PREPARED' && order.reconciliationStatus === 'PENDING') {
           status.textContent = t('尚未签名，撤单可取回卡片。','Not signed. Cancel to release the cards.');
           const cancel = button(t('撤销未签订单','Cancel unsigned order'), async () => {
             connected();
@@ -215,11 +224,12 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
 
   function picker(items, portfolio) {
     const block = panel(roundName(id) + t(' · 插卡锁仓',' · Stake with cards'));
+    block.classList.add('stake-picker');
     // Zero is the empty option. Keep just the fields needed to review the
     // stake. The API's full inventory can be released when this read ends.
     const choices = [null], starters = [], seen = new Set(), amounts = new Map();
     const options = document.createDocumentFragment();
-    options.append(new Option(t('未插入','Empty'),''));
+    options.append(new Option(t('未选卡','No card'),''));
     for (const c of items) {
       if (c?.status !== 'OWNED' || c.ownerUserId !== wallet || (c.ownerWalletKey && c.ownerWalletKey !== wallet)) continue;
       const {cardId:key,tier,sourceKind,faceValueRaw}=c;
@@ -235,23 +245,28 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       choices.push({cardId:key,tier,faceValueRaw,free});
       if (!amounts.has(tier)) amounts.set(tier,amount(faceValueRaw));
       const [text,exact]=amounts.get(tier);
-      const option=new Option((free ? t('新人 ','Free ') : '')+tier+' · '+text+' · '+key.slice(-6),key);
+      const option=new Option((free ? t('新人 ','Starter ') : '')+tier+' · '+text+' · '+key.slice(-6),key);
       option.title=exact;
       options.append(option);
     }
     block.append(line(t('钱包可用','Available'),...amount(portfolio.a9BalanceRaw)));
     if (choices.length === 1) {
       block.append(note(t('还没有可插入的冲关卡。','No eligible cards yet.')));
+      const vault = element('a','btn',t('查看金库','View vault'));
+      vault.href='#/rewards?view=benefits';
+      block.append(vault);
       return;
     }
-    block.append(note(t('每轮只可参加一次，最多 3 张，新人免费卡限 1 张。卡片提供额度，锁仓 A9 从钱包扣除。',
-      'One entry per round. Use up to three cards, including one free starter. You supply the A9 from your wallet.')));
+    block.append(note(t('每轮一次，选 1–3 张，新人卡限 1 张。按卡面额度从钱包锁入 A9，卡不退。',
+      'Once per round, use 1–3 cards (max 1 starter). Stake the same amount of A9 from your wallet. Cards are consumed.')));
     const slots = [];
     const total = line(t('锁仓合计','Total stake'),'');
+    total.classList.add('stake-total');
     total.setAttribute('aria-live','polite');
     total.setAttribute('aria-atomic','true');
     const info = note('');
     info.classList.add('stake-gap');
+    info.setAttribute('role','status');
     const submit = button(t('核对锁仓','Review stake'), () => reviewStake(selected(),portfolio), true);
     const selected = () => slots.map(slot=>{
       const card=choices[slot.selectedIndex];
@@ -275,10 +290,13 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       }
       restricted = next;
       const value = chosen.reduce((sum,c) => sum + BigInt(c.faceValueRaw),0n);
+      total.firstElementChild.textContent = t('锁仓合计','Total stake') + ' · ' + chosen.length + '/3';
       [total.lastElementChild.textContent,total.lastElementChild.title]=a9Line(value);
       const short = value - BigInt(portfolio.a9BalanceRaw);
       info.replaceChildren();
-      if (short>0n) {
+      if (!windowOpen(current)) {
+        info.textContent=t('已停止接受锁仓，请刷新本轮状态。','Staking has closed. Refresh to check this round.');
+      } else if (short>0n) {
         const [text,exact]=a9Line(short);
         const gap=element('strong','',t('还差 ','Short by ')+text);
         gap.title=exact;
@@ -295,6 +313,7 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
       preview.setAttribute('aria-hidden','true');
       caption.prepend(preview);
       const select = element('select','btn');
+      select.setAttribute('aria-label',caption.textContent);
       select.append(index === 3 ? options : options.cloneNode(true));
       select.addEventListener('change',()=>{
         update();
@@ -373,25 +392,50 @@ export async function renderRound({ host, t, client, config, rounds, wallet, can
   function ticketPanel(ticket, unresolved, seq) {
     const n = ticket.roundId;
     const block = panel(roundName(n) + t(' · 锁仓记录',' · Stake record'));
+    block.classList.add('stake-ticket');
     block.append(line(t('原锁仓','Original stake'),...amount(ticket.amountRaw)));
     if (ticket.exited === true) return block.append(note(t('已提前解押，本轮不能重复参加。','Exited early. Re-entry is unavailable.')));
     if (ticket.pending !== false || unresolved) return block.append(note(t('正在等网络确认，请勿重复操作。','Waiting for confirmation. Do not repeat the transaction.')));
     if (ticket.exited !== false || ticket.owner !== wallet || ticket.rc !== rc || ticket.protocolVersion !== 'v17.5' ||
-        !address(ticket.ticketAddress) || address(ticket.ticketAddress) !== ticket.ticketAddressRaw || ticket.roundState === 'UNKNOWN') {
+        !address(ticket.ticketAddress) || address(ticket.ticketAddress) !== ticket.ticketAddressRaw ||
+        !(settled.has(ticket.roundState) || ['STAKING_OPEN','OBSERVING'].includes(ticket.roundState))) {
       return block.append(note(t('锁仓记录还没有确认。','Stake record not yet confirmed.')));
     }
     const exit = n === id && windowOpen(current) && validRound(current,n) && exitQuote(ticket);
     const claim = claimQuote(ticket);
+    const passed = ticket.roundState === 'SUCCEEDED';
+    const failed = ticket.roundState === 'FAILED_PERMANENT';
+    const unlocking = passed && uint(ticket.lockedRemainingRaw) && BigInt(ticket.lockedRemainingRaw)>0n;
+    const label = passed ? t('已通关','Passed') : failed ? t('未通关','Failed') :
+      ticket.roundState === 'TECHNICAL_ABORTED' ? t('技术中止','Aborted') :
+      ticket.roundState === 'OBSERVING' ? t('冲价期','Price challenge') : t('锁仓期','Staking');
+    block.firstElementChild.textContent = roundName(n) + ' · ' + label;
+    if (!exit && !settled.has(ticket.roundState)) {
+      block.append(note(t('等待本轮结算，暂不可领取或提前解押。','Awaiting settlement. Claims and early exits are unavailable.')));
+      return;
+    }
     const rows = exit
       ? [[t('返还 85%','85% returned'),...amount(ticket.earlyExitRefundRaw)],[t('销毁 15%','15% burned'),...amount(ticket.earlyExitBurnRaw)]]
       : [[t('可领本金','Claimable principal'),...amount(ticket.claimablePrincipalRaw)],
          [t('可领奖励','Unlocked reward'),...amount(ticket.claimableRewardRaw)],[t('未解锁奖励','Locked reward'),...amount(ticket.lockedRemainingRaw)]];
+    if (failed && uint(ticket.burnedPrincipalRaw) && BigInt(ticket.burnedPrincipalRaw)>0n)
+      rows.unshift([t('已扣本金','Principal lost'),...amount(ticket.burnedPrincipalRaw)]);
+    if (claim) rows.push([t('可领合计','Total available'),...amount(ticket.claimableTotalRaw)]);
     block.append(...rows.map(pair => line(...pair)));
-    if (!claim && !exit) return block.append(note(t('暂不可领取 A9 或提前解押。','Claims and early exits unavailable.')));
+    if (claim) block.lastElementChild.classList.add('stake-total');
+    if (!claim && !exit) {
+      block.append(note(ticket.claimableTotalRaw!=='0'
+        ? t('可领取金额待核对，请稍后刷新。','Claim amount pending verification. Refresh later.')
+        : unlocking ? t('剩余奖励逐步解锁，请稍后刷新。','More rewards unlock over time. Refresh later.')
+        : t('当前无可领取金额，到账请查钱包。','Nothing to claim right now. Check your wallet for receipts.')));
+      return;
+    }
     if (!canSign) return;
     const title = exit ? t('提前解押','Exit early') : t('普通领取','Claim unlocked A9');
-    const warning = exit ? t('卡片不会退还，本轮不能再参加。','You will not get your cards back or be able to rejoin this round.')
-      : t('奖金逐步解锁，到账请查钱包。','Rewards unlock over time. Check your wallet for receipt.');
+    const warning = exit ? t('卡片不退，解押后本轮不能再参加。','Cards are not returned. You cannot rejoin this round.')
+      : unlocking
+        ? t('剩余奖励逐步解锁，到账请查钱包。','Remaining rewards unlock over time. Check your wallet for receipt.')
+        : t('领取后请在钱包核对到账。','Check your wallet after claiming.');
     block.append(note(warning));
     block.append(button(title, () => {
       let used = false;

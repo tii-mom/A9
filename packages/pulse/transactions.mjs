@@ -362,7 +362,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   // Render the transaction shell before the first module, using the same geometry as the live view.
   const {questFrame}=await import('./transactions/dashboard.js');
   const recoveryFrame = web && direct ? '<p id="direct-recovery" class="direct-recovery" role="status" hidden></p>' : '';
-  files.set('index.html',policy(files.get('index.html')).replace('<html ',web?'<html ':'<html data-mini ').replace('<head>', '<head><style>html{background:#03090c}</style>')
+  files.set('index.html',policy(files.get('index.html')).replace('<html ',web?'<html ':'<html data-mini ').replace('<head>', '<head><style>html{background:#03090c}html[data-theme=light]{background:#f4f7f4}</style>')
     .replace(/<main id="app"[^>]*>.*?<\/main>/,'<main id="app" tabindex="-1">'+questFrame(zh=>zh)+recoveryFrame+'</main>'));
 
   // The theme toggle disables the accent sheet in light mode. Keep the shared

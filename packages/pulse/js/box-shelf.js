@@ -119,12 +119,30 @@ function begin() {
   window.addEventListener('popstate',closeBoxes,{once:true,signal});
   return signal;
 }
-async function play(method,opts,t,signal) {
+// Load public animation code alongside the opening request. A stalled
+// module must never hold a confirmed receipt or start a late presentation.
+async function loadFilm(signal) {
+  if(signal.aborted)return null;
+  let timer,cancel;
+  const deadline=new Promise(resolve=>{
+    cancel=()=>resolve(null);
+    timer=setTimeout(cancel,2400);
+    signal.addEventListener('abort',cancel,{once:true});
+  });
+  try {
+    return await Promise.race([import(new URL('./box-film/player.js',document.baseURI).href),deadline]);
+  } catch {return null}
+  finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort',cancel);
+  }
+}
+async function play(method,opts,t,signal,current,loaded) {
   try {
     // The reduced-motion player still waits for a tap on a card or Reveal all.
     if (method!=='reveal' && window.matchMedia('(prefers-reduced-motion:reduce)').matches) return;
-    const film=await import(new URL('./box-film/player.js',document.baseURI).href);
-    if (!signal.aborted) return await film[method]({...opts,lang:t('zh','en'),signal});
+    const film=loaded===undefined ? await loadFilm(signal) : loaded;
+    if (film && !signal.aborted && current()) return await film[method]({...opts,lang:t('zh','en'),signal});
   } catch { /* Receipts remain usable without motion or audio. */ }
 }
 
@@ -198,10 +216,10 @@ function inspectCard(t,{tier,count},signal) {
   illuminate(art,tier);
 }
 
-async function reveal({t,item,signal,current,replay=false,demo,order=[],advance}) {
+async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,film}) {
   const {reward,skuId}=item;
   const items=[{skuId,a9Raw:reward.a9Raw,cards:reward.cards,rewardId:reward.rewardId}];
-  await play('reveal',{items,replay,demo},t,signal);
+  await play('reveal',{items,replay,demo},t,signal,current,film);
   if (signal.aborted || !current()) return;
   const remaining=remainingInOrder(order,item);
   const name=title(t,item)+' · '+serial(t,item);
@@ -236,7 +254,7 @@ async function reveal({t,item,signal,current,replay=false,demo,order=[],advance}
   const save=()=>{if (current() && !signal.aborted && modal.open) saveVideo(t,item,signal,demo);};
   const watch=button(t('翻卡回放','Replay'),async()=>{
     watch.disabled=true;
-    const result=await play('reveal',{items,demo,replay:true},t,signal);
+    const result=await play('reveal',{items,demo,replay:true},t,signal,()=>modal.open && current());
     if (!signal.aborted && modal.open && current() && (!result || result==='fallback')) {
       watch.title=t('暂时无法回放，请重试','Replay unavailable. Try again.');
       if (!summary.querySelector('.replay-status')) {
@@ -244,8 +262,12 @@ async function reveal({t,item,signal,current,replay=false,demo,order=[],advance}
         message.setAttribute('role','status');
         summary.append(message);
       }
-    } else summary.querySelector('.replay-status')?.remove();
+    } else {
+      summary.querySelector('.replay-status')?.remove();
+      watch.title=watch.getAttribute('aria-label');
+    }
     watch.disabled=false;
+    if(!signal.aborted && modal.open && current())watch.focus({preventScroll:true});
   },'btn realm-watch');
   tools.append(watch,button(t('保存与分享','Save & share'),save,'btn realm-video'));
   for (const control of tools.children) {
@@ -292,15 +314,19 @@ export function boxShelf({t,current,open,refresh,afterOpen=refresh,demo=false}) 
     body.append(node('p','',t('无需付款，关闭后可在金库查看。','No payment required. You can return to the Vault later.')));
     let receipt,confirmed;
     try {
+      const loading=loadFilm(signal);
       const result=await open([item]);
       check(result.length===1 && key(result[0])===key(item) && result[0].skuId===item.skuId &&
         result[0].quantity===item.quantity && matchAward(skuFor(item),result[0].reward));
+      if (signal.aborted || !modal.open || !current()) return;
+      body.querySelector('h2').textContent=t('正在开启秘境','Opening realm');
+      const film=await loading;
       if (signal.aborted || !modal.open || !current()) return;
       modal.close();
       modal.remove();
       const opened=result[0];
       const updated=order.map(o=>key(o)===key(item)?opened:o);
-      receipt=await reveal({t,item:opened,signal,current,demo,order:updated,advance:submit});
+      receipt=await reveal({t,item:opened,signal,current,demo,order:updated,advance:submit,film});
       confirmed=opened;
     } catch {
       if (signal.aborted || !modal.open || !current()) return;
@@ -321,7 +347,7 @@ export function boxShelf({t,current,open,refresh,afterOpen=refresh,demo=false}) 
       if (!current() || busy) return;
       const signal=begin();
       dismiss();
-      await play('store',{skuId,quantity,demo},t,signal);
+      await play('store',{skuId,quantity,demo},t,signal,current);
       if (!signal.aborted && current()) location.hash=vault;
     }),button(t('开启第 1 个','Open first'),()=>submit(order[0],order,dismiss),'btn primary'));
     host.append(actions);
@@ -377,29 +403,50 @@ export function boxShelf({t,current,open,refresh,afterOpen=refresh,demo=false}) 
     if (opened.length) {
       const history=node('details','box-history');
       history.open=!ready.length;
-      history.append(node('summary','',t('已开 '+opened.length+' 个 · 查看记录','Opening history · '+countLabel(t,opened.length))));
-      const rows=[];
+      const summary=node('summary','',t('已开 '+opened.length+' 个 · 查看记录','Opening history · '+countLabel(t,opened.length)));
+      history.append(summary);
       const featured=opened.filter(exceptional);
+      // Derive highlights from the full checked history, even when the
+      // user has only requested the first page of rendered rows.
+      let list=opened,shown=0;
+      const more=button('',appendPage,'btn wide realm-more');
+      function appendPage(){
+        const end=Math.min(shown+20,list.length);
+        const fragment=document.createDocumentFragment();
+        for(;shown<end;shown++){
+          const item=list[shown],row=resultRow(t,item,replay,save);
+          row.prepend(node('small','',t('批次 ','Batch ')+item.orderId.slice(-8)));
+          fragment.append(row);
+        }
+        history.insertBefore(fragment,more.parentNode?more:null);
+        if(shown===list.length)more.remove();
+        else {
+          more.textContent=t('查看更多','Show more')+' · '+shown+' / '+list.length;
+          if(!more.parentNode)history.append(more);
+        }
+      }
+      function selectList(next){
+        if(next===list)return;
+        list=next;
+        shown=0;
+        history.replaceChildren(summary);
+        appendPage();
+      }
       if (featured.length) {
         const filter=button(t('精彩时刻','Highlights')+' · '+featured.length,()=>{
           const active=filter.getAttribute('aria-pressed')!=='true';
           filter.setAttribute('aria-pressed',String(active));
           history.open=true;
-          for (const [row,rare] of rows) row.hidden=active && !rare;
+          selectList(active?featured:opened);
         },'realm-highlights');
         filter.setAttribute('aria-pressed','false');
         host.append(filter);
         history.ontoggle=()=>{if(!history.open && filter.getAttribute('aria-pressed')==='true'){
           filter.setAttribute('aria-pressed','false');
-          for (const [row] of rows) row.hidden=false;
+          selectList(opened);
         }};
       }
-      for (const item of opened) {
-        const row=resultRow(t,item,replay,save);
-        row.prepend(node('small','',t('批次 ','Batch ')+item.orderId.slice(-8)));
-        rows.push([row,exceptional(item)]);
-        history.append(row);
-      }
+      appendPage();
       host.append(history);
     }
   }
