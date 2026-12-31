@@ -20,8 +20,10 @@ function surface(w, h=w, alpha=true) {
 // Nine brushed sectors share one light source. Their finish comes from the
 // realm's casing, never from a hidden reward. Rasterise the machining once.
 const chamber=['#ffac70','#7bcaff','#ffce65','#4dffb3'];
-function trayPlate(tier,width) {
-  const c=surface(width,Math.ceil(1408*width/540),false), tone=chamber[tier];
+function trayPlate(tier,width,previous) {
+  const height=Math.ceil(1408*width/540),tone=chamber[tier];
+  const c=previous?previous.getContext('2d'):surface(width,height,false);
+  if(previous){previous.width=width;previous.height=height}
   c.scale(width/540,width/540);c.translate(270,704);
   const radial=(x,y,r,stopsList)=>{
     c.fillStyle=stops(c.createRadialGradient(x,y,0,x,y,r),stopsList);
@@ -100,6 +102,7 @@ function trayPlate(tier,width) {
   }
   tile.putImageData(pixels,0,0);
   c.fillStyle=c.createPattern(tile.canvas,'repeat');c.fillRect(-270,-704,540,1408);
+  c.fillStyle='#020709';tile.canvas.width=tile.canvas.height=1;
   return c.canvas;
 }
 // Angular facets. Broad, pearly cones and tight lines move independently.
@@ -228,12 +231,26 @@ function rimPlate(tone){
 }
 
 export function tabletop(plate,tier,width) {
-  return plate('tray',()=>trayPlate(tier,width),tier+'/'+width);
+  const sheet=plate('tray',()=>trayPlate(tier,width),tier+'/'+width);
+  return sheet.width===1?trayPlate(tier,width,sheet):sheet;
 }
 export function createSpectrum(screen,tier,plate,backing) {
   const rim=plate('rim',()=>rimPlate(chamber[tier]),tier);
   let field,ambient,ambientTop,ambientBottom;
   let tray, broad, narrow, silk, glint, fringe;
+  const width=screen.canvas.width;
+  function prepare({top,bottom},hero){
+    tray=tabletop(plate,tier,width);
+    glint=plate('glint',glintPlate);
+    if(!hero)return;
+    const scale=width<600?2/5:8/15;
+    field=surface(Math.ceil(540*scale),Math.ceil((bottom-top)*scale));
+    if(!field)throw Error('Missing optical field');
+    broad=plate('broad',()=>facets(false));
+    narrow=plate('narrow',()=>facets(true));
+    silk=plate('silk',silkPlate);
+    fringe=plate('fringe',fringePlate);
+  }
   function image(ctx,plate,x,y,w,h,opacity){
     if(opacity<=.001)return;
     ctx.globalAlpha=Math.min(opacity,1);
@@ -241,16 +258,18 @@ export function createSpectrum(screen,tier,plate,backing) {
   }
   function table({time=0,top=0,bottom=960,opening=0,settled=false}){
     const ctx=screen;
-    tray??=tabletop(plate,tier,screen.canvas.width);
     ctx.save();
-    // The zoom has stopped, but its last sine sample can be a tiny
-    // nonzero number. Keep the original subpixel offset on tall phones
-    // and filter the fixed print once, before the moving rim and dust.
+    // Once the zoom ends, the device-aligned print replaces the large
+    // opening texture. Restore the deterministic source only on resize,
+    // context loss or replay. Never resample a previously filtered print.
     const fixed=settled && backing && backing(top,c=>{
+      if(tray.width===1)trayPlate(tier,width,tray);
       c.fillStyle='#020709';c.fillRect(0,top,540,bottom-top);
       c.translate(270,432);
       c.drawImage(tray,-270,-704,540,tray.height*540/tray.width);
+      tray.width=tray.height=1;
     });
+    if(!fixed && tray.width===1)trayPlate(tier,width,tray);
     if(!fixed && (top < -272 || bottom > 1136)){
       ctx.fillStyle='#020709';ctx.fillRect(0,top,540,bottom-top);
     }
@@ -307,7 +326,6 @@ export function createSpectrum(screen,tier,plate,backing) {
   }
   function star(ctx,x,y,size,angle,alpha){
     if(alpha<=.001)return;
-    glint??=plate('glint',glintPlate);
     ctx.save();ctx.translate(x,y);ctx.rotate(angle);
     image(ctx,glint,-size,-size,2*size,2*size,alpha);ctx.restore();
   }
@@ -417,8 +435,7 @@ export function createSpectrum(screen,tier,plate,backing) {
     const scale=screen.canvas.width<600 ? 2/5 : 8/15;
     const frame=Math.ceil((bottom-top)*scale);
     const width=Math.ceil(540*scale);
-    if(!field)field=surface(width,frame);
-    else if(field.canvas.height!==frame||field.canvas.width!==width){
+    if(field.canvas.height!==frame||field.canvas.width!==width){
       if(field.canvas.width!==width)field.canvas.width=width;
       if(field.canvas.height!==frame)field.canvas.height=frame;
     }
@@ -464,7 +481,6 @@ export function createSpectrum(screen,tier,plate,backing) {
       ctx.fillStyle=stops(lens,[[0,'#fffeee'],[.22,'#ffb775aa'],[.42,'#b24bdd86'],[.61,'#4846cc78'],[.82,'#17c5d845'],[1,'#295fff00']]);
       ctx.globalAlpha=dawn*(.63+.34*wave)*(1-.93*pinch);ctx.fillRect(0,top,540,bottom-top+2);
     }
-    broad??=plate('broad',()=>facets(false));
     if(dawn>.001){
       const scale=.66+.34*fill+.18*wave+.025*sin(t*1.79);
       const size=764*scale;
@@ -472,7 +488,6 @@ export function createSpectrum(screen,tier,plate,backing) {
       ctx.globalCompositeOperation='lighter';
       image(ctx,broad,-size,-size,size*2,size*2,(.28*dawn+.14*fill-.11*open+.13*wave)*(1-.7*pinch));
       if(t>.4){
-        narrow??=plate('narrow',()=>facets(true));
         ctx.rotate(.23-.27*fill-.27*open+.22*cos(1.2*t));
         image(ctx,narrow,-size,-size,size*2,size*2,(.26*smooth(t,.4,.8)+.24*fill+.12*wave-.14*open)*(1-.53*pinch));
       }
@@ -482,7 +497,6 @@ export function createSpectrum(screen,tier,plate,backing) {
     ctx.save();
     ctx.globalCompositeOperation='lighter';
     // Opposing colours take the long way around the aperture before the turn.
-    silk??=plate('silk',silkPlate);
     for(const dir of [-1,1]){
       ctx.save();ctx.translate(x,y);
       ctx.rotate((dir===1?0:Math.PI)-.6+1.44*fill+.42*open+.12*sin(t*1.2));
@@ -506,7 +520,6 @@ export function createSpectrum(screen,tier,plate,backing) {
       const fire=dawn*sides;
       star(ctx,X,Y,w*(.43+.21*wave),-.35+.2*dir*sin(t),fire*.66);
       star(ctx,x-dir*w*.43,Y,w*.54,.45,fire*(.46+.13*open));
-      fringe??=plate('fringe',fringePlate);
       for(const angle of [-.98,.06,1.04]){
         const axis=angle+.086*sin(1.31*t+angle*4+dir);
         const radius=292+35*sin(1.98*t+angle*7+dir)+148*wave;
@@ -555,5 +568,5 @@ export function createSpectrum(screen,tier,plate,backing) {
     if(field)field.canvas.width=field.canvas.height=1;
     tray=broad=narrow=silk=glint=fringe=field=null;
   }
-  return {table,anticipation,behind,above,dispose};
+  return {prepare,table,anticipation,behind,above,dispose};
 }

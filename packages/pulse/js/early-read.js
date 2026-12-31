@@ -5,6 +5,7 @@
   const {hash = '', search = ''} = window.location || {};
   const query = new URLSearchParams(search);
   const transactionArt = document.currentScript?.dataset.art;
+  const mini = transactionArt && 'mini' in document.documentElement.dataset;
   // Match live.js before the first paint. Its theme controller takes over
   // after startup, but the dark accent sheet can arrive ahead of that module.
   if (query.get('lang') === 'en') document.documentElement.lang = 'en';
@@ -20,7 +21,7 @@
         watch.disconnect();
         accent.media = 'not all';
       });
-      watch.observe(document.head, {childList:true});
+      watch.observe(mini ? document.documentElement : document.head, {childList:true,subtree:!!mini});
     }
   }
   // A failed entry module cannot render its own error. Replace only the
@@ -52,14 +53,29 @@
     const art = document.createElement('link');
     Object.assign(art, {rel:'preload', as:'image', type:'image/webp', fetchPriority:'high',
       href:transactionArt || './foil/crystal.webp'});
-    document.head.append(art);
-    // The three crops can otherwise each trigger a full WebP decode. Share
-    // the existing preload URL and let CSS paint normally on slow or failed
-    // decodes. Never await this work or hold the image past its first use.
-    if (transactionArt && typeof Image === 'function') {
+    function decode() {
+      if (!transactionArt || typeof Image!=='function') return;
       const sheet = new Image();
       sheet.src = art.href;
       sheet.decode?.().catch(() => {});
+    }
+    // Use the document request's observed wait, including connection setup.
+    // On a cache hit or unknown timing keep the parallel fast path.
+    const nav=mini && performance.getEntriesByType?.('navigation')[0];
+    if (nav && nav.responseStart-nav.fetchStart>40) {
+      // Give the shell and controls a head start. CSS is also a native
+      // fallback if the preload is unsupported, cached, or interrupted.
+      const styles=document.querySelector('link[as=style]');
+      const preload=()=>{
+        if (document.hidden || navigator.onLine===false || window.location.hash!==hash) return;
+        art.onload=()=>{ if (!document.querySelector('.tx-quest .emblem')) decode(); };
+        document.head.append(art);
+      };
+      if (styles) styles.onload=styles.onerror=preload;
+      else preload();
+    } else {
+      document.head.append(art);
+      decode();
     }
   }
   const controller = new AbortController();

@@ -1129,9 +1129,12 @@ test('slow fonts do not block a reveal and an incomplete case never replaces its
   await click('[data-cue]');await complete('done');
 });
 
-test('replay shares only immutable art, replaces another finish and releases all plates on idle',async t=>{
+test('replay rebuilds the released tray exactly, shares immutable art and releases all plates on idle',async t=>{
   const {page,begin,draw,click,complete}=await player(t);
-  await page.evaluate(()=>{
+  await page.evaluate(async()=>{
+    await document.fonts.load('610 40px Rubik');
+    Object.defineProperty(navigator,'hardwareConcurrency',{value:4});
+    Object.defineProperty(navigator,'deviceMemory',{value:4});
     const context=HTMLCanvasElement.prototype.getContext,timer=window.setTimeout;
     window.plates=[];
     window.setTimeout=(fn,ms,...rest)=>{
@@ -1144,9 +1147,21 @@ test('replay shares only immutable art, replaces another finish and releases all
       return context.apply(this,args);
     };
   });
+  let original;
   for(const item of [highest,highest,rows[0]]){
     await begin('reveal',{items:[item],replay:true});
-    await draw(2800);await click('[data-all]');
+    await draw(300);
+    if(item===highest){
+      const signature=await page.evaluate(()=>{
+        const c=get('canvas');
+        const data=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+        return data.reduce((hash,v)=>Math.imul(hash^v,16777619),0);
+      });
+      if(original!==undefined)assert.equal(signature,original);
+      original=signature;
+    }
+    await draw(2500);await click('[data-all]');
+    assert.ok(await page.evaluate(()=>plates.filter(p=>p.size==='540x1408').every(p=>p.canvas.width===1)));
     const end=await draw(15000);
     assert.equal(end.includes('T5'),hasT5(item));
     await click('[data-cue]');await complete('done');
@@ -1157,7 +1172,7 @@ test('replay shares only immutable art, replaces another finish and releases all
     expire();
     return {sizes,trayWidths,released:plates.every(p=>p.canvas.width===1 && p.canvas.height===1)};
   });
-  assert.deepEqual(stats,{sizes:['448x336','540x1408','540x1408','640x896'],trayWidths:[1,540],released:true});
+  assert.deepEqual(stats,{sizes:['448x336','540x1408','540x1408','640x896'],trayWidths:[1,1],released:true});
 });
 
 test('tray and collection use one disposable native backing, with a live fallback on loss',async t=>{
@@ -1219,5 +1234,36 @@ test('tray and collection use one disposable native backing, with a live fallbac
     await draw(700);
     await complete('done');
     if(route==='normal'||route==='loss')assert.ok(await page.evaluate(()=>sheets[0].width===1 && sheets[0].height===1));
+  }
+});
+
+test('cold T5 batches coin angles, finishes a partial atlas on seek and keeps replay identical',async t=>{
+  const {page,begin,draw,click,complete}=await player(t,{width:390,height:844});
+  await page.evaluate(async()=>{
+    await document.fonts.load('610 40px Rubik');
+    Math.random=()=>.39;
+    const proto=CanvasRenderingContext2D.prototype,paint=proto.drawImage;
+    window.flightAngles=0;
+    proto.drawImage=function(sheet,...args){
+      if(this.canvas.width===1152 && this.canvas.height===576 && sheet.width===1024)flightAngles++;
+      return paint.call(this,sheet,...args);
+    };
+  });
+  let reference;
+  for(const partial of [true,false]){
+    await begin('reveal',{items:[highest],replay:true});
+    if(partial){
+      assert.equal(await page.evaluate(()=>flightAngles),0);
+      await draw(200);
+      for(let i=0;i<9;i++)await draw(25);
+      assert.equal(await page.evaluate(()=>flightAngles),32);
+      await draw(2275);
+    }else await draw(2700);
+    await click('[data-all]');await draw(9117);
+    assert.equal(await page.evaluate(()=>flightAngles),128);
+    const frame=await page.evaluate(()=>get('canvas').toDataURL());
+    if(partial)reference=frame;
+    else assert.ok(frame===reference);
+    await draw(3000);await click('[data-cue]');await complete('done');
   }
 });

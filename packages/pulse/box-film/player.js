@@ -102,8 +102,8 @@ function ellipse(x,y,w,h,c,lw=1,alpha=1,from=0,to=TAU,r=0,fill=false){
 let swatches;
 function prepareGlow(){
  if(!economySky)return;
- const colours=[...new Set([pool[tier],glaze[tier],'#bbd5e6','#309e83','#358475','#c88b49','#70ebce',
-  ...(prism?['#b4e5ff','#100e3d','#7250ce','#42ceea','#90ffff','#db99ff']:['#ffbc53','#482006','#ed8418','#ffcc59'])])];
+ // These are the only broad lights sampled from the opening sheet.
+ const colours=[pool[tier],glaze[tier],'#bbd5e6'];
  const dest=ctx;
  try{
   ctx=ticketLayer(128*colours.length,128);
@@ -392,6 +392,7 @@ function mill(gl){
  const sheet=document.createElement('canvas');sheet.width=sheet.height=768;
  const c=sheet.getContext('2d',{willReadFrequently:true});c.fillStyle='#fff';c.scale(768/360,768/360);c.fill(logo,'evenodd');
  const img=c.getImageData(0,0,768,768).data;
+ sheet.width=sheet.height=1;
  let g=2849753,stripe=0;
  for(let j=0;j<img.length;j+=4){
   g=(g*1664525+1013904223)>>>0;
@@ -1060,7 +1061,7 @@ function landing(age,grade){
 // Mint a single revolution off the reveal clock. The dies repeat every
 // half-turn. Trajectory, rim glints and angular velocity stay continuous.
 // The main coin still gets the full-resolution moving reflection.
-let mintSheet,flightSheet,landedDie,coinTrail;
+let mintSheet,flightSheet,landedDie,coinTrail,mintRow=16;
 const mintCell=128,flightCell=72;
 // In flight, a glint travels around each side of the coin. The projected
 // die repeats every half turn, the silver rim once per full revolution.
@@ -1082,35 +1083,47 @@ function primeMint(reduced){
    landedDie=ctx.canvas;
   }
   if(reduced)return;
-  ctx=ticketLayer(mintCell*8,mintCell*8);
-  for(let i=0;i<64;i++){
-   const yaw=PI*i/64;
-   drawA9Coin(((i%8)+.5)*mintCell,((i>>3)+.5)*mintCell,mintCell-4,yaw,.5+.5*S(yaw*2+.42))
-  }
-  mintSheet=ctx.canvas;
-  // Composite the distant coins once per player. Retain live highlights
-  // for the close passes and as a fallback if the extra surface is unavailable.
-  ctx=ticketLayer(flightCell*16,flightCell*8);
-  if(ctx){
-   for(let i=0;i<128;i++){
-    const yaw=PI*i/64;
-    ctx.save();ctx.translate((i%16+.5)*flightCell,((i>>4)+.5)*flightCell);
-    flyingCoin(flightCell-6,yaw);
-    silverEdge(flightCell-6,S(yaw),Math.abs(C(yaw)));ctx.restore()
-   }
-   flightSheet=ctx.canvas
-  }
+  mintSheet=ticketLayer(mintCell*8,mintCell*8);
+  if(!mintSheet)throw Error('Missing coin sheet');
+  flightSheet=ticketLayer(flightCell*16,flightCell*8);
+  mintRow=0;
   ctx=ticketLayer(112,56);
   ctx.fillStyle=grad(0,0,112,0,'#a8dfef00','#bbf1ff15','#b6fff640');
   shape([[0,9],[106,0],[112,56],[0,47]],ctx.fillStyle);
   coinTrail=ctx.canvas;
  }finally{ctx=old}
 }
+// Fill the two atlases in small, ordered batches during the opening.
+// A seek can jump straight to the shower, so always finish before sampling.
+function printMintRows(rows){
+ const dest=ctx;
+ try{
+  const end=Math.min(16,mintRow+rows);
+  for(;mintRow<end;mintRow++){
+   const row=mintRow;
+   if(row<8){
+    ctx=mintSheet;
+    for(let col=0;col<8;col++){
+     const yaw=PI*(row*8+col)/64;
+     drawA9Coin((col+.5)*mintCell,(row+.5)*mintCell,mintCell-4,yaw,.5+.5*S(yaw*2+.42))
+    }
+   }else if(flightSheet){
+    ctx=flightSheet;
+    for(let col=0;col<16;col++){
+     const yaw=PI*((row-8)*16+col)/64;
+     ctx.save();ctx.translate((col+.5)*flightCell,(row-8+.5)*flightCell);
+     flyingCoin(flightCell-6,yaw);
+     silverEdge(flightCell-6,S(yaw),Math.abs(C(yaw)));ctx.restore()
+    }
+   }
+  }
+ }finally{ctx=dest}
+}
 function flyingCoin(size,yaw,rest=false){
  const frame=Math.round(yaw*64/PI)&63;
  const span=size*mintCell/(mintCell-4);
  if(rest)ctx.drawImage(landedDie,-span/2,-span/2,span,span);
- else ctx.drawImage(mintSheet,(frame%8)*mintCell,(frame>>3)*mintCell,mintCell,mintCell,-span/2,-span/2,span,span)
+ else ctx.drawImage(mintSheet.canvas,(frame%8)*mintCell,(frame>>3)*mintCell,mintCell,mintCell,-span/2,-span/2,span,span)
 }
 // Orthographic cylinder with a reeded edge and two outward-facing dies.
 function drawA9Coin(x,y,diameter,yaw=0,gleam=0){
@@ -1272,7 +1285,7 @@ const mint=(()=>{
   ctx.save();ctx.translate(x,y);ctx.rotate(roll);ctx.globalAlpha=alpha;
   if(flightSheet&&size<=flightCell-6){
    const frame=Math.round(yaw*64/PI)&127,d=size*flightCell/(flightCell-6);
-   ctx.drawImage(flightSheet,(frame%16)*flightCell,(frame>>4)*flightCell,flightCell,flightCell,-d/2,-d/2,d,d)
+   ctx.drawImage(flightSheet.canvas,(frame%16)*flightCell,(frame>>4)*flightCell,flightCell,flightCell,-d/2,-d/2,d,d)
   }else{
    flyingCoin(size,yaw);
    silverEdge(size,S(yaw),Math.abs(C(yaw)))
@@ -1690,18 +1703,14 @@ const drawTransfer = (()=>{
    front(t,xL,yL,false,vc,sc);
    front(t,xR,yR,true,vm,sm);
   }
-  function ground(c){
-   const dest=ctx;
-   try{
-    ctx=c;
+  function ground(){
     ctx.fillStyle='#03090c';ctx.fillRect(0,0,540,960);
     halo(270,Y-61,433,350,'#115d4a',.32);
     halo(270,Y+129,333,147,'#89ffdc',.071);
     if(settled)hardware();
-   }finally{ctx=dest}
   }
   const fixed=settled || (t>=.256 && t<=1.578);
-  if(!fixed || !backing?.(Y,ground))ground(ctx);
+  if(!fixed || !backing?.(Y,ground))ground();
   ctx.save();ctx.globalAlpha=rise;
   if(!settled)hardware();
   for(const side of [-1,1]){
@@ -2036,7 +2045,7 @@ function prewarm(mode,data,reduced) {
     mintAmount='+'+format(prize[1]);
     ctx.save();ctx.font='610 '+(prize[1]>=1000000?61:prize[1]>=100000?67:71)+'px Rubik';
     ctx.letterSpacing='-2px';mintWidth=ctx.measureText(mintAmount).width;ctx.restore();
-    prepareGlow();
+    if(!reduced)prepareGlow();
     primeMint(reduced);
     if(!reduced)mint.prepare(prize[1]);
     preparePiles(coinBand(prize[1]));
@@ -2054,11 +2063,11 @@ function releasePrints() {
   releaseFoley();
   atlas.length=0;
   foil=new Image();
-  for(const sheet of [...ticketCache.values(),mintSheet,flightSheet,landedDie,coinTrail,drawA9Coin.die,coinPiles?.sheet]){
+  for(const sheet of [...ticketCache.values(),mintSheet?.canvas,flightSheet?.canvas,landedDie,coinTrail,drawA9Coin.die,coinPiles?.sheet]){
     if(sheet)sheet.width=sheet.height=1;
   }
   ticketCache.clear();
-  mintLights.clear();
+  mintLights.clear();mintRow=16;
   mintSheet=flightSheet=landedDie=coinTrail=drawA9Coin.die=coinPiles=mintInk=undefined;
 }
 
@@ -2357,14 +2366,19 @@ function present(initial,options) {
       try{
         if(buffer.isContextLost?.()){discard();return false}
         if(painted!==key || sheet.width!==canvas.width || sheet.height!==canvas.height){
-          if(sheet.width!==canvas.width)sheet.width=canvas.width;
-          if(sheet.height!==canvas.height)sheet.height=canvas.height;
-          buffer.save();
-          buffer.setTransform(ctx.getTransform());
-          paint(buffer);
-          buffer.restore();
-          if(buffer.isContextLost?.()){discard();return false}
-          painted=key;
+          // Render directly on the main canvas before retaining a copy.
+          // Release both the previous view and the superseded art first.
+          sheet.width=sheet.height=1;
+          // Match the black base of a fresh opaque surface even where
+          // a fractional viewport leaves a partially covered edge pixel.
+          ctx.save();ctx.resetTransform();ctx.clearRect(0,0,canvas.width,canvas.height);ctx.restore();
+          ctx.save();
+          try{paint(ctx)}finally{ctx.restore()}
+          sheet.width=canvas.width;sheet.height=canvas.height;
+          buffer.drawImage(canvas,0,0);
+          if(buffer.isContextLost?.())discard();
+          else painted=key;
+          return true;
         }
         ctx.save();
         try{ctx.resetTransform();ctx.drawImage(sheet,0,0)}
@@ -2478,7 +2492,12 @@ function present(initial,options) {
         scene.backdrop(position);
         opening(position);
       }
+      if(position>=board.start-.26){
+        if(studioSurface.width>1)studioSurface.width=studioSurface.height=1;
+        if(swatches){swatches.sheet.width=swatches.sheet.height=1;swatches=null}
+      }
       const age=staticMode&&Number.isFinite(board.finish)?1.57:position-board.finish-1.2;
+      if(!staticMode && mintRow<16 && position>.12)printMintRows(age>=-.46?16:1);
       const glow=scene.draw(position,touch,!staticMode && age>=-.46?()=>mint.draw(age,false):null);
       if(touch&&!staticMode&&!touch.latched && position-touch.since>.19){
         touch.latched=true;
@@ -2590,11 +2609,11 @@ function present(initial,options) {
       }
       fitStage();
       thumb=prewarm(mode,data,staticMode);
-      if(!staticMode && mode!=='store' && !(navigator.deviceMemory<=2 || navigator.hardwareConcurrency<=2) && ctx.getTransform){
+      if(!staticMode && mode!=='store' && !(navigator.deviceMemory<=2 || navigator.hardwareConcurrency<=2) && ctx.resetTransform){
         try{
           const layer=document.createElement('canvas');
           buffer=layer.getContext('2d',{alpha:false});
-          if(buffer)listen(layer,'contextlost',discard);
+          if(buffer){layer.width=layer.height=1;listen(layer,'contextlost',discard)}
         }catch{discard()}
       }
       if(board)scene=tableScene(ctx,board,packSlots(),ticketImage,staticMode,bounds,tier,reuse);

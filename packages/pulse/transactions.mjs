@@ -227,6 +227,11 @@ async function compile(surface,entry,direct=false) {
       __A9_NETWORK__:'"mainnet"',__A9_SURFACE__:JSON.stringify(surface),__A9_DIRECT_CHECKOUT_V1__:String(surface==='web' && direct)},
     plugins:[publicRewards,{name:'candidate-only',setup(b){
       if (entry === 'transactions/wallet.js') privateWalletLinks(b);
+      if (surface==='mini' && entry==='js/live.js') b.onResolve({filter:/^\.\/account-actions\.js$/},args=>{
+        if (args.importer!==resolve(root,'transactions/experience.js') || args.kind!=='dynamic-import')
+          throw Error('Unexpected account import');
+        return {path:args.path,external:true};
+      });
       if (entry === 'js/live.js') b.onResolve({filter:/^\.\/poster-art\.js$/},args=>{
         if (args.importer !== resolve(root,'transactions/poster.js') || args.kind !== 'dynamic-import')
           throw Error('Unexpected poster import');
@@ -247,7 +252,7 @@ async function compile(surface,entry,direct=false) {
   for(const [path,input] of Object.entries(result.metafile.inputs)) {
     if (path !== 'transactions/poster-art.js' && input.imports.some(i=>i.path==='js/vendor/qrcode.mjs'))
       throw Error('Review additional QR consumer: '+path);
-    if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','./poster-art.js','<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
+    if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','./poster-art.js','./account-actions.js','<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
   }
   if(result.warnings.length || result.outputFiles.length!==1) throw Error('Review bundle');
   const code = result.outputFiles[0].text;
@@ -336,6 +341,26 @@ function lightPaper(html,en) {
 export function collectPwaWeb() {
   return buildSurface('web','pwa-memory',true,undefined,true,true);
 }
+// Mini can draw the existing mark while the two sheets are arriving.
+// Keep their cascade order and block the content below the header. Scope
+// the temporary geometry to the placeholder, never to the live toolbar.
+function miniHeader(html) {
+  const sheets=html.match(/<link rel="stylesheet"[^>]*>/g);
+  if (sheets?.length!==2 || !sheets[0].includes('live.css?') || !sheets[1].includes('data-finish') ||
+      !html.includes('</header>') || !html.includes('<script data-art=')) throw Error('Review Mini header');
+  const style='body{margin:0}header{padding-top:env(safe-area-inset-top)}'+
+    '.top[aria-hidden]{display:flex;align-items:center;height:60px;margin:auto;width:min(550px,100% - 36px)}'+
+    '.top[aria-hidden] .brand{display:grid;margin-left:-5px}.top[aria-hidden] img{border-radius:12px}'+
+    '[data-theme=dark] .top[aria-hidden] img{mix-blend-mode:lighten}'+
+    '@media(max-width:383px){.top[aria-hidden]{width:calc(100% - 26px)}}'+
+    '@media(min-width:761px){.top[aria-hidden]{width:min(1160px,92%);height:72px}.top[aria-hidden] img{width:46px;height:46px}}'+
+    '@media(min-width:761px) and (max-height:700px){.top[aria-hidden]{height:58px}}';
+  return html.replace('</style>',style+'</style>')
+    .replace('<script data-art','<link rel="preload" as="image" href="./mark.svg" fetchpriority="high">\n<script data-art')
+    .replace(sheets[0],'').replace(sheets[1],sheets[1].replace('rel="stylesheet" data-finish','rel="preload" as="style"'))
+    .replace('</header>','</header>\n'+sheets.join('\n'));
+}
+
 async function buildSurface(surface,out,direct,shared,standalone,collectOnly=false) {
   const network='mainnet';
   const [files,wallet,art,css]=await Promise.all([
@@ -348,6 +373,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   if (!compiled.includes('/api/wallet/signing-review') || !compiled.includes('/api/auth/ton-proof/verify')) throw Error('Missing client');
   files.set('wallet.js',wallet);
   files.set('poster-art.js',art);
+  if (surface==='mini') files.set('account-actions.js',await compile(surface,'transactions/account-actions.js'));
   // No film assets on read-only pages. Keep the payment and initial page bundles independent.
   for (const name of boxFilmAssets) files.set(name,shared?.previous?.files.get(name) ?? await readFile(resolve(root,name)));
   const filmPaths=boxFilmAssets.map(name=>JSON.stringify('/'+name)).join(',')+',';
@@ -372,7 +398,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   styles.readability ??= await compactStyle(await readFile(resolve(root,'transactions/visual/reader.css'),'utf8'));
   // Prune after flattening but before fingerprinting. Check each actual
   // client independently, even when the two surfaces share parsed sheets.
-  const prune=transactionPruner(compiled,files.get('index.html'));
+  const prune=transactionPruner(compiled+(files.get('account-actions.js') || ''),files.get('index.html'));
   const finish=prune(await compactStyle(await readFile(resolve(root,'transactions/visual/finish.css'),'utf8')));
   const fingerprint=createHash('sha256').update(finish).digest('hex').slice(0,16);
   const versions = await versionAssets(files,styles,prune);
@@ -380,6 +406,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   files.set('finish.css',finish);
   files.set('index.html',files.get('index.html').replace('</head>',
     '<link rel="stylesheet" data-finish href="./finish.css?v='+fingerprint+'">\n</head>'));
+  if (!web) files.set('index.html',miniHeader(files.get('index.html')));
   for (const en of [false,true]) {
     const src=en?'greenpaper/en/index.html':'greenpaper/index.html';
     const target=en?'greenpaper/en-light/index.html':'greenpaper/light/index.html';
@@ -388,7 +415,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   }
   const [settings,handler]=workerParts(network,surface,versions,standalone?null:lightPaper);
   const worker=policy(settings)
-    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/finish.css","/wallet.js","/poster-art.js",'+filmPaths+(web?'"/tonconnect-manifest.json",':''))
+    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/finish.css","/wallet.js","/poster-art.js",'+filmPaths+(web?'"/tonconnect-manifest.json",':'"/account-actions.js",'))
     .replace("object-src 'none'", "object-src 'none'; frame-ancestors "+(web?"'none'":"https://web.telegram.org https://*.telegram.org"));
   if(!worker.includes('"/wallet.js"') || !worker.includes('frame-ancestors') || !worker.includes(connect)) throw Error('Review Pages policy');
   const resultCode = await transform(handler,{format:'esm',minify:true,charset:'utf8',target:'es2022',

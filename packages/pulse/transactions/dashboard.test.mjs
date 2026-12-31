@@ -134,9 +134,9 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   if(!mini) await page.setViewportSize({width:1380,height:900});
   await page.evaluate(()=>document.fonts.ready);
   assert.equal(await find('link[rel=modulepreload]').getAttribute('href'),await find('script[type=module]').getAttribute('src'));
-  const preload=await find('link[rel=preload][as=style]').getAttribute('href');
+  const preload=await find('link[rel=preload][as=style][href*="live.css"]').getAttribute('href');
   assert.equal(preload,await find('link[rel=stylesheet]:not([data-finish])').getAttribute('href'));
-  assert.equal(await find('link[rel=preload][as=image]').getAttribute('fetchpriority'),'high');
+  assert.equal(await find('link[rel=preload][as=image][href*="crystal.webp"]').getAttribute('fetchpriority'),'high');
   for (const path of ['/live.js','/live.css','/fonts/rubik-ui.woff2','/foil/crystal.webp']) {
     assert.equal(requests.filter(p=>p===path).length,1,path);
   }

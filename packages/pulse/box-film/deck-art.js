@@ -54,6 +54,7 @@ function titanium(){
   }
   grain.putImageData(p,0,0);
   c.fillStyle=c.createPattern(grain.canvas,'repeat');c.fillRect(0,0,400,560);
+  grain.canvas.width=grain.canvas.height=1;
   const rings=new Path2D();
   for(let n=1;n<=23;n++){rings.moveTo(407,274+22.5*n);rings.arc(407,274,22.5*n,pi*.5,pi*1.5)}
   c.strokeStyle='#01010791';c.lineWidth=1.4;c.stroke(rings);
@@ -422,9 +423,12 @@ export function createDeckArt(ctx,front,plate){
   }
 
   function dispose(){
+    // Quantity overlays are private copies. The single-card faces belong
+    // to the player's shared print cache and must survive a quick replay.
+    for(const [key,face] of faces)if(key%100>1)face.width=face.height=1;
     faces.clear();
     if(field)field.canvas.width=field.canvas.height=1;
     lens.canvas.width=lens.canvas.height=1;
   }
-  return {card,gate,halo,charge,link,dispose};
+  return {stock,card,gate,halo,charge,link,dispose};
 }

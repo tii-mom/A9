@@ -100,7 +100,7 @@ export async function verifyReleaseTree({ dir, manifest }) {
   }
   if (!Array.isArray(manifest.files) || manifest.files.some(file=>typeof file?.path !== 'string'))
     return { ok:false, problems:['invalid manifest file list'] };
-  const policy = new Map([['live.js',''],['_worker.js',''],['tonconnect-manifest.json','']]);
+  const policy = new Map([['live.js',''],['account-actions.js',''],['_worker.js',''],['tonconnect-manifest.json','']]);
   let actual;
   try {
     actual = await scanRelease({dir, kind:manifest.kind, network:manifest.network, surface:manifest.surface}, (path, bytes) => {
@@ -149,7 +149,7 @@ export async function verifyReleaseTree({ dir, manifest }) {
       const expectedUrl = manifest.kind === 'transactions-web' ? 'https://a9.lat' : 'https://app.a9.lat';
       if (tcUrl !== expectedUrl) problems.push(`tonconnect manifest url ${String(tcUrl)} != ${expectedUrl}`);
     }
-    if (manifest.kind === 'transactions-mini' && /a9\.direct\.v1|direct-intent|directCheck=/.test(live))
+    if (manifest.kind === 'transactions-mini' && /a9\.direct\.v1|direct-intent|directCheck=/.test(live+policy.get('account-actions.js')))
       problems.push('mini package contains Web checkout');
     // The builder emits these two JSON literals. Check the declarations
     // themselves. A comment mentioning a route or directive proves nothing.
@@ -163,18 +163,20 @@ export async function verifyReleaseTree({ dir, manifest }) {
     const expected = manifest.kind === 'transactions-web'
       ? "frame-ancestors 'none'" : 'frame-ancestors https://web.telegram.org https://*.telegram.org';
     if (frames.length !== 1 || frames[0] !== expected) problems.push('incorrect frame-ancestors policy for ' + manifest.surface);
-    // Releases before the poster split have no separate module. For split
-    // builds the public route, both import URLs and bytes must agree.
-    const art='poster-art.js';
-    if (fileSet.has(art) || live.includes(art) || worker.includes('/'+art)) {
+    // Earlier releases used inline views. Inspect actual asset declarations
+    // rather than path literals in the handler's stale-version guard.
+    const declared=worker.match(/^const VERSIONS = (.+);$/m)?.[1];
+    for (const [art,feature] of [['poster-art.js','poster'],['account-actions.js','account']]) {
+      if (!fileSet.has(art) && !live.includes(art) && !paths?.[1].includes('/'+art) && !declared?.includes('/'+art)) continue;
+      if (feature==='account' && manifest.kind!=='transactions-mini') problems.push('account module outside Mini');
       const version=actual.files.find(file=>file.path===art)?.sha256.slice(0,16);
       let bound=false;
       try {
-        const versions=JSON.parse(worker.match(/^const VERSIONS = (.+);$/m)?.[1]);
+        const versions=JSON.parse(declared);
         bound=version && versions['/'+art]===version && JSON.parse(paths?.[1]).includes('/'+art) &&
           live.split('"./'+art+'?v='+version+'"').length===3;
       } catch { /* Reject missing or malformed bindings. */ }
-      if (!bound) problems.push('transaction poster module is missing or unbound');
+      if (!bound) problems.push('transaction '+feature+' module is missing or unbound');
     }
     if (!servesWallet) problems.push('transaction worker does not serve wallet.js');
   } else {

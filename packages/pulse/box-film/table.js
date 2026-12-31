@@ -85,21 +85,10 @@ export function tableScene(ctx,board,targets,front,reduced,bounds,tier,backing) 
     }
   }
   gather(Infinity);
-  // Warm all printed quantities and spectral plates before accepting input.
-  ctx.save();ctx.translate(-2000,0);
-  light.table({time:0,...bounds});
-  const warmed=new Set();
-  for(const slot of slots){
-    const key=slot.level*100+slot.count;
-    if(warmed.has(key))continue;
-    warmed.add(key);
-    ink.card({...slot,turn:1,world:reduced?undefined:0});
-  }
-  if(hero&&!reduced){
-    const params={...bounds,age:2.5,x:270,y:448,w:364,alpha:1};
-    light.behind(params);light.above(params);
-  }
-  ctx.restore();
+  // Preallocate exactly the surfaces used by the live scene. Rendering
+  // a complete offscreen T5 here also rasterised invisible moving effects.
+  for(const slot of slots)ink.stock(slot.level,slot.count);
+  light.prepare(bounds,hero && !reduced);
 
   function backdrop(time) {
     light.table({time,...bounds,settled:time>=start-.26,opening:bump(time,start-1.24,start-.26)});

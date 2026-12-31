@@ -447,6 +447,17 @@ test('transaction assets · exact content hashes only, with lazy wallet and unch
     // Offline and stale-data notices still share the public rules and retry UI.
     for (const view of ['quest-notice','public-rules','tx-vault','tx-squad','tx-quest'])
       assert.ok(live.includes(view),view);
+    assert.equal(files.has('account-actions.js'),!web);
+    if (web) assert.doesNotMatch(live,/account-actions\.js/);
+    if (!web) {
+      assert.equal((await get('/account-actions.js?v=stale')).status,404);
+      assert.equal((await get('/account-actions.js')).status,404);
+      const actions=String(files.get('account-actions.js'));
+      assert.equal(live.split('account-actions.js?v='+version('account-actions.js')).length,3);
+      assert.doesNotMatch(html,/account-actions\.js/);
+      assert.doesNotMatch(actions,/direct-intent|directCheck=|a9\.direct\.v1/);
+      assert.ok(actions.includes('/api/cards/stake-intent') && !live.includes('/api/cards/stake-intent'));
+    }
     const poster=String(files.get('poster-art.js'));
     assert.ok(!live.includes(qrLicense) && poster.includes(qrLicense));
     assert.doesNotMatch(poster,/createTableTag|createSvgTag|createDataURL|createImgTag|createASCII|renderTo2dContext/);
@@ -470,7 +481,7 @@ test('transaction assets · exact content hashes only, with lazy wallet and unch
     assert.ok(!files.has('foil/greenpaper.webp'));
     for (const [name,bytes] of files) if (/\.(?:js|html|css)$/.test(name))
       assert.ok(!String(bytes).includes('foil/greenpaper.webp'),name);
-    for (const path of ['live.js','wallet.js','poster-art.js','live.css','greenpaper/reader.css','greenpaper/reader.js','legal.css',
+    for (const path of ['live.js','wallet.js','poster-art.js',...(web?[]:['account-actions.js']),'live.css','greenpaper/reader.css','greenpaper/reader.js','legal.css',
       'fonts/rubik-ui.woff2','foil/crystal.webp',...['foil/round','foil/crest','foil/mint','chests/cases'].flatMap(p=>[p+'.avif',p+'.webp'])]) {
       const query='?v='+version(path);
       assert.ok(bundle.includes(path+query),path);
@@ -536,7 +547,7 @@ async function checkTransactionStyles(files, html, surface, version, worker, sta
     ...await Promise.all(['transactions/style.css','transactions/dashboard.css',
       'transactions/flagship.css','transactions/motion.css',
       'transactions/visual/base.css','transactions/visual/phone.css'].map(read))];
-  const client = [html,files.get('live.js'),files.get('wallet.js')].join('\n');
+  const client = [html,files.get('live.js'),files.get('wallet.js'),files.get('account-actions.js')||''].join('\n');
   assert.doesNotMatch(client,/<img crossorigin [^>]*src="mark\.svg"/);
   const source = async names => (await Promise.all(names.map(n=>read('js/'+n+'.js')))).join('\n');
   const marketDemo = await source(['market','actions','demo-market']);
@@ -596,7 +607,7 @@ async function checkTransactionStyles(files, html, surface, version, worker, sta
   assert.deepEqual(sheets.sort(), ['finish.css','greenpaper/reader.css','legal.css','live.css']);
   const links = page => [...page.matchAll(/<link rel="stylesheet"(?: data-finish)? href="([^"]+)">/g)].map(m=>m[1]);
   assert.deepEqual(links(html), ['./live.css?v='+version('live.css'),'./finish.css?v='+version('finish.css')]);
-  const entry=String(files.get('live.js'));
+  const entry=String(files.get('live.js'))+(files.get('account-actions.js')||'');
   const prune=transactionPruner(entry,html);
   // Independently verify the final pass against the bundled entry and markup.
   // The gradient ID and the legend tag are not class names.

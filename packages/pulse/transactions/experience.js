@@ -12,8 +12,6 @@ import {openPoster} from './poster.js';
 import {supplyPanel} from './supply.js';
 import {privateClient, reviewAndSend, requireThat, mainnetKey, friendlyWallet, shortWallet} from './client.js';
 import {reviewOrder, deliveryPath, ordersPath, shareOrderStrings, orderState, deliveryStep, checkoutAvailable, checkoutPricing, stockRejection} from './checkout.js';
-import {renderCards} from './cards.js';
-import {renderRound} from './round.js';
 import {failureNotice} from './notices.js';
 import {manualSafariReturn} from './return-policy.js';
 import {readTelegramInitData, readTelegramStartParam, botDestination, readLaunch, buildInviteLinks, chestLink, teamInvite} from './launch.js';
@@ -1642,6 +1640,20 @@ function groupLink(status) {
     default: return t('待核实','Pending confirmation');
   }
 }
+// Mini loads this module only after sign-in, on a route which uses it.
+// Web keeps the same views in the entry bundle. Only a failed module
+// fetch may be retried here, never an account read or a transaction.
+let actionsRead, actionsAttempt=0;
+function accountActions() {
+  if (__A9_SURFACE__!=='mini') return import('./account-actions.js');
+  const path='./account-actions.js';
+  return actionsRead ??= (actionsAttempt ? import(path+'#'+actionsAttempt) : import('./account-actions.js')).catch(error=>{
+    actionsRead=undefined;
+    actionsAttempt++;
+    throw error;
+  });
+}
+
 async function fill(host,fn) {
   const status = el('p','loading-sheen',t('正在读取…','Loading…'));
   host.append(status);
@@ -2595,11 +2607,31 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
       queueMicrotask(showNext);
     },
     view:r.path === '/market/history' ? 'orders' : query.view || 'buy',canPay:canPay(data.config)};
-  fill(host,async()=>{
-    if (!market) return renderRound(ctx);
-    await renderCards(ctx);
-    restore?.(host);
-  });
+  const owner=me, route=location.hash;
+  const current=()=>host.isConnected && owner===me && me?.walletKey===wallet && route===location.hash && !leaving && !suspended;
+  function load() {
+    fill(host,async()=>{
+      let views;
+      try { views=await accountActions(); }
+      catch {
+        if (!current()) return;
+        const retry=el('button','btn',t('加载失败，点击重试','Could not load. Retry'));
+        retry.type='button';
+        retry.onclick=()=>{
+          if (!current() || document.hidden || !retry.isConnected) return;
+          retry.remove();
+          load();
+        };
+        host.append(retry);
+        return;
+      }
+      if (!current()) return;
+      if (!market) return views.renderRound(ctx);
+      await views.renderCards(ctx);
+      if (current()) restore?.(host);
+    });
+  }
+  load();
 }
 function available(sku,config) {
   const hot=config.presaleHotWallet;
