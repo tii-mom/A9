@@ -710,7 +710,7 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
    The highlights live behind the atlas; only a composited light layer moves. */
 #app .m-page .m-grid.blind-grid {
  --art:min(87%,194px);--tile-pad:16px;--tile-gap:6px;
- --heading:23px;--price:23px;--range:14px;--odds:16px;
+ --heading:23px;--price:23px;--range:14px;
  --case-height:calc(100svh - env(safe-area-inset-bottom) - env(safe-area-inset-top));
  grid-template-columns:repeat(2,minmax(0,1fr));gap:14px
 }
@@ -730,9 +730,6 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 }
 #app .m-page .m-grid.blind-grid .m-sku[data-metal=legendary]{--halo:#18e798}
 #app .m-page .m-grid.blind-grid .m-sku[data-metal=gold]{--halo:#ffc86f}
-#app .m-page .m-grid.blind-grid .chest-offer {box-shadow:none}
-#app .m-page .m-grid.blind-grid .chest-offer .m-sku{border-radius:18px 18px 0 0}
-#app .m-page .m-grid.blind-grid .chest-offer .referral-strip{border-color:var(--edge)}
 #app .m-page .m-grid.blind-grid .m-title{
  font-size:var(--heading);font-weight:650;line-height:1.24;letter-spacing:.035em
 }
@@ -766,34 +763,16 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 #app .m-page .m-grid.blind-grid .blind-high{
  display:block;color:var(--muted);font-size:var(--range);letter-spacing:-.015em;font-weight:500;line-height:1.25
 }
-#app .m-page .m-grid.blind-grid .blind-tier{
- display:inline-flex;gap:.8em;align-items:center;justify-content:center;line-height:1.16;
- border:1px solid color-mix(in srgb,var(--accent) 75%,transparent);background:var(--bg);
- padding:.18em 1.1em .2em;border-radius:2em;font-weight:650;
- color:var(--accent);font-size:var(--odds);margin-top:calc(var(--tile-gap)*.55)
-}
-#app .m-page .m-grid.blind-grid .blind-tier b{color:inherit;font:inherit;letter-spacing:0}
-.blind-fee{
- position:relative;isolation:isolate;grid-column:1/-1;text-align:center;
- font-size:14px;color:var(--muted);padding:15px 0;line-height:1.3
-}
-.blind-fee b{font-weight:620;color:var(--ink)}
-.blind-waves{position:absolute;z-index:-1;inset:0;width:100%;height:100%;color:#34c5bc;opacity:.44;pointer-events:none;mask-image:linear-gradient(90deg,transparent,#000 12% 88%,transparent)}
-.blind-fee+.m-note{text-align:center;margin-top:0}
-@media(max-width:760px){
- .blind-fee+.m-note{font-size:12px;line-height:1.35}
-}
 #app .m-page.m-compact .m-grid.blind-grid .m-sku{
  padding:12px;gap:3px 12px;grid-template-columns:76px minmax(0,1fr) auto;
  grid-template-rows:auto auto;justify-items:start;text-align:left
 }
 #app .m-page.m-compact .m-grid.blind-grid .m-plinth{grid-area:1/1/3;width:100%}
 #app .m-page.m-compact .m-grid.blind-grid .m-sku-info{display:contents}
-#app .m-page.m-compact .m-grid.blind-grid .blind-tier{grid-area:1/3;margin:0;padding:.15em .56em;gap:.45em}
 #app .m-page.m-compact .m-grid.blind-grid .blind-high{grid-area:2/2}
 #app .m-page.m-compact .m-grid.blind-grid .m-sku-info>b{grid-area:2/3}
-#app .m-page.m-compact .m-grid.blind-grid .m-sku-info>b,#app .m-page.m-compact .m-grid.blind-grid .blind-tier{justify-self:end}
-#app .m-page.m-compact .m-grid.blind-grid{--heading:17px;--price:16px;--range:13px;--odds:14px}
+#app .m-page.m-compact .m-grid.blind-grid .m-sku-info>b{justify-self:end}
+#app .m-page.m-compact .m-grid.blind-grid{--heading:17px;--price:16px;--range:13px}
 @media(min-width:1000px){
  #app .m-page:not(.m-compact) .blind-grid{grid-template-columns:repeat(4,minmax(0,1fr));--art:min(91%,212px)}
 }
@@ -811,29 +790,19 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
  #app .m-page:has(.blind-grid) .m-wallet{gap:7px}
  #app .m-page:not(.m-live):has(.blind-grid) .m-balance{gap:5px;font-size:13px}
  #app .m-page:not(.m-live):has(.blind-grid) .m-layout{min-width:38px;min-height:38px}
- #app .m-page:has(.blind-grid) .m-caption{margin:0;justify-content:space-between;line-height:1.3}
- #app .m-page:has(.blind-grid) .m-caption a{font-size:13px;line-height:1.25}
  #app .m-page.m-phone:has(.blind-grid){display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto}
  #app .m-page.m-phone:has(.blind-grid) .m-top,
- #app .m-page.m-phone:has(.blind-grid) .m-caption,
  #app .m-page.m-phone .blind-grid {grid-column:1/-1}
  #app .m-page .m-grid.blind-grid{
    --tile-pad:clamp(5px,var(--case-height)*.024 - 10px,17px);
    --tile-gap:clamp(2px,var(--case-height)*.012 - 5px,6px);
    --heading:clamp(15px,min(5.7vw,2.65svh),23px);
    --price:clamp(15px,min(5.45vw,2.54svh),23px);
-   --range:clamp(11px,3.31vw,15px);--odds:clamp(12px,min(4.15vw,1.9svh),17px);
+   --range:clamp(11px,3.31vw,15px);
    --art:clamp(52px,var(--case-height)*.31 - 104px,min(85%,206px));
    gap:clamp(6px,2.35vw,11px)
  }
  #app .m-page .m-grid.blind-grid .m-sku{border-radius:clamp(14px,4.6vw,21px)}
- #app .m-page .blind-fee{font-size:clamp(12px,3.55vw,15px);padding:clamp(2px,4svh - 22px,15px) 0}
- #app .m-page.m-live.m-phone .m-grid.blind-grid:has(.chest-offer){
-   --art:clamp(42px,var(--case-height)*.34 - 152px,min(85%,202px));
-   --tile-gap:clamp(1px,var(--case-height)*.01 - 5.7px,4px);
-   --tile-pad:clamp(4px,var(--case-height)*.014 - 4px,9px)
- }
- #app .m-page.m-live.m-phone .blind-fee{padding-block:clamp(2px,1.2svh - 6px,10px)}
  #app .m-page:not(.m-live).m-phone .m-grid.blind-grid{
    --art:clamp(60px,var(--case-height)*.25 - 57px,min(85%,206px));
    --tile-pad:clamp(6px,var(--case-height)*.024 - 7px,20px)
@@ -842,26 +811,24 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
    grid-template-columns:clamp(38px,15svh - 47px,80px) minmax(0,1fr) auto;
    gap:2px 7px;padding:clamp(4px,3.5svh - 16px,15px) 9px
  }
- #app .m-page.m-compact .m-grid.blind-grid{--heading:clamp(14px,4.3vw,18px);--range:clamp(11px,3.35vw,14px);--price:clamp(13px,3.9vw,17px);--odds:clamp(12px,3.45vw,15px)}
- #app .m-live .m-grid.blind-grid .referral-strip{padding-block:0}
+ #app .m-page.m-compact .m-grid.blind-grid{--heading:clamp(14px,4.3vw,18px);--range:clamp(11px,3.35vw,14px);--price:clamp(13px,3.9vw,17px)}
  #app .m-page.m-phone:has(.blind-grid) .mini-info{
    grid-area:2/2;margin:0 0 0 8px;padding:2px 9px;gap:3px;font-size:12px;min-height:38px
  }
  #app .m-page.m-phone:has(.blind-grid) .mini-info .info-symbol{display:none}
  #app .m-page:not(.m-live).m-phone:has(.blind-grid){row-gap:clamp(3px,2svh - 9px,9px)}
- #app .m-page:not(.m-live).m-phone:has(.blind-grid) .m-caption{grid-area:2/1;display:flex;justify-content:space-around}
- #app .m-page.m-live.m-phone:has(.blind-grid){grid-template-columns:1fr auto auto;row-gap:clamp(2px,3svh - 18px,5px)}
+ #app .m-page.m-live.m-phone:has(.blind-grid){grid-template-columns:1fr auto auto;row-gap:clamp(7px,1.5svh,14px)}
+ #app .m-page.m-live.m-phone .m-grid.blind-grid{
+   --art:clamp(76px,var(--case-height)*.39 - 111px,min(98%,238px));
+   --tile-pad:clamp(9px,var(--case-height)*.045 - 15px,26px);
+   grid-auto-rows:minmax(clamp(164px,(var(--case-height) - 221px)/2,350px),auto)
+ }
  #app .m-live.m-phone:has(.blind-grid) .m-top{display:contents}
  #app .m-live.m-phone:has(.blind-grid) .m-wallet{grid-area:1/3}
  #app .m-live.m-phone:has(.blind-grid) .mini-info{grid-area:1/2;margin:0 8px}
- #app .m-live.m-phone:has(.blind-grid) .m-caption{grid-row:2}
- #app .m-live.m-phone:has(.blind-grid) .catalog-filter{margin:0}
 }
 @media(max-width:760px) and (max-height:680px){
  #app:has(.m-page .blind-grid){padding-block:2px calc(56px + env(safe-area-inset-bottom))}
- #app .m-page.m-live.m-phone .m-grid.blind-grid:has(.chest-offer){
-   --art:clamp(42px,var(--case-height)*.47 - 225px,min(85%,202px))
- }
 }
 
 
@@ -912,16 +879,14 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 .joint-limits b{color:var(--muted);font-weight:500}
 .joint-limits:hover b{color:var(--accent)}
 #app .m-page .m-grid.blind-grid .m-sku-info>b small{font-size:.68em;letter-spacing:0;font-weight:550;color:var(--muted)}
-#app .m-page .m-grid.blind-grid .blind-tier{font-weight:550;color:var(--accent);background:none;border:0;
- font-size:clamp(12px,var(--odds),16px);padding:2px 0;margin:0;gap:.42em}
 #app .m-page .m-grid.blind-grid .m-sku{border-radius:17px;--glint:color-mix(in srgb,var(--halo) 28%,var(--edge))}
 #app .m-page:not(.m-compact) .blind-grid .m-sku:has(.m-availability){
  grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:auto 1fr auto auto auto;column-gap:0
 }
 #app .m-page:not(.m-compact) .m-sku:has(.m-availability) .m-sku-info{display:contents}
 #app .m-page:not(.m-compact) .m-grid.blind-grid .m-sku:has(.m-availability) :is(.m-title,.m-plinth,.blind-high,.m-sku-info>b){grid-column:1/-1}
-#app .m-page:not(.m-compact) .m-sku:has(.m-availability) :is(.m-limit,.blind-tier){
- grid-row:5;justify-self:stretch;border-top:1px solid color-mix(in srgb,var(--muted) 17%,transparent);
+#app .m-page:not(.m-compact) .m-sku:has(.m-availability) .m-limit{
+ grid-row:5;grid-column:1/-1;justify-self:stretch;border-top:1px solid color-mix(in srgb,var(--muted) 17%,transparent);
  padding:6px 0 1px;margin-top:4px;font-size:clamp(12px,3.15vw,14px);line-height:1.3;
  border-radius:0;font-variant-numeric:tabular-nums;font-weight:550
 }
@@ -931,8 +896,6 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
 #app .m-page.m-compact .blind-grid .m-sku:has(.m-availability) .m-title{grid-area:1/2}
 #app .m-page.m-compact .blind-grid .m-limit{grid-area:1/2;justify-self:end;font-size:12px}
 #app .m-page.m-compact .blind-grid .m-limit:lang(en){grid-area:3/2;justify-self:start}
-#app .m-page .blind-fee{display:flex;gap:6px;justify-content:center;align-items:center}
-#app .m-page .blind-waves{opacity:.19}
 @media(max-width:760px){
  .joint-limits{font-size:13px;padding:6px 0;margin:0 0 5px}
  #app .m-page:not(.m-compact) .m-grid.blind-grid:has(.m-availability){
@@ -944,9 +907,8 @@ a.m-gap { display:flex; align-items:center; gap:4px; color:var(--accent); min-he
  #app .m-page .m-grid.blind-grid .m-sku{border-radius:14px}
 }
 @media(max-height:650px) and (max-width:760px){
- #app .m-page:not(.m-compact) .m-sku:has(.m-availability) :is(.m-limit,.blind-tier){margin:0;padding:3px 0 0}
+ #app .m-page:not(.m-compact) .m-sku:has(.m-availability) .m-limit{margin:0;padding:3px 0 0}
  #app .m-page .m-grid.blind-grid:has(.m-availability){gap:6px}
- #app .m-page .blind-fee{padding:5px 0}
  .joint-limits{padding:4px 0;margin:0}
 }
 @media(max-width:370px){

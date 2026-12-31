@@ -219,7 +219,7 @@ function referralMessage() {
 // Clipboard permission can remain pending after a WebView loses focus. Only
 // the most recent, still visible account may publish feedback or reveal a value.
 let cancelVaultCopy;
-function copyWalletField(button, value, current, notice) {
+function copyWalletField(button, value, current, notice, fieldLabel) {
   if (!button.isConnected || !current() || button.hasAttribute('aria-disabled')) return;
   cancelVaultCopy?.();
   const restore=()=>{
@@ -236,7 +236,7 @@ function copyWalletField(button, value, current, notice) {
     notice.replaceChildren();
     cancelVaultCopy=null;
   };
-  const label=button.classList.contains('address')?t('钱包地址','Wallet address'):t('邀请码','Invite code');
+  const label=fieldLabel || (button.classList.contains('address')?t('钱包地址','Wallet address'):t('邀请码','Invite code'));
   const waiting=t('正在复制','Copying');
   button.setAttribute('aria-disabled','true');
   button.setAttribute('aria-busy','true');
@@ -561,10 +561,16 @@ function teamRewards(app,data) {
   if (grid.childElementCount) panel.append(el('h2','',data.skus.some(isBlind)?t('邀好友买秘境，得冲关卡','Earn cards from realm referrals'):t('邀好友购箱，得冲关卡','Earn cards from chest referrals')),grid,el('p','muted',rewardTerms()));
 }
 
-function catalogInvites(app,data,openChest) {
+function mountOffers(app,data,openChest) {
   const grid = app.querySelector('.m-live .m-grid');
   if (!grid) { forgetSelection(); return; }
-  for (const card of [...grid.children]) {
+  // Direct login and a delayed cookie restore keep the original sheet mounted.
+  const pending=me && document.querySelector('#modal[open] .realm-share[data-await-share]');
+  if (pending) {
+    const sku=data.skus.find(item=>item.skuId===pending.dataset.awaitShare);
+    if (sku && available(sku,data.config)) signedRealmActions(pending,sku);
+  }
+  for (const card of grid.querySelectorAll(':scope:not(.blind-grid) > [data-chest]')) {
     const sku = data.skus.find(s=>s.skuId===card.dataset.chest);
     const strip = sku && referralStrip(sku,data.config);
     if (!strip) continue;
@@ -2452,7 +2458,7 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
   const market = r.tab === 'market';
   if (market && !reuseTrade) {
     mountCatalog(app,t,data.skus);
-    catalogInvites(app,data,openChest);
+    mountOffers(app,data,openChest);
     if (data.config.network==='mainnet') supplyPanel(app.querySelector('.m-live:has(.m-grid)'),t);
   }
   if (!market) {
@@ -2749,10 +2755,12 @@ async function reconnectDirectWallet(wallet) {
 }
 function showChest({sku,modal,data:{config},render,quantity}) {
   forgetSelection();
-  const reward=config?.chestMall?.skus?.some(s=>s.skuId===sku.skuId) && referralStrip(sku,config,true);
+  const listed=config?.chestMall?.skus?.some(s=>s.skuId===sku.skuId);
+  const reward=listed && !isBlind(sku) && referralStrip(sku,config,true);
   if (config) settings=config;
-  if (__A9_DIRECT_CHECKOUT_V1__) directChest(sku,modal,config,render,reward,quantity);
-  else legacyChest(sku,modal,config,render,reward,quantity);
+  const selection=__A9_DIRECT_CHECKOUT_V1__ ? directChest(sku,modal,config,render,reward,quantity)
+    : legacyChest(sku,modal,config,render,reward,quantity);
+  if (listed && isBlind(sku) && selection) realmReferral(modal,sku,config,selection);
   // Direct checkout replaces the original detail node. Bind to its final
   // thumbnail and ignore a late decode after a different sheet has opened.
   const thumb=modal.querySelector('.buy-total .m-chest-art');
@@ -2766,16 +2774,84 @@ function quantityControl(modal,sku,pricing,onChange=()=>{},initial=1) {
   if (!isBlind(sku)) return {};
   return bindBoxQuote(modal,t,pricing,initial,onChange);
 }
-function placeReferral(modal,reward,anchor) {
-  if (!reward) return;
-  const rules=modal.querySelector('#bo-rules .reading-list');
-  if (!rules) return anchor?.after(reward);
-  rules.insertAdjacentHTML('beforeend',ruleItem(t('邀请奖励','Invite rewards'),t('分享秘境','Share realm'),''));
-  rules.lastElementChild.querySelector('.reading-body').append(reward);
+// The invitation contains only the selected SKU and the signed-in user's public code.
+// Opening either link previews the offer. A purchase still needs its own confirmation.
+function realmReferral(modal,sku,config,selection) {
+  const overview=modal.querySelector('#bo-buy');
+  if (!overview) return;
+  const reward=referralDrops(config,sku.skuId);
+  const row=el('div','realm-share');
+  const info=el('div','realm-earn');
+  if (reward) {
+    info.append(el('span','',t('邀请奖励','Invite reward')),inviteReward(sku,config,reward));
+    const rules=modal.querySelector('#bo-rules .reading-list');
+    rules?.insertAdjacentHTML('beforeend',ruleItem(t('邀请奖励','Invite rewards'),t('每个秘境','Per realm'),rewardTerms()));
+  } else info.textContent=t('分享秘境','Share realm');
+  row.append(info);
+  overview.append(row);
+  if (!me) {
+    const login=el('button','btn',t('登录分享','Sign in to share'));
+    login.type='button';
+    login.onclick=()=>run(()=>{
+      if (me || !modal.open || !login.isConnected) return;
+      modal.close();
+      return signIn(sku.skuId,selection.quantity);
+    });
+    row.dataset.awaitShare=sku.skuId;
+    row.append(login);
+    return;
+  }
+  signedRealmActions(row,sku);
+}
+function signedRealmActions(row,sku) {
+  const modal=row.closest('dialog');
+  if (row.hasAttribute('data-await-share')) {
+    delete row.dataset.awaitShare;
+    row.querySelector('button').remove();
+  }
+  const {walletKey,referralCode}=me;
+  const link=surface=>chestLink({surface,code:referralCode,skuId:sku.skuId});
+  const web=link('web'), telegram=link('mini');
+  if (!web || !telegram) {
+    row.append(el('span','',t('邀请码待核实','No invite code')));
+    return;
+  }
+  const current=()=>me?.walletKey===walletKey && me.referralCode===referralCode &&
+    !leaving && !suspended && !document.hidden && modal.open && row.isConnected;
+  const send=el('a','btn realm-send','Telegram');
+  send.setAttribute('aria-label',t('分享到 Telegram','Share on Telegram'));
+  send.href='https://t.me/share/url?url='+encodeURIComponent(telegram)+'&text='+encodeURIComponent('A9 · '+t(sku.zh,sku.en));
+  send.target='_blank';
+  send.rel='noopener noreferrer';
+  send.onclick=event=>{
+    if (!current() || busy) return event.preventDefault();
+    if (mini && typeof window.Telegram?.WebApp?.openTelegramLink==='function') {
+      try {
+        window.Telegram.WebApp.openTelegramLink(send.href);
+        event.preventDefault();
+      } catch {} // Keep the ordinary Telegram link available in older WebViews.
+    }
+  };
+  const notice=el('div','realm-copy-note');
+  notice.setAttribute('role','status');
+  const copy=el('button','btn realm-link',t('复制链接','Copy link'));
+  copy.type='button';
+  copy.title=t('复制邀请链接','Copy invite link');
+  copy.setAttribute('aria-label',copy.title);
+  copy.onclick=()=>copyWalletField(copy,web,current,notice,t('邀请链接','Invite link'));
+  row.append(send,copy);
+  const poster=posterButton(sku);
+  if (poster) {
+    poster.title=poster.textContent;
+    poster.setAttribute('aria-label',poster.title);
+    poster.replaceChildren(poster.querySelector('svg'));
+    row.append(poster);
+  }
+  row.append(notice);
 }
 function legacyChest(sku,modal,config,render,reward,initial=1) {
   const target=modal.querySelector('.m-final');
-  placeReferral(modal,reward,target);
+  if (reward) target.after(reward);
   if (!available(sku,config)) return;
   const wallet = me?.walletKey;
   const label=wallet ? t('创建订单','Create order') : t('连接钱包','Connect wallet');
@@ -2811,6 +2887,7 @@ function legacyChest(sku,modal,config,render,reward,initial=1) {
     button.textContent=label+' · '+raw(quote.totalPayNano)+' GRAM';
   },initial);
   target.replaceWith(button);
+  return selection;
 }
 function directChest(sku,modal,config,render,reward,initial=1) {
   const savedSku=savedDirectSku();
@@ -2826,7 +2903,7 @@ function directChest(sku,modal,config,render,reward,initial=1) {
   const detail = modal.querySelector('.m-live-detail');
   if (!detail) return;
   detail.outerHTML = directDetail(sku,config,pricing,t);
-  placeReferral(modal,reward,modal.querySelector('.direct-detail'));
+  if (reward) modal.querySelector('.direct-detail').after(reward);
   let locked = false;
   const currentWallet = () => me?.walletKey;
   let amountLabel = raw(pricing.totalPayNano)+' GRAM';
@@ -2996,6 +3073,7 @@ function directChest(sku,modal,config,render,reward,initial=1) {
   showConnection();
   status.before(button);
   if (currentWallet() && savedSku) hold();
+  return selection;
 }
 // Theme changes rebuild the header without remounting the current page.
 document.querySelector('#header').addEventListener('click',event=>{

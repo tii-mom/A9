@@ -7,7 +7,7 @@ export {paintBoxes} from './demo-boxes.js';
 import {demoStored} from './demo-boxes.js';
 import {boxTotals} from './box-shelf.js';
 import {realmCards,realmReward} from './realm-rewards.js';
-import { blindCard,blindLabel,blindDescription,blindFee } from './blind-box.js';
+import { blindCard,blindLabel,blindDescription } from './blind-box.js';
 import { overview, quote } from './money.js';
 import { chestPlan, netChange, principalGap } from './entry-cost.js';
 import * as d from './demo-market.js';
@@ -233,15 +233,10 @@ window.addEventListener('joint:supply',()=>{
 });
 function chests() {
   const phone=phoneLayout();
-  return `<div class="m-caption">
-    <a href="#/rewards?view=boxes">${icon('vault',16)}${t('我的秘境','My realms')}</a>
-    <a href="${tradeRoute}orders">${icon('receipt', 16)}${t('我的订单', 'My orders')}</a>
-  </div>
-  <div data-live-limits>${liveLimits(state.shared.world?.supply)}</div>
+  return `<div data-live-limits>${liveLimits(state.shared.world?.supply)}</div>
   <div class="m-grid blind-grid">${d.DEMO_CHEST_SKUS.map(sku =>
     `<button type="button" class="m-sku" aria-haspopup="dialog" data-action="m-chest" data-metal="${sku.tier}" data-id="${sku.skuId}"
       aria-label="${blindDescription(sku,t)}" aria-describedby="availability-${sku.skuId}">${blindCard(sku,t)}<span class="m-limit" id="availability-${sku.skuId}">${quotaBadge(sku)}</span></button>`).join('')}</div>
-  ${blindFee(d.DEMO_CHEST_SKUS,t)}
   ${phone?infoButton('m-chest-info','bag',t('秘境详情','Details')):
     notice(t('每单同档最多 10 个 · 存入金库，逐个开启','Up to 10 of one tier per order. Open individually in your Vault.'))}`;
 }

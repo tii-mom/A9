@@ -159,14 +159,15 @@ export function mountCatalog(app, t, skus) {
   if (!grid) return;
   const blind=skus.some(isBlind);
   grid.insertAdjacentHTML('afterend',detailButton('chest-info','bag',blind?t('秘境详情','Details'):t('宝箱详情','Chest details')));
-  if(!blind) void decodeChests();
-  const includes=(s,tier)=>s?.blindRewards?.some(r=>r.cards.some(c=>c.tier===tier)) || s?.guaranteedCardsZh?.includes(tier);
+  if (blind) return;
+  void decodeChests();
+  const includes=(s,tier)=>s?.guaranteedCardsZh?.includes(tier);
   const tiers = ['T1','T2','T3','T4','T5'].filter(tier=>skus.some(s=>includes(s,tier)));
   if (!tiers.length) return;
   const filters = document.createElement('div');
   filters.className='catalog-filter';
   filters.setAttribute('role','group');
-  filters.setAttribute('aria-label',blind?t('按可能开出的卡筛选','Filter by possible card'):t('按赠卡筛选','Filter by included card'));
+  filters.setAttribute('aria-label',t('按赠卡筛选','Filter by included card'));
   for (const tier of ['',...tiers]) {
     const button=document.createElement('button');
     button.textContent=tier || t('全部','All');

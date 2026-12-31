@@ -81,8 +81,7 @@ export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',
   const main=`${alert}<div class="bo-hero buy-total" data-metal="${sku.tier}">
       <span class="bo-art"><span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${sku.tier}" aria-hidden="true"></span></span>
       <div><span>${t('单个保底 · 最高','Per realm · Min / max')}</span>
-        <b>${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} <small>A9</small></b>
-        <em>${blindLabel(sku,t)}</em></div>
+        <b>${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} <small>A9</small></b></div>
     </div>
     <div class="box-cost">
       <div class="bo-pricing">

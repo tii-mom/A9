@@ -110,27 +110,16 @@ export function blindLabel(sku,t) {
 export function blindDescription(sku,t) {
   const total=sku.totalPayNano==null?sku.totalPayGram:raw(sku.totalPayNano);
   return [t(sku.zh,sku.en),t('保底 ','Min ')+raw(sku.baseA9Raw)+' A9',t('最高 ','Max ')+raw(sku.maxA9Raw)+' A9',
-    blindLabel(sku,t),t('应付 ','Total ')+total+' GRAM'].join(' · ');
+    t('应付 ','Total ')+total+' GRAM'].join(' · ');
 }
 
 export function blindCard(sku,t) {
   const title=t(sku.zh,sku.en).replace(/(?:秘境| Realm)$/,'');
   const price=sku.priceNano==null?sku.priceGram:raw(sku.priceNano);
-  const highest=sku.blindRewards.at(-1).cards[0].tier;
   return `<strong class="m-title">${title}</strong>
     <span class="m-plinth" aria-hidden="true"><span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${sku.tier}"></span></span>
     <span class="m-sku-info">
       <b>${price} <small>GRAM</small></b>
       <span class="blind-high">${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} A9</span>
-      <span class="blind-tier">${highest} <b>${tierOdds(sku,highest)}%</b></span>
     </span>`;
-}
-
-export function blindFee(skus,t) {
-  const fees=new Set(skus.map(s=>s.deliveryFeeNano==null?s.deliveryFeeGram:raw(s.deliveryFeeNano)));
-  const waves=Array.from({length:12},(_,i)=>
-    `M0 ${6+i*3} C90 ${16+i*2} 98 68 218 68 S340 ${7+i*2} 436 ${6+i*3}`).join('');
-  return `<div class="blind-fee"><svg class="blind-waves" aria-hidden="true" viewBox="0 0 436 66" preserveAspectRatio="none">
-    <path d="${waves}" fill="none" stroke="currentColor" stroke-width=".6"/></svg>${t('每单发货费','Delivery per order')}
-    <b>${fees.size===1?[...fees][0]+' GRAM':t('见各档详情','See each tier')}</b></div>`;
 }

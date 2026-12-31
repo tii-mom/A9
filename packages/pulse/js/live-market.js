@@ -1,6 +1,6 @@
 import {realmAttr} from './realm-art.js';
 import {boxOffer} from './box-offer.js';
-import {isBlind,blindCard,blindLabel,blindDescription,blindFee} from './blind-box.js';
+import {isBlind,blindCard,blindLabel,blindDescription} from './blind-box.js';
 import { icon } from './primitives.js';
 import { raw,a9Line,a9Display } from './money.js';
 
@@ -49,12 +49,11 @@ function chestCard(sku, t) {
 function chests(skus, t) {
   if (!skus.length) return readOnly(t('暂时无法获取秘境和价格。', 'Realms and prices are unavailable.'), t, false);
   const blind=skus.some(isBlind);
-  return `<div class="m-caption">
-    <p>${blind?t('同档每单最多 10 个 · 发货费收一次','Up to 10 of one tier · One delivery fee'):t('A9 到钱包，冲关卡入金库。','A9 to wallet · Cards to Vault')}</p>
-    ${blind && __A9_TRANSACTION_UI__ ? `<a href="#/rewards?view=boxes">${icon('vault',16)}${t('我的秘境','My realms')}</a>` : `<p>${blind?t('钱包网络费另计。','Wallet fees extra.'):t('含配送费，钱包网络费另计。','Delivery included. Network fees extra.')}</p>`}
-  </div>
-  <div class="m-grid${blind?' blind-grid':''}">${skus.map(sku => chestCard(sku,t)).join('')}</div>
-  ${blind?blindFee(skus,t):''}`;
+  const caption = blind ? '' : `<div class="m-caption">
+    <p>${t('A9 到钱包，冲关卡入金库。','A9 to wallet · Cards to Vault')}</p>
+    <p>${t('含配送费，钱包网络费另计。','Delivery included. Network fees extra.')}</p>
+  </div>`;
+  return `${caption}<div class="m-grid${blind?' blind-grid':''}">${skus.map(sku => chestCard(sku,t)).join('')}</div>`;
 }
 
 const tradeLabel = t => t('交易选项','Trading options');

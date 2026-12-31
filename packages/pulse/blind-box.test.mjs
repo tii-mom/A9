@@ -243,7 +243,7 @@ test('all invite deep links and poster labels bind to the right product version'
 });
 
 for(const [surface,lang,width,height] of [['web','zh',1380,1000],['mini','zh',390,844],['mini','en',320,568]]) {
-  test('realms · '+surface+' '+lang+' '+width+' · complete odds, filters, history and sharing',async t=>{
+  test('realms · '+surface+' '+lang+' '+width+' · clean catalog, complete odds, history and sharing',async t=>{
     const pools=Array.from({length:5},(_,i)=>({tier:'T'+(i+1),poolKey:'T'+(i+1)+'_TRADABLE',
       tradable:true,maxSupply:100,mintedCount:89,reservedCount:4,remainingCount:11,availableCount:7}));
     const supply={migrationRequired:false,batch:{batchId:'batch_1'},pools,conservation:{
@@ -272,11 +272,11 @@ for(const [surface,lang,width,height] of [['web','zh',1380,1000],['mini','zh',39
       ['脉冲','共振','跃迁','奇点']:['Pulse','Resonance','Shift','Singularity']);
     assert.equal(await page.locator('.m-tabs a').first().innerText(),lang==='zh'?'秘境':'Realms');
     assert.doesNotMatch(await page.locator('main').innerText(),/盲盒|blind box|my boxes/i);
-    assert.match(await page.locator('.blind-fee').innerText(),/0\.06 GRAM/);
-    assert.deepEqual((await catalog.locator('.blind-tier').allTextContents()).map(txt=>txt.trim()),['T3 1%','T5 0.1%','T5 0.5%','T5 3%']);
+    assert.equal(await page.locator('.m-live :is(.blind-fee,.blind-tier,.catalog-filter,.referral-strip,.share-action,.m-caption)').count(),0);
+    assert.doesNotMatch(await page.locator('.blind-grid').innerText(),/%|发货费|邀请|邀购|分享|delivery|invite|share/i);
     await capture('catalog');
     if (surface==='mini') {
-      const panel=await page.locator('.blind-fee').evaluate(el=>({
+      const panel=await page.locator('.blind-grid').evaluate(el=>({
         bottom:el.getBoundingClientRect().bottom,
         rowCount:new Set([...document.querySelectorAll('.blind-grid .m-sku')].map(b=>b.getBoundingClientRect().top)).size,
         overflow:document.documentElement.scrollHeight-innerHeight
@@ -293,13 +293,8 @@ for(const [surface,lang,width,height] of [['web','zh',1380,1000],['mini','zh',39
       await page.locator('#modal .chest-info').waitFor();
       await page.keyboard.press('Escape');
     }
-    for(const [tier,count] of [['T1',1],['T2',4],['T3',4],['T4',2],['T5',3]]){
-      await page.locator('.catalog-filter button').filter({hasText:tier}).click();
-      assert.equal(await page.locator('[data-chest]:visible').count(),count);
-    }
-    await page.locator('.catalog-filter button').first().click();
     for(const sku of skus){
-      const card=page.locator('[data-chest='+sku.skuId+']');
+      const card=page.locator('.blind-grid [data-chest='+sku.skuId+']');
       const label=await card.innerText();
       for(const n of [sku.priceGram,raw(sku.baseA9Raw),raw(sku.maxA9Raw)]) assert.ok(label.includes(n),label);
       const accessible=await card.getAttribute('aria-label');
@@ -307,11 +302,21 @@ for(const [surface,lang,width,height] of [['web','zh',1380,1000],['mini','zh',39
       assert.ok(accessible.includes(sku.totalPayGram+' GRAM'));
       await card.click();
       const modal=page.locator('#modal[open]');
+      assert.doesNotMatch(accessible,/%/);
+      const overview=modal.locator('#bo-buy');
+      assert.doesNotMatch(await overview.locator('.bo-hero').innerText(),/%/);
+      assert.match(await overview.locator('.bo-pricing').innerText(),/0\.06 GRAM/);
+      assert.ok(await overview.locator('.realm-earn strong').isVisible());
+      assert.ok(await overview.locator('.make-poster').isVisible());
+      const share=new URL(await overview.locator('.realm-send').getAttribute('href'));
+      assert.equal(share.origin+share.pathname,'https://t.me/share/url');
+      assert.equal(share.searchParams.get('url'),chestLink({surface:'mini',code:'CAND01',skuId:sku.skuId}));
       const fit=async view=>{
         const layout=await modal.evaluate(el=>[el.scrollWidth-el.clientWidth,el.scrollHeight-el.clientHeight,el.scrollTop]);
         assert.ok(layout.every(n=>n<=1),sku.tier+' '+view+' overflow '+layout);
       };
       await modal.locator('.box-pick').getByRole('button',{name:'10',exact:true}).click();
+      if (sku.tier==='bronze') await capture('overview');
       await fit('purchase');
       assert.equal(await modal.locator('.blind-odds').isVisible(),false);
       await modal.locator('#bo-tab-odds').click();
@@ -382,3 +387,86 @@ for(const [surface,lang,width,height] of [['web','zh',1380,1000],['mini','zh',39
     assert.equal(state.submissions.length,0);
   });
 }
+
+for (const surface of ['web','mini']) {
+  test('realm link · '+surface+' · friend lands on the same offer, explicit login, copy and Telegram',async t=>{
+    const mini=surface==='mini';
+    const source=process.env.A9_REALM_TEST_SITE;
+    const {page,state,origin,errors}=await openCandidate(t,surface,{
+      ...(source && {source:resolve(source,mini?'Mini':'A9-first')}),
+      viewport:{width:390,height:844},deferNavigation:true,channels:{mini:true,web:true},
+    });
+    configure(state);
+    const sku=skus[2];
+    const friend=chestLink({surface,code:'INV123',skuId:sku.skuId});
+    const path=mini?'#tgWebAppStartParam='+new URL(friend).searchParams.get('startapp'):new URL(friend).hash;
+    await page.addInitScript(()=>{
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+        writeText:async text=>{if(window.refuseCopy)throw Error('disabled');window.copied=text;},
+      }});
+      window.Telegram={WebApp:{openTelegramLink:url=>{window.shared=url;}}};
+    });
+    await page.goto(origin+'/?lang=zh&theme=dark'+path);
+    const sheet=page.locator('#modal[open]');
+    const overview=sheet.locator('#bo-buy');
+    const capture=async name=>{
+      const folder=resolve('output/v100/market');
+      await mkdir(folder,{recursive:true});
+      await page.evaluate(()=>document.fonts.ready);
+      await page.screenshot({path:resolve(folder,surface+'-invite-'+name+'.png'),animations:'disabled'});
+    };
+    assert.equal(await sheet.locator('#modal-title').innerText(),sku.zh);
+    await capture('guest');
+    const orders=()=>state.requests.filter(r=>r.method==='POST' && r.path.startsWith('/api/presale/'));
+    assert.deepEqual(orders(),[]);
+    assert.equal(await overview.locator('.realm-send,.realm-link').count(),0);
+    await overview.getByRole('button',{name:'5',exact:true}).click();
+    await overview.getByRole('button',{name:'登录分享'}).click();
+    await overview.locator('.realm-link').waitFor();
+    await capture('member');
+    assert.equal(await sheet.locator('#modal-title').innerText(),sku.zh);
+    assert.equal(await overview.locator('.box-pick output').innerText(),'5');
+    await overview.locator('.realm-link').click();
+    const own=type=>chestLink({surface:type,code:'CAND01',skuId:sku.skuId});
+    assert.equal(await page.evaluate(()=>window.copied),own('web'));
+    const sender=overview.locator('.realm-send');
+    const tg=await sender.getAttribute('href');
+    if (mini) {
+      await sender.click();
+      assert.equal(await page.evaluate(()=>window.shared),tg);
+    } else {
+      assert.equal(await sender.getAttribute('target'),'_blank');
+    }
+    assert.equal(new URL(tg).searchParams.get('url'),own('mini'));
+    assert.equal(await overview.locator('.realm-copy-note').innerText(),'邀请链接已复制');
+    await page.evaluate(()=>{window.refuseCopy=true;});
+    await overview.locator('.realm-link').click();
+    assert.equal(await overview.locator('textarea').inputValue(),own('web'));
+    await overview.locator('.realm-copy-note button').click();
+    assert.deepEqual(state.requests.filter(r=>r.path==='/api/referral/attribution').map(r=>r.body),[{ref:'INV123'}]);
+    assert.deepEqual(orders(),[]);
+    assert.deepEqual(state.submissions,[]);
+    await page.keyboard.press('Escape');
+    await capture('market');
+    assert.deepEqual(errors,[]);
+  });
+}
+
+test('Web purchase login keeps the selected realm, shows sharing and never pays automatically', async t=>{
+  const source=process.env.A9_REALM_TEST_SITE;
+  const {page,state,origin}=await openCandidate(t,'web',{
+    ...(source && {source:resolve(source,'A9-first')}),
+    viewport:{width:430,height:790},deferNavigation:true,
+  });
+  configure(state);
+  const sku=skus[0];
+  const link=chestLink({surface:'web',code:'INV123',skuId:sku.skuId});
+  await page.goto(origin+'/?lang=zh&theme=dark'+new URL(link).hash);
+  const panel=page.locator('#modal[open] #bo-buy');
+  await panel.locator('button.primary.wide').click();
+  await page.locator('[data-wallet][data-linked]').waitFor();
+  assert.equal(await panel.locator('.realm-link').count(),1,await panel.innerText());
+  assert.equal(await page.locator('#modal-title').innerText(),sku.zh);
+  assert.equal(state.requests.some(r=>r.method==='POST' && r.path.startsWith('/api/presale/')),false);
+  assert.deepEqual(state.submissions,[]);
+});

@@ -206,9 +206,7 @@ button.try-round{color:var(--polish-ice)!important}
 .blind-grid .m-sku-info>b{font-family:var(--meter)!important;font-size:21px!important;letter-spacing:-.015em!important;line-height:1.08!important;font-weight:700!important;font-variant-numeric:tabular-nums}
 .blind-grid .m-sku-info>b small{color:#c1cdd5!important;font-size:11px!important;letter-spacing:.03em}
 .blind-grid .m-sku .blind-high{color:#cbd7de!important;font:500 12.5px/1.4 var(--meter)!important}
-.blind-grid .m-sku .blind-tier{color:rgb(var(--tone))!important;box-shadow:inset 0 0 0 1px rgba(var(--tone),.28);border-radius:18px!important;padding:3px 12px!important;font:650 13px/1.2 var(--meter)!important;background:rgba(var(--tone),.1)!important}
-.blind-grid .m-sku .blind-tier b{font:inherit!important;color:inherit!important}
-.blind-fee,.m-note{color:#c3d4dc!important}
+.m-note{color:#c3d4dc!important}
 .m-filters button[aria-pressed=true]{background:linear-gradient(180deg,color-mix(in srgb,var(--polish-stroke) 40%,transparent),var(--polish-well))!important;color:var(--polish-pale)!important}
 .m-stage{filter:drop-shadow(0 6px 10px #0006)}
 .m-info .m-price,.m-info h3,.m-money{font-variant-numeric:tabular-nums}
@@ -406,8 +404,6 @@ button.btn.primary[data-action=exit-now]:enabled,button.btn.primary[data-action=
 
 /* Keep the delivery fee visible above the navigation on the shortest screens. */
 @media(max-height:610px) and (max-width:760px){
- #app .m-page.m-phone .m-grid.blind-grid:has(.chest-offer){row-gap:4px}
  #app .m-page.m-phone .blind-grid .m-sku .m-title{font-size:15px!important;letter-spacing:.03em!important}
  #app .m-page.m-phone .blind-grid .m-sku-info>b{font-size:18px!important}
- #app .m-page.m-phone .blind-grid .m-sku .blind-tier{padding-block:1px!important}
 }
