@@ -1086,14 +1086,18 @@ function primeMint(reduced){
   mintSheet=ticketLayer(mintCell*8,mintCell*8);
   if(!mintSheet)throw Error('Missing coin sheet');
   flightSheet=ticketLayer(flightCell*16,flightCell*8);
+  // Finish the source in a single pass while the other assets decode.
+  // Spreading edits to this large surface over frames costs more resident
+  // memory. The flying highlights can sample the finished source later.
   mintRow=0;
+  printMintRows(8);
   ctx=ticketLayer(112,56);
   ctx.fillStyle=grad(0,0,112,0,'#a8dfef00','#bbf1ff15','#b6fff640');
   shape([[0,9],[106,0],[112,56],[0,47]],ctx.fillStyle);
   coinTrail=ctx.canvas;
  }finally{ctx=old}
 }
-// Fill the two atlases in small, ordered batches during the opening.
+// Rows 0–7 hold the base angles, 8–15 the flight composites.
 // A seek can jump straight to the shower, so always finish before sampling.
 function printMintRows(rows){
  const dest=ctx;

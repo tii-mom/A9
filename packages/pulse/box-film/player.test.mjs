@@ -1243,8 +1243,9 @@ test('cold T5 batches coin angles, finishes a partial atlas on seek and keeps re
     await document.fonts.load('610 40px Rubik');
     Math.random=()=>.39;
     const proto=CanvasRenderingContext2D.prototype,paint=proto.drawImage;
-    window.flightAngles=0;
+    window.baseFaces=0;window.flightAngles=0;
     proto.drawImage=function(sheet,...args){
+      if(this.canvas.width===1024 && this.canvas.height===1024 && sheet.width===384)baseFaces++;
       if(this.canvas.width===1152 && this.canvas.height===576 && sheet.width===1024)flightAngles++;
       return paint.call(this,sheet,...args);
     };
@@ -1252,12 +1253,15 @@ test('cold T5 batches coin angles, finishes a partial atlas on seek and keeps re
   let reference;
   for(const partial of [true,false]){
     await begin('reveal',{items:[highest],replay:true});
+    // One of the 64 base angles is edge-on and needs no face.
+    assert.equal(await page.evaluate(()=>baseFaces),63);
     if(partial){
       assert.equal(await page.evaluate(()=>flightAngles),0);
       await draw(200);
-      for(let i=0;i<9;i++)await draw(25);
+      assert.equal(await page.evaluate(()=>flightAngles),16);
+      await draw(25);
       assert.equal(await page.evaluate(()=>flightAngles),32);
-      await draw(2275);
+      await draw(2475);
     }else await draw(2700);
     await click('[data-all]');await draw(9117);
     assert.equal(await page.evaluate(()=>flightAngles),128);
