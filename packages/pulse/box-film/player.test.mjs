@@ -438,20 +438,36 @@ test('no new canvas or pixel plate on the live T4 flip, card scatter or A9 showe
   await begin('reveal',{items:[highest]});
   await page.evaluate(()=>{
     const create=document.createElement,plate=CanvasRenderingContext2D.prototype.createImageData;
-    window.allocations=0;
+    window.allocations=[];
     document.createElement=function(name,...args){
-      if(name==='canvas') allocations++;
-      return create.call(this,name,...args);
+      const element=create.call(this,name,...args);
+      if(name==='canvas')allocations.push(element);
+      return element;
     };
-    CanvasRenderingContext2D.prototype.createImageData=function(...args){ allocations++;return plate.apply(this,args) };
+    CanvasRenderingContext2D.prototype.createImageData=function(...args){
+      const pixels=plate.apply(this,args);
+      allocations.push(pixels);
+      return pixels;
+    };
   });
-  await draw(2400);await click('[data-all]');
+  // The opening prepares two facets, silk (including its pixels) and fringe
+  // once. No additional surfaces may appear from here through the coin tail.
+  await draw(250);
+  assert.equal(await page.evaluate(()=>allocations.length),0);
+  await draw(100);
+  assert.deepEqual(await page.evaluate(()=>allocations.splice(0).map(v=>[
+    v instanceof ImageData?'pixels':'canvas',v.width,v.height
+  ])),[
+    ['canvas',344,344],['canvas',524,524],['canvas',448,336],
+    ['pixels',448,336],['canvas',192,48]
+  ]);
+  await draw(2050);await click('[data-all]');
   let prior=0;
   for(const [at,name] of [[370,'plain'],[1010,'metal'],[1680,'twin-back'],[2780,'twin-turn'],[3170,'twin-front'],[4620,'glass-back'],[5400,'edge'],[5860,'fracture'],[6210,'prism'],[7100,'orbit'],[7600,'glint'],[8280,'fan'],[8560,'land'],[8770,'touch'],[9120,'struck'],[9270,'burst'],[9580,'rain'],[9980,'mint-transition'],[10220,'mint-tail'],[10900,'mint']]){
     await draw(at-prior);prior=at;
     await snapshot(page,name);
   }
-  assert.equal(await page.evaluate(()=>allocations),0);
+  assert.equal(await page.evaluate(()=>allocations.length),0);
   await click('cancel-dialog');
   await complete('skip');
 });
