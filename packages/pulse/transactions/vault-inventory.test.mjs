@@ -62,13 +62,22 @@ for(const surface of ['mini','web'])test(surface+' · Crystal cards use the same
     return [el.querySelector('.pass-tier').textContent,image.backgroundImage,image.backgroundPosition];
   }));
   assert.equal(new Set(info.map(a=>a[2])).size,5);
+  const prints=await page.locator('script[data-art][data-rare]').evaluate(el=>
+    [el.dataset.art,el.dataset.rare].map(path=>new URL(path,document.baseURI).href));
+  assert.match(prints[0],/\/foil\/deal\.webp\?v=[a-f0-9]{16}$/);
+  assert.match(prints[1],/\/foil\/rare\.webp\?v=[a-f0-9]{16}$/);
+  const artwork=css=>[...css.matchAll(/url\("([^"]+)"\)/g)].map(match=>match[1]);
   for(const [i,[grade,image]] of info.entries()){
-    assert.equal(grade,'T'+(i+1));assert.match(image,/foil\/crystal\.webp/);
+    assert.equal(grade,'T'+(i+1));
+    assert.deepEqual(artwork(image),[prints[i>=3?1:0]]);
   }
   for(const tier of [5,4,3,2,1]){
     await page.locator('.member-tier[data-tier=T'+tier+']').click();
     const face=page.locator('.detail-face .pass');
     await face.locator('canvas').waitFor();
+    const detail=await face.locator('.emblem').evaluate(el=>getComputedStyle(el).backgroundImage);
+    assert.deepEqual(artwork(detail),artwork(info[tier-1][1]));
+    assert.equal(await face.locator('canvas').count(),1);
     const label=(10**(tier+1)).toLocaleString('en-US')+' A9';
     assert.equal(await face.locator('b').innerText(),label);
     await face.evaluate(el=>{window.currentLens=el.querySelector('canvas')});
