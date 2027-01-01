@@ -4,8 +4,8 @@ import {createRequire} from 'node:module';
 import {openCandidate} from '../candidate-fixture.mjs';
 const {chromium,webkit}=createRequire(import.meta.url)('../../../.github/ci-tools/node_modules/playwright');
 
-async function enter(t,engine,{top=false,observe=true}={}) {
-  const {page,state,login,errors}=await openCandidate(t,'mini',{engine,viewport:{width:390,height:844},density:2});
+async function enter(t,engine,{top=false,observe=true,viewport={width:390,height:844}}={}) {
+  const {page,state,login,errors}=await openCandidate(t,'mini',{engine,viewport,density:2});
   await login();
   if (!observe) await page.evaluate(()=>{window.IntersectionObserver=undefined});
   state.listings=Array.from({length:15},(_,i)=>{
@@ -56,6 +56,19 @@ for(const engine of [chromium,webkit]) {
     assert.deepEqual(await geometry(),before);
   });
 }
+test('Mini · a compact market defers the rare sheet until the next row approaches',async t=>{
+  const viewport={width:375,height:667};
+  const {page,tiles,transfers,check}=await enter(t,webkit,{viewport});
+  const face=tiles.nth(9).locator('.pass-4 .emblem');
+  const {y}=await face.boundingBox();
+  assert(y>viewport.height+192 && y<viewport.height+280,String(y));
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.deepEqual(transfers,[]);
+  await page.evaluate(y=>scrollBy(0,y-innerHeight-145),y);
+  await check(face);
+  assert.ok((await face.boundingBox()).y>viewport.height);
+});
+
 test('Mini · first-row T5 and browsers without intersection tracking keep the full print',async t=>{
   for(const observe of [true,false]){
     const {tiles,check}=await enter(t,chromium,{top:observe,observe});

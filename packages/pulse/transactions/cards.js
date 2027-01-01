@@ -104,12 +104,15 @@ export function lockedPlan(original, response, wallet, settings) {
 // The observer holds no account data or event handlers on window.
 function watchPrints(grid) {
   if (!window.IntersectionObserver) return;
+  // Short windows use a tighter listing grid. Limit the look-ahead to
+  // roughly one row in each layout so the next tier stays off the wire.
+  const rootMargin=window.matchMedia('(max-height:710px)').matches?'192px 0px':'280px 0px';
   const near=new IntersectionObserver(entries=>{
     if (entries.some(entry=>entry.isIntersecting)) {
       grid.removeAttribute('data-wait-print');
       near.disconnect();
     }
-  },{rootMargin:'280px 0px'});
+  },{rootMargin});
   grid.setAttribute('data-wait-print','');
   return near;
 }
