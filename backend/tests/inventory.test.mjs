@@ -76,7 +76,7 @@ test('two later issues, cross-batch T2 T3 T4 T5 in same order, ten boxes, out-of
  assert.equal((await hold(db)).free,0);
  await u.pay(o);await round(db,53);await audit(db);
  assert.equal((await hold(db)).free,0);
- await assert.rejects(setup(db,()=>0,'v11',secondBuyer).buy(current[1].skuId,1,'busy'));
+ await assert.rejects(setup(db,()=>0,'v11',secondBuyer).buy(current[1].skuId,1,'last-t5-busy'),{code:'CARD_SUPPLY_EXHAUSTED'});
  db.exec('UPDATE p0_season SET accepting=0');
  for(const i of [10,2,1,8,5,7,4,3,9,6])await u.deliver(o.orderId,i,p.blindRewards.at(-1));
  assert.deepEqual(await one(db,"SELECT count(*) n,count(DISTINCT batch_id) batches FROM inv_origins"),{n:330,batches:3});
@@ -237,9 +237,9 @@ test('approved A9 release, maximum risk and first purchase protection, channel s
  const other=await v.buy(p.skuId,1,'first-visitor');await v.pay(other,'ce');
  await pressure(db,{T2:0});await enact(db,policy);
  await enact(db,issue('batch_later',[0,20,0,0,0],{first:2,buyer:vector([0,5,0,0,0])}));
- await assert.rejects(u.buy(p.skuId,1,'out-of-range'));
+ await assert.rejects(u.buy(p.skuId,1,'out-of-range'),{code:'CARD_SUPPLY_EXHAUSTED'});
  await round(db,2);
- await assert.rejects(u.buy(p.skuId,2,'insufficient-channel'));
+ await assert.rejects(u.buy(p.skuId,2,'insufficient-channel'),{code:'CARD_SUPPLY_EXHAUSTED'});
  await u.buy(p.skuId,1,'limited-channel');await audit(db);
 });
 test('inbound uncertainty, unresolved refund and late payment do not unlock a card for resale',async t=>{
