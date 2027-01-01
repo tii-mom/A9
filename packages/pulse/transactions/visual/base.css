@@ -1,19 +1,28 @@
-/* The two delivery sheets use the original full-resolution coordinates.
-   Only tiers present on the page resolve a URL. Read-only pages retain
-   the combined print in style.css. */
+/* Native prints share the coordinates in plate.js. At large pixel
+   densities use one original sheet for every size, including details. */
 .pass{--card-print:url(foil/deal.webp)}
-.pass-4,.pass-5{--card-print:var(--rare-print,url(foil/rare.webp))}
-/* Only bounded slots up to 72 CSS px. Both tiers share one lossless
-   sheet. Unbounded faces, detail lenses and higher densities keep the
-   full print. The off-screen --card-print:none gate still wins. */
+.pass-4,.pass-5{--card-print:url(foil/rare.webp)}
 @media (max-resolution:3dppx){
+ /* Keep the native, single-tier print outside the bounded list slots.
+    --card-print:none still wins on closed and distant rows. */
+ .pass-4{--card-print:var(--rare-print,url(foil/rare-t4.webp));--pair-view:var(--rare-left)}
+ .pass-5{--card-print:var(--rare-print,url(foil/rare-t5.webp));--pair-view:var(--rare-right)}
+ :root{--rare-3:url(foil/rare-3x.webp);--rare-2:url(foil/rare-2x.webp)}
+ @supports (background-image:image-set(url(foil/rare-2x.avif) type("image/avif"))){
+  :root{
+   --rare-3:image-set(url(foil/rare-3x.avif) type("image/avif"),url(foil/rare-3x.webp) type("image/webp"));
+   --rare-2:image-set(url(foil/rare-2x.avif) type("image/avif"),url(foil/rare-2x.webp) type("image/webp"))
+  }
+ }
+ /* Two edge-aligned crops. The widest slot is a 72 x 100 fusion result. */
  .listing-face,.forge-row,.forge-preview,.slot-face,.tx-vault .member-tier .preview-card,
  .purchase-summary,.exchange .tx-block>.between,.exchange .trade-order{
-  --rare-print:var(--rare-compact,url(foil/rare-3x.webp))
+  --rare-print:var(--rare-compact,var(--rare-3));
+  --rare-left:0 0 / 200% 100%;--rare-right:100% 0 / 200% 100%
  }
 }
 @media (max-resolution:2dppx){
- :root{--rare-compact:url(foil/rare-2x.webp)}
+ :root{--rare-compact:var(--rare-2)}
 }
 /* Theme-independent affordances */
 .art,.shine{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}

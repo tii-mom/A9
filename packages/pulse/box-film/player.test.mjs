@@ -1432,7 +1432,7 @@ for(const engine of [chromium,webkit])test(engine.name()+' app releases the deco
   const {page,requests,begin,draw,click,complete}=await player(t,{engine,app:true,splitPrints:true});
   await page.evaluate(()=>{
     const context=HTMLCanvasElement.prototype.getContext,bitmap=window.createImageBitmap;
-    window.coins=[];window.cases=[];window.poses=[];window.visibleCases=0;
+    window.coins=[];window.cases=[];window.sheets=[];window.poses=[];window.visibleCases=0;
     const paint=CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
       if(!this.canvas.isConnected || !cases.includes(source))return paint.call(this,source,...args);
@@ -1448,7 +1448,8 @@ for(const engine of [chromium,webkit])test(engine.name()+' app releases the deco
     };
     window.createImageBitmap=async(...args)=>{
       const image=await bitmap(...args);
-      cases.push(image);
+      if(image.width===1122 && image.height===1402)sheets.push(image);
+      else cases.push(image);
       return image;
     };
     HTMLCanvasElement.prototype.getContext=function(...args){
@@ -1459,6 +1460,7 @@ for(const engine of [chromium,webkit])test(engine.name()+' app releases the deco
   for(const round of [1,2]){
     await begin('reveal',{items:[highest]});
     assert.deepEqual(await page.evaluate(()=>[cases.length,cases.at(-1)?.width,cases.at(-1)?.height]),[round,2880,2160],JSON.stringify(requests));
+    assert.deepEqual(await page.evaluate(()=>sheets.map(s=>[s.width,s.height])),[[0,0],[0,0]]);
     await draw(730);await draw(730);await draw(318);await draw(342);
     assert.deepEqual(await page.evaluate(()=>poses.splice(0)),[0,10,20,33,47].map(n=>[n%8*360,Math.floor(n/8)*360,360,360]));
     assert.equal(await page.evaluate(()=>visibleCases),round);
@@ -1470,5 +1472,46 @@ for(const engine of [chromium,webkit])test(engine.name()+' app releases the deco
     await draw(3000);await complete('done');
   }
   assert.equal(requests.filter(s=>s==='/box-film/fallback3.webp').length,1);
+  assert.deepEqual(requests.filter(s=>s.startsWith('/foil/')).sort(),[dealPrint,rarePrint]);
   assert.ok(!requests.some(s=>s.startsWith('/chests/')));
+});
+
+for(const fault of ['missing API','fetch rejected','decode rejected','missing rare'])test('app card recovery · '+fault,async t=>{
+  const {page,requests,begin,draw,click,complete}=await player(t,{
+    app:true,splitPrints:true,missingPrint:fault==='missing rare'?rarePrint:undefined
+  });
+  await page.evaluate(fault=>{
+    const load=window.fetch,bitmap=window.createImageBitmap,paint=CanvasRenderingContext2D.prototype.drawImage;
+    window.printed=new Set();
+    if(fault==='missing API')window.createImageBitmap=undefined;
+    if(fault==='fetch rejected')window.fetch=(url,...args)=>{
+      if(String(url).includes('/foil/'))throw Error('Unavailable');
+      return load(url,...args);
+    };
+    if(fault==='decode rejected'){
+      const sheets=new WeakSet();
+      window.fetch=async(url,...args)=>{
+        const response=await load(url,...args);
+        if(!String(url).includes('/foil/'))return response;
+        const blob=response.blob.bind(response);
+        response.blob=async()=>{const data=await blob();sheets.add(data);return data};
+        return response;
+      };
+      window.createImageBitmap=async(source,...args)=>{
+        if(sheets.has(source))throw Error('Unsupported codec');
+        return bitmap(source,...args);
+      };
+    }
+    CanvasRenderingContext2D.prototype.drawImage=function(img,...args){
+      if(img.src?.includes('/foil/') && this.canvas.width===432 && this.canvas.height===600)
+        printed.add(new URL(img.src).pathname);
+      return paint.call(this,img,...args);
+    };
+  },fault);
+  await begin('reveal',{items:[highest],replay:true});
+  assert.deepEqual(await page.evaluate(()=>Array.from(printed).sort()),fault==='missing rare'?[fullPrint]:[dealPrint,rarePrint]);
+  assert.equal(requests.includes(fullPrint),fault==='missing rare');
+  await draw(2700);await click('[data-all]');
+  assert.ok(countShown(await draw(15000),'T5',1));
+  await click('[data-cue]');await complete('done');
 });

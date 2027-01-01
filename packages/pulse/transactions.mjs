@@ -408,7 +408,8 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   }
   // No film assets on read-only pages. Keep the payment and initial page bundles independent.
   for (const name of boxFilmAssets) files.set(name,shared?.previous?.files.get(name) ?? await readFile(resolve(root,name)));
-  const cardPrints=['foil/deal.webp','foil/rare.webp','foil/rare-2x.webp','foil/rare-3x.webp'];
+  const cardPrints=['foil/deal.webp','foil/rare.webp','foil/rare-2x.webp','foil/rare-3x.webp',
+    'foil/rare-2x.avif','foil/rare-3x.avif','foil/rare-t4.webp','foil/rare-t5.webp'];
   for (const name of cardPrints) files.set(name,shared?.previous?.files.get(name) ?? await readFile(resolve(root,name)));
   const filmPaths=[...boxFilmAssets,...cardPrints].map(name=>JSON.stringify('/'+name)).join(',')+',';
   const web = surface==='web';

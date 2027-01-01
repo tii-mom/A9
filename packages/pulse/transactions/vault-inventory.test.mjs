@@ -67,18 +67,25 @@ for(const surface of ['mini','web'])test(surface+' · Crystal tiles share a comp
   assert.match(prints[0],/\/foil\/deal\.webp\?v=[a-f0-9]{16}$/);
   assert.match(prints[1],/\/foil\/rare\.webp\?v=[a-f0-9]{16}$/);
   const artwork=css=>[...css.matchAll(/url\("([^"]+)"\)/g)].map(match=>match[1]);
-  const compact=artwork(info[3][1])[0];
-  assert.match(compact,/\/foil\/rare-2x\.webp\?v=[a-f0-9]{16}$/);
+  const compact=artwork(info[3][1]);
+  assert.equal(compact.length,2);
+  assert.match(compact[0],/\/foil\/rare-2x\.avif\?v=[a-f0-9]{16}$/);
+  assert.match(compact[1],/\/foil\/rare-2x\.webp\?v=[a-f0-9]{16}$/);
   for(const [i,[grade,image]] of info.entries()){
     assert.equal(grade,'T'+(i+1));
-    assert.deepEqual(artwork(image),[i>=3?compact:prints[0]]);
+    assert.deepEqual(artwork(image),i>=3?compact:[prints[0]]);
   }
   for(const tier of [5,4,3,2,1]){
     await page.locator('.member-tier[data-tier=T'+tier+']').click();
     const face=page.locator('.detail-face .pass');
     await face.locator('canvas').waitFor();
     const detail=await face.locator('.emblem').evaluate(el=>getComputedStyle(el).backgroundImage);
-    assert.deepEqual(artwork(detail),[prints[tier>=4?1:0]]);
+    if(tier>=4){
+      assert.equal(artwork(detail).length,1);
+      const url=new URL(artwork(detail)[0]);
+      assert.equal(url.pathname,'/foil/rare-t'+tier+'.webp');
+      assert.match(url.search,/^\?v=[a-f0-9]{16}$/);
+    }else assert.deepEqual(artwork(detail),[prints[0]]);
     assert.equal(await face.locator('canvas').count(),1);
     const label=(10**(tier+1)).toLocaleString('en-US')+' A9';
     assert.equal(await face.locator('b').innerText(),label);

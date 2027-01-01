@@ -18,14 +18,14 @@ async function enter(t,engine,{top=false,observe=true,density=2,viewport={width:
   });
   const transfers=[];
   const sheet=density<=2?'rare-2x':density<=3?'rare-3x':'rare';
-  const file='/foil/'+sheet+'.webp';
+  const file='/foil/'+sheet+(density<=3?'.avif':'.webp');
   const digest=createHash('sha256').update(readFileSync(new URL('..'+file,import.meta.url))).digest('hex');
   const rare=new URL(file+'?v='+digest.slice(0,16),page.url()).href;
   const ready=page.waitForResponse(r=>r.url()===rare);
   // Keep a failed layout assertion from leaving an unhandled waiter on teardown.
   ready.catch(()=>{});
   page.on('response',r=>{
-    if(/\/foil\/(rare(?:-[23]x)?|crystal)\.webp/.test(r.url()))transfers.push([r.url(),r.status()]);
+    if(/\/foil\/(rare(?:-(?:[23]x|t[45]))?|crystal)\.(?:avif|webp)/.test(r.url()))transfers.push([r.url(),r.status()]);
   });
   await page.evaluate(()=>{location.hash='/market?tab=trade&view=buy'});
   const tiles=page.locator('.offer-grid .listing');

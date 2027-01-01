@@ -153,8 +153,17 @@ function star(x,y,w,c,a=1,aspect=1){
 function emblem(x,y,w,c){
  ctx.save();ctx.translate(x-w*.5,y-w*.5);ctx.scale(w/360,w/360);ctx.fillStyle=c;ctx.fill(logo,'evenodd');ctx.restore();
 }
+// WebKit can reuse different kerning metrics between the coin and
+// return frames. Match the live animation across seeks, leaving the
+// rest of the type, including its explicit tracking, untouched.
+const appleText=globalThis.CSS?.supports?.('font','-apple-system-body') && ctx && 'fontKerning' in ctx;
 function lettering(s,x,y,size,weight,color,space=0,align='center'){
- ctx.save();ctx.fillStyle=color;ctx.font=weight+' '+size+'px Rubik, "PingFang SC","Microsoft YaHei",sans-serif';ctx.textAlign=align;ctx.textBaseline='middle';ctx.letterSpacing=space+'px';ctx.fillText(s,x,y);ctx.restore();
+ ctx.save();ctx.fillStyle=color;ctx.font=weight+' '+size+'px Rubik, "PingFang SC","Microsoft YaHei",sans-serif';
+ ctx.textAlign=align;ctx.textBaseline='middle';
+ if(appleText&&!english&&(s==='T4'||s.startsWith('双 T4')||s.endsWith('直发双 T4')||s.startsWith('A9 · '))){
+  ctx.fontKerning='none';
+ }
+ ctx.letterSpacing=space+'px';ctx.fillText(s,x,y);ctx.restore();
 }
 function glowLine(x1,y1,x2,y2,c,w,o=1){
  ctx.save();ctx.globalCompositeOperation='lighter';
@@ -548,15 +557,18 @@ function mill(gl){
 }
 let drawObject=null,caseFail=false;
 const atlas=[];
+function canDecodeBitmap(){
+  const policy=document.querySelector('meta[http-equiv="Content-Security-Policy" i]')?.content;
+  return typeof fetch==='function' && typeof createImageBitmap==='function' &&
+     typeof window.ImageBitmap?.prototype.close==='function' &&
+     /(?:^|;)\s*connect-src\s+'self'(?=;|\s|$)/i.test(policy);
+}
 function loadAtlas(id=tier){
  if(!atlas[id]){
   const url=imageFor('./fallback'+id+'.webp');
   // Only the application shell opts into same-origin connections. The
   // offline player has an image-only CSP and must never attempt a fetch.
-  const policy=document.querySelector('meta[http-equiv="Content-Security-Policy" i]')?.content;
-  if(typeof fetch==='function' && typeof createImageBitmap==='function' &&
-     typeof window.ImageBitmap?.prototype.close==='function' &&
-     /(?:^|;)\s*connect-src\s+'self'(?=;|\s|$)/i.test(policy)){
+  if(canDecodeBitmap()){
    atlas[id]={url}
   }else{
    const img=new Image();
@@ -2147,7 +2159,23 @@ async function preparePrint(signal,inventory) {
   const {art,rare}=document.querySelector('script[data-art][data-rare]')?.dataset || {};
   const split=/^\.\/foil\/deal\.webp\?v=[a-f0-9]{16}$/.test(art) &&
     /^\.\/foil\/rare\.webp\?v=[a-f0-9]{16}$/.test(rare);
-  async function read(path) {
+  async function read(path,bitmap=false) {
+    if(bitmap){
+      // The HTTP cache can share the immutable card bytes with the page.
+      // Release the decoded sheet as soon as the ticket faces are printed.
+      try{
+        const response=await fetch(imageFor(path),{mode:'same-origin',signal});
+        if(response.ok){
+          const sheet=await createImageBitmap(await response.blob());
+          if(!signal.aborted && sheet.width===1122 && sheet.height===1402){
+            signal.addEventListener('abort',()=>sheet.close(),{once:true});
+            return sheet;
+          }
+          sheet.close();
+        }
+      }catch{} // A browser may support WebP images but not bitmap decoding.
+      if(signal.aborted)throw Error('Card print cancelled');
+    }
     const image=new Image();
     image.src=imageFor(path);
     // ticketImage validates each printed face with a pixel readback.
@@ -2160,9 +2188,15 @@ async function preparePrint(signal,inventory) {
   for (let attempt=0;attempt<2 && !signal.aborted;attempt++) {
     try {
       if (!attempt && split) {
-        const sheets=await Promise.all([art,rare].map((path,i)=>
-          needed.some(id=>Number(id>=4)===i)?read('../'+path.slice(2)):null));
-        return sheets;
+        const bitmap=canDecodeBitmap();
+        const requests=[art,rare].map((path,i)=>
+          needed.some(id=>Number(id>=4)===i)?read('../'+path.slice(2),bitmap):null);
+        try{return await Promise.all(requests)}
+        catch(error){
+          // The other half may still be decoding when a split sheet fails.
+          for(const request of requests)request?.then(sheet=>sheet.close?.(),()=>{});
+          throw error;
+        }
       }
       const full=await read('../foil/crystal.webp');
       return [full,full];
@@ -2809,6 +2843,7 @@ function present(initial,options) {
       }
       fitStage();
       thumb=prewarm(mode,data,staticMode,prints);
+      for(const image of prints||[])image?.close?.();
       if(!staticMode && mode!=='store' && !(navigator.deviceMemory<=2 || navigator.hardwareConcurrency<=2) && ctx.resetTransform){
         try{
           const layer=document.createElement('canvas');
@@ -2921,11 +2956,24 @@ function present(initial,options) {
       listen(canvas,'contextlost',fallback);
       timeout=setTimeout(guarded(fallback),3200);
       const assets=prepareScene(mode,staticMode,controller.signal,data.inventory);
+      events=staticMode?[]:fx.load(mode,board);
       if(board){
         const jobs=warmTable(tier,canvas.width);
-        for(const job of jobs)setTimeout(guarded(()=>{if(!ready)job()}),0);
+        const schedule=delay=>{
+          for(const job of jobs)setTimeout(guarded(()=>{if(!ready)job()}),delay);
+        };
+        // A cold case can decode alongside the two heavy canvas jobs.
+        // Let the blob reader start first, without waiting on a slow link.
+        const bytes=!staticMode && !studioGL && atlas[tier]?.bytes;
+        if(bytes instanceof Promise){
+          let timer;
+          const cap=new Promise(resolve=>{timer=setTimeout(resolve,120)});
+          Promise.race([bytes,cap]).catch(()=>{}).then(guarded(()=>{
+            clearTimeout(timer);
+            if(!ready)schedule(4);
+          }));
+        }else schedule(0);
       }
-      events=staticMode?[]:fx.load(mode,board);
       // A late live cue joins at the elapsed sample. The offline renderer
       // needs every buffer scheduled before it starts the export clock.
       (exportCut?Promise.all([assets,fx.prepared()]).then(([prints])=>prints):assets).then(guarded(begin),fallback);

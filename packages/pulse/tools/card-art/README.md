@@ -1,8 +1,8 @@
 # A9 晶中秘境卡面生成工具
 
-这是一次性离线工具。网页和 Mini 直接使用随项目保存的两张 WebP。运行应用或执行常规发布构建时无需 Python 或 Go。
+这是一次性离线工具。网页和 Mini 直接使用随项目保存的静态图片。运行应用或执行常规发布构建时无需 Python 或 Go。
 
-`foil/crystal.webp` 是 1122 × 1402 的原始单帧 VP8 图集。上排为 T4 和 T5，下排为 T1、T2、T3。冲关首页只需下排 `deal.webp`。显示上排卡面时才需要 `rare.webp`。两张图沿用原图的尺寸、ICC 颜色配置和 `box-film/plate.js` 中的取样位置。
+`foil/crystal.webp` 是 1122 × 1402 的原始单帧 VP8 图集。上排为 T4 和 T5，下排为 T1、T2、T3。冲关首页只需下排 `deal.webp`。开启动画中的稀有卡和三倍以上屏幕继续使用 `rare.webp`。两张图沿用原图的尺寸、ICC 颜色配置和 `box-film/plate.js` 中的取样位置。
 
 ## 只核对随项目提交的图像
 
@@ -44,25 +44,35 @@ cmp foil/rare.webp ./card-art-check/rare.webp
 
 保留完整取样窗口，包括被底部文字遮住的图案，避免抗锯齿圆角漏色。使用区域之外的行与原图不同。修改取样位置、光学采样范围或导出整幅图片时，请先核对原始图集。更换原图需重新审查尺寸、分段、量化和取样边界。入口只接受本版原图，避免对其他素材误用参数。
 
-## T4、T5 交易列表与合成核对用图
+## 单档高清详情
 
-`compact.mjs` 从上面的全尺寸 `foil/rare.webp` 独立生成两张列表用图。它对整个画幅做一次 Lanczos3 缩放，保留边缘取样范围，沿用原来的相对坐标。编码使用无损 WebP，保留原图的 456 字节 sRGB ICC 配置。源图和两张输出均为单帧 RGB，圆角和遮罩仍由页面绘制。
+在不超过三倍的屏幕，详情根据卡面等级只取一份原始分辨率的素材。两份单图保持原尺寸及坐标，分别为 110450 与 116776 字节。两个等级都放大时，较双卡原图多一次请求及 5512 字节。更高密度屏幕的小卡和大图均使用 rare.webp，不再取单图。播放器按需使用 deal 和 rare，兼容旧页面的整图回退。
 
-| 资源 | 尺寸 | T4 和 T5 取样宽度 | 文件字节 | 相对全尺寸少传 |
-| --- | --- | --- | ---: | ---: |
-| rare.webp | 1122 × 1402 | 522 和 526 像素 | 221714 | — |
-| rare-2x.webp | 312 × 390 | 约 145 和 146 像素 | 95368 | 126346 字节（56.99%） |
-| rare-3x.webp | 468 × 585 | 约 218 和 219 像素 | 190756 | 30958 字节（13.96%） |
+使用与上文相同的本机 Go 环境运行。sides.go 按宏块重放解码决策，重建 T5 左侧边界所依赖的亮度和色度，保留目标卡的原始系数。每份只保证相应等级的窗口和四边至少 10 源像素与原图完全相同。不可将单图传给另一档卡面。
 
-合成核对图的最大宽度为 72 CSS 像素，2 倍与 3 倍屏幕分别需要 144、216 个物理像素。两个取样窗口都覆盖该宽度。节省量按只下载对应一张列表图计算。若之后又使用全尺寸图，首次访问需另计该图的字节。请保留全尺寸图，用于放大、动画及其它需要完整取样的场景。无损指编码前的缩放结果与解码后每个 RGB 样本相同。设备实际显示还受卡片尺寸、设备像素比、变换和浏览器采样影响。
+```sh
+python3 -B tools/card-art/sides.py foil/rare.webp foil --verify
+python3 -B tools/card-art/sides.py foil/rare.webp ./detail-check --go "$(command -v go)"
+cmp foil/rare-t4.webp ./detail-check/rare-t4.webp
+cmp foil/rare-t5.webp ./detail-check/rare-t5.webp
+```
 
-在 `packages/pulse` 下执行。脚本沿用现有 `.github/ci-tools` 安装中 Miniflare 依赖的 sharp，不联网，不参与生产构建或页面运行。生成时使用 Node 24、sharp 0.35.2、libvips 8.18.3、libwebp 1.6.0。
+## 小卡
+
+从原图的两个独立窗口各做一次 Lanczos3 缩放，左右并排。每档按最大的 72 × 100 CSS 像素生成，避免再次按小数坐标取样。颜色配置、文字、遮罩和圆角保留。仅指定的小卡容器使用这个布局。修改 CSS 卡宽或取样位置时，需要同时检查这些图。
+
+| 资源 | 单卡像素 | AVIF 字节 | WebP 字节 |
+| --- | --- | ---: | ---: |
+| rare-2x | 144 × 200 | 50640 | 84592 |
+| rare-3x | 216 × 300 | 97281 | 166692 |
+
+支持带类型的 image-set 时优先 AVIF，质量 98、4:4:4。WebP 无损保留缩放后的 RGB，作为旧引擎的兼容路径。AVIF 有编码误差，需在两种引擎复测边缘和颜色。大图不使用上述缩放文件。
+
+在 packages/pulse 下执行。脚本使用现有 .github/ci-tools 的 Miniflare 所依赖的 sharp，不联网。生成环境为 Node 24、sharp 0.35.2、libvips 8.18.3。
 
 ```sh
 node tools/card-art/compact.mjs --verify
 node tools/card-art/compact.mjs ./compact-check
-cmp foil/rare-2x.webp ./compact-check/rare-2x.webp
-cmp foil/rare-3x.webp ./compact-check/rare-3x.webp
 ```
 
-`--verify` 只读核对源图和随项目保存的图像字节摘要，并检查尺寸、通道、帧数、ICC 配置及缩放后全部 RGB 样本。重建需要一个尚不存在的输出目录。脚本先核对生成结果，再独占创建输出，避免覆盖现有图像。更换源图或编解码器时需重新核对生成结果和浏览器画面。
+脚本核对源和输出摘要、尺寸、通道、帧数、ICC、WebP 全部 RGB 样本及 AVIF 误差。重建需要一个尚不存在的输出目录。更换源图或编解码器时需重新核对生成结果和浏览器画面。

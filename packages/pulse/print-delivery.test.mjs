@@ -12,6 +12,7 @@ const {chromium,webkit}=createRequire(import.meta.url)('../../.github/ci-tools/n
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const files=await collectProductionPair();
 const printNames=['foil/deal.webp','foil/rare.webp'];
+const detailNames=['foil/rare-t4.webp','foil/rare-t5.webp'];
 const combined='foil/crystal.webp';
 const version=(f,name)=>name+'?v='+hash(f.get(name)).slice(0,16);
 const source=await readFile(new URL('./'+combined,import.meta.url));
@@ -36,6 +37,19 @@ test('both surfaces bind the same high-resolution artwork without any extra acco
       return f.get(key).length;
     });
     assert.ok(compact[0]<100000 && compact[1]<200000);
+    const modern=['foil/rare-2x.avif','foil/rare-3x.avif'].map(key=>{
+      assert.ok(css.includes('url('+version(f,key)+')'));
+      return f.get(key).length;
+    });
+    const detail=detailNames.map(key=>{
+      assert.ok(css.includes('url('+version(f,key)+')'));
+      assert.ok(f.get(key).equals(files.web.get(key)));
+      return f.get(key).length;
+    });
+    // Even after a first zoom, neither AVIF density may cost more
+    // than the original shared rare print. Check both zoom orders.
+    for(const image of modern)for(const tier of detail)assert.ok(image+tier<sizes[1]);
+    assert.ok(compact.every(bytes=>bytes<sizes[1]));
     if(name!=='mini')continue;
     // Match the local gzip-6 server, excluding HTTP framing and variable API replies.
     const start=['index.html','live.css','finish.css','live.js','mark.svg']
@@ -47,16 +61,16 @@ test('both surfaces bind the same high-resolution artwork without any extra acco
     // Include the vault and the entire action set, even when a list is short.
     // Measure a separate full-size request for people who open a large detail.
     const all=start+trade+stake+vault;
-    const list=compact.map(bytes=>all+bytes);
-    const enlarged=list.map(bytes=>bytes+sizes[1]);
+    const list=modern.map(bytes=>all+bytes);
+    const enlarged=list.map(bytes=>bytes+detail[1]);
     assert.ok(list.every(bytes=>bytes<579939));
-    t.diagnostic(JSON.stringify({list,enlarged}));
+    t.diagnostic(JSON.stringify({list,enlarged,compact,modern,detail}));
     t.diagnostic(JSON.stringify({start,trade:cards+trade,stake:cards+stake,both:cards+trade+stake,vault,sizes}));
     assert.ok(start<338511 && cards+trade+stake<579939 && vault<15000);
   }
 });
 
-for (const engine of [chromium,webkit]) test(engine.name()+' · the two delivery sheets retain every visible tier pixel at chip, deal and detail sizes', async t=>{
+for (const engine of [chromium,webkit]) test(engine.name()+' · the delivery sheets retain every visible tier pixel at chip, deal and detail sizes', async t=>{
   const f=files.mini;
   const host='https://cards.invalid/';
   const browser=await engine.launch();
@@ -93,21 +107,25 @@ for (const engine of [chromium,webkit]) test(engine.name()+' · the two delivery
       return scale.getImageData(0,0,scratch.width,scratch.height).data;
     }
     return cuts.map(([x,y,w,h],i)=>{
-      const a=sheets[0],b=sheets[i>=3?2:1];
+      const a=sheets[0],index=i>=3?i:1,b=sheets[index];
       // Include the original footer and ten pixels outside each crop for antialiasing.
       const size=[x-10,y-10,w+20,h+20];
       const pixels=a.getImageData(...size).data, copy=b.getImageData(...size).data;
+      if(i>=3){
+        const full=sheets[2].getImageData(...size).data;
+        if(!pixels.every((v,k)=>v===full[k]))throw Error('Film print differs from original');
+      }
       const rect=[x,y,w,h];
       const matches=widths.every((width,j)=>{
         const el=document.querySelectorAll('.pass-'+(i+1)+' .emblem')[j];
-        if(!getComputedStyle(el).backgroundImage.includes(names[i>=3?2:1]))return false;
+        if(!getComputedStyle(el).backgroundImage.includes(names[index]))return false;
         scratch.width=width;scratch.height=Math.round(width/.72);
         const left=render(a,rect),right=render(b,rect);
         return left.every((v,k)=>v===right[k]);
       });
       return [b.canvas.width,b.canvas.height,pixels.every((v,k)=>v===copy[k]),matches];
     });
-  },{names:[combined,...printNames].map(n=>version(f,n)),cuts:windows.slice(1),widths});
+  },{names:[combined,...printNames,...detailNames].map(n=>version(f,n)),cuts:windows.slice(1),widths});
   assert.deepEqual(check,faces.map(()=>[1122,1402,true,true]));
   t.diagnostic(JSON.stringify({widths,tiers:check.length}));
 });
