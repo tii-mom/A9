@@ -127,5 +127,22 @@ for (const engine of [chromium,webkit]) test(engine.name()+' · the delivery she
     });
   },{names:[combined,...printNames,...detailNames].map(n=>version(f,n)),cuts:windows.slice(1),widths});
   assert.deepEqual(check,faces.map(()=>[1122,1402,true,true]));
+  // A film receipt and its enlargement share the already decoded film's
+  // URL. A vault detail on the same page still uses its individual tier.
+  const prints=await p.evaluate(cards=>{
+    const images=[];
+    for(const group of ['realm-receipt','realm-inspect','detail-face']){
+      const root=document.createElement('div');
+      root.className=group;
+      root.innerHTML=cards.join('');
+      document.body.append(root);
+      images.push([...root.querySelectorAll('.emblem')].map(el=>
+        getComputedStyle(el).backgroundImage.match(/url\("([^"]+)"\)/)?.[1]));
+      root.remove();
+    }
+    return images;
+  },faces.slice(3));
+  const shared=[1,2].map(()=>host+version(f,printNames[1]));
+  assert.deepEqual(prints,[shared,shared,detailNames.map(name=>host+version(f,name))]);
   t.diagnostic(JSON.stringify({widths,tiers:check.length}));
 });

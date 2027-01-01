@@ -7,6 +7,9 @@
     --card-print:none still wins on closed and distant rows. */
  .pass-4{--card-print:var(--rare-print,url(foil/rare-t4.webp));--pair-view:var(--rare-left)}
  .pass-5{--card-print:var(--rare-print,url(foil/rare-t5.webp));--pair-view:var(--rare-right)}
+ /* The film already fetched this immutable print. Its receipt fan,
+    inventory and inspection dialog must share that same cache key. */
+ .realm-receipt,.realm-inspect{--rare-print:url(foil/rare.webp)}
  :root{--rare-3:url(foil/rare-3x.webp);--rare-2:url(foil/rare-2x.webp)}
  @supports (background-image:image-set(url(foil/rare-2x.avif) type("image/avif"))){
   :root{
