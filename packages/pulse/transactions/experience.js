@@ -572,9 +572,35 @@ function teamRewards(app,data) {
   if (grid.childElementCount) panel.append(el('h2','',data.skus.some(isBlind)?t('邀好友买秘境，得冲关卡','Earn cards from realm referrals'):t('邀好友购箱，得冲关卡','Earn cards from chest referrals')),grid,el('p','muted',rewardTerms()));
 }
 
+// A single optional stylesheet for the catalog. A slow or failed load never
+// gates the art, hit targets or checkout. Do not retain cards across routes.
+let realmMotion, realmView, realmPreference;
+function watchRealms(grid) {
+  if (!realmMotion) {
+    realmPreference ??= matchMedia('(prefers-reduced-motion:reduce)');
+    if (realmPreference.matches) {
+      realmPreference.onchange=()=>watchRealms(grid);
+      return;
+    }
+    realmPreference.onchange=null;
+    realmMotion=el('link',null);
+    realmMotion.rel='stylesheet';
+    realmMotion.href='./chests/motion.css';
+    realmMotion.onerror=()=>{ realmMotion.remove(); realmMotion=null; };
+    document.head.append(realmMotion);
+  }
+  if (globalThis.IntersectionObserver) {
+    realmView ??= new IntersectionObserver(entries=>{
+      for (const e of entries) e.target.toggleAttribute('data-away',!e.isIntersecting);
+    });
+    for (const card of grid.children) realmView.observe(card);
+  }
+}
+
 function mountOffers(app,data,openChest) {
   const grid = app.querySelector('.m-live .m-grid');
   if (!grid) { forgetSelection(); return; }
+  if (grid.classList.contains('blind-grid')) watchRealms(grid);
   // Direct login and a delayed cookie restore keep the original sheet mounted.
   const pending=me && document.querySelector('#modal[open] .realm-share[data-await-share]');
   if (pending) {
@@ -2449,6 +2475,8 @@ function captureDraft(app) {
 const tradePrompts = new WeakMap();
 const connectButton = () => btn(t('连接钱包','Connect wallet'),signIn,'primary');
 function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
+  realmView?.disconnect();
+  if (realmPreference) realmPreference.onchange=null;
   // Move a pending notice back out before the next view replaces its list.
   if (message.parentNode !== document.body) document.body.append(message);
   if (__A9_DIRECT_CHECKOUT_V1__) {

@@ -436,6 +436,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   const prune=transactionPruner([compiled,...actionModules.map(name=>files.get(name))].join('\n'),files.get('index.html'));
   const finish=prune(await compactStyle(await readFile(resolve(root,'transactions/visual/finish.css'),'utf8')));
   const fingerprint=createHash('sha256').update(finish).digest('hex').slice(0,16);
+  files.set('chests/motion.css',await compactStyle(await readFile(resolve(root,'chests/motion.css'),'utf8')));
   const versions = await versionAssets(files,styles,prune);
   versions['/finish.css']=fingerprint;
   files.set('finish.css',finish);
@@ -450,7 +451,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   }
   const [settings,handler]=workerParts(network,surface,versions,standalone?null:lightPaper);
   const worker=policy(settings)
-    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/finish.css","/wallet.js","/poster-art.js",'+filmPaths+(web?'"/tonconnect-manifest.json",':actionModules.map(name=>JSON.stringify('/'+name)+',').join('')))
+    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/finish.css","/chests/motion.css","/wallet.js","/poster-art.js",'+filmPaths+(web?'"/tonconnect-manifest.json",':actionModules.map(name=>JSON.stringify('/'+name)+',').join('')))
     .replace("object-src 'none'", "object-src 'none'; frame-ancestors "+(web?"'none'":"https://web.telegram.org https://*.telegram.org"));
   if(!worker.includes('"/wallet.js"') || !worker.includes('frame-ancestors') || !worker.includes(connect)) throw Error('Review Pages policy');
   const resultCode = await transform(handler,{format:'esm',minify:true,charset:'utf8',target:'es2022',

@@ -181,7 +181,7 @@ export function market(query = {}) {
   const view = history ? 'orders' : q.view;
   const tabs = [['chests', t('秘境', 'Realms')], ['trade', t('交易', 'Trade')], ['fusion', t('合成', 'Fusion')]];
   const [amount,unit] = tab === 'chests' ? [gram(),'GRAM'] : [wallet(),'A9'];
-  return `<section class="m-page${phoneLayout()?' m-phone':''}${compact ? ' m-compact' : ''}">
+  return `<section class="m-page m-demo${phoneLayout()?' m-phone':''}${compact ? ' m-compact' : ''}">
     <div class="m-top">
       <h1>${t('市场', 'Market')}</h1>
       ${choices(tabs, tab, '#/market?tab=', t('市场分类', 'Market categories'), 'm-tabs')}

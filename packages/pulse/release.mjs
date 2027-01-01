@@ -484,7 +484,7 @@ const demoPhone = [...demoMarket,...demoShell,...(
   // The live catalog, orders and limits use their own controls.
   'try-round get-pass quest-route progress-overview compact-price pool-fact time-progress ' +
   't9-switch starter-vault a9-receipts squad-self starter-turn catalog-terms box-choice box-stored ' +
-  'm-limit m-limit-note m-availability joint-quote over-limit'
+  'm-demo m-limit m-limit-note m-availability joint-quote over-limit'
 ).split(' ')];
 // Only js/live.js's public quest, squad and vault or testnet timing
 // templates create these classes. Keep each one if a client uses it again.
@@ -565,7 +565,7 @@ export async function versionAssets(files, cache = {}, prune = css => css) {
     versions['/'+name] = createHash('sha256').update(files.get(name)).digest('hex').slice(0,16);
   };
   for (const name of files.keys()) {
-    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|wallet\.js|poster-art\.js|(?:account|stake|vault)-actions\.js|greenpaper\/reader\.js)$/.test(name)) record(name);
+    if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|chests\/motion\.css|wallet\.js|poster-art\.js|(?:account|stake|vault)-actions\.js|greenpaper\/reader\.js)$/.test(name)) record(name);
   }
   // Keep external metadata and URLs with their own query strings untouched.
   const stamp = text => text.replace(/(url\(["']?|(?:src|srcset|href|data-art|data-rare)=["']|import\(["'])(\.\/|\/)?([\w./-]+)(?=["')])/g,

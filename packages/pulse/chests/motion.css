@@ -1,0 +1,135 @@
+/* The catalog already has a sky, metal reflection and an entrance. Only
+   move pre-painted light and the case carrier; the stage and type stay put. */
+@media (prefers-reduced-motion:no-preference){
+ .m-live .blind-grid .m-sku-info>b:after{transition:translate .19s ease}
+ #app .m-live .blind-grid .m-sku:enabled:is(:hover,:focus-visible) .m-sku-info>b:after{translate:2px}
+ .blind-grid [data-metal=bronze]{--lift:-3.4%;--period:4.4s;--lean:-.7deg}
+ .blind-grid [data-metal=diamond]{--lift:-4.4%;--period:5.3s;--lean:1deg;--drift:1.2%}
+ .blind-grid [data-metal=gold]{--lift:-4%;--period:3.85s;--lean:-1.2deg;--drift:1.65%}
+ .blind-grid [data-metal=legendary]{--lift:-5.1%;--period:5.95s;--lean:.55deg}
+ .blind-grid .m-sku:enabled .m-float{
+   position:relative;isolation:isolate;
+   animation:levitate var(--period) ease-in-out infinite
+ }
+ @keyframes levitate{
+   0%,100%{transform:translate(0,0) rotate(0)}
+   50%{transform:translate(var(--drift,0%),var(--lift)) rotate(var(--lean))}
+ }
+ .blind-grid .m-float:before,.blind-grid .m-float:after{
+   position:absolute;pointer-events:none;inset:0;z-index:-1
+ }
+ .m-live .blind-grid .m-sku:enabled .m-plinth:before{
+   mask:none;opacity:1
+ }
+
+ /* Pulse: a tight solar rim swells into a second softer pressure wave. */
+ #app .blind-grid .m-sku[data-metal=bronze]:enabled .m-plinth:before{
+   inset:-14% 0 -3%;
+   background:
+    radial-gradient(ellipse 14% 1.45% at 28% 18%,#fff,#ffe1aed4 12%,#ffad5488 37%,transparent),
+    radial-gradient(circle at 28% 18%,#fff 1%,#ffdda9 1.5%,#ff993d85 6%,transparent 16%),
+    radial-gradient(ellipse closest-side,transparent 66%,#ff6f2038 72%,#ffb34c9c 74%,#fffcda 76%,#ff9b45aa 78%,#f7421155 79%,transparent 89%),
+    radial-gradient(ellipse closest-side,transparent 85%,#ff9e5377 86%,transparent 87%);
+   animation:pressure 4.4s ease-out -1.2s infinite
+ }
+ @keyframes pressure{
+   0%,46%,100%{transform:scale(.82);opacity:0}
+   9%{opacity:.95}
+   42%{transform:scale(1.19);opacity:0}
+   53%{opacity:.7}
+   89%{transform:scale(1.14);opacity:0}
+ }
+
+ /* Resonance: counter-rotating photons trace the crossed blue lobes. */
+ #app .blind-grid .m-sku[data-metal=diamond]:enabled .m-plinth:before,
+ #app .blind-grid .m-sku[data-metal=diamond]:enabled .m-float:before{
+   content:"";inset:-18% -6% auto;aspect-ratio:1;
+   --plane:rotate(36deg) scaleY(.49);
+   background:
+    radial-gradient(ellipse 3% 6% at 6% 50%,white 22%,#dcffff 37%,transparent 87%),
+    radial-gradient(ellipse 9% 17% at 6% 50%,#fff,#6afaff99 36%,transparent),
+    radial-gradient(ellipse 6% 10% at 94% 50%,#fff 6%,#78eeff99 22%,transparent),
+    radial-gradient(closest-side,transparent 80%,#79daff49 85%,#d4ffffde 88%,#42b2ff69 91%,transparent 96%);
+   animation:revolve 4.95s linear -1.7s infinite
+ }
+ #app .blind-grid .m-sku[data-metal=diamond]:enabled .m-float:before{
+   --plane:rotate(-36deg) scaleY(.49);animation-direction:reverse;animation-delay:-1.47s
+ }
+ @keyframes revolve{
+   from{transform:var(--plane) rotate(0turn)}
+   to{transform:var(--plane) rotate(1turn)}
+ }
+
+ /* Shift: offset star trails on the same rising diagonal as the gold blades. */
+ #app .blind-grid .m-sku[data-metal=gold]:enabled .m-plinth:before,
+ #app .blind-grid .m-sku[data-metal=gold]:enabled .m-float:before{
+   content:"";inset:37% 14% auto;height:22%;
+   --lane:-89%;
+   background:
+     radial-gradient(ellipse 20% 3% at 82% 50%,#fff,transparent),
+     radial-gradient(ellipse 12% 34% at 82% 50%,#fffefa 5%,#ffffafaa 21%,#ffbd4f66 43%,transparent),
+     radial-gradient(ellipse 41% 6% at 48% 50%,#fffdf2,#ffefb299 62%,transparent),
+     radial-gradient(ellipse 29% 2.8% at 31% 21%,#fff5b4,transparent),
+     radial-gradient(ellipse 21% 4% at 51% 76%,#fff7c2,transparent);
+   animation:warp 3.85s cubic-bezier(.36,.04,.63,.93) -.36s infinite
+ }
+ #app .blind-grid .m-sku[data-metal=gold]:enabled .m-float:before{--lane:99%;animation-delay:-2.25s}
+ @keyframes warp{
+   0%,46%,100%{transform:rotate(-41deg) translate(-97%,var(--lane));opacity:0}
+   11%,24%{opacity:1}
+   39%{transform:rotate(-41deg) translate(57%,var(--lane));opacity:0}
+ }
+
+ /* Singularity: a luminous accretion disc behind the case, hot particles
+    in its outer orbit and a much narrower arc on the visible near side. */
+ #app .blind-grid .m-sku[data-metal=legendary]:enabled .m-plinth:before{
+   inset:-13% 1% auto;aspect-ratio:1;
+   --plane:scaleY(.98);
+   background:
+    radial-gradient(ellipse 5% 10% at 50% 13%,#fff 3%,#a3fff4 10%,#3bffcca3 31%,transparent),
+    radial-gradient(ellipse 7% 12% at 50% 87%,#f5ffff 5%,#91ffcda3 21%,transparent),
+    repeating-conic-gradient(from 8deg,transparent 0deg 45deg,#59ffbb59 77deg,#ccfff9 145deg,#fff 171deg,transparent 180deg);
+   mask:radial-gradient(closest-side,transparent 55%,#0004 64%,transparent 65%,#0007 71%,#000 73% 74%,#0005 79%,transparent 84%,#000a 85%,transparent 86%);
+   animation:revolve 8.8s linear -1.4s infinite
+ }
+ #app .blind-grid .m-sku[data-metal=legendary]:enabled .m-float:before{
+   content:"";inset:-13% 0 auto;aspect-ratio:1;
+   --plane:scaleY(.94);
+   background:
+    radial-gradient(ellipse 8% .7% at 19% 20%,#effffd,transparent),
+    radial-gradient(ellipse .8% 7% at 19% 20%,white,transparent),
+    radial-gradient(circle at 19% 20%,#fff 1%,#7bffea 1.8%,#22ffb959 4%,transparent 10%),
+    radial-gradient(circle at 14% 35%,white .29%,transparent 1.25%),
+    radial-gradient(circle at 20% 41%,#94ffe3 .67%,transparent 1%),
+    radial-gradient(circle at 67% 10%,white .29%,transparent 1.25%),
+    radial-gradient(circle at 50% 11%,white .49%,transparent 1.48%),
+    radial-gradient(circle at 80% 79%,white .8%,#4dffb685 1.8%,transparent 6%),
+    radial-gradient(circle at 88% 66%,white .24%,transparent 1.1%),
+    radial-gradient(circle at 78% 68%,#acffda .42%,transparent .87%);
+   animation:revolve 12.6s linear reverse infinite
+ }
+ #app .blind-grid .m-sku[data-metal=legendary]:enabled .m-float:after{
+   content:"";z-index:1;inset:0 -2% auto;aspect-ratio:1;
+   --lens:rotate(-12deg) scaleY(.34);
+   background:
+     radial-gradient(ellipse 4% 15% at 93% 50%,white 9%,#cbfff3 32%,transparent 70%),
+     radial-gradient(ellipse 12% 29% at 93% 50%,#ebfffc,#40ffd697 31%,transparent 83%),
+     conic-gradient(from 9deg,transparent 6deg,#51ffb590 33deg,#8affdf 60deg,white 81deg,transparent 85deg);
+   mask:radial-gradient(closest-side,transparent 63%,#0002 69%,#0009 74%,#0002 79%,#000a 83%,#000 86% 88%,#0007 93%,transparent);
+   animation:transit 5.95s linear -.20s infinite
+ }
+ @keyframes transit{
+   0%,5%,57%,100%{opacity:0}
+   16%,43%{opacity:1}
+   50%{opacity:.7}
+   from{transform:var(--lens) rotate(0turn)}
+   to{transform:var(--lens) rotate(1turn)}
+ }
+ /* Pause without rewinding; include the previous entry and reflection. */
+ body:has(dialog[open],[data-a9-film]) .blind-grid,
+ .blind-grid .m-sku[data-away]{--run:paused}
+ .blind-grid .m-sku .m-float,.blind-grid .m-sku .m-float:before,
+ .blind-grid .m-sku .m-float:after,.blind-grid .m-sku .m-plinth:before,
+ .blind-grid .m-sku .m-chest-art,.blind-grid .m-sku .m-chest-art:after,
+ .blind-grid .m-sku .podium{animation-play-state:var(--run,running)!important}
+}

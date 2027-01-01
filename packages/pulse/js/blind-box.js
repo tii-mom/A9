@@ -134,7 +134,7 @@ export function blindCard(sku,t) {
   const title=t(sku.zh,sku.en).replace(/(?:秘境| Realm)$/,'');
   const price=sku.priceNano==null?sku.priceGram:raw(sku.priceNano);
   return `<strong class="m-title">${title}</strong>
-    <span class="m-plinth" aria-hidden="true"><span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${sku.tier}"></span></span>
+    <span class="m-plinth" aria-hidden="true"><span class="m-float"><span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${sku.tier}"></span></span></span>
     <span class="m-sku-info">
       <b>${price} <small>GRAM</small></b>
       <span class="blind-high">${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} A9</span>

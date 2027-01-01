@@ -607,7 +607,7 @@ async function checkTransactionStyles(files, html, surface, version, worker, sta
   const expected = audit(layers,transactionShellStyles(layers,client,true),demo+'\n'+previews.join(' '));
   assert.ok(layers.length - expected.length > 13000);
   const sheets = [...files.keys()].filter(name => name.endsWith('.css'));
-  assert.deepEqual(sheets.sort(), ['finish.css','greenpaper/reader.css','legal.css','live.css']);
+  assert.deepEqual(sheets.sort(), ['chests/motion.css','finish.css','greenpaper/reader.css','legal.css','live.css']);
   const links = page => [...page.matchAll(/<link rel="stylesheet"(?: data-finish)? href="([^"]+)">/g)].map(m=>m[1]);
   assert.deepEqual(links(html), ['./live.css?v='+version('live.css'),'./finish.css?v='+version('finish.css')]);
   const entry=String(files.get('live.js'))+(files.get('account-actions.js')||'')+(files.get('stake-actions.js')||'')+(files.get('vault-actions.js')||'');
