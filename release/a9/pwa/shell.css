@@ -20,3 +20,12 @@ html[data-pwa-offline] :is(.btn.primary,[data-connect]){opacity:.55}
  #header .tools .pwa-peer{min-width:36px}
  #mast .shell{gap:5px}
 }
+/* A non-empty offline/update notice consumes one or two extra lines.
+   Preserve the tap targets and tighten only the space around the cards. */
+@media(max-width:760px){
+ .pwa-notice:not(:empty) ~ #app .plan-body{--plan-trim:6px}
+ .pwa-notice:not(:empty) ~ #app .plan-heading{margin-block:3px 8px}
+ .pwa-notice:not(:empty) ~ #app .plan-actions{margin-top:5px}
+ .pwa-notice:not(:empty) ~ #app .plan-bill{padding-block:6px}
+ .pwa-notice:not(:empty) ~ #app .plan-saved .plan-top{margin-bottom:4px}
+}

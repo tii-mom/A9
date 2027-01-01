@@ -95,7 +95,7 @@ cea4b0387308a9ba6ad7e1771c9bbd33b2e41a609c000c80e7f94137d929b1ee  publish/A9-fir
 a74ce40165da16c9797dc2b0d7dd48008179d6f1483136d65a60fae11e6046e6  publish/A9-first/pwa/peer.js
 fe26c16083075448c1f223fa6d32ea982a247d547e2e5e95655d85cb7c96f646  publish/A9-first/pwa/push.mjs
 1adab69e30e437da6f90fbb9ea21088a13feb12bf1fc7f6404e013a14d19aa6a  publish/A9-first/pwa/retry.js
-cd801c034e855c9a9fbe13064e1db3a09674cbbe82472fc7dd41a25c60a1fc9e  publish/A9-first/pwa/shell.css
+1b80b80ee70d0036f46aced22a58a447c47423232fa99d085b82bb145ad4a501  publish/A9-first/pwa/shell.css
 119b1317939e21800d586d0c4ed6c97d5db4bc19888d79088eaf93f4187b3826  publish/A9-first/realm-clips/v10-pulse-12500-100-t3x1.mp4
 f83c5db93aae58971e0b4c0dc46248d162d52c8571428bb80a1a68610a9a1500  publish/A9-first/realm-clips/v10-pulse-2000-2500-t2x2.mp4
 a3981c09c9810bb6d07225ced8de47ed6d2f3982bd541cfe6aa3f075a1edb311  publish/A9-first/realm-clips/v10-pulse-2500-5000-t2x3.mp4
@@ -130,7 +130,7 @@ ae26a847d5eb0fc74500106836bdbd9d5723efb2e296cdc6c53510b6dfce4b77  publish/A9-fir
 9b922664ee7f19cbd1a240199ce9a20b17fa4c092a416f07077cdff1d48b8b50  publish/A9-first/share/a9-9b922664ee7f-1200x630.png
 9b922664ee7f19cbd1a240199ce9a20b17fa4c092a416f07077cdff1d48b8b50  publish/A9-first/share/a9-mainnet-1200x630.png
 441511eded61cdf6ac5034228c7ca06830fd28e225d8f197e8d7848abf75b8ea  publish/A9-first/sitemap.xml
-382d84ef015f31ea7a0c7f6a1cb62203ebcf761e254f6746329e7f35c437f191  publish/A9-first/sw.js
+6a5a4189c92182974e582f2e7b7e89310aff91a6333e6ecef0497f76cd02dcdd  publish/A9-first/sw.js
 361a9d84c42675c92949ad42247d833ba088470b077458d9027c11a61ec65d03  publish/A9-first/terms.html
 ce54b6d76a2f7a8d8054b2257c5db8ca73c27c125cc8dfb4a0a8c0acc24b2950  publish/A9-first/tonconnect-manifest.json
 4a74c18fcbe442f1f414a546644ae09ae8d372c1bdc7e6d6387bd6456325ac9d  publish/A9-first/wallet.js
