@@ -225,7 +225,8 @@ test('new and cached clients see only their catalog, invalid realms cannot mask 
   const valid=await loadPublicData();
   assert.equal(valid.roundId,2);
   assert.equal(valid.skus.length,4);
-  assert.equal(valid.legacySkus.length,10);
+  assert.equal(valid.legacySkus.length,14);
+  assert.equal(valid.legacySkus.filter(s=>!s.skuId.endsWith('2')).length,10);
   assert.deepEqual(valid.config.chestMall.skus, mall.realmSkus);
   assert.deepEqual(valid.skus.map(s=>s.zh),['脉冲秘境','共振秘境','跃迁秘境','奇点秘境']);
   for (const change of [

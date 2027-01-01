@@ -1706,7 +1706,7 @@ export default {
             maxOrderTon: BigInt(env.A9_PRESALE_MAX_ORDER_TON || '500'),
             defaultQuotaTon: env.A9_PRESALE_DEFAULT_QUOTA_TON ? BigInt(env.A9_PRESALE_DEFAULT_QUOTA_TON) : null,
             open: env.A9_PRESALE_OPEN === '1',
-            chestRewardVersion: env.A9_CHEST_REWARD_VERSION,
+            chestRewardVersion: env.A9_CHEST_REWARD_VERSION, realmEdition: env.A9_REALM_EDITION,
             bronzeLaunchOnly: env.A9_BRONZE_LAUNCH_ONLY === '1',
             deliveryFeeNano: env.A9_PRESALE_DELIVERY_FEE_NANO || undefined,
             refundFeeNano: env.A9_PRESALE_REFUND_FEE_NANO || undefined,
@@ -1832,7 +1832,7 @@ export default {
           if (!present.has('d1_migrations')) {
             missingMigrations.push('MIGRATION_TRACKING_MISSING');
           } else if (isV175Protocol(env.A9_PROTOCOL_VERSION)) {
-            missingMigrations.push(...await checkStandaloneD1(env.DB, {jointCandidate: env.A9_D1_JOINT_REHEARSAL === '1',businessNetwork:businessNetwork(env)}));
+            missingMigrations.push(...await checkStandaloneD1(env.DB, {jointCandidate: env.A9_D1_JOINT_REHEARSAL === '1',businessNetwork:businessNetwork(env),requireV11:env.A9_REALM_EDITION==='v11'}));
           } else {
             const migrationRecords = [
               ['0032_reconcile_genesis_card_counts.sql', '0032'],

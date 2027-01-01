@@ -37,7 +37,9 @@ const scale = 1_000_000_000n;
 // amount alone. The expanded tiers pin a one-based ID as well, even when a
 // particular amount is currently unique within the tier.
 export const REALM_V10_SKUS = Object.freeze(['chest_v3_resonance','chest_v3_shift','chest_v3_prism']);
-export const hasRewardIds = skuId => REALM_V10_SKUS.includes(skuId);
+// The price and wire format stay the same. SKU + reward_id pin the exact edition.
+export const REALM_S53_SKUS = Object.freeze(['chest_v3_pulse2','chest_v3_resonance2','chest_v3_shift2','chest_v3_prism2']);
+export const hasRewardIds = skuId => REALM_V10_SKUS.includes(skuId) || REALM_S53_SKUS.includes(skuId);
 function blindTier(tier, zh, en, priceGram, referral, rows, skuId = 'chest_v3_' + tier) {
   let last = 0;
   const identified = hasRewardIds(skuId);
@@ -113,8 +115,27 @@ const expanded = [originalTiers[1],originalTiers[2],singularity].map((pack,i) =>
   return blindTier(pack.tier,pack.zh,pack.en,pack.priceGram,referral,rows,REALM_V10_SKUS[i]);
 });
 export const BLIND_CHEST_TIERS = Object.freeze([originalTiers[0],...expanded]);
-export const BLIND_CHEST_HISTORY = Object.freeze([...originalTiers,singularity,...expanded]);
-export const vaultCardSlots = skuId => skuId===SINGULARITY_SKU || skuId===REALM_V10_SKUS[2] ? 33 : 32;
+// Preserve all prior weights, splits, card order and referrals. Never change a sealed row.
+const nextAmounts = [
+  [500,550,600,750,5000],
+  [2500,2800,3250,5000,12500,12500],
+  [12500,13500,15000,20000,30000,55000,55000],
+  [25000,26000,29000,33000,50000,50000,100000],
+];
+export const REALM_S53_TIERS = Object.freeze(BLIND_CHEST_TIERS.map((pack,i)=>{
+  const counts = cards=>Object.fromEntries(cards.map(({tier,count})=>[tier,count]));
+  const rows = pack.blindRewards.map(({weightBps,cards},j)=>{
+    const amount = nextAmounts[i][j], drops = counts(cards);
+    if (i===0 && !drops.T1) drops.T1=1;
+    if (i===2 && j===2) drops.T2=1;
+    if (!Object.keys(drops).some(k=>10**(Number(k[1])+1)<=amount)) throw Error('Unusable realm reward');
+    return [weightBps,amount,drops];
+  });
+  return blindTier(pack.tier,pack.zh,pack.en,pack.priceGram,counts(pack.referralCards),rows,REALM_S53_SKUS[i]);
+}));
+export const V10_HISTORY = Object.freeze([...originalTiers,singularity,...expanded]);
+export const BLIND_CHEST_HISTORY = Object.freeze([...V10_HISTORY,...REALM_S53_TIERS]);
+export const vaultCardSlots = skuId => skuId===SINGULARITY_SKU || skuId===REALM_V10_SKUS[2] || skuId===REALM_S53_SKUS[3] ? 33 : 32;
 
 export function blindChestSpec(skuId) {
   return BLIND_CHEST_HISTORY.find(pack => pack.skuId === skuId) ?? null;

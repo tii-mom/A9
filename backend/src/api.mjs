@@ -1,6 +1,6 @@
 import {approveT9,t9Entry,myStarter} from './t9-consent.mjs';
 import {handleT9Reward} from './routes/t9-reward.mjs';
-import { BLIND_CHEST_TIERS, hasRewardIds, SINGULARITY_SKU } from './paid-chest-rewards.mjs';
+import { REALM_S53_SKUS, BLIND_CHEST_TIERS, hasRewardIds, SINGULARITY_SKU } from './paid-chest-rewards.mjs';
 import { healthSummary } from './health-summary.mjs';
 import { protectOrdinary, ordinaryRunnerReady } from './ordinary-checkout-guard.mjs';
 import { mainnetMenu, isMainnetPrivate, shortcut } from './mainnet-bot-menu.mjs';
@@ -371,7 +371,7 @@ function resolveTicketRoundRange(query = {}, stateStore = null) {
   return { fromRound, toRound, currentRoundId, roundIds };
 }
 
-async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n, hardStopA9Raw = null, blindBox = false, vault = false, prism = false, realms = false } = {}) {
+async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n, hardStopA9Raw = null, blindBox = false, vault = false, prism = false, realms = false, v11 = false } = {}) {
   if (env?.A9_REQUIRE_RUNNER_HEARTBEAT !== '1') return { ok: true };
   if (typeof runnerHeartbeatReader !== 'function') {
     return { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'runner heartbeat reader unavailable' };
@@ -402,7 +402,7 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
     let stop = check.reason === 'STATUS_NOT_OK'
       ? { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'payout runner reported a non-ok status' }
       : null;
-    if (blindBox && expectedNetwork === 'mainnet' && (meta?.blindBoxV3 !== true || (realms && meta?.realmRewardsV10 !== true) || ((prism || realms) && meta?.singularityT5 !== true) || (vault && meta?.blindBoxVaultV1 !== true))) {
+    if (blindBox && expectedNetwork === 'mainnet' && (meta?.blindBoxV3 !== true || (v11 && meta?.realmRewardsV11 !== true) || (realms && meta?.realmRewardsV10 !== true) || ((prism || realms) && meta?.singularityT5 !== true) || (vault && meta?.blindBoxVaultV1 !== true))) {
       stop = { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: '秘境发货服务尚未就绪' };
     } else if (inv?.ok === false) {
       const low = ['LOW_GRAM_GAS', 'LOW_A9_INVENTORY', 'LOW_INVENTORY', 'A9_BELOW_MIN_THRESHOLD', 'GRAM_BELOW_MIN_THRESHOLD'].includes(inv.reason);
@@ -716,7 +716,7 @@ export function createApiRouter({
       }
       const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec, {
         flow: 'presale',
-        blindBox, prism:body?.skuId===SINGULARITY_SKU, realms:hasRewardIds(body?.skuId), vault: blindBox && body?.quantity !== undefined, requiredA9Raw,
+        blindBox, prism:body?.skuId===SINGULARITY_SKU, realms:hasRewardIds(body?.skuId), v11:REALM_S53_SKUS.includes(body?.skuId), vault: blindBox && body?.quantity !== undefined, requiredA9Raw,
         minGramNano: BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'),
         hardStopA9Raw: hardStop.value,
       });
@@ -943,7 +943,7 @@ export function createApiRouter({
           base.estimatedTargetPriceUsdE8 = (p0 * multiplier / 10000n).toString();
         }
         const bronzeLaunchOnly = env.A9_BRONZE_LAUNCH_ONLY === '1' || presaleEngine?.bronzeLaunchOnly === true;
-        const activeCatalog = presaleEngine?.catalog ?? getChestCatalog(env.A9_CHEST_REWARD_VERSION);
+        const activeCatalog = presaleEngine?.catalog ?? getChestCatalog(env.A9_CHEST_REWARD_VERSION,env.A9_REALM_EDITION);
         const activeSkus = Object.values(activeCatalog);
         const blind = Boolean(activeSkus[0].blindRewards);
         const allowedSkus = bronzeLaunchOnly ? [activeSkus[0].skuId] : Object.keys(activeCatalog);
@@ -1352,7 +1352,7 @@ export function createApiRouter({
             buttonUrl = `https://t.me/${botHandle}?startapp=${encodeURIComponent(`round_${curId}`)}`;
           }
         } else if (command === 'market') {
-          const odds = BLIND_CHEST_TIERS.map(pack => {
+          const odds = (blindShop && presaleEngine?.catalog ? Object.values(presaleEngine.catalog) : BLIND_CHEST_TIERS).map(pack => {
             const bps = pack.blindRewards.reduce((n,r) =>
               n + (r.cards.some(c=>c.tier==='T5') ? r.weightBps : 0), 0);
             return (isEn ? pack.en.replace(/ Realm$/, '') : pack.zh.replace(/秘境$/, '')) + ' ' + bps/100 + '%';

@@ -1,6 +1,6 @@
 import {firstSnapshot} from './first-clock.js';
 import {isBlind} from './blind-box.js';
-import {BLIND_CHEST_TIERS,BLIND_CHEST_VERSION} from '../../../backend/src/paid-chest-rewards.mjs';
+import {REALM_S53_SKUS,BLIND_CHEST_TIERS,BLIND_CHEST_VERSION} from '../../../backend/src/paid-chest-rewards.mjs';
 // Public reads only. Amounts use A9 raw units, GRAM nano or USD E8. Dates use milliseconds.
 const terminal = new Set(['SUCCEEDED', 'FAILED_PERMANENT', 'TECHNICAL_ABORTED']);
 const minimumHits = 8;
@@ -109,7 +109,7 @@ function readShop(config) {
     if (versioned || mall.chestRewardVersion === BLIND_CHEST_VERSION || skus.some(isBlind)) {
       // A pre-release V3 server may still use the original skus field.
       requireField(skus.length === BLIND_CHEST_TIERS.length && skus.every(isBlind) &&
-        BLIND_CHEST_TIERS.every(pack=>skus.some(s=>s.skuId===pack.skuId)), 'INVALID_CATALOG');
+        [BLIND_CHEST_TIERS.map(p=>p.skuId),REALM_S53_SKUS].some(ids=>ids.every(id=>skus.some(s=>s.skuId===id))), 'INVALID_CATALOG');
     }
     if (versioned) {
       requireField(Array.isArray(mall.skus) && mall.skus.length === 0 &&

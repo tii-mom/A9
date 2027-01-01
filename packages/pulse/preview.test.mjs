@@ -198,7 +198,7 @@ test('the demo ledger reconciles all actions, in both currencies, once',async()=
   const ticket=db.demoBuildVaultTickets(state)[0];
   db.demoFundsClaim(state,ticket.ticketAddress,ticket.asOf);
   db.demoFundsClaim(state,ticket.ticketAddress,ticket.asOf);
-  db.demoBuyChest(state,'chest_v3_resonance');
+  db.demoBuyChest(state,'chest_v3_resonance2');
   db.demoBuyQuestCardListing('qcl_demo_1',state);
   db.demoFuseQuestCards(state,cards.slice(1,11));
   assert.deepEqual(state.movements.map(m=>m.kind),['fuse','buy','chest','claim','exit','stake']);
@@ -355,7 +355,7 @@ test('rare serials advance separately and survive transfer, listing and cancella
   t.mock.method(Math,'random',()=>0);
   state.user.tonBalance='100000000.000000001';
   t.mock.method(crypto,'getRandomValues',a=>a.fill(9999));
-  const order=db.demoBuyChest(state,'chest_v3_prism',1);
+  const order=db.demoBuyChest(state,'chest_v3_prism2',1);
   const {issuedCards}=db.demoOpenBoxes(state,order.boxes);
   assert.equal(db.demoParseA9ToRaw(state.user.tonBalance),99999899950000001n);
   assert.deepEqual(issuedCards.map(c=>[c.tier,c.serialNo]),[

@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
 import {readFile,mkdir} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
-import {BLIND_CHEST_TIERS,BLIND_CHEST_HISTORY} from '../../../backend/src/paid-chest-rewards.mjs';
+import {BLIND_CHEST_TIERS,BLIND_CHEST_HISTORY,REALM_S53_TIERS} from '../../../backend/src/paid-chest-rewards.mjs';
 
 const {chromium,webkit}=createRequire(import.meta.url)('../../../.github/ci-tools/node_modules/playwright');
 const rows=BLIND_CHEST_TIERS.flatMap(pack=>pack.blindRewards.map(row=>({skuId:pack.skuId,...row})));
@@ -698,10 +698,21 @@ for(const engine of [chromium,webkit])test(engine.name()+' full-height T5 flash,
   }
 });
 
-test('all retired SKUs keep their original reward table and exact replay totals',async t=>{
+test('Pulse opening shows the right cap on V11 and V10 replays, including on a switch back',async t=>{
+  const {begin,draw,click,complete}=await player(t);
+  for(const [pack,cap,wrong] of [[REALM_S53_TIERS[0],'5,000','12,500'],[BLIND_CHEST_TIERS[0],'12,500','5,000']]){
+    await begin('reveal',{items:[{skuId:pack.skuId,...pack.blindRewards[0]}],lang:'zh',replay:true});
+    const early=await draw(320);
+    assert(early.includes('最高 '+cap+' A9') && !early.includes('最高 '+wrong+' A9'),JSON.stringify(early));
+    await draw(2600);await click('[data-all]');await draw(14000);
+    await click('[data-cue]');await complete('done');
+  }
+});
+
+test('V11 additions and retired SKUs keep their original reward table and exact replay totals',async t=>{
   const {page,begin,draw,click,complete}=await player(t);
   const archived=BLIND_CHEST_HISTORY.filter(pack=>!BLIND_CHEST_TIERS.some(current=>current.skuId===pack.skuId));
-  assert.equal(archived.length,4);
+  assert.equal(archived.length,8);
   for(const pack of archived){
     for(const row of pack.blindRewards){
       const item={skuId:pack.skuId,...row};

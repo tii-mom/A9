@@ -125,6 +125,9 @@ async function render(name,{skuId,reward}){
       await send(frame);
       if(!final)continue;
       assert(labels.includes('+'+(BigInt(reward.a9Raw)/1000000000n).toLocaleString('en-US')),name+' A9 mismatch');
+      if(skuId==='chest_v3_pulse2'){
+        assert(labels.includes('最高 5,000 A9')&&!labels.includes('最高 12,500 A9'),name+' V11 cap');
+      }
       for(const {tier} of reward.cards)assert(labels.includes(tier),name+' missing '+tier);
       assert.equal(labels.includes('T5'),reward.cards.some(c=>c.tier==='T5'),name);
       end=i+1;

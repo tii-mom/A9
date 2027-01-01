@@ -244,7 +244,7 @@ export function reserveCoverage(hotGramNano, reserveNano) {
 export function buildReserveSuggestionTable({ env = {}, config = null } = {}) {
   const cfg = config || resolveRefundReserveConfig(env);
   const tiers = [];
-  for (const [skuId, sku] of Object.entries(getChestCatalog(env.A9_CHEST_REWARD_VERSION))) {
+  for (const [skuId, sku] of Object.entries(getChestCatalog(env.A9_CHEST_REWARD_VERSION,env.A9_REALM_EDITION))) {
     const priceNano = BigInt(sku.priceNano);
     const deliveryFeeNano = BigInt(sku.deliveryFeeNano);
     const totalPayNano = priceNano + deliveryFeeNano;

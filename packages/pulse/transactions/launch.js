@@ -186,7 +186,7 @@ export function buildInviteLinks({code, botHandle} = {}) {
 // Use a single Telegram-safe start parameter. Only the six-character referral
 // is sent to attribution. Chest targets never enter the sign-in or payment payload.
 const chestPattern = /^ch_[0-9a-f]{12}$/;
-const skuPattern = /^chest_(?:v3_(?:bronze|diamond|gold|legendary|singularity|resonance|shift|prism)|bronze|silver|gold|platinum|diamond|legendary)$/;
+const skuPattern = /^chest_(?:v3_(?:bronze|diamond|gold|legendary|singularity|resonance|shift|prism|pulse2|resonance2|shift2|prism2)|bronze|silver|gold|platinum|diamond|legendary)$/;
 const codePattern = /^[A-Za-z0-9]{6}$/;
 export function chestLink({surface,code,chestId,skuId} = {}) {
   if (!['web','mini'].includes(surface) || !codePattern.test(text(code)) ||

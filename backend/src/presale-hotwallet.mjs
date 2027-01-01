@@ -559,7 +559,7 @@ export class PresaleEngine {
     totalCapA9Raw = 200_000_000n * A9_RAW,
     open = false,
     bronzeLaunchOnly = false,
-    chestRewardVersion: rewardVersion = FIXED_CHEST_VERSION,
+    chestRewardVersion: rewardVersion = FIXED_CHEST_VERSION, realmEdition,
     promoEngine = null,
     socialStore = null,
     identityStore = null,
@@ -591,7 +591,7 @@ export class PresaleEngine {
     this.requireInventorySnapshot = this.gasOnly || Boolean(requireInventorySnapshot);
     this.rateA9PerTon = BigInt(rateA9PerTon);
     this.chestRewardVersion = rewardVersion;
-    this.catalog = getChestCatalog(rewardVersion);
+    this.catalog = getChestCatalog(rewardVersion,realmEdition);
     this.launchSkuId = Object.keys(this.catalog)[0];
     this.minOrderNano = toUnits(minOrderTon, 'minOrderTon');
     this.maxOrderNano = toUnits(maxOrderTon, 'maxOrderTon');

@@ -254,6 +254,7 @@ export function buildReadiness({
       roles: ['payout_daemon'], expectedNetwork: network, nowSec, maxAgeSec,
     })).filter(h => h.ok || h.reason === 'STATUS_NOT_OK');
     if (!heartbeatOk || runners.some(h=>h.meta?.singularityT5 !== true)) publicBlockers.push('SINGULARITY_T5_RUNNER_UNAVAILABLE');
+    if (env.A9_REALM_EDITION==='v11' && (!heartbeatOk || runners.some(h=>h.meta?.realmRewardsV11 !== true))) publicBlockers.push('REALM_V11_RUNNER_UNAVAILABLE');
     if (!heartbeatOk || runners.some(h=>h.meta?.realmRewardsV10 !== true)) publicBlockers.push('REALM_V10_RUNNER_UNAVAILABLE');
     if (!heartbeatOk || runners.some(h=>h.meta?.blindBoxVaultV1 !== true)) publicBlockers.push('BLIND_BOX_VAULT_RUNNER_UNAVAILABLE');
     if (!heartbeatOk || runners.some(h => h.meta?.blindBoxV3 !== true)) publicBlockers.push('BLIND_BOX_RUNNER_UNAVAILABLE');

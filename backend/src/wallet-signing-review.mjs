@@ -1,6 +1,6 @@
 import { blindBoxRunnerSql, protectOrdinary, ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import {formatTonAddress} from './vendor/ton-address.js';
-import { directManifest, directSchemaCheck } from './direct-schema.mjs';
+import { directManifest, directSchemaCheck } from './v175/realm-revision.mjs';
 import { normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
 import { liveFundsAllows } from './live-funds.mjs';
 import { ALL_CHEST_CATALOG as CHEST_MALL_CATALOG, CHEST_REFUND_GAS_NANO } from './chest-engine.mjs';

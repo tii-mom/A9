@@ -1,8 +1,9 @@
+import {realmDDL,priorCatalog} from './realm-revision.mjs';
 import {profiles} from './business-profiles.mjs';
 import {catalogQuery,normalizeCatalog,catalogDigest,checkStandaloneSeeds} from './d1-catalog.mjs';
 export const businessVersion='0013_business.sql';
 export const businessNetwork=env=>env.A9_BUSINESS_VERSION==='S53-v1' && ['mainnet','testnet'].includes(env.A9_NETWORK) ? env.A9_NETWORK : null;
-export async function checkBusiness(db,network){
+export async function checkBusiness(db,network,requireV11=false){
  try{
   const {results}=await db.prepare(catalogQuery).all();
   // Only the exact Wrangler metadata definitions read from the operating D1.
@@ -12,7 +13,9 @@ export async function checkBusiness(db,network){
     ddl(r)==='CREATE TABLE _cf_KV ( key TEXT PRIMARY KEY, value BLOB ) WITHOUT ROWID')).map(r=>
     r.type==='table'&&r.name==='d1_migrations'&&ddl(r)==='CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)'
      ?{...r,sql:'CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT UNIQUE)'}:r),{jointCandidate:true});
-  if(!profiles[network]?.catalogs.includes(await catalogDigest(catalog)))return ['BUSINESS_SCHEMA'];
+  const prior=priorCatalog(catalog,requireV11);
+  if(!prior || await catalogDigest(realmDDL)!=='775c226ec24ab197fdbc3901f5d5081da52172dbabbb6befb2489232fdcaec01' ||
+     !profiles[network]?.catalogs.includes(await catalogDigest(prior)))return ['BUSINESS_SCHEMA'];
   const issues=await checkStandaloneSeeds(db);
   const row=await db.prepare(`SELECT network,
      EXISTS(SELECT 1 FROM p3_order_audit) AS orders,

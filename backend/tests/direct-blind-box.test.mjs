@@ -4,7 +4,7 @@ import { guardedCheckout } from './helpers/direct-checkout.mjs';
 import { privateClient, friendlyWallet } from '../../packages/pulse/transactions/client.js';
 import { buildV15PresaleTx } from '../src/vendor/v15-tx.js';
 import { PresaleEngine } from '../src/presale-hotwallet.mjs';
-import { BLIND_CHEST_VERSION, BLIND_CHEST_HISTORY, blindRewardForBonus } from '../src/paid-chest-rewards.mjs';
+import { BLIND_CHEST_VERSION, V10_HISTORY, blindRewardForBonus } from '../src/paid-chest-rewards.mjs';
 import { parseDecimalUnits } from '../src/money.mjs';
 import { reconcile } from '../../operations/reconcile.mjs';
 import { openReadOnly } from '../../operations/lib/db.mjs';
@@ -12,7 +12,7 @@ import { openReadOnly } from '../../operations/lib/db.mjs';
 test('offline Direct migration binds all 25 active and 23 archived awards to price, base, bonus and cards', async t => {
   const { DB } = await guardedCheckout(t, false, false, true);
   const {results} = await DB.prepare('SELECT * FROM direct_blind_rewards').all();
-  const expected = BLIND_CHEST_HISTORY.flatMap(spec => {
+  const expected = V10_HISTORY.flatMap(spec => {
     const base = parseDecimalUnits(spec.baseA9);
     return spec.blindRewards.map(row => ({
       reward_id:row.rewardId ?? null, sku:spec.skuId, principal:String(parseDecimalUnits(spec.priceGram)), base:String(base),

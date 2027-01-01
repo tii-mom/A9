@@ -142,8 +142,9 @@ export function legacyProfile(snapshot) {
 // (db/init-local.mjs), and bind the actual DDL to that manifest at runtime.
 // The Runner and production Worker never opt in. Rehearsals require 0013,
 // so rolling back to an otherwise valid pre-joint database cannot pass.
-export async function checkStandaloneD1(db, {jointCandidate = false,businessNetwork=null} = {}) {
-  if(businessNetwork)return jointCandidate?['CONFLICTING_PROFILES']:checkBusiness(db,businessNetwork);
+export async function checkStandaloneD1(db, {jointCandidate = false,businessNetwork=null,requireV11=false} = {}) {
+  if(requireV11 && !businessNetwork)return ['BUSINESS_PROFILE_REQUIRED'];
+  if(businessNetwork)return jointCandidate?['CONFLICTING_PROFILES']:checkBusiness(db,businessNetwork,requireV11);
   const snapshot = await readD1Catalog(db, {jointCandidate: jointCandidate === true});
   const rows = snapshot.filter(r => r.part === 0);
   const missing = [];

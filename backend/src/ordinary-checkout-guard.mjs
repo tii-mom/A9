@@ -1,6 +1,6 @@
 import { fullChainHash, ordinarySettlementIdentity } from './presale-hotwallet.mjs';
 import { addressAliases, normalizeTonAddress, parseTonAddress } from './ton-address.mjs';
-import { hasRewardIds, blindChestSpec, BLIND_CHEST_VERSION, SINGULARITY_SKU } from './paid-chest-rewards.mjs';
+import { REALM_S53_SKUS, hasRewardIds, blindChestSpec, BLIND_CHEST_VERSION, SINGULARITY_SKU } from './paid-chest-rewards.mjs';
 import { parseDecimalUnits } from './money.mjs';
 import { vaultIdentity, vaultOrderGuard } from './vault-order-guard.mjs';
 
@@ -39,10 +39,10 @@ export async function ordinaryRunnerReady(db) {
 // Do not replace the Direct or ordinary lease checks with this predicate.
 export function blindBoxRunnerSql(skuId, {network, required, vault = false}) {
   if (!required || !blindChestSpec(skuId)) return '';
-  return blindBoxHeartbeatSql(network, vault, skuId===SINGULARITY_SKU || hasRewardIds(skuId), hasRewardIds(skuId));
+  return blindBoxHeartbeatSql(network, vault, skuId===SINGULARITY_SKU || hasRewardIds(skuId), hasRewardIds(skuId), REALM_S53_SKUS.includes(skuId));
 }
 
-export function blindBoxHeartbeatSql(network, vault = false, prism = false, realms = false) {
+export function blindBoxHeartbeatSql(network, vault = false, prism = false, realms = false, v11 = false) {
   if (!['mainnet','testnet'].includes(network)) return 'SELECT 1 WHERE 0';
   return `SELECT 1 FROM runner_heartbeats h
     WHERE h.network='${network}' AND h.role='payout_daemon'
@@ -51,6 +51,7 @@ export function blindBoxHeartbeatSql(network, vault = false, prism = false, real
       AND json_type(h.meta_json,'$.executeLive')='true'
       AND json_type(h.meta_json,'$.blindBoxV3')='true'
       ${vault ? "AND json_type(h.meta_json,'$.blindBoxVaultV1')='true'" : ''}
+      ${v11 ? "AND json_type(h.meta_json,'$.realmRewardsV11')='true'" : ''}
       ${realms ? "AND json_type(h.meta_json,'$.realmRewardsV10')='true'" : ''}
       ${prism ? "AND json_type(h.meta_json,'$.singularityT5')='true'" : ''}
       AND NOT EXISTS (SELECT 1 FROM runner_heartbeats r
@@ -58,6 +59,7 @@ export function blindBoxHeartbeatSql(network, vault = false, prism = false, real
           AND r.last_seen_at BETWEEN unixepoch()-120 AND unixepoch()
           AND json_type(r.meta_json,'$.executeLive')='true'
           AND (json_type(r.meta_json,'$.blindBoxV3') IS NOT 'true'
+            ${v11 ? "OR json_type(r.meta_json,'$.realmRewardsV11') IS NOT 'true'" : ''}
             ${realms ? "OR json_type(r.meta_json,'$.realmRewardsV10') IS NOT 'true'" : ''}
             ${prism ? "OR json_type(r.meta_json,'$.singularityT5') IS NOT 'true'" : ''}
             ${vault ? "OR json_type(r.meta_json,'$.blindBoxVaultV1') IS NOT 'true'" : ''}

@@ -1,6 +1,6 @@
 // Only immutable award data is allowed in the public video filename.
 // Equivalent historical rows can reuse the cut when the odds and cards agree.
-import {BLIND_CHEST_HISTORY} from '../../../backend/src/paid-chest-rewards.mjs';
+import {REALM_S53_SKUS,BLIND_CHEST_HISTORY} from '../../../backend/src/paid-chest-rewards.mjs';
 
 const names={bronze:'pulse',diamond:'resonance',gold:'shift',legendary:'singularity'};
 export function matchAward(pack,reward) {
@@ -16,5 +16,5 @@ export function cutFor(item) {
   if (!row) return;
   const signature=row.cards.map(c=>c.tier.toLowerCase()+'x'+c.count).join('-');
   const amount=BigInt(row.a9Raw)/1000000000n;
-  return 'realm-clips/v10-'+names[pack.tier]+'-'+amount+'-'+row.weightBps+'-'+signature+'.mp4';
+  return 'realm-clips/'+(REALM_S53_SKUS.includes(pack.skuId)?'v11-':'v10-')+names[pack.tier]+'-'+amount+'-'+row.weightBps+'-'+signature+'.mp4';
 }

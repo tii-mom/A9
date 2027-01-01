@@ -109,7 +109,7 @@ const presaleEngine = presaleHotAddr
       minOrderTon: BigInt(process.env.A9_PRESALE_MIN_ORDER_TON || '5'),
       maxOrderTon: BigInt(process.env.A9_PRESALE_MAX_ORDER_TON || '500'),
       open: process.env.A9_PRESALE_OPEN === '1',
-      chestRewardVersion: localChestVersion,
+      chestRewardVersion: localChestVersion, realmEdition: process.env.A9_REALM_EDITION,
       bronzeLaunchOnly: process.env.A9_BRONZE_LAUNCH_ONLY === '1',
       deliveryFeeNano: process.env.A9_PRESALE_DELIVERY_FEE_NANO || undefined,
       refundFeeNano: process.env.A9_PRESALE_REFUND_FEE_NANO || undefined,

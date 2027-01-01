@@ -616,7 +616,7 @@ export function demoConsumeStakeCards(cardIds = [], roundId = 3, state = null, e
 }
 
 export { DEMO_A9_SCALE, setDemoAvailableRaw, movement, ensureDemoQuestCards };
-export { BLIND_CHEST_TIERS, BLIND_CHEST_VERSION, blindRewardAt } from '../../../backend/src/paid-chest-rewards.mjs';
+export { REALM_S53_TIERS as BLIND_CHEST_TIERS, BLIND_CHEST_VERSION, blindRewardAt } from '../../../backend/src/paid-chest-rewards.mjs';
 
 // Available to this isolated demo adapter only. No production stores or credentials.
 export {makeDemoQuestCard};

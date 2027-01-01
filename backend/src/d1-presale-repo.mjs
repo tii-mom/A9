@@ -3,7 +3,7 @@ import { matchesWallet, walletForms } from './wallet-lookup.mjs';
 import { bindSql } from './d1-statement.mjs';
 import { blindBoxHeartbeatSql, blindBoxRunnerSql, ordinaryCheckoutConflict } from './ordinary-checkout-guard.mjs';
 import { directRunnerStatements } from './direct-runner-statements.mjs';
-import { directManifest, directSchemaCheck } from './direct-schema.mjs';
+import { directManifest, directSchemaCheck, realmGuards } from './v175/realm-revision.mjs';
 // A9 Protocol v17.3 — D1 / SQLite 预售商城与出账原子仓储（从 d1-growth-store.mjs 拆分）。
 import { PresaleError, fullChainHash, inboundHashKeys, RESERVING_STATUSES, MAX_UNPAID_ORDERS_PER_WALLET, validA9Receipt, DELIVERY_GAS_FEE_NANO, REFUND_GAS_FEE_NANO, JETTON_TRANSFER_GAS_NANO, DEFAULT_REFUND_RESERVE_BUFFER_NANO, DEFAULT_MIN_GRAM_FLOOR_NANO, LATE_PAYMENT_RESERVE_GRACE_SEC } from './presale-hotwallet.mjs';
 import { addressKey, addressAliases } from './ton-address.mjs';
@@ -11,7 +11,7 @@ import { readCheckoutQuote, chestRewardVersion } from './presale-checkout-quote.
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
 import { seasonHold } from './d1-season.mjs';
 import { buildSupplyReserveStatements } from './d1-card-supply-reservations.mjs';
-import { hasRewardIds, REALM_V10_SKUS, SINGULARITY_SKU, BLIND_CHEST_VERSION, blindChestSpec, blindRewardForBonus } from './paid-chest-rewards.mjs';
+import { hasRewardIds, REALM_S53_SKUS, REALM_V10_SKUS, SINGULARITY_SKU, BLIND_CHEST_VERSION, blindChestSpec, blindRewardForBonus } from './paid-chest-rewards.mjs';
 import { PROMO_BUDGET_BUCKETS } from './promo-budget.mjs';
 
 // Keep the initial maximum as audit evidence. A paid order holds only its
@@ -433,6 +433,7 @@ export class D1PresaleRepo {
           WHERE sale=json_extract(o.checkout_quote_json,'$.payTo') AND master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress'))
         AND (json_extract(o.checkout_quote_json,'$.chestRewardVersion')<>'${BLIND_CHEST_VERSION}'
           OR EXISTS(${blindBoxHeartbeatSql('mainnet')}))
+        AND (o.sku_id NOT IN ('${REALM_S53_SKUS.join("','")}') OR EXISTS(${blindBoxHeartbeatSql('mainnet',true,true,true,true)}))
         AND (o.sku_id NOT IN ('${REALM_V10_SKUS.join("','")}') OR EXISTS(${blindBoxHeartbeatSql('mainnet',true,true,true)}))
         AND (o.sku_id<>'${SINGULARITY_SKU}' OR EXISTS(${blindBoxHeartbeatSql('mainnet',false,true)}))
         AND (json_type(o.checkout_quote_json,'$.quantity') IS NULL OR EXISTS(${blindBoxHeartbeatSql('mainnet',true)}))
@@ -1804,6 +1805,12 @@ export class D1PresaleRepo {
         tailArgs.push(...gramWhere.args);
       }
 
+      // Never reserve money or cards against a pre-V11 database, including an upgrade race.
+      if (REALM_S53_SKUS.includes(o.skuId)) {
+        whereClause += ' AND NOT EXISTS (SELECT 1 FROM json_each(?) g WHERE NOT EXISTS ' +
+          '(SELECT 1 FROM sqlite_master m WHERE m.type IN (\'trigger\',\'view\') AND m.name=g.key AND m.sql=g.value))';
+        tailArgs.push(realmGuards);
+      }
       // Tag only rows actually inserted. Missing/partial schema must abort the batch.
       const migrated = !o.direct && await this._hasTable('direct_authorizations');
       const directColumns = o.direct ? ', direct_entry, direct_proof, direct_session' : migrated ? ', direct_entry' : '';

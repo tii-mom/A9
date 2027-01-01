@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { buildReadiness } from '../src/readiness.mjs';
 import { QuestCardEngine } from '../src/quest-card-engine.mjs';
 import { createApiRouter } from '../src/api.mjs';
-import { BLIND_CHEST_VERSION, blindRewardAt, blindRewardForBonus } from '../src/paid-chest-rewards.mjs';
+import { REALM_S53_SKUS, BLIND_CHEST_VERSION, blindRewardAt, blindRewardForBonus } from '../src/paid-chest-rewards.mjs';
 import { BLIND_CHEST_CATALOG, getChestCatalog } from '../src/chest-engine.mjs';
 import { maximumChestCardRequirements } from '../src/chest-card-inventory.mjs';
 import { MemoryPromoBudgetLedger } from '../src/promo-budget.mjs';
@@ -54,7 +54,8 @@ test('V3 config only sells four explicit SKUs and keeps six fixed receipts and a
   assert.equal(chestMall.maxQuantity,10);
   assert.equal(chestMall.feePerOrder,true);
   assert.equal(chestMall.storeInVault,true);
-  assert.equal(chestMall.legacySkus.length, 10);
+  assert.equal(chestMall.legacySkus.filter(s=>!REALM_S53_SKUS.includes(s.skuId)).length,10);
+  assert.deepEqual(chestMall.legacySkus.slice(10).map(s=>s.skuId),REALM_S53_SKUS);
   assert.deepEqual(Object.keys(questCards.chestDrops), presaleHotWallet.allowedSkus);
   assert.deepEqual(Object.keys(questCards.chestReferralDrops), presaleHotWallet.allowedSkus);
   assert.equal(buildReserveSuggestionTable({ env }).tiers.length, 4);
@@ -182,7 +183,8 @@ test('mixed old and new senders block public V3 sales and a disabled sale still 
     stateStore:{getProtocolState:()=>({currentRoundId:0}),listRounds:()=>[],getTiming:()=>({})},
   });
   const {body} = await router({method:'GET',pathname:'/api/config',nowSec:1000});
-  assert.equal(body.data.chestMall.legacySkus.length,8);
+  assert.equal(body.data.chestMall.legacySkus.filter(s=>!REALM_S53_SKUS.includes(s.skuId)).length,8);
+  assert.deepEqual(body.data.chestMall.legacySkus.slice(8).map(s=>s.skuId),REALM_S53_SKUS);
   assert.ok(body.data.chestMall.legacySkus.every(s=>s.chestRewardVersion===version));
   assert.equal(body.data.presaleHotWallet.allowedSkus.some(id=>id.startsWith('chest_v3_')),false);
 });

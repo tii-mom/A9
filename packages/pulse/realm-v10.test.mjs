@@ -7,7 +7,8 @@ import {cutFor} from './js/realm-clips.js';
 import {BLIND_CHEST_HISTORY as history,BLIND_CHEST_TIERS as current} from '../../backend/src/paid-chest-rewards.mjs';
 
 test('V10 · exact current and historical receipts have matching fast-start MP4s and no private URL fields',async()=>{
-  assert.equal(realmClips.length,29);
+  assert.equal(realmClips.filter(n=>n.includes('/v10-')).length,29);
+  assert.equal(realmClips.filter(n=>n.includes('/v11-')).length,25);
   const names=await readdir(new URL('./realm-clips/',import.meta.url));
   assert.deepEqual(names.filter(n=>n.endsWith('.mp4')).sort(),realmClips.map(n=>n.split('/')[1]));
   const seen=new Set();
@@ -37,7 +38,7 @@ test('V10 · exact current and historical receipts have matching fast-start MP4s
     assert.ok(bytes.indexOf('moov')>0 && bytes.indexOf('moov')<bytes.indexOf('mdat'));
     assert.ok(bytes.includes('avc1') && bytes.includes('mp4a') && bytes.length<12000000);
   }
-  assert.equal(seen.size,29);
+  assert.equal(seen.size,54);
 });
 
 test('V10 · the next serial never switches orders, duplicates or advances a collected item',()=>{

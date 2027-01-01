@@ -1,5 +1,5 @@
 import { checkoutPolicy } from '../v175/checkout.mjs';
-import { hasRewardIds, SINGULARITY_SKU } from '../paid-chest-rewards.mjs';
+import { REALM_S53_SKUS, hasRewardIds, SINGULARITY_SKU } from '../paid-chest-rewards.mjs';
 import { protectOrdinary } from '../ordinary-checkout-guard.mjs';
 // A9 Protocol v17.3 — 宝箱商城 (/api/presale/*)、免费/助力宝箱 (/api/chests/*) 与退役旧推广查询路由模块。
 import {
@@ -31,7 +31,7 @@ export async function handleChestPresaleRoutes(ctx) {
     return null;
   }
 
-  const activeCatalog = presaleEngine?.catalog ?? getChestCatalog(env?.A9_CHEST_REWARD_VERSION);
+  const activeCatalog = presaleEngine?.catalog ?? getChestCatalog(env?.A9_CHEST_REWARD_VERSION,env?.A9_REALM_EDITION);
   const launchSkuId = Object.keys(activeCatalog)[0];
   const bronzeLaunchOnly = env?.A9_BRONZE_LAUNCH_ONLY === '1' || presaleEngine?.bronzeLaunchOnly === true;
 
@@ -168,7 +168,7 @@ export async function handleChestPresaleRoutes(ctx) {
       const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000');
       const hb = await checkRunnerHeartbeatGate(['presale', 'payout_daemon', 'daemon'], env, runnerHeartbeatReader, nowSec, {
         flow: 'presale',
-        blindBox: Boolean(matchedSku?.blindRewards), prism:matchedSku?.skuId===SINGULARITY_SKU, realms:hasRewardIds(matchedSku?.skuId), vault: quantity !== undefined,
+        blindBox: Boolean(matchedSku?.blindRewards), prism:matchedSku?.skuId===SINGULARITY_SKU, realms:hasRewardIds(matchedSku?.skuId), v11:REALM_S53_SKUS.includes(matchedSku?.skuId), vault: quantity !== undefined,
         requiredA9Raw: reqA9Raw,
         minGramNano,
       });
