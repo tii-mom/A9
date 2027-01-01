@@ -98,7 +98,7 @@ test('public Pages trees are deterministic, self-contained and isolated from pre
           assert.match(key,/^(?:a9\.webmanifest|pwa\/(?:192|512|maskable|apple-touch-icon|launch-(?:640x1136|750x1334|1125x2436|1170x2532|1179x2556|1206x2622|828x1792|1242x2688|1284x2778|1290x2796|1320x2868))\.png)$/);
           continue;
         }
-        assert.match(key,/^(?:_worker\.js|live\.js|(?:style|market|live|live-market|account)\.css|(?:mark|avatar)\.svg|favicon\.ico|robots\.txt|sitemap\.xml|share\/a9-mainnet-1200x630\.png|(?:greenpaper\/index|index|privacy|terms|404)\.html|fonts\/(?:Rubik-OFL\.txt|rubik-ui\.woff2)|foil\/(?:mint|round|crest)\.(?:avif|webp)|foil\/(?:greenpaper|crystal)\.webp|chests\/cases\.(?:avif|webp)|chests\/realm-[0-3]\.webp)$/);
+        assert.match(key,/^(?:_worker\.js|live\.js|(?:style|market|live|live-market|account)\.css|(?:mark|avatar)\.svg|favicon\.ico|robots\.txt|sitemap\.xml|share\/a9-mainnet-1200x630\.png|(?:greenpaper\/index|index|privacy|terms|404)\.html|fonts\/(?:Rubik-OFL\.txt|rubik-ui\.woff2)|foil\/(?:mint|round|crest)\.(?:avif|webp)|foil\/(?:greenpaper|crystal)\.webp|chests\/(?:cases|orbits)\.(?:avif|webp)|chests\/realm-[0-3]\.webp)$/);
         if (key.endsWith('.css')) {
           const css = String(tree.get(key));
           assert.doesNotMatch(css, /@import/i);

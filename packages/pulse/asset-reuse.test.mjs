@@ -34,6 +34,13 @@ test('poster, catalog, card preload and worker share the current content hashes'
     if (path==='foil/deal.webp') assert.ok(html.includes('data-art="./'+key+'"'));
     if (path==='foil/rare.webp') assert.ok(html.includes('data-rare="./'+key+'"'));
   }
+  // Each catalog selects a single shared sky via CSS, never a script or document preload.
+  for (const path of ['chests/orbits.avif','chests/orbits.webp']) {
+    const hash=createHash('sha256').update(files.get(path)).digest('hex').slice(0,16);
+    assert.equal(versions['/'+path],hash);
+    assert.ok(css.includes('url('+path+'?v='+hash+')'));
+    assert.ok(!html.includes(path) && !live.includes(path));
+  }
   // The old concatenated "/chests/realm-" URL triggered the m- dynamic class guard.
   assert.doesNotMatch(css,/(?:^|[{}])\.(?:m-reveal|m-order|world-desk|flow-live)\{/);
   assert.ok(css.includes('.m-chest-art'));

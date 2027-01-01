@@ -30,7 +30,7 @@ const resources = [
   'style.css', 'market.css', 'live.css', 'live-market.css', 'mark.svg', 'favicon.ico', 'avatar.svg',
   'fonts/Rubik-OFL.txt', 'fonts/rubik-ui.woff2',
   ...[0,1,2,3].map(i=>'chests/realm-'+i+'.webp'),
-  'foil/crystal.webp', ...['foil/round', 'foil/crest', 'foil/mint', 'chests/cases'].flatMap(base => [base + '.avif', base + '.webp']),
+  'foil/crystal.webp', ...['foil/round', 'foil/crest', 'foil/mint', 'chests/cases', 'chests/orbits'].flatMap(base => [base + '.avif', base + '.webp']),
 ];
 const commonAssets = [...resources, 'a9.webmanifest', 'account.css', 'live.js', 'index.html',
   'terms.html', 'privacy.html', '404.html', 'robots.txt'];
