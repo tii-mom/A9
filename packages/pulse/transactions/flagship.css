@@ -301,6 +301,10 @@ dialog.moment.gift-result{width:100%;height:100dvh;max-height:none;max-width:non
 /* Keep the first 3 desktop rows eager. The fixed-ratio artwork reserves its own space.
    Prices and controls stay outside the skipped subtree. */
 .offer-grid .listing:nth-child(n+13) .small-face>.pass{content-visibility:auto}
+/* Only the bitmap can wait. A focused listing or an opened cap always
+   gets its original full-resolution print, including keyboard navigation. */
+.offer-grid[data-wait-print] .listing:not(:focus-within) :is(.pass-4,.pass-5),
+.exchange .caps:not([open]) .pass{--card-print:none}
 .listing-face>span{display:grid;gap:7px;min-width:0}
 .listing-face small{font-size:12px;color:var(--muted)}
 .ratio{font-size:11px;padding:4px 5px;border-radius:7px;width:fit-content;background:var(--limebg);color:var(--accent);font-weight:600}

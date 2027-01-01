@@ -550,13 +550,32 @@ let drawObject=null,caseFail=false;
 const atlas=[];
 function loadAtlas(id=tier){
  if(!atlas[id]){
-  const img=new Image();
-  img.src=imageFor('./fallback'+id+'.webp');
-  atlas[id]=img;
+  const url=imageFor('./fallback'+id+'.webp');
+  // Only the application shell opts into same-origin connections. The
+  // offline player has an image-only CSP and must never attempt a fetch.
+  const policy=document.querySelector('meta[http-equiv="Content-Security-Policy" i]')?.content;
+  if(typeof fetch==='function' && typeof createImageBitmap==='function' &&
+     typeof window.ImageBitmap?.prototype.close==='function' &&
+     /(?:^|;)\s*connect-src\s+'self'(?=;|\s|$)/i.test(policy)){
+   atlas[id]={url}
+  }else{
+   const img=new Image();
+   img.src=url;
+   atlas[id]=img;
+  }
  }
  return atlas[id]
 }
 const decodedCases=new WeakSet();
+// Keep the compressed source for replay, but drop the 24 MiB backing
+// as soon as the last opening pose has left the screen.
+function releaseCase(sheet){
+ if(!sheet?.url)return;
+ sheet.pending=null;
+ sheet.bitmap?.close();
+ sheet.bitmap=null;
+ decodedCases.delete(sheet);
+}
 studioSurface.addEventListener('webglcontextlost',e=>{
  e.preventDefault();
  if(caseImage)decodeAtlas(loadAtlas()).catch(()=>{});
@@ -571,11 +590,13 @@ studioSurface.addEventListener('webglcontextrestored',()=>{drawObject=null;caseF
 function projectAtlas(op,y){
  loadAtlas();const img=atlas[tier];
  if(decodedCases.has(img)){
-  const legacy=img.naturalWidth===img.naturalHeight;
-  const columns=legacy?4:8,side=img.naturalWidth/columns;
+  const source=img.bitmap||img;
+  const width=source.naturalWidth??source.width,height=source.naturalHeight??source.height;
+  const legacy=width===height;
+  const columns=legacy?4:8,side=width/columns;
   const nearest=op<0?Math.round(20*(1+op/openAt)):20+Math.round(op*27/.66);
   const frame=legacy?(op<0?0:Math.min(15,1+Math.round(op*32))):Math.min(47,Math.max(0,nearest));
-  ctx.drawImage(img,(frame%columns)*side,Math.floor(frame/columns)*side,side,side,10,y-260,520,520)
+  ctx.drawImage(source,(frame%columns)*side,Math.floor(frame/columns)*side,side,side,10,y-260,520,520)
  }else if(decodedCases.has(caseImage)){
   const w=caseImage.naturalWidth/3,h=caseImage.naturalHeight/2;
   if(realmFallback) ctx.drawImage(caseImage,67,y-168,406,338);
@@ -1977,26 +1998,55 @@ async function waitForImage(image) {
 // Image.decode() first can leave a second full raster in the browser.
 async function decodeAtlas(image) {
   if(decodedCases.has(image))return;
+  if(image.url){
+    if(image.pending)return image.pending;
+    const pending=(async()=>{
+      image.bytes??=fetch(image.url,{mode:'same-origin'}).then(response=>{
+        if(!response.ok)throw Error('Case unavailable');
+        return response.blob();
+      });
+      const bytes=await image.bytes;
+      if(image.pending!==pending)return;
+      image.bytes=bytes;
+      const bitmap=await createImageBitmap(bytes);
+      if(image.pending!==pending){bitmap.close();return}
+      try {
+        await checkAtlas(bitmap,bitmap.width,bitmap.height);
+        if(image.pending!==pending){bitmap.close();return}
+        image.bitmap=bitmap;
+        decodedCases.add(image);
+      }catch(error){bitmap.close();throw error}
+    })();
+    image.pending=pending;
+    try {await pending}
+    catch(error){
+      if(image.pending===pending){image.bytes=null;image.pending=null}
+      throw error;
+    }
+    return;
+  }
   await waitForImage(image);
   if(decodedCases.has(image))return;
-  const w=image.naturalWidth,h=image.naturalHeight;
-  if(!image.complete || !w)throw Error('Incomplete case');
-  if(w===h && w>=4 && w%4===0)return decodeCase(image); // legacy 4 × 4
+  if(!image.complete || !image.naturalWidth)throw Error('Incomplete case');
+  await checkAtlas(image,image.naturalWidth,image.naturalHeight);
+  decodedCases.add(image);
+}
+async function checkAtlas(image,w,h) {
+  if(w===h && w>=4 && w%4===0)return image.decode?.(); // legacy 4 × 4
   if(w!==2880 || h!==2160)throw Error('Unknown case dimensions');
   // Each approved pose has a solid centre, including the last frame.
   // Reject empty or partly readable sheets before replacing the still.
   const probe=ticketLayer(49,1,true);
-  if(!probe)return decodeCase(image);
+  if(!probe)return image.decode?.();
   let pixels;
   try {
     for(let i=0;i<48;i++)probe.drawImage(image,i%8*360+180,Math.floor(i/8)*360+180,1,1,i,0,1,1);
     probe.drawImage(image,0,0,1,1,48,0,1,1);
     pixels=probe.getImageData(0,0,49,1).data;
-  } catch {return decodeCase(image)}
+  } catch {return image.decode?.()}
   finally {probe.canvas.width=1}
   if(pixels[48*4+3])throw Error('Missing transparent case border');
   for(let i=3;i<48*4;i+=4)if(!pixels[i])throw Error('Incomplete case pose');
-  decodedCases.add(image);
 }
 
 async function prepareCase(signal) {
@@ -2018,16 +2068,23 @@ async function prepareCase(signal) {
     finally {clearTimeout(timer)}
     return;
   }
-  for(const id of atlas.keys())if(id!==tier)delete atlas[id];
+  for(const id of atlas.keys())if(id!==tier){releaseCase(atlas[id]);delete atlas[id]}
   if(atlas[tier]?.complete && !decodedCases.has(atlas[tier]))delete atlas[tier];
   const sheet=loadAtlas(tier);
   // Only promote an image after decoding. WebP dimensions can arrive
   // long before its pixels, even when the transfer ultimately fails.
   let timer;
   const still=new Promise(resolve=>{
-    timer=setTimeout(async()=>{
+    const fallback=async()=>{
       await reserve();
       if (signal.aborted || decodedCases.has(image)) resolve();
+    };
+    timer=setTimeout(()=>{
+      // Keep the original network deadline. If all bytes are already
+      // local, allow an in-flight decoder to finish without downloading a
+      // second still. A stalled decoder still has a bounded fallback.
+      if(!signal.aborted && sheet.bytes instanceof Blob)timer=setTimeout(fallback,180);
+      else fallback();
     },300);
   });
   try { await Promise.race([decodeAtlas(sheet),still]) }
@@ -2077,7 +2134,14 @@ async function prepareScene(mode,reduced,signal,inventory) {
   if (mode==='reveal' && !studioGL && !economySky) {
     economySky=true;canvas.width=540;
   }
-  if (mode!=='store') queue.unshift(preparePrint(signal,inventory));
+  if (mode!=='store') queue.unshift(preparePrint(signal,inventory).then(prints=>{
+    // Print in parallel with case decoding when the exact typeface is
+    // already live. Otherwise keep the original last-moment font choice.
+    if(!signal.aborted && document.fonts?.check('700 48px Rubik')){
+      for(const [id] of inventory)ticketImage(Number(id),prints[id>=4?1:0]);
+    }
+    return prints;
+  }));
   // Rubik is font-display:swap. The fallback stack can draw a complete
   // receipt while the optional font is still in transit.
   document.fonts?.load('610 40px Rubik').catch(()=>{});
@@ -2102,26 +2166,35 @@ function prewarm(mode,data,reduced,prints) {
     ctx.save();ctx.font='610 '+(prize[1]>=1000000?61:prize[1]>=100000?67:71)+'px Rubik';
     ctx.letterSpacing='-2px';mintWidth=ctx.measureText(mintAmount).width;ctx.restore();
     if(!reduced)prepareGlow();
-    primeMint(reduced);
-    if(!reduced)mint.prepare(prize[1]);
-    preparePiles(coinBand(prize[1]));
+    if(reduced){
+      primeMint(true);
+      preparePiles(coinBand(prize[1]));
+    }else mint.prepare(prize[1]);
   }
 }
 
 let soundEnabled=true, active=null;
 let idleTimer;
+// Collection still uses the ticket faces and the detailed die.
+function releaseReveal(){
+  releaseTablePrints();
+  releaseFoley();
+  for(const sheet of [mintSheet,flightSheet,landedDie,coinTrail,coinPiles?.sheet]){
+    if(sheet)sheet.width=sheet.height=1;
+  }
+  mintSheet=flightSheet=landedDie=coinTrail=coinPiles=undefined;
+}
 // Reuse prints on an immediate replay, then release the player's own surfaces.
 function releasePrints() {
   if(active)return;
-  releaseTablePrints();
-  releaseFoley();
+  releaseReveal();
   atlas.length=0;
-  for(const sheet of [...ticketCache.values(),mintSheet,flightSheet,landedDie,coinTrail,drawA9Coin.die,coinPiles?.sheet]){
+  for(const sheet of [...ticketCache.values(),drawA9Coin.die]){
     if(sheet)sheet.width=sheet.height=1;
   }
   ticketCache.clear();
   mintLights.clear();
-  mintSheet=flightSheet=landedDie=coinTrail=drawA9Coin.die=coinPiles=mintInk=undefined;
+  drawA9Coin.die=mintInk=undefined;
 }
 
 // No network calls to a content service, no third-party codecs or tracking.
@@ -2162,7 +2235,12 @@ function makeSound(onState) {
     } catch {}
   }
 
+  function clear(){
+    stop();buffers.clear();
+    for(const start of pendingCues.values())start();
+  }
   function load(mode,board,reduced) {
+    if(mode==='collect' && !buffers.has('closing'))clear();
     open();
     if (!audio || !soundEnabled || mode==='store') return [];
     const events=mode==='collect'?[['closing',0]]:reduced?[]:[['t'+tier,0],['deal0',openAt+.206]];
@@ -2263,8 +2341,7 @@ function makeSound(onState) {
     }
   }
   return {load,play,stop,pressure,prepared:()=>Promise.all(buffers.values()),playing:()=>audio?.state==='running',close(){
-    stop();buffers.clear();
-    for(const start of pendingCues.values())start();
+    clear();
     if (audio) audio.onstatechange=null;
     if (audio && audio.state!=='closed') audio.close().catch(()=>{});
   }};
@@ -2497,6 +2574,7 @@ function present(initial,options) {
         if(swatches)swatches.sheet.width=swatches.sheet.height=1;
         swatches=lockerLayer=null;
       } finally {
+        releaseCase(atlas[tier]);
         caseImage=null;
         if(result==='fallback'||navigator.deviceMemory<=2)releasePrints();
         else idleTimer=setTimeout(releasePrints,10000);
@@ -2547,6 +2625,7 @@ function present(initial,options) {
       }
       if(wait)status.textContent=tr('幻彩 T5','Prismatic T5');
     }
+    let mintReady=false;
     function draw(){
       if(mode==='store')return storageFrame(thumb,data.quantity,position);
       if(mode==='collect')return drawTransfer(Math.min(2.25,position),data.inventory,data.amount,reuse);
@@ -2558,8 +2637,16 @@ function present(initial,options) {
         opening(position);
       }
       if(position>=board.start-.26){
+        if(atlas[tier]?.pending)releaseCase(atlas[tier]);
         if(studioSurface.width>1)studioSurface.width=studioSurface.height=1;
         if(swatches){swatches.sheet.width=swatches.sheet.height=1;swatches=null}
+      }
+      // Warm the complete coin art after first paint, before interaction.
+      // A seek across the opening still prepares it before drawing the result.
+      if(!staticMode&&!mintReady&&position>=.1){
+        primeMint(false);
+        preparePiles(coinBand(prize[1]));
+        mintReady=true;
       }
       const age=staticMode&&Number.isFinite(board.finish)?1.57:position-board.finish-1.2;
       const glow=scene.draw(position,touch,!staticMode && age>=-.46?()=>mint.draw(age,false):null);
@@ -2657,6 +2744,7 @@ function present(initial,options) {
       if(options.replay||staticMode){finish('done');return}
       atEnd=false;
       scene.dispose();scene=null;
+      releaseReveal();
       mode='collect';rate=1;fitStage();
       host.dataset.a9Film=mode;ui.heading(mode);
       position=0;
@@ -2786,7 +2874,6 @@ function present(initial,options) {
       const assets=prepareScene(mode,staticMode,controller.signal,data.inventory);
       if(board){
         const jobs=warmTable(tier,canvas.width);
-        if(!staticMode&&!mintSheet)jobs.push(()=>primeMint(false));
         for(const job of jobs)setTimeout(guarded(()=>{if(!ready)job()}),0);
       }
       events=staticMode?[]:fx.load(mode,board);

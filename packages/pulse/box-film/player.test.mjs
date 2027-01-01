@@ -24,7 +24,7 @@ async function snapshot(page,name) {
   await page.screenshot({path:fileURLToPath(new URL(name+'.png',output))});
 }
 async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dropFoil=false,dropAtlas=false,
-                         splitPrints=false,missingPrint,invalidCase}={}) {
+                         splitPrints=false,missingPrint,invalidCase,app=false}={}) {
   const versions=new Map();
   if(splitPrints)for(const name of ['deal','rare']){
     const file='/foil/'+name+'.webp';
@@ -33,6 +33,8 @@ async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dro
   }
   const tags=splitPrints?'<script type="application/json" data-art="./foil/deal.webp'+versions.get('/foil/deal.webp')+
     '" data-rare="./foil/rare.webp'+versions.get('/foil/rare.webp')+'">{}</script>':'';
+  const csp=app?policy.replace("connect-src 'none'","connect-src 'self'"):policy;
+  const meta=app?'<meta http-equiv="Content-Security-Policy" content="'+csp+'">':'';
   const browser=await engine.launch(engine===chromium?{args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND','--enable-unsafe-swiftshader']}:undefined);
   const page=await browser.newPage({viewport:{width,height},serviceWorkers:'block',hasTouch:true,isMobile:true});
   const errors=[],requests=[];
@@ -52,7 +54,7 @@ async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dro
       errors.push('Unexpected request: '+url.href);
       return route.abort();
     }
-    if (path==='/') return route.fulfill({contentType:'text/html',headers:{'Content-Security-Policy':policy},body:shell+tags});
+    if (path==='/') return route.fulfill({contentType:'text/html',headers:{'Content-Security-Policy':csp},body:shell.replace('<style>',meta+'<style>')+tags});
     if(path==='/foil/deal.webp'||path==='/foil/rare.webp'){
       if(!splitPrints || url.search!==versions.get(path)){
         errors.push('Unversioned or unexpected sheet: '+url.href);
@@ -404,11 +406,11 @@ for(const [label,item,missingPrint,expected] of [
   await click('[data-cue]');await complete('done');
 });
 
-for(const damage of ['truncated WebP header','one-pixel placeholder'])test('a '+damage+' cannot replace the decoded case',async t=>{
+for(const app of [false,true])for(const damage of ['truncated WebP header','one-pixel placeholder'])test((app?'app':'offline')+' · a '+damage+' cannot replace the decoded case',async t=>{
   const invalidCase=damage.startsWith('truncated')
     ? {contentType:'image/webp',body:(await readFile(new URL('./fallback3.webp',import.meta.url))).subarray(0,36)}
     : {contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'};
-  const {page,requests,begin,draw,click,complete}=await player(t,{invalidCase});
+  const {page,requests,begin,draw,click,complete}=await player(t,{invalidCase,app});
   await page.evaluate(()=>{
     window.paintedCases=[];
     const proto=CanvasRenderingContext2D.prototype,paint=proto.drawImage;
@@ -553,8 +555,12 @@ test('no new canvas or pixel plate on the live T4 flip, card scatter or A9 showe
   });
   // The opening prepares two facets, silk (including its pixels) and fringe
   // once. No additional surfaces may appear from here through the coin tail.
-  await draw(250);
+  await draw(50);
   assert.equal(await page.evaluate(()=>allocations.length),0);
+  await draw(200);
+  assert.deepEqual(await page.evaluate(()=>allocations.splice(0).map(v=>[v.width,v.height])),[
+    [128,128],[384,384],[1024,1024],[1152,576],[112,56],[900,480]
+  ]);
   await draw(100);
   assert.deepEqual(await page.evaluate(()=>allocations.splice(0).map(v=>[
     v instanceof ImageData?'pixels':'canvas',v.width,v.height
@@ -1133,15 +1139,17 @@ test('reduced motion omits opening and coin-flight assets, then normal replay ca
   await page.emulateMedia({reducedMotion:'no-preference'});
   await begin('reveal',{items:[highest],replay:true});
   assert.ok(requests.includes('/box-film/fallback3.webp'));
+  assert.equal(await page.evaluate(()=>flightPlates.length),0);
+  await draw(2700);
   assert.equal(await page.evaluate(()=>flightPlates.length),2);
-  await draw(2700);await click('[data-all]');
+  await click('[data-all]');
   const frame=await draw(15000);
   assert.ok(frame.includes('+1,100,000')&&countShown(frame,'T4',2)&&countShown(frame,'T5',1));
   await click('[data-cue]');await complete('done');
 });
 
-test('stalled atlas uses the matching still at the original opening deadline, cancellation leaves no late request',async t=>{
-  const {page,requests,begin,draw,click,complete}=await player(t);
+for(const app of [false,true])test((app?'app':'offline')+' · stalled atlas uses the matching still at the original opening deadline, cancellation leaves no late request',async t=>{
+  const {page,requests,begin,draw,click,complete}=await player(t,{app});
   let resume;
   const pending=new Promise(resolve=>{resume=resolve});
   await page.route('**/box-film/fallback*.webp',async route=>{await pending;await route.abort()});
@@ -1192,12 +1200,13 @@ test('quick replay reuses the atlas, idle release frees coin canvases and a late
   for(const round of [1,2,3]){
     await begin('reveal',{items:[highest],replay:true});
     if(round===2)await page.evaluate(()=>expire()); // late cleanup cannot interrupt an active replay
+    await draw(250);
     assert.equal(await page.evaluate(()=>sheets.at(-1).width),1152);
     assert.equal(await page.evaluate(()=>sheets.length),round===3?2:1);
     assert.equal(await page.evaluate(()=>atlases.size),round===3?2:1);
     assert.equal(await page.evaluate(()=>probeFrames),round===3?98:49);
     if(round<=2)assert.equal(requests.filter(p=>p==='/box-film/fallback3.webp').length,1);
-    await draw(2700);await click('[data-all]');await draw(9117);
+    await draw(2450);await click('[data-all]');await draw(9117);
     const end=await draw(4000);
     assert.ok(end.includes('+1,100,000')&&countShown(end,'T5',1)&&countShown(end,'T4',2));
     await click('[data-cue]');await complete('done');
@@ -1387,15 +1396,16 @@ test('cold T5 prints the flight atlas once, seeks straight to the shower and reu
   let reference;
   for(const partial of [true,false]){
     await begin('reveal',{items:[highest],replay:true});
-    // One of the 64 base angles is edge-on and needs no face.
-    assert.equal(await page.evaluate(()=>baseFaces),63);
-    assert.equal(await page.evaluate(()=>flightAngles),128);
     if(partial){
+      assert.deepEqual(await page.evaluate(()=>[baseFaces,flightAngles]),[0,0]);
       assert.equal(await page.evaluate(()=>opticalSheets),0);
       await draw(200);
       await draw(25);
       await draw(2475);
     }else await draw(2700);
+    // One of the 64 base angles is edge-on and needs no face.
+    assert.equal(await page.evaluate(()=>baseFaces),63);
+    assert.equal(await page.evaluate(()=>flightAngles),128);
     assert.equal(await page.evaluate(()=>opticalSheets),1);
     await click('[data-all]');await draw(9117);
     assert.equal(await page.evaluate(()=>flightAngles),128);
@@ -1404,4 +1414,49 @@ test('cold T5 prints the flight atlas once, seeks straight to the shower and reu
     else assert.ok(frame===reference);
     await draw(3000);await click('[data-cue]');await complete('done');
   }
+});
+
+for(const engine of [chromium,webkit])test(engine.name()+' app releases the decoded opening, replays from compressed bytes and retires flight art on collect',async t=>{
+  const {page,requests,begin,draw,click,complete}=await player(t,{engine,app:true,splitPrints:true});
+  await page.evaluate(()=>{
+    const context=HTMLCanvasElement.prototype.getContext,bitmap=window.createImageBitmap;
+    window.coins=[];window.cases=[];window.poses=[];window.visibleCases=0;
+    const paint=CanvasRenderingContext2D.prototype.drawImage;
+    CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
+      if(!this.canvas.isConnected || !cases.includes(source))return paint.call(this,source,...args);
+      const [x,y,w,h]=args;
+      poses.push([x,y,w,h]);
+      // Non-finite source coordinates silently skip a draw. Check both the
+      // sampled pose and a real change in the centre of the sealed chest.
+      if(x!==0 || y!==0)return paint.call(this,source,...args);
+      const centre=()=>this.getImageData(this.canvas.width/2-20,this.canvas.height/2-80,40,40).data;
+      const before=centre();
+      paint.call(this,source,...args);
+      if(centre().some((v,i)=>v!==before[i]))visibleCases++;
+    };
+    window.createImageBitmap=async(...args)=>{
+      const image=await bitmap(...args);
+      cases.push(image);
+      return image;
+    };
+    HTMLCanvasElement.prototype.getContext=function(...args){
+      if(this.width===1152&&this.height===576)coins.push(this);
+      return context.apply(this,args);
+    };
+  });
+  for(const round of [1,2]){
+    await begin('reveal',{items:[highest]});
+    assert.deepEqual(await page.evaluate(()=>[cases.length,cases.at(-1)?.width,cases.at(-1)?.height]),[round,2880,2160],JSON.stringify(requests));
+    await draw(730);await draw(730);await draw(318);await draw(342);
+    assert.deepEqual(await page.evaluate(()=>poses.splice(0)),[0,10,20,33,47].map(n=>[n%8*360,Math.floor(n/8)*360,360,360]));
+    assert.equal(await page.evaluate(()=>visibleCases),round);
+    await draw(580);
+    assert.deepEqual(await page.evaluate(()=>[cases.at(-1).width,coins.at(-1).width]),[0,1152]);
+    await click('[data-all]');await draw(15000);
+    await click('[data-cue]');
+    assert.equal(await page.evaluate(()=>coins.at(-1).width),1);
+    await draw(3000);await complete('done');
+  }
+  assert.equal(requests.filter(s=>s==='/box-film/fallback3.webp').length,1);
+  assert.ok(!requests.some(s=>s.startsWith('/chests/')));
 });

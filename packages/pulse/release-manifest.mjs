@@ -79,6 +79,10 @@ async function scanRelease({ dir, kind, network, surface }, onRead) {
   };
 }
 
+// Only Mini splits these views. Use the same set for compilation, delivery
+// and release verification, including the retry URL for each view.
+export const actionModules=Object.freeze(['account-actions.js','stake-actions.js','vault-actions.js']);
+
 export async function writeReleaseManifest({ dir, kind, network, surface, manifestPath = manifestPathFor(dir) }) {
   const manifest = await buildReleaseManifest({ dir, kind, network, surface });
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
@@ -100,7 +104,7 @@ export async function verifyReleaseTree({ dir, manifest }) {
   }
   if (!Array.isArray(manifest.files) || manifest.files.some(file=>typeof file?.path !== 'string'))
     return { ok:false, problems:['invalid manifest file list'] };
-  const policy = new Map([['live.js',''],['account-actions.js',''],['stake-actions.js',''],['_worker.js',''],['tonconnect-manifest.json','']]);
+  const policy = new Map([['live.js',''],...actionModules.map(name=>[name,'']),['_worker.js',''],['tonconnect-manifest.json','']]);
   let actual;
   try {
     actual = await scanRelease({dir, kind:manifest.kind, network:manifest.network, surface:manifest.surface}, (path, bytes) => {
@@ -149,7 +153,7 @@ export async function verifyReleaseTree({ dir, manifest }) {
       const expectedUrl = manifest.kind === 'transactions-web' ? 'https://a9.lat' : 'https://app.a9.lat';
       if (tcUrl !== expectedUrl) problems.push(`tonconnect manifest url ${String(tcUrl)} != ${expectedUrl}`);
     }
-    if (manifest.kind === 'transactions-mini' && /a9\.direct\.v1|direct-intent|directCheck=/.test(live+policy.get('account-actions.js')+policy.get('stake-actions.js')))
+    if (manifest.kind === 'transactions-mini' && /a9\.direct\.v1|direct-intent|directCheck=/.test(live+actionModules.map(name=>policy.get(name)).join('')))
       problems.push('mini package contains Web checkout');
     // The builder emits these two JSON literals. Check the declarations
     // themselves. A comment mentioning a route or directive proves nothing.
@@ -166,7 +170,7 @@ export async function verifyReleaseTree({ dir, manifest }) {
     // Earlier releases used inline views. Inspect actual asset declarations
     // rather than path literals in the handler's stale-version guard.
     const declared=worker.match(/^const VERSIONS = (.+);$/m)?.[1];
-    for (const [art,feature] of [['poster-art.js','poster'],['account-actions.js','account'],['stake-actions.js','stake']]) {
+    for (const [art,feature] of [['poster-art.js','poster'],...actionModules.map(name=>[name,name.split('-')[0]])]) {
       if (!fileSet.has(art) && !live.includes(art) && !paths?.[1].includes('/'+art) && !declared?.includes('/'+art)) continue;
       if (feature!=='poster' && manifest.kind!=='transactions-mini') problems.push(feature+' module outside Mini');
       const version=actual.files.find(file=>file.path===art)?.sha256.slice(0,16);

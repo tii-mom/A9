@@ -1,13 +1,13 @@
 import {accountReader} from './account-reader.js';
 import * as accountUI from './account-ui.js';
 import {markRealm} from '../js/realm-art.js';
-import {ledger} from './ledger.js';
-import {realmReward,realmCards} from '../js/realm-rewards.js';
+import {createVaultViews} from './vault-views.js';
+import {mountLedger} from './vault-feed.js';
+import {realmReward,realmCards,realmAmount,realmInventory} from '../js/realm-rewards.js';
 import {isBlind,validQuantity,blindResult,orderSku} from '../js/blind-box.js';
-import {boxShelf,checkedBoxes,closeBoxes} from '../js/box-shelf.js';
 import {deliveryObserver,expandDelivery,renderDelivery} from './delivery.js';
 import {workbench,element as el,billRow} from './workbench.js';
-import {panel,newbieReceipt,chestReceipt,showNewbie,showFreeChest,showFusion,showReceipt,nextFusion,shareableSku,receiptSku,receiptCards} from './milestones.js';
+import {panel,newbieReceipt,chestReceipt,momentArt,stage,showFusion,showReceipt,nextFusion,shareableSku,receiptSku,receiptCards} from './milestones.js';
 import {boxOffer,bindBoxQuote,outcomes,addInviteTab} from '../js/box-offer.js';
 import {buySummary,boxRisk} from '../js/live-market.js';
 import {openPoster} from './poster.js';
@@ -143,7 +143,7 @@ function reset() {
     say();
   }
   cancelVaultCopy?.();
-  closeBoxes();
+  vaultViews?.closeBoxes();
   snapshot=null;
   resumeVault=null;
   forgetSelection();
@@ -1142,7 +1142,7 @@ async function watchOrders(wallet,host,refreshHoldings,focus=false,onList) {
 }
 function suspend() {
   cancelVaultCopy?.();
-  closeBoxes();
+  vaultViews?.closeBoxes();
   delivery.pause();
   deliveryPanel.hidden=true;
   clearTimeout(resumeTimer);
@@ -1166,7 +1166,7 @@ function scheduleResumeTimer(targetAt) {
     void resume();
   }, wait);
 }
-function liveBoxes(wallet,current,refresh,afterOpen=refresh) {
+function liveBoxes({boxShelf,checkedBoxes},wallet,current,refresh,afterOpen=refresh) {
   return boxShelf({t,current,refresh,afterOpen,async open(selection){
     if (selection.length!==1) throw new Error('INVALID_BOX_SELECTION');
     const {orderId,number}=selection[0],items=[{orderId,number}];
@@ -1177,10 +1177,18 @@ function liveBoxes(wallet,current,refresh,afterOpen=refresh) {
 function paintDelivery(p,animate,offline) {
   renderDelivery(deliveryPanel,p,t,delivery.close,animate,offline);
   if (p.state==='stored' && p.item.sealedCount===p.item.quantity && !deliveryPanel.querySelector('.box-actions')) {
-    const user=me;
-    const current=()=>me===user && me?.walletKey===p.wallet && !suspended && !document.hidden;
-    deliveryPanel.querySelector('a.btn')?.remove();
-    liveBoxes(p.wallet,current,()=>resumeVault?.()).stored(deliveryPanel,p.item,delivery.close);
+    const user=me, item=p.item, link=deliveryPanel.querySelector('a.btn');
+    const current=()=>me===user && me?.walletKey===p.wallet && !leaving && !suspended && !document.hidden;
+    // A new purchase can arrive before the first Vault visit. Keep the real
+    // Vault link until this exact receipt has its own working controls.
+    const attach=views=>{
+      if (!current() || delivery.current()!==p || p.item!==item || !link || !deliveryPanel.contains(link)) return;
+      liveBoxes(views,p.wallet,current,()=>resumeVault?.()).stored(deliveryPanel,item,delivery.close);
+      if (document.activeElement===link) deliveryPanel.querySelector('.box-actions button')?.focus({preventScroll:true});
+      link.remove();
+    };
+    if (vaultViews) attach(vaultViews);
+    else void fetchVaultViews().then(attach,()=>{});
   }
   if (!deliveryPanel.isConnected) document.body.append(deliveryPanel);
   deliveryPanel.hidden = false;
@@ -1651,6 +1659,18 @@ const stakeActions = __A9_SURFACE__==='mini'
   ? accountReader('./stake-actions.js',()=>import('./stake-actions.js'))
   : ()=>import('./stake-actions.js');
 
+// Web keeps its synchronous static views. Only the signed-in Mini Vault
+// asks for a module, never a wallet, a team visit or a public route.
+const vaultUI={t,element:el,billRow,icon,raw,reference,face,btn,row,panel,stage,momentArt,cardFace,illuminate,realmReward,realmAmount,realmInventory};
+let vaultViews=__A9_SURFACE__==='mini' ? undefined : createVaultViews(vaultUI);
+const readVault=__A9_SURFACE__==='mini'
+  ? accountReader('./vault-actions.js',()=>import('./vault-actions.js'))
+  : null;
+async function fetchVaultViews() {
+  const views=await readVault();
+  return vaultViews??=views.createVaultViews(vaultUI);
+}
+
 async function fill(host,fn) {
   const status = el('p','loading-sheen',t('正在读取…','Loading…'));
   host.append(status);
@@ -1669,31 +1689,6 @@ async function verifiedPost(wallet,path,body) {
   const result = await client.post(path,body,crypto.randomUUID());
   verifySession(wallet);
   return result;
-}
-
-function giftBanner(title,subtitle,label,fn,kind) {
-  const bar = el('section','gift-banner '+kind);
-  const art = el('span','gift-art');
-  art.setAttribute('aria-hidden','true');
-  if (kind === 'starter') {
-    art.classList.add('m-chest-art');
-    art.dataset.metal = 'bronze';
-  } else art.innerHTML = kind==='assist' ? icon('team',26) : face('T1');
-  const text = el('div','gift-text');
-  text.append(el('strong','',title),el('small','',subtitle));
-  bar.append(art,text,btn(label,fn,'primary'));
-  return bar;
-}
-
-function freeChestStatus(status) {
-  switch (status) {
-    case 'ACTIVE': return t('进行中','In progress');
-    case 'LOCKED': return t('待解锁','Locked');
-    case 'READY': return t('可开启','Ready to open');
-    case 'OPENED': return t('已开启','Opened');
-    case 'EXPIRED': return t('已关闭','Closed');
-    default: return t('状态待核实','Status unavailable');
-  }
 }
 
 function assistMessage(code) {
@@ -1959,7 +1954,7 @@ function personal(host,wallet,query,team,config,hasDraft) {
   watchOrders(wallet,orders,refreshHoldings,query.view==='orders',showPending);
   const recent=box(t('最近交易','Recent activity'),layout);
   recent.classList.add('vault-ledger');
-  const feed=ledger(recent,t,client,wallet,current,()=>masked);
+  const feed=mountLedger(recent,t,client,wallet,current,()=>masked,vaultViews,fetchVaultViews,()=>gifts());
   feed.reset();
   refresh.title=t('刷新记录','Refresh records');
   refresh.setAttribute('aria-label',refresh.title);
@@ -2087,7 +2082,8 @@ function personal(host,wallet,query,team,config,hasDraft) {
   // A new reveal aborts the previous dialog. Read the full private feeds
   // once on returning to the Vault, not between manual Next actions.
   let holdingsTimer, shelfVersion=0, shelfSnapshot;
-  const shelf=liveBoxes(wallet,current,()=>{if(current())refresh.click();},(opened,receipt,signal)=>{
+  let shelf;
+  const mountShelf=views=>liveBoxes(views,wallet,current,()=>{if(current())refresh.click();},(opened,receipt,signal)=>{
     if (!current()) return;
     clearTimeout(holdingsTimer);
     const reconcile=()=>{
@@ -2122,10 +2118,12 @@ function personal(host,wallet,query,team,config,hasDraft) {
     if (focus) requestAnimationFrame(align);
     try {
       verifySession(wallet);
-      const list=await client.get('/api/presale/boxes?walletAddress='+encodeURIComponent(wallet));
+      const request=client.get('/api/presale/boxes?walletAddress='+encodeURIComponent(wallet));
+      const [list,views]=await Promise.all([request,feed.views()]);
       if (!valid()) return;
       verifySession(wallet);
-      shelfSnapshot=checkedBoxes(list);
+      shelfSnapshot=views.checkedBoxes(list);
+      shelf??=mountShelf(views);
       shelf.paint(boxes,shelfSnapshot);
       if (focus) requestAnimationFrame(align);
     } catch (error) {
@@ -2263,7 +2261,7 @@ function personal(host,wallet,query,team,config,hasDraft) {
       saved.chests=saved.chests.map(item=>item.chestId===c.chestId?result.chest:
         item.chestId===silver?.chestId?silver:item);
       gifts();
-      if (animation.open) showFreeChest(t,receipt,c,share);
+      if (animation.open) vaultViews.showFreeChest(t,receipt,c,share);
     } catch(error) {
       if(current()) return failureNotice(error,t) || t('还不能确认开箱结果，请先查看金库再重试。','Opening not yet confirmed. Check the Vault before retrying.');
     } finally {
@@ -2281,7 +2279,7 @@ function personal(host,wallet,query,team,config,hasDraft) {
         if(result?.alreadyClaimed===true) return t('已领取，请在金库查看冲关卡。','Already claimed. Check your Vault cards.');
         const receipt=newbieReceipt(result,wallet);
         if(!receipt) return t('还不能确认发了几张卡，请查看金库。','Card count pending. Check your Vault.');
-        showNewbie(t,receipt);
+        vaultViews.showNewbie(t,receipt);
       } else {
         requireThat(Array.isArray(result?.chests) && result.chests.every(validChest));
         saved.chests=result.chests;
@@ -2303,40 +2301,9 @@ function personal(host,wallet,query,team,config,hasDraft) {
   function gifts() {
     const count=newbieOffer(saved.mine,config);
     tabs.querySelector('[data-view=benefits]').classList.toggle('has-gift',!!count || saved.chests?.length===0 && config?.chestMall?.enabled===true);
-    if(slot) renderGifts(count);
-  }
-  function renderGifts(count) {
-    slot.replaceChildren();
-    chain.replaceChildren();
-    const id=pendingChest;
-    if(id && target?.ref!==me.referralCode?.toUpperCase() && !saved.chests?.some(c=>c.chestId===id))
-      slot.append(giftBanner(t('点一下帮好友助力','Help a friend'),t('仅限已激活钱包，无需转账','Active wallet · No transfer'),t('立即助力','Help now'),()=>assist(wallet,id),'assist'));
-    if(count) slot.append(giftBanner(t('新人礼 · '+count+' 张 T1','Welcome · '+count+' T1 cards'),
-      t('每个账户限领一次','Once per account'),t('免费领取','Claim free'),()=>claim('newbie'),'newbie'));
-    else if(saved.mine?.newbieClaimed) slot.append(el('small','muted',t('新人冲关卡已领取','Starter cards claimed')));
-    else if(saved.mine?.newbieQuota?.claimable===false) slot.append(el('small','muted',t('新人冲关卡已领完','Starter cards unavailable')));
-    if (!saved.chests) {
-      if(saved.chests===null) chain.append(el('p','',t('宝箱待确认','Chests unavailable')));
-      return;
-    }
-    if (!saved.chests.length && config?.chestMall?.enabled) slot.append(giftBanner(t('免费新手箱','Free starter chest'),
-      t('限量，领完即止','While supplies last'),t('领新手箱','Claim chest'),()=>claim('starter'),'starter'));
-    for(const c of saved.chests) {
-      const line=el('div','tx-item');
-      row(line,t(c.labelZh,c.labelEn),freeChestStatus(c.status)+(c.requiredAssists?' · '+c.currentAssists+'/'+c.requiredAssists:''));
-      if(c.status==='READY' && validChest(c)){
-        const canOpen=config?.chestMall?.openEnabled===true;
-        const open=btn(canOpen?t('箱子已入库 · 点击开启','In Vault · Open chest'):t('箱子已入库 · 暂未开放','In Vault · Opening paused'),()=>openGift(c),'primary');
-        open.disabled=!canOpen;
-        line.append(open);
-      }
-      if(c.status==='ACTIVE' && validChest(c)){
-        row(line,t('助力码','Assist ID'),c.chestId);
-        line.append(shareButton({chestId:c.chestId},t('一键分享助力','Share for help'),
-          t('请帮我的 A9 免费宝箱助力，无需转账。','Help unlock my free A9 chest. No transfer required.')));
-      }
-      chain.append(line);
-    }
+    if(slot) feed.gifts({slot,chain,id:pendingChest,eligible:target?.ref!==me.referralCode?.toUpperCase(),
+      mine:saved.mine,chests:saved.chests,assist:id=>assist(wallet,id),count,claim,chestMall:config?.chestMall,
+      validChest,openGift,shareButton});
   }
   refreshWelcome=value=>{if(current()){config=value;gifts();}};
   async function refreshHoldings(fresh=true) {

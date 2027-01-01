@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {parseArgs} from 'node:util';
 import {publicRewards,commonAssetsFor,collectAssets,compactStyle,workerParts,versionAssets,writeTree} from './release.mjs';
 import {transactionPruner} from './transaction-pruning.mjs';
-import { writeReleaseManifest } from './release-manifest.mjs';
+import { writeReleaseManifest, actionModules } from './release-manifest.mjs';
 const root = fileURLToPath(new URL('.',import.meta.url));
 const deps = resolve(root,'../../.github/ci-tools/node_modules');
 const {build,transform} = createRequire(import.meta.url)(deps+'/esbuild');
@@ -226,7 +226,6 @@ const tableSources = new Set([
   '33bee847ac47f4a4fa6acd46ae93c03a78bd8e659a7a99a3f1f6cc8c31cbc4a9', // v175/constants.mjs
   'ebcc63a47119c33c467316b42e6f4a75db87286d22f1e6c7ff0f3508f7c61ec7', // vendor/v15-constants.js
 ]);
-const actionModules=['account-actions.js','stake-actions.js'];
 const actionEntries=new Set(actionModules.map(name=>'transactions/'+name));
 function shareAccountUI(b, entry) {
   if (actionEntries.has(entry)) {
@@ -258,7 +257,7 @@ async function compile(surface,entry,direct=false) {
     plugins:[publicRewards,{name:'candidate-only',setup(b){
       if (entry === 'transactions/wallet.js') privateWalletLinks(b);
       if (entry==='js/live.js' || actionEntries.has(entry)) shareAccountUI(b,entry);
-      if (surface==='mini' && entry==='js/live.js') b.onResolve({filter:/^\.\/(?:account|stake)-actions\.js$/},args=>{
+      if (surface==='mini' && entry==='js/live.js') b.onResolve({filter:/^\.\/(?:account|stake|vault)-actions\.js$/},args=>{
         if (args.importer!==resolve(root,'transactions/experience.js') || args.kind!=='dynamic-import')
           throw Error('Unexpected account import');
         return {path:args.path,external:true};
@@ -283,7 +282,7 @@ async function compile(surface,entry,direct=false) {
   for(const [path,input] of Object.entries(result.metafile.inputs)) {
     if (path !== 'transactions/poster-art.js' && input.imports.some(i=>i.path==='js/vendor/qrcode.mjs'))
       throw Error('Review additional QR consumer: '+path);
-    if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','./poster-art.js','./account-actions.js','./stake-actions.js','<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
+    if(/demo-|test-env|mock-|fixture/.test(path) || input.imports.some(i=>i.external && !['./wallet.js','./poster-art.js',...actionModules.map(name=>'./'+name),'<runtime>'].includes(i.path))) throw Error('Review candidate dependency '+path);
   }
   if(result.warnings.length || result.outputFiles.length!==1) throw Error('Review bundle');
   const code = result.outputFiles[0].text;
@@ -450,7 +449,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
   }
   const [settings,handler]=workerParts(network,surface,versions,standalone?null:lightPaper);
   const worker=policy(settings)
-    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/finish.css","/wallet.js","/poster-art.js",'+filmPaths+(web?'"/tonconnect-manifest.json",':'"/account-actions.js","/stake-actions.js",'))
+    .replace('const PUBLIC = new Set([','const PUBLIC = new Set(["/finish.css","/wallet.js","/poster-art.js",'+filmPaths+(web?'"/tonconnect-manifest.json",':actionModules.map(name=>JSON.stringify('/'+name)+',').join('')))
     .replace("object-src 'none'", "object-src 'none'; frame-ancestors "+(web?"'none'":"https://web.telegram.org https://*.telegram.org"));
   if(!worker.includes('"/wallet.js"') || !worker.includes('frame-ancestors') || !worker.includes(connect)) throw Error('Review Pages policy');
   const resultCode = await transform(handler,{format:'esm',minify:true,charset:'utf8',target:'es2022',

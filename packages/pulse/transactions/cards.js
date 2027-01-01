@@ -98,6 +98,22 @@ export function lockedPlan(original, response, wallet, settings) {
   return { seller, team, memo, deadline, lockUntil };
 }
 
+// Offscreen T4 and T5 listings share one large print. Keep their price,
+// actions and fixed-size frames in the grid. Watch the artwork, not its
+// index: sorting, paging and desktop column counts change which row is near.
+// The observer holds no account data or event handlers on window.
+function watchPrints(grid) {
+  if (!window.IntersectionObserver) return;
+  const near=new IntersectionObserver(entries=>{
+    if (entries.some(entry=>entry.isIntersecting)) {
+      grid.removeAttribute('data-wait-print');
+      near.disconnect();
+    }
+  },{rootMargin:'280px 0px'});
+  grid.setAttribute('data-wait-print','');
+  return near;
+}
+
 // The standalone entry supplies its own UI. The Mini loader passes the one it already has.
 export const renderCards = ctx => renderCardsView(ctx,accountUI);
 export async function renderCardsView({ host, t, client, config, tab, view, wallet, canPay, present, onFusion, onChange, tier:filter }, ui) {
@@ -853,7 +869,7 @@ export async function renderCardsView({ host, t, client, config, tab, view, wall
     let selected=tiers.includes(filter)?filter:'';
     const results=node('div','tx-list');
     root.append(results);
-    let repaint=()=>{};
+    let repaint=()=>{}, prints;
     sort.onchange=()=>repaint();
     const chips=['',...tiers].map(tier=>{
       const chip=node('button','',tier||t('全部','All'));
@@ -866,6 +882,8 @@ export async function renderCardsView({ host, t, client, config, tab, view, wall
       for(const {tier:value,chip} of chips)chip.setAttribute('aria-pressed',String(value===selected));
       // Every tier has its own server-filtered cursor. Detaching the previous
       // collection also fences off late responses from another tier.
+      prints?.disconnect();
+      prints=undefined;
       repaint=()=>{};
       const page=node('div','tx-list');
       const loading=note(t('读取中…','Loading…'));
@@ -915,6 +933,18 @@ export async function renderCardsView({ host, t, client, config, tab, view, wall
             tile.index=i;
           }
           const card=tile.card;
+          if (item.tier==='T4' || item.tier==='T5') {
+            // A first-row rare print should start in the very first layout,
+            // also when a filter or re-sort has just brought it to the top.
+            if (i<2) {
+              prints?.disconnect();
+              prints=null;
+              grid.removeAttribute('data-wait-print');
+            } else {
+              if (prints===undefined) prints=watchPrints(grid);
+              if (grid.hasAttribute('data-wait-print')) prints.observe(card.querySelector('.pass'));
+            }
+          }
           if (card===next) next=next.nextElementSibling;
           else if (grid.moveBefore && card.isConnected) grid.moveBefore(card,next);
           else grid.insertBefore(card,next);

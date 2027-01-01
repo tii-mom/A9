@@ -173,7 +173,7 @@ function saveVideo(t,item,signal,demo) {
 }
 
 const exceptional=item=>matchAward(skuFor(item),item.reward)?.weightBps<=700;
-function resultRow(t,item,replay,save) {
+function resultRow(t,item,replay,save,realmReward) {
   const row=node('div','box-record');
   const head=node('div','box-head');
   head.append(art(skuFor(item)),node('b','',title(t,item)+' · '+serial(t,item)));
@@ -195,7 +195,7 @@ export function remainingInOrder(order,item) {
   return ready.sort((a,b)=>distance(a)-distance(b));
 }
 
-function trophy(cards) {
+function trophy(cards,cardFace) {
   const fan=node('div','realm-fan');
   fan.setAttribute('aria-hidden','true');
   for (const {tier} of cards) fan.insertAdjacentHTML('beforeend',cardFace(tier,null,true));
@@ -204,7 +204,7 @@ function trophy(cards) {
 
 // Inspect the card in the receipt itself. This view only reads the tier,
 // quantity and face value. It has no reference to an opening action.
-function inspectCard(t,{tier,count},signal) {
+function inspectCard(t,{tier,count},signal,{cardFace,illuminate,raw}) {
   const {modal,body}=sheet(t(tier+' 冲关卡',tier+' quest card'),signal);
   modal.classList.add('realm-inspect');
   const art=node('div','realm-specimen');
@@ -216,7 +216,8 @@ function inspectCard(t,{tier,count},signal) {
   illuminate(art,tier);
 }
 
-async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,film}) {
+async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,film},ui) {
+  const {cardFace,realmAmount,realmInventory,raw}=ui;
   const {reward,skuId}=item;
   const items=[{skuId,a9Raw:reward.a9Raw,cards:reward.cards,rewardId:reward.rewardId}];
   await play('reveal',{items,replay,demo},t,signal,current,film);
@@ -231,12 +232,12 @@ async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,
   const amount=BigInt(reward.a9Raw),cards=reward.cards;
   const summary=node('section','box-winnings');
   const base=BigInt(skuFor(item).blindRewards[0].a9Raw);
-  summary.append(trophy(cards));
+  summary.append(trophy(cards,cardFace));
   summary.insertAdjacentHTML('beforeend',realmAmount(amount)+realmInventory(t,cards));
   summary.querySelectorAll('.realm-grade').forEach((grade,i)=>{
     const card=cards[i];
     const view=button('',()=>{
-      if(!signal.aborted && current() && modal.open)inspectCard(t,card,signal);
+      if(!signal.aborted && current() && modal.open)inspectCard(t,card,signal,ui);
     },'realm-enlarge');
     view.setAttribute('aria-label',t('放大查看 '+card.tier+' 冲关卡','Inspect '+card.tier+' quest card'));
     view.setAttribute('aria-haspopup','dialog');
@@ -301,9 +302,12 @@ async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,
 
 // No write on mount, navigation, storage, refresh, animation or replay.
 // Opening requests use immutable selections captured by the rendered buttons.
-export function boxShelf({t,current,open,refresh,afterOpen=refresh,demo=false}) {
+export function boxShelf(options) {
+  return boxShelfView(options,{cardFace,illuminate,realmReward,realmAmount,realmInventory,raw});
+}
+export function boxShelfView({t,current,open,refresh,afterOpen=refresh,demo=false},ui) {
   let busy=false;
-  const replay=item=>{if (!busy && current()) void reveal({t,item,signal:begin(),current,replay:true,demo});};
+  const replay=item=>{if (!busy && current()) void reveal({t,item,signal:begin(),current,replay:true,demo},ui);};
   const save=item=>{if (!busy && current()) saveVideo(t,item,begin(),demo);};
   async function submit(item,order,dismiss) {
     if (busy || !current()) return;
@@ -326,7 +330,7 @@ export function boxShelf({t,current,open,refresh,afterOpen=refresh,demo=false}) 
       modal.remove();
       const opened=result[0];
       const updated=order.map(o=>key(o)===key(item)?opened:o);
-      receipt=await reveal({t,item:opened,signal,current,demo,order:updated,advance:submit,film});
+      receipt=await reveal({t,item:opened,signal,current,demo,order:updated,advance:submit,film},ui);
       confirmed=opened;
     } catch {
       if (signal.aborted || !modal.open || !current()) return;
@@ -414,7 +418,7 @@ export function boxShelf({t,current,open,refresh,afterOpen=refresh,demo=false}) 
         const end=Math.min(shown+20,list.length);
         const fragment=document.createDocumentFragment();
         for(;shown<end;shown++){
-          const item=list[shown],row=resultRow(t,item,replay,save);
+          const item=list[shown],row=resultRow(t,item,replay,save,ui.realmReward);
           row.prepend(node('small','',t('批次 ','Batch ')+item.orderId.slice(-8)));
           fragment.append(row);
         }

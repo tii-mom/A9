@@ -37,9 +37,11 @@ test('both surfaces bind the same high-resolution artwork without any extra acco
     const cards=start+sizes[1];
     const trade=gzipSync(f.get('account-actions.js')).length;
     const stake=gzipSync(f.get('stake-actions.js')).length;
-    // Conservative budget includes all five tiers even for a single view.
-    t.diagnostic(JSON.stringify({start,trade:cards+trade,stake:cards+stake,both:cards+trade+stake,sizes}));
-    assert.ok(start<350000 && cards+Math.max(trade,stake)<579939 && cards+trade+stake<590368);
+    const vault=gzipSync(f.get('vault-actions.js')).length;
+    // Count all five tiers and both modules, even when rare prints stay
+    // below the fold. Compare with the previous unsplit action budget.
+    t.diagnostic(JSON.stringify({start,trade:cards+trade,stake:cards+stake,both:cards+trade+stake,vault,sizes}));
+    assert.ok(start<338511 && cards+trade+stake<579939 && vault<15000);
   }
 });
 

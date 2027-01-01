@@ -1,9 +1,6 @@
 import {realmIndex} from '../js/realm-art.js';
 import {BLIND_CHEST_HISTORY} from '../../../backend/src/paid-chest-rewards.mjs';
-import {element as el,billRow} from './workbench.js';
-import {icon} from '../js/primitives.js';
-import {raw} from '../js/money.js';
-import {reference} from './verification.js';
+import {ledgerPath} from './ledger-path.js';
 
 const blindChestSpec=id=>BLIND_CHEST_HISTORY.find(row=>row.skuId===id);
 const validAmount=n=>typeof n==='string' && /^[1-9]\d{0,38}$/.test(n);
@@ -12,7 +9,7 @@ const validFlow=f=>validAmount(f?.raw) && ['in','out','lock','unlock'].includes(
 
 // This is a receipt viewer, never a source of spendable balances. The
 // server links legs of one purchase; do not add currencies or infer receipts.
-export function ledger(host, t, client, wallet, current, masked) {
+export function ledger(host, t, client, wallet, current, masked, {element:el,billRow,icon,raw,reference}, firstPage) {
   const kinds={purchase:t('购买宝箱','Chest purchase'),open:t('开启宝箱','Chest opened'),
     buy:t('买卡','Card purchase'),sell:t('卖卡','Card sale'),fuse:t('合成','Fusion'),cap:t('补卡','Card top-up'),
     stake:t('冲关锁定','Quest stake'),reward:t('领取奖励','Reward'),claim:t('解锁与奖励','Unlock & reward'),exit:t('提前解锁','Early exit')};
@@ -145,7 +142,6 @@ export function ledger(host, t, client, wallet, current, masked) {
     loading=true;
     const seq=++generation;
     const category=filter.value;
-    const chain=category==='chain';
     const live=()=>current() && seq===generation;
     next='';
     rows=[];
@@ -154,8 +150,10 @@ export function ledger(host, t, client, wallet, current, masked) {
     pages.hidden=true;
     note.textContent=t('正在查询…','Loading…');
     try{
-      const result=await client.get('/api/cards/'+(chain?'chain-activity':'activity')+'?view=ledger&limit=6'+
-        (chain?'':'&category='+category)+(cursor?'&cursor='+encodeURIComponent(cursor):''));
+      // The first request may already be in flight alongside the Mini view.
+      const pending=firstPage;
+      firstPage=undefined;
+      const result=await (pending || client.get(ledgerPath(category,cursor)));
       if(!live())return;
       if(result?.walletKey!==wallet || !Array.isArray(result.items))throw Error();
       const ids=new Set();

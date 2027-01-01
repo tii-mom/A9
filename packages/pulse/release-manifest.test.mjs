@@ -154,7 +154,7 @@ test('worker declarations must serve the SDK and enforce the matching surface, r
   }
 });
 
-for (const [surface,file,feature] of [['web','poster-art.js','poster'],['mini','account-actions.js','account'],['mini','stake-actions.js','stake']])
+for (const [surface,file,feature] of [['web','poster-art.js','poster'],['mini','account-actions.js','account'],['mini','stake-actions.js','stake'],['mini','vault-actions.js','vault']])
 test('rebuilding the manifest cannot hide a missing '+feature+' route, mismatched retry or stale bytes',async t=>{
   const {transactions}=await import('./transactions.mjs');
   const root=await mkdtemp(join(tmpdir(),feature+'-release-'));
