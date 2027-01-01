@@ -1,4 +1,5 @@
-import {hasAllocatedOrder} from './inventory.mjs';
+import {directPromos,selectPromoLot,promoGuard} from './inventory-promo.mjs';
+import {hasInventory,hasAllocatedOrder} from './inventory.mjs';
 // A9 Protocol — Cloudflare D1 / SQLite Atomic Store for Quest Cards and Secondary Market.
 // Guarantees single-batch SQLite/D1 atomicity (all-or-nothing rollback via NOT NULL guard assertions),
 // PK-enforced txHash replay prevention, voucher freeze on lock, payment-submitted protection,
@@ -1679,8 +1680,11 @@ export class D1QuestCardEngine {
       }
 
       const splitInvite=ch==='CHEST_REFERRAL'&&supplyReservation&&await hasAllocatedOrder(this.db,ref);
+      const pooled=!supplyReservation&&ch===cardSourceKind&&directPromos.includes(ch)&&specs.some(s=>s.tradable)&&await hasInventory(this.db);
+      if(pooled)stmts.push(this.db.prepare(selectPromoLot).bind(effectiveRoundId,nowSec,ch,ref),
+        this.db.prepare(promoGuard).bind(`qce_${randomHex(6)}`,JSON.stringify({channel:ch,ref}),nowSec));
       for (const spec of specs) {
-        if(splitInvite)continue;
+        if(splitInvite||(pooled&&spec.tradable))continue;
         if (supplyReservation) {
           // 已在下单时预留全局库存：先核销预留再扣批次计数，预留缺失则整批回滚（失败即关闭）
           stmts.push(...buildSupplyConsumeStatements(this.db, { ...supplyReservation, tier: spec.tier, count: spec.count, nowSec }));

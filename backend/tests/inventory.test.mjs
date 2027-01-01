@@ -1,3 +1,4 @@
+import {D1QuestCardEngine} from '../src/d1-quest-card-store.mjs';
 import {upgradeOperating} from '../db/business/operating.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -259,4 +260,90 @@ test('migration interruption rolls DDL, proof, version and holds back together',
  assert.equal(await db.prepare("SELECT 1 FROM sqlite_master WHERE name='inv_issues'").first(),null);
  assert.deepEqual(await checkBusiness(db,network,true),[]);
  assert.ok(await upgradeInventory(db,network));await audit(db);
+});
+
+test('free activity uses only authorized scopes, failed job rolls back quota; bound starter pool stays separate',async t=>{
+ const db=await ready(t);
+ const u=setup(db,()=>0);
+ await pressure(db,{T2:0});
+ const engine=new D1QuestCardEngine({db});
+ const gift=(ref,api=engine)=>api.issuePromoCards({channel:'FREE_CHEST',sourceRef:ref,recipientUserId:buyer,walletAddress:buyer,
+   cards:[{tier:'T2',count:1,tradable:true,fusable:true}],roundId:1},200501);
+ await enact(db,issue('batch_unavailable',[0,300,0,0,0]));
+ await assert.rejects(gift('gift-first'),{code:'BATCH_SUPPLY_CAP_REACHED'});
+ assert.throws(()=>db.exec("UPDATE quest_card_promo_quotas SET cap_count=2001 WHERE channel='FREE_CHEST' AND tier='T2'"),/APPROVAL_REQUIRED/);
+ const grants={FREE_CHEST:vector([0,1,0,0,0])};
+ await enact(db,issue('batch_free',[0,6,0,0,0],{grants}));
+ await enact(db,{...policy,quotas:[['FREE_CHEST','T2',2001]]});
+ await gift('gift-first',u.cards);await gift('gift-first');await assert.rejects(gift('gift-second'),{code:'BATCH_SUPPLY_CAP_REACHED'});
+ assert.equal((await one(db,"SELECT batch_id FROM inv_origins WHERE channel='FREE_CHEST'")).batch_id,'batch_free');
+ assert.equal((await one(db,"SELECT minted_count FROM quest_card_promo_quotas WHERE channel='FREE_CHEST' AND tier='T2'")).minted_count,1);
+ assert.equal((await one(db,"SELECT free FROM inv_balance WHERE tradable=0")).free,1000000);
+ await audit(db);
+});
+test('all 25 outcomes use real stores and preserve the same price, version, slots and cards',async t=>{
+ const db=await ready(t),orders=[];
+ let i=1;
+ for(const pack of current){
+  let start=0;
+  for(const reward of pack.blindRewards){
+   const ticket=(start+.5)/10000;start+=reward.weightBps;
+   const u=setup(db,()=>ticket);
+   const o=await u.buy(pack.skuId,1,'outcome-'+i);await u.pay(o,(i++).toString(16).padStart(2,'0'));
+   orders.push({u,o,reward});
+  }
+ }
+ assert.equal(orders.length,25);
+ await audit(db);
+ for(const {o,u,reward} of orders.reverse())await u.deliver(o.orderId,1,reward);
+ await audit(db);
+});
+test('late cancellation cannot bypass scan with a legacy update; restoring damaged ledger requires review',async t=>{
+ const db=await ready(t),u=setup(db,()=>0);
+ await u.buy(current[1].skuId,1,'unsafe-rollback');
+ assert.throws(()=>db.exec("UPDATE presale_order_reservations SET status='RELEASED'"),/SCAN_REQUIRED/);
+ await audit(db);
+ db.exec("UPDATE quest_card_batch_caps SET minted_count=1 WHERE pool_key='T4_TRADABLE'");
+ assert.ok((await checkBusiness(db,network,true)).includes('INVENTORY_LEDGER'));
+ await assert.rejects(enact(db,issue('batch_fail',[0,20,0,0,0])),/INVENTORY_REVIEW/);
+});
+
+test('nonuniform sample only, two full imports, T5 unchanged then pooled; single-tier T3 release',async t=>{
+ const db=await ready(t);
+ await pressure(db,{T3:0});
+ const u=setup(db,()=>0);
+ await assert.rejects(u.buy(current[0].skuId,1,'short-t3'),{code:'CARD_SUPPLY_EXHAUSTED'});
+ await enact(db,issue('batch_only3',[0,0,1,0,0]));
+ const order=await u.buy(current[0].skuId,1,'t3-back-1');
+ await u.pay(order);await u.deliver(order.orderId,1,current[0].blindRewards[0]);
+ await round(db,3);await enact(db,issue('batch_2',[0,20000,7000,900,0]));
+ assert.equal((await hold(db)).free,80);
+ await round(db,8);await enact(db,issue('batch_3',[0,20000,7000,900,20]));
+ assert.equal((await hold(db)).free,100);await audit(db);
+});
+test('V11 upgrade retains pending, partially opened and minted slots across the policy transition',async t=>{
+ const db=await base(t,53);await upgradeRealm(db,network);
+ db.exec('UPDATE p0_season SET accepting=1');
+ const u=setup(db,()=>.9999),p=current[1];
+ const o=await u.buy(p.skuId,2,'partial-history');await u.pay(o);
+ await u.deliver(o.orderId,2,p.blindRewards.at(-1));
+ const other=await u.buy(p.skuId,1,'pending-history');
+ const read=()=>db.prepare('SELECT * FROM presale_box_items ORDER BY box_no').all();
+ const before=await read();
+ db.exec('UPDATE p0_season SET accepting=0');
+ await upgradeInventory(db,network);
+ assert.deepEqual(await read(),before);await audit(db);
+ await u.pay(other,'d5');
+ await u.deliver(o.orderId,1,p.blindRewards.at(-1));await u.deliver(other.orderId,1,p.blindRewards.at(-1));
+ await audit(db);assert.equal((await hold(db)).minted,3);
+});
+test('clock eligibility and proof gates block sales before effective time, without a policy or after expiry',async t=>{
+ const db=await ready(t);
+ await pressure(db,{T2:0});
+ const rejected=await proposal(db,issue('batch_2',[0,10,0,0,0]));
+ await assert.rejects(importDecision(db,rejected,'bad',{...trust,verify:async a=>({...await trust.verify(a),digest:'unrelated'})}),/NOT_AUTHORIZED/);
+ await assert.rejects(importDecision(db,rejected,'bad',{...trust,verify:async a=>({...await trust.verify(a),published:false})}),/NOT_AUTHORIZED/);
+ await enact(db,issue('batch_2',[0,10,0,0,0],{ends:200050}));
+ await assert.rejects(setup(db,()=>0).buy(current[0].skuId,1,'too-late'),{code:'CARD_SUPPLY_EXHAUSTED'});
+ assert.equal((await one(db,'SELECT count(*) n FROM presale_orders')).n,0);await audit(db);
 });

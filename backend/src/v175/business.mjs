@@ -19,7 +19,12 @@ export async function checkBusiness(db,network,requireV11=false){
   if(!prior || await catalogDigest(realmDDL)!=='775c226ec24ab197fdbc3901f5d5081da52172dbabbb6befb2489232fdcaec01' ||
      !profiles[network]?.catalogs.includes(await catalogDigest(prior)))return ['BUSINESS_SCHEMA'];
   const issues=await checkStandaloneSeeds(db);
-  if(prefix!==catalog&&await db.prepare('SELECT issue FROM inv_audit LIMIT 1').first())issues.push('INVENTORY_LEDGER');
+  if(prefix!==catalog){
+    if(await db.prepare('SELECT issue FROM inv_audit LIMIT 1').first())issues.push('INVENTORY_LEDGER');
+    const {results:records}=await db.prepare('SELECT digest,body FROM inv_receipts ORDER BY seq').all();
+    if(!records.length||!(await Promise.all(records.map(async r=>r.digest===await catalogDigest(JSON.parse(r.body))))).every(Boolean))
+      issues.push('INVENTORY_DIGEST');
+  }
   const row=await db.prepare(`SELECT network,
      EXISTS(SELECT 1 FROM p3_order_audit) AS orders,
      EXISTS(SELECT 1 FROM business_audit) OR EXISTS(SELECT 1 FROM p3_audit) AS rewards,

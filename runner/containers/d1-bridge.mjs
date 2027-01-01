@@ -1,3 +1,4 @@
+import {directPromos,selectPromoLot} from '../../backend/src/inventory-promo.mjs';
 import {readDraw,pinDraw} from '../../backend/src/inventory-seal.mjs';
 import {inventoryScans} from '../../backend/src/inventory-scan.mjs';
 import {directRunnerStatements} from '../../backend/src/direct-runner-statements.mjs';
@@ -49,6 +50,8 @@ function allowed({sql,params}, mode, network, items, index) {
       || sql === 'UPDATE runner_leases SET lease_until = lease_until WHERE 0');
   }
   if (mode !== 'live') return false;
+  if(sql===selectPromoLot)return params.length===4&&(params[0]==null||Number.isSafeInteger(params[0]))&&
+    Number.isSafeInteger(params[1])&&directPromos.includes(params[2])&&typeof params[3]==='string';
   if(sql===readDraw)return params.length===2&&params.every(x=>typeof x==='string');
   if(sql===pinDraw)return params.length===3&&params.every(x=>typeof x==='string')&&params[0].length<=2048;
   if(inventoryScans.some(pair=>pair.includes(sql)))return params.length===2&&typeof params[0]==='string'&&Number.isSafeInteger(params[1]);

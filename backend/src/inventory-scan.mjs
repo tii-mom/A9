@@ -19,4 +19,5 @@ function predicate(direct){
  AND p.tx_hash<>p.inbound_tx_hash AND i.order_id=o.order_id AND i.memo=o.memo AND i.decision='REFUND'
  AND p.amount=o.refund_ton_nano AND CAST(p.amount AS INTEGER)>0 AND p.recipient=o.wallet_key))))`;
 }
-export const inventoryScans=[false,true].map(direct=>['SELECT '+predicate(direct)+' ok','INSERT INTO p3_guard SELECT '+predicate(direct)]);
+export const inventoryScans=[false,true].map(direct=>['SELECT '+predicate(direct)+' ok','INSERT INTO inv_clearances(order_id,cutoff,verified) SELECT ?1,?2,'+
+ predicate(direct).replace('order_id=?','order_id=?1').replace(')<?',')<?2')]);

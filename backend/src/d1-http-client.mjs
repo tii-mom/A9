@@ -193,7 +193,7 @@ function createTransport(baseUrl, headers, fetchImpl, timeoutMs, maxRetries) {
 export function createSqliteFileD1(filePath) {
   if (!filePath) throw new Error('SQLite database file path is required');
   const db = new DatabaseSync(filePath);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+  db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
   const plain = (row) => (row && typeof row === 'object' ? { ...row } : row);
 
   const makeStmt = (sql, args = []) => {

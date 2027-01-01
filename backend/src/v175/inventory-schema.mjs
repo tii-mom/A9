@@ -20,8 +20,12 @@ add(`CREATE TABLE inv_receipts(seq INTEGER PRIMARY KEY,kind TEXT NOT NULL,body T
 add(`CREATE TABLE inv_issues(batch_id TEXT PRIMARY KEY NOT NULL,seq INTEGER UNIQUE NOT NULL REFERENCES inv_receipts(seq),
  effective INTEGER NOT NULL,ends INTEGER,first_round INTEGER NOT NULL,last_round INTEGER NOT NULL,
  CHECK(first_round BETWEEN 1 AND last_round AND last_round<=53 AND (ends IS NULL OR ends>effective)))`);
+add(`CREATE TABLE inv_clearances(order_id TEXT PRIMARY KEY NOT NULL REFERENCES presale_orders(order_id),
+ cutoff INTEGER NOT NULL,verified INTEGER NOT NULL CHECK(verified=1))`);
 add(`CREATE TABLE inv_admissions(order_id TEXT PRIMARY KEY NOT NULL REFERENCES p0_orders(order_id),
  policy INTEGER NOT NULL REFERENCES inv_receipts(seq),at INTEGER NOT NULL,deadline INTEGER NOT NULL)`);
+add(`CREATE TABLE inv_promos(channel TEXT NOT NULL,ref TEXT NOT NULL,round INTEGER NOT NULL CHECK(round>0),
+ at INTEGER NOT NULL,PRIMARY KEY(channel,ref))`);
 add(`CREATE TABLE inv_seals(order_id TEXT PRIMARY KEY NOT NULL REFERENCES p0_orders(order_id),sku TEXT NOT NULL,
  body TEXT NOT NULL CHECK(json_valid(body) AND json_array_length(body) BETWEEN 1 AND 10))`);
 add(`CREATE TABLE inv_slots(order_id TEXT NOT NULL,box_no INTEGER NOT NULL,slot_index INTEGER NOT NULL,
@@ -106,7 +110,8 @@ add(`CREATE TRIGGER inv_invite AFTER INSERT ON quest_cards
  INSERT INTO inv_origins SELECT NEW.card_id,batch_id,pool_key,NEW.source_kind,NEW.source_ref,NEW.created_at
  FROM quest_card_supply_reservations JOIN inv_issues USING(batch_id)
  WHERE owner_type='CHEST' AND owner_ref=NEW.source_ref||':ref' AND pool_key=NEW.tier||'_TRADABLE'
- AND status='RESERVED' ORDER BY seq LIMIT 1;
+ AND status='RESERVED' AND EXISTS(SELECT 1 FROM presale_orders WHERE order_id=NEW.source_ref AND status='COMPLETED')
+ ORDER BY seq LIMIT 1;
  SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'INVENTORY_REFERRAL') END;
  END`);
 add(`CREATE TRIGGER inv_consume AFTER INSERT ON inv_origins
@@ -126,8 +131,24 @@ export const historicalOrigins=`SELECT card_id,'batch_1',CASE WHEN source_kind='
  ELSE tier||'_TRADABLE' END,source_kind,source_ref,created_at FROM quest_cards
  WHERE source_kind<>'FUSION' AND (tradable=1 OR source_kind IN ('NEWBIE_FREE','T9'))`;
 add(`CREATE TRIGGER inv_nonseason AFTER INSERT ON quest_cards
- WHEN NEW.source_kind NOT IN ('CHEST','CHEST_REFERRAL') OR NOT EXISTS(SELECT 1 FROM p0_orders WHERE order_id=NEW.source_ref)
+ WHEN (NEW.source_kind NOT IN ('CHEST','CHEST_REFERRAL') OR NOT EXISTS(SELECT 1 FROM p0_orders WHERE order_id=NEW.source_ref))
+ AND NOT (NEW.tradable=1 AND EXISTS(SELECT 1 FROM inv_promos WHERE channel=NEW.source_kind AND ref=NEW.source_ref))
  BEGIN INSERT INTO inv_origins ${historicalOrigins} AND card_id=NEW.card_id; END`);
+add(`CREATE TRIGGER inv_promo_debit AFTER INSERT ON quest_cards WHEN NEW.tradable=1 AND EXISTS(
+ SELECT 1 FROM inv_promos WHERE channel=NEW.source_kind AND ref=NEW.source_ref) BEGIN
+ INSERT INTO inv_origins SELECT NEW.card_id,c.batch_id,c.pool_key,j.channel,j.ref,j.at
+ FROM inv_promos j JOIN inv_balance c ON c.pool_key=NEW.tier||'_TRADABLE'
+ JOIN inv_receipts d ON d.seq=c.seq WHERE j.channel=NEW.source_kind AND j.ref=NEW.source_ref
+ AND c.free>0 AND c.minted_count=c.actual AND c.promised=c.max_supply
+ AND j.at>=c.effective AND (c.ends IS NULL OR j.at<c.ends) AND j.round BETWEEN c.start_round AND c.end_round
+ AND (c.seq=1 OR (SELECT count(*) FROM inv_origins x WHERE x.channel=j.channel AND x.pool_key=c.pool_key
+ AND x.batch_id=c.batch_id)<json_extract(d.body,'$.grants.'||j.channel||'.'||NEW.tier)) ORDER BY c.seq LIMIT 1;
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'BATCH_SUPPLY_CAP_REACHED') END;
+ UPDATE quest_card_batch_caps SET minted_count=minted_count+1,updated_at=NEW.created_at
+ WHERE pool_key=NEW.tier||'_TRADABLE' AND batch_id=(SELECT batch_id FROM inv_origins WHERE card_id=NEW.card_id)
+ AND minted_count<max_supply;
+ SELECT CASE WHEN changes()<>1 THEN RAISE(ABORT,'BATCH_SUPPLY_CAP_REACHED') END;
+ END`);
 add(`CREATE TRIGGER inv_protect BEFORE INSERT ON quest_card_supply_reservations
  WHEN NEW.owner_type='CHEST' BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM inv_admissions a JOIN p0_orders s USING(order_id)
@@ -138,6 +159,16 @@ add(`CREATE TRIGGER inv_protect BEFORE INSERT ON quest_card_supply_reservations
  AND NEW.initial_count=NEW.reserved_count AND c.promised=c.max_supply AND c.actual=c.minted_count
  AND (CASE WHEN NEW.owner_ref LIKE '%:ref' THEN c.referral ELSE c.buyer END)>=NEW.initial_count)
  THEN RAISE(ABORT,'INVENTORY_SHORT') END; END`);
+add(`CREATE TRIGGER inv_require_scan BEFORE UPDATE OF status ON presale_order_reservations
+ WHEN NEW.status='RELEASED' AND OLD.status='ACTIVE' AND EXISTS(SELECT 1 FROM p0_orders WHERE order_id=NEW.order_id)
+ AND NOT EXISTS(SELECT 1 FROM inv_clearances WHERE order_id=NEW.order_id AND verified=1)
+ BEGIN SELECT RAISE(ABORT,'INVENTORY_SCAN_REQUIRED'); END`);
+add(`CREATE TRIGGER inv_protect_quota BEFORE UPDATE OF cap_count ON quest_card_promo_quotas
+ WHEN NEW.cap_count<>OLD.cap_count AND (NEW.channel='NEWBIE_FREE' OR NOT EXISTS(
+ SELECT 1 FROM inv_policy p JOIN json_each(p.body,'$.quotas') q
+ WHERE json_extract(q.value,'$[0]')=NEW.channel AND json_extract(q.value,'$[1]')=NEW.tier
+ AND json_extract(q.value,'$[2]')=NEW.cap_count AND NEW.cap_count>=OLD.minted_count+OLD.reserved_count))
+ BEGIN SELECT RAISE(ABORT,'INVENTORY_APPROVAL_REQUIRED'); END`);
 add(`CREATE TRIGGER inv_pending BEFORE INSERT ON inv_admissions BEGIN
  SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM inv_policy WHERE seq=NEW.policy)
  THEN RAISE(ABORT,'SEASON_CHANGED') END;
@@ -151,7 +182,7 @@ for(const [action,event,delta] of [['INSERT','hold','NEW.reserved_count'],['UPDA
  VALUES(NEW.batch_id,NEW.pool_key,NEW.owner_type||':'||NEW.status,NEW.owner_ref,${delta},NEW.updated_at); END`);
 add(`CREATE TRIGGER inv_trace AFTER INSERT ON inv_origins BEGIN
  INSERT INTO inv_moves(batch_id,pool_key,kind,ref,delta,at) VALUES(NEW.batch_id,NEW.pool_key,'MINT',NEW.card_id,1,NEW.at); END`);
-for(const table of ['inv_receipts','inv_issues','inv_seals','inv_slots','inv_origins','inv_moves','inv_admissions','presale_box_items','quest_card_batch_caps']){
+for(const table of ['inv_receipts','inv_issues','inv_clearances','inv_promos','inv_seals','inv_slots','inv_origins','inv_moves','inv_admissions','presale_box_items','quest_card_batch_caps']){
  for(const op of ['UPDATE','DELETE']){
  const action=op==='DELETE'?op:table==='presale_box_items'?'UPDATE OF order_id,box_no,a9_raw,reward_id':
  table==='quest_card_batch_caps'?'UPDATE OF batch_id,pool_key,max_supply,tier,tradable,start_round,end_round':op;
@@ -180,7 +211,20 @@ add(`CREATE VIEW inv_audit_delivery AS SELECT 'delivery' issue FROM inv_slots s 
  WHERE owner_type='CHEST' AND owner_ref LIKE '%:ref' AND pool_key=q.tier||'_TRADABLE'))
  UNION ALL SELECT 'revision' FROM quest_card_supply_cap_revisions
  UNION ALL SELECT 'budget' FROM (SELECT sum(principal) a,sum(bonus) b FROM p0_usage) WHERE a>200000000 OR b>48000000`);
-add('CREATE VIEW inv_audit AS SELECT * FROM inv_audit_supply UNION ALL SELECT * FROM inv_audit_delivery');
+add(`CREATE VIEW inv_audit_journal AS
+ WITH totals AS (SELECT batch_id,pool_key,sum(CASE WHEN kind='MINT' THEN delta ELSE 0 END) minted,
+ sum(CASE WHEN kind NOT IN('MINT','ISSUE') THEN delta ELSE 0 END) reserved FROM inv_moves GROUP BY batch_id,pool_key)
+ SELECT 'journal' issue FROM inv_balance b LEFT JOIN totals t USING(batch_id,pool_key)
+ WHERE b.held<>coalesce(t.reserved,0) OR b.minted_count<>coalesce(t.minted,0)
+ UNION ALL SELECT 'receipt' FROM inv_issues i JOIN inv_receipts r USING(seq) WHERE i.batch_id IS NOT json_extract(body,'$.batch')
+ OR (i.seq>1 AND (r.kind<>'issue' OR i.effective IS NOT json_extract(body,'$.effective')
+ OR i.first_round IS NOT json_extract(body,'$.first') OR i.last_round IS NOT json_extract(body,'$.last')
+ OR i.ends IS NOT json_extract(body,'$.ends') OR i.effective>r.recorded))
+ UNION ALL SELECT 'referral' FROM quest_card_promo_quotas q WHERE q.channel='CHEST_REFERRAL' AND
+ q.minted_count<>(SELECT count(*) FROM inv_origins x WHERE x.channel='CHEST_REFERRAL' AND x.pool_key=q.tier||'_TRADABLE')
+ UNION ALL SELECT 'chain' FROM inv_receipts r LEFT JOIN inv_receipts p ON p.seq=r.seq-1 WHERE r.seq>1
+ AND (p.seq IS NULL OR p.digest IS NOT json_extract(r.body,'$.previous') OR r.seq IS NOT json_extract(r.body,'$.seq'))`);
+add('CREATE VIEW inv_audit AS SELECT * FROM inv_audit_supply UNION ALL SELECT * FROM inv_audit_delivery UNION ALL SELECT * FROM inv_audit_journal');
 export const inventoryDDL=Object.freeze(d);
 export function inventoryPrefix(rows){
  const chain=rows.filter(r=>r.part===0),last=chain.at(-1);

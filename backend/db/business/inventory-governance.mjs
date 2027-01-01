@@ -1,5 +1,6 @@
 // Offline import only. No HTTP route or signing keys. The host must authenticate
 // the canonical document AND its independent anchor against trusted governance.
+import {directPromos} from '../../src/inventory-promo.mjs';
 import {tiers,vector} from './inventory-upgrade.mjs';
 import {catalogDigest} from '../../src/v175/d1-catalog.mjs';
 import {checkBusiness} from '../../src/v175/business.mjs';
@@ -18,10 +19,10 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
  const digest=await catalogDigest(doc);
  const att=await verify({network,digest,proof});
  guard(att?.digest===digest&&att?.network===network&&att.approved===true&&att.anchored===true&&att.published===true&&
-  att.owners===rule.multisigOwners&&Array.isArray(att.verifiedOwners)&&att.verifiedOwners.every(x=>typeof x==='string'&&x.length>0)&&
+  att.owners===rule.multisigOwners&&Array.isArray(att.verifiedOwners)&&att.verifiedOwners.every(x=>typeof x==='string'&&x.length>0&&x.trim()===x)&&
   new Set(att.verifiedOwners).size>=rule.multisigThreshold&&att.verifiedOwners.length<=rule.multisigOwners,'NOT_AUTHORIZED');
  guard(integer(issued)&&integer(effective)&&integer(announced)&&announced<=issued&&issued<=effective&&
-  effective-announced>=rule.noticeHours*3600&&effective<=now&&integer(seq)&&seq>=2,'NOT_EFFECTIVE');
+  issued-announced>=rule.noticeHours*3600&&effective<=now&&integer(seq)&&seq>=2,'NOT_EFFECTIVE');
  guard(!(await checkBusiness(db,network,true)).length,'INVENTORY_REVIEW');
  const previous=await db.prepare('SELECT * FROM inv_receipts ORDER BY seq DESC LIMIT 1').first();
  if(seq<=previous.seq){
@@ -34,11 +35,16 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
  const common=['kind','seq','previous','issued','announced','effective'];
  if(kind==='issue'){
   const {batch,counts,buyer,referral,first,last,ends,face}=doc;
-  guard(exact(doc,[...common,'batch','counts','buyer','referral','first','last','ends','face']));
+  guard(exact(doc,[...common,'batch','counts','buyer','referral','first','last','ends','face',...(doc.grants?['grants']:[])]));
   guard(/^batch_[a-zA-Z0-9_-]{1,48}$/.test(batch)&&batch!=='batch_1'&&
     integer(first,53)&&first>=1&&integer(last,53)&&last>=first&&(ends===null||integer(ends)&&ends>now));
   guard([counts,buyer,referral,face].every(v=>exact(v,tiers))&&tiers.some(t=>counts[t]>0)&&tiers.every(t=>
     integer(counts[t],1000000000)&&integer(buyer[t],counts[t])&&integer(referral[t],counts[t])));
+  if(doc.grants)for(const [channel,limits] of Object.entries(doc.grants)){
+   guard(directPromos.includes(channel)&&exact(limits,tiers)&&tiers.every(t=>integer(limits[t],counts[t])),'INVALID_CHANNEL');
+   for(const tier of tiers)if(limits[tier])guard(await db.prepare('SELECT 1 FROM quest_card_promo_quotas WHERE channel=? AND tier=?')
+    .bind(channel,tier).first(),'INVALID_CHANNEL');
+  }
   guard(tiers.every(t=>face[t]===issueFace(counts)[t]),'FACE_MISMATCH');
   const {used,total,round}=await db.prepare(`SELECT sum(minted_count) used,sum(max_supply) total,
    coalesce((SELECT max(round_id) FROM rounds_cache WHERE stake_open_at>0 AND stake_open_at<=?),1) round
@@ -66,8 +72,11 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
    keys.add(channel+tier);
    stmts.push(db.prepare(`UPDATE quest_card_promo_quotas SET cap_count=?,updated_at=?
     WHERE channel=? AND tier=? AND minted_count+reserved_count<=?
-    AND ?<=(SELECT coalesce(sum(max_supply),0) FROM quest_card_batch_caps WHERE tier=? AND tradable=1 AND
-    (batch_id='batch_1' OR ?='CHEST_REFERRAL'))`).bind(cap,now,channel,tier,cap,cap,tier,channel),
+    AND ?<=(SELECT coalesce(sum(CASE WHEN c.batch_id='batch_1' THEN c.max_supply
+     WHEN ?='CHEST_REFERRAL' THEN json_extract(r.body,'$.referral.'||c.tier)
+     ELSE coalesce(json_extract(r.body,'$.grants.'||?||'.'||c.tier),0) END),0)
+     FROM quest_card_batch_caps c JOIN inv_issues i USING(batch_id) JOIN inv_receipts r USING(seq)
+     WHERE c.tier=? AND c.tradable=1)`).bind(cap,now,channel,tier,cap,cap,channel,channel,tier),
     db.prepare('INSERT INTO p3_guard SELECT changes()=1'));
   }
  }else throw Error('UNKNOWN_DECISION');
