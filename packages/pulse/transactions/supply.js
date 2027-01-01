@@ -55,6 +55,15 @@ async function readPools() {
     if (!res.ok) return null;
     const body=await res.json();
     if (body?.ok!==true || body.stale || body.degraded) return null;
+    const rows=body.data?.issued;
+    // Never infer available inventory from published issuance. Sealed outcomes
+    // belong to their owners until revealed.
+    if(rows){
+      if(body.data.batch?.batchId!=='batch_1'||body.data.stale||body.data.degraded||body.data.migrationRequired!==false||
+        !Array.isArray(rows)||rows.length!==5||!rows.every((r,i)=>r.tier==='T'+(i+1)&&
+         Number.isSafeInteger(r.issued)&&Number.isSafeInteger(r.minted)&&r.issued>0&&r.minted>=0&&r.minted<=r.issued))return null;
+      return {pools:rows,issued:true,ledger:body.data};
+    }
     const pools=verifiedPools(body.data);
     return body.data ? {pools,ledger:body.data} : null;
   })().catch(()=>null).then(rows=>{
@@ -139,6 +148,14 @@ export function supplyPanel(host,t) {
     clearTimeout(timer);
     painted=data;
     expires=validUntil;
+    if(data.issued){
+      panel.innerHTML='<header><strong>'+t('各期可交易卡','Tradable cards · All issues')+'</strong><span>'+
+        t('已发放 / 已发行','Delivered / issued')+'</span></header><div>'+data.pools.map(p=>
+        '<div><b>'+p.tier+'</b><strong>'+num(p.minted)+'</strong><small> / '+num(p.issued)+
+        '</small><progress aria-label="'+p.tier+'" max="'+p.issued+'" value="'+p.minted+'"></progress></div>').join('')+'</div>';
+      schedule();
+      return;
+    }
     panel.innerHTML='<header><strong>'+t('首批可交易卡','Batch 1 · Tradable cards')+'</strong><span>'+
       t('可用 / 上限 · 已扣预留','Available / cap · Excludes reserves')+'</span></header><div>'+
       data.pools.map(p=>'<div'+(low(p)?' class="low"':'')+'><b>'+p.tier+'</b><strong>'+num(p.availableCount)+'</strong><small> / '+num(p.maxSupply)+badge(p)+

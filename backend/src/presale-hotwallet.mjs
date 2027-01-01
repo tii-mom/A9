@@ -1507,7 +1507,9 @@ export class PresaleEngine {
             lastError: 'BLIND_RESERVATION_MISMATCH', updatedAt: nowSec }, [PRESALE_STATUS.PAYMENT_CONFIRMED]);
           continue;
         }
-        const draws = Array.from({length: Number(count)}, () => blindRewardAt(matchedSku, blindTicket(this.randomFn)));
+        const generate=()=>Array.from({length:Number(count)},()=>blindRewardAt(matchedSku,blindTicket(this.randomFn)));
+        const draws=quantity&&this.repo.sealOnce?await this.repo.sealOnce(o.orderId,matchedSku,generate):generate();
+        if(!Array.isArray(draws)||draws.length!==Number(count)||draws.some(row=>!row))throw Error('INVENTORY_SEAL_REVIEW');
         if (quantity) boxRewards = draws;
         bonusA9Raw = draws.reduce((sum, row) => sum + BigInt(row.a9Raw), 0n) - baseA9Raw;
         unusedBonusRaw = BigInt(existingRes.reservedBonusRaw) - bonusA9Raw;
@@ -2363,11 +2365,11 @@ export class PresaleEngine {
    * Release presale_promo & CHEST_REFERRAL card quota reservations for expired unpaid orders
    * and refunded/cancelled orders that have NO active/in-flight/ambiguous A9 payout.
    */
-  async releaseExpiredOrRefundedReservations(nowSec = Math.floor(Date.now() / 1000), { budgetLedger = this.budgetLedger, questCardEngine = this.questCardEngine, limit = 50, onlyOrderId = null } = {}) {
+  async releaseExpiredOrRefundedReservations(nowSec = Math.floor(Date.now() / 1000), { budgetLedger = this.budgetLedger, questCardEngine = this.questCardEngine, limit = 50, onlyOrderId = null, scanThroughSec=0 } = {}) {
     if (typeof this.repo.releaseExpiredOrRefundedReservations !== 'function') {
       return { expiredReleased: 0, refundedReleased: 0, releasedRaw: '0' };
     }
-    return this.repo.releaseExpiredOrRefundedReservations(nowSec, { budgetLedger, questCardEngine, limit, onlyOrderId });
+    return this.repo.releaseExpiredOrRefundedReservations(nowSec, { scanThroughSec,budgetLedger, questCardEngine, limit, onlyOrderId });
   }
 
   async getOrderReservation(orderId) {

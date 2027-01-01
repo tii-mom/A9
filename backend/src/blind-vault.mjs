@@ -281,10 +281,12 @@ export async function mintOpenedCards(db,engine,job,now,{auditOnly=false}={}) {
   const stride = vaultCardSlots(job.sku_id);
   const total = aggregateBoxes(job.sku_id,rows.map(r=>({a9Raw:r.a9_raw,rewardId:r.reward_id})),quote.quantity);
   if (!total || BigInt(total.a9Raw)!==BigInt(quote.baseA9Raw)+BigInt(job.bonus_a9_raw)) invalid();
-  const {results:holds} = await db.prepare(`SELECT pool_key,batch_round_id,reserved_count,status,initial_count,
+  const {results:holds} = await db.prepare(`SELECT pool_key,batch_round_id,sum(reserved_count) reserved_count,
+    CASE WHEN sum(reserved_count)>0 THEN 'RESERVED' WHEN max(status='CONSUMED')=1 THEN 'CONSUMED' ELSE 'RELEASED' END status,
+    sum(initial_count) initial_count,
     (SELECT COUNT(*) FROM quest_card_chest_drop_plans p WHERE p.order_id=r.owner_ref
       AND p.tier||'_TRADABLE'=r.pool_key AND p.status='MINTED') AS minted
-    FROM quest_card_supply_reservations r WHERE batch_id='batch_1' AND owner_ref=? AND owner_type='CHEST'`).bind(id).all();
+    FROM quest_card_supply_reservations r WHERE owner_ref=? AND owner_type='CHEST' GROUP BY pool_key,batch_round_id`).bind(id).all();
   for (const {tier,count} of total.cards) {
     const hold = holds.find(h=>h.pool_key===tier+'_TRADABLE');
     const max = Math.max(...blindChestSpec(job.sku_id).blindRewards.map(r=>r.cards.find(c=>c.tier===tier)?.count ?? 0));

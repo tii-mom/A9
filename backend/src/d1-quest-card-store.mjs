@@ -1,3 +1,4 @@
+import {hasAllocatedOrder} from './inventory.mjs';
 // A9 Protocol — Cloudflare D1 / SQLite Atomic Store for Quest Cards and Secondary Market.
 // Guarantees single-batch SQLite/D1 atomicity (all-or-nothing rollback via NOT NULL guard assertions),
 // PK-enforced txHash replay prevention, voucher freeze on lock, payment-submitted protection,
@@ -549,14 +550,15 @@ export class D1QuestCardEngine {
       throw new QuestCardError('BAD_REQUEST', 'invalid card supply reservation', 400);
     }
 
+    const bySlot=supplyReservation?.ownerType==='CHEST'&&chestSlotIndex!==null&&await hasAllocatedOrder(this.db,sourceRef);
     // 原子配额扣减 + 唯一编号铸造（遇 serial_no 并发冲突自动重试，绝不提前扣减配额）
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const cardId = `qc_${randomHex(6)}`;
       const serialNo = await this._nextSerial(t);
-      const stmts = supplyReservation
+      const stmts = supplyReservation&&!bySlot
         ? buildSupplyConsumeStatements(this.db, { ...supplyReservation, tier: t, count: 1, nowSec })
         : [];
-      stmts.push(...this._batchDebit(t, tradable, 1, nowSec, supplyReservation?.batchRoundId ?? rId, sourceKind, supplyReservation));
+      if(!bySlot)stmts.push(...this._batchDebit(t, tradable, 1, nowSec, supplyReservation?.batchRoundId ?? rId, sourceKind, supplyReservation));
       if (useCap) {
         const defCap = DEFAULT_ROUND_SUPPLY_CAPS[t];
         stmts.push(
@@ -1676,7 +1678,9 @@ export class D1QuestCardEngine {
         );
       }
 
+      const splitInvite=ch==='CHEST_REFERRAL'&&supplyReservation&&await hasAllocatedOrder(this.db,ref);
       for (const spec of specs) {
+        if(splitInvite)continue;
         if (supplyReservation) {
           // 已在下单时预留全局库存：先核销预留再扣批次计数，预留缺失则整批回滚（失败即关闭）
           stmts.push(...buildSupplyConsumeStatements(this.db, { ...supplyReservation, tier: spec.tier, count: spec.count, nowSec }));
@@ -1841,8 +1845,9 @@ export class D1QuestCardEngine {
   async _chestReferralSupplyReservation(orderId, expected) {
     let row;
     try {
-      row = await this.db.prepare(`SELECT status, pool_key, initial_count, reserved_count, batch_round_id FROM quest_card_supply_reservations
-        WHERE batch_id='batch_1' AND owner_type='CHEST' AND owner_ref=? LIMIT 1`).bind(`${orderId}:ref`).first();
+      row = await this.db.prepare(`SELECT CASE WHEN min(status='RESERVED')=1 THEN 'RESERVED' ELSE 'INVALID' END status, pool_key,
+        sum(initial_count) initial_count,sum(reserved_count) reserved_count,batch_round_id FROM quest_card_supply_reservations
+        WHERE owner_type='CHEST' AND owner_ref=? GROUP BY pool_key,batch_round_id LIMIT 1`).bind(`${orderId}:ref`).first();
     } catch (error) {
       if (!expected && /no such table/i.test(String(error?.message || error))) return null;
       throw error;

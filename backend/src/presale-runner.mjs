@@ -285,6 +285,8 @@ export class PresalePayoutRunner {
         if (typeof this.engine.releaseExpiredOrRefundedReservations === 'function') {
           // Scans that cross a deadline do not prove coverage past their start.
           summary.reservationsReleased = await this.engine.releaseExpiredOrRefundedReservations(baseSec, {
+            scanThroughSec:canUseCursor && !summary.anomalies && !summary.rejected && !summary.errors.length &&
+              scanResults.length && scanResults.every(r=>r.ok&&r.anchored&&!r.gap&&r.verifiedHead>0)?baseSec:0,
             budgetLedger: this.engine.budgetLedger || null,
           });
           if (canUseCursor) {

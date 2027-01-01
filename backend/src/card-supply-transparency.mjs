@@ -79,7 +79,7 @@ export async function readTransparency(engine, roundId, { persistCache = true, p
   // Overlap independent reads only for the public projection. Admin anchor
   // verification retains the original order, including its final quota reads.
   const state = async () => engine.db.prepare(
-    "SELECT ledger_seq, cached_seq, cached_json FROM quest_card_transparency_state WHERE batch_id = 'batch_1' LIMIT 1"
+    "SELECT ledger_seq, cached_seq, cached_json, EXISTS(SELECT 1 FROM sqlite_master WHERE name='inv_issues' AND type='table') AS dynamic FROM quest_card_transparency_state WHERE batch_id = 'batch_1' LIMIT 1"
   ).first();
   const parallel = publicRead && engine.db;
   const [revision, prefetched, quotas, capsRead] = parallel ? await Promise.all([
@@ -95,11 +95,23 @@ export async function readTransparency(engine, roundId, { persistCache = true, p
   const { pools: limits, ...batch } = activeCaps;
   if (revision) batch.capRevision = revision;
   let cacheTableAvailable = false;
-  let seqAtBatch = null;
+  let seqAtBatch = null,dynamic=false;
   if (engine.db) {
     try {
       const stateRow = parallel ? prefetched : await state();
       if (stateRow) {
+        dynamic=!!stateRow.dynamic;
+        if(dynamic&&publicRead){
+          const [totals,evidence]=await engine.db.batch([
+            engine.db.prepare(`SELECT tier,sum(max_supply) issued,sum(minted_count) minted
+              FROM quest_card_batch_caps JOIN inv_issues USING(batch_id) WHERE tradable=1 GROUP BY tier ORDER BY tier`),
+            engine.db.prepare(`SELECT batch_id AS batchId,anchor_kind AS anchorKind,snapshot_seq AS snapshotSeq,round_id AS roundId,
+              payload_sha256 AS payloadSha256,merkle_root AS merkleRoot,chain_tx_hash AS chainTxHash,anchor_address AS anchorAddress,
+              anchored_at AS anchoredAt FROM quest_card_supply_anchors WHERE batch_id='batch_1' AND chain_tx_hash IS NOT NULL
+              ORDER BY (snapshot_seq=0) DESC,created_at DESC,snapshot_seq DESC LIMIT 20`)
+          ]);
+          return {batch,issued:totals.results,anchors:evidence.results,migrationRequired:false};
+        }
         cacheTableAvailable = true;
         if (stateRow.cached_json && Number(stateRow.cached_seq) === Number(stateRow.ledger_seq)) {
           try {
@@ -154,7 +166,7 @@ export async function readTransparency(engine, roundId, { persistCache = true, p
           FROM quest_card_batch_caps c WHERE c.batch_id='batch_1'`),
         engine.db.prepare(`SELECT owner_wallet_key AS walletKey, tier, tradable,
           source_kind AS sourceKind, status, COUNT(*) AS n
-          FROM quest_cards GROUP BY owner_wallet_key, tier, tradable, source_kind, status`),
+          FROM quest_cards ${dynamic?"WHERE NOT EXISTS(SELECT 1 FROM inv_origins x WHERE x.card_id=quest_cards.card_id AND x.batch_id<>'batch_1')":''} GROUP BY owner_wallet_key, tier, tradable, source_kind, status`),
         engine.db.prepare(`SELECT batch_id AS batchId,anchor_kind AS anchorKind,snapshot_seq AS snapshotSeq,round_id AS roundId,
           payload_sha256 AS payloadSha256,merkle_root AS merkleRoot,chain_tx_hash AS chainTxHash,
           anchor_address AS anchorAddress,anchored_at AS anchoredAt FROM quest_card_supply_anchors

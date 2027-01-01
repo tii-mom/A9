@@ -9,9 +9,12 @@ import { PresaleError, fullChainHash, inboundHashKeys, RESERVING_STATUSES, MAX_U
 import { addressKey, addressAliases } from './ton-address.mjs';
 import { readCheckoutQuote, chestRewardVersion } from './presale-checkout-quote.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
+import {readDraw,pinDraw} from './inventory-seal.mjs';
+import {inventoryScans} from './inventory-scan.mjs';
+import {allocate,hasAllocatedOrder} from './inventory.mjs';
 import { seasonHold } from './d1-season.mjs';
 import { buildSupplyReserveStatements } from './d1-card-supply-reservations.mjs';
-import { hasRewardIds, REALM_S53_SKUS, REALM_V10_SKUS, SINGULARITY_SKU, BLIND_CHEST_VERSION, blindChestSpec, blindRewardForBonus } from './paid-chest-rewards.mjs';
+import { sealedReward, hasRewardIds, REALM_S53_SKUS, REALM_V10_SKUS, SINGULARITY_SKU, BLIND_CHEST_VERSION, blindChestSpec, blindRewardForBonus } from './paid-chest-rewards.mjs';
 import { PROMO_BUDGET_BUCKETS } from './promo-budget.mjs';
 
 // Keep the initial maximum as audit evidence. A paid order holds only its
@@ -1918,16 +1921,22 @@ export class D1PresaleRepo {
         );
       }
 
+      let allocated=false;
       if (seasonal) {
         const hold = await seasonHold(this.db,o,cardRound,blind,quote.quantity);
         if (hold.reason) return {ok:false,code:'CARD_SUPPLY_EXHAUSTED',message:hold.reason==='paused'?'秘境暂停售卖，原订单仍可查询':hold.reason==='paceFirst'?'本轮余量留给首购':'本轮秘境余量不足，请减少数量或稍后再试'};
         stmts.push(hold.statement);
+        if(hold.policy){
+          allocated=true;
+          stmts.push(...allocate(this.db,o,cardRound,nowSec,hold.policy,cardRequirements,
+            needCardReserve?{[resv.promoCardTier]:Number(resv.promoCardCount)}:null));
+        }
       }
-      if (cardRequirements) stmts.push(...buildSupplyReserveStatements(this.db, {
+      if (!allocated && cardRequirements) stmts.push(...buildSupplyReserveStatements(this.db, {
         ownerType: 'CHEST', ownerRef: o.orderId, requirements: cardRequirements, roundId: cardRound, nowSec, seasonal,
       }));
       // 邀请人奖励卡同样占用全局批次库存：与买家掉落在同一批次内预留，取消/退款/过期时一并释放
-      if (cardRequirements && needCardReserve) stmts.push(...buildSupplyReserveStatements(this.db, {
+      if (!allocated && cardRequirements && needCardReserve) stmts.push(...buildSupplyReserveStatements(this.db, {
         ownerType: 'CHEST', ownerRef: `${o.orderId}:ref`, requirements: { [resv.promoCardTier]: Number(resv.promoCardCount) },
         roundId: cardRound, nowSec, seasonal,
       }));
@@ -1949,6 +1958,9 @@ export class D1PresaleRepo {
         return { ok: true };
       } catch (e) {
         if (/SEASON_CHANGED/.test(String(e))) continue;
+        if(allocated&&/INVENTORY_PENDING/.test(String(e)))return {ok:false,code:'PENDING_ORDER_LIMIT',message:'已有待确认订单，请先查看原订单'};
+        if(allocated&&/INVENTORY_SHORT|CHECK constraint failed: v=1/.test(String(e)))
+          return {ok:false,code:'CARD_SUPPLY_EXHAUSTED',message:'该档秘境暂时不足，请减少数量或选择其他档位'};
         if (/NOT NULL constraint failed: presale_orders.direct_entry/.test(String(e)))
           return {ok:false,code:'CHECKOUT_CHANNEL_CLOSED'};
         if (/DIRECT_RUNNER_REQUIRED/.test(String(e))) return {ok:false,code:'CHECKOUT_CHANNEL_CLOSED'};
@@ -2042,6 +2054,19 @@ export class D1PresaleRepo {
   /**
    * Single D1 transaction (db.batch) for confirmed order bonus roll + payout queue + unused bonus release.
    */
+  async sealOnce(id,sku,generator){
+    if(!await hasAllocatedOrder(this.db,id))return generator();
+    const get=()=>this.db.prepare(readDraw).bind(id,sku).first();
+    let sealed=await get();
+    if(!sealed){
+      const body=JSON.stringify(generator().map(({a9Raw,rewardId})=>({a9Raw,rewardId})));
+      await this.db.prepare(pinDraw).bind(body,id,sku).run();
+      sealed=await get();
+    }
+    if(!sealed)throw Error('INVENTORY_SEAL_REVIEW');
+    return JSON.parse(sealed.body).map(({a9Raw,rewardId})=>sealedReward(sku,a9Raw,rewardId));
+  }
+
   async queuePayoutAtomic(orderId, fromStatus, patch, p, { boxRewards = null, settledBonusRaw = 0n, unusedBonusRaw = 0n, budgetLedger = null, nowSec = Math.floor(Date.now() / 1000) } = {}) {
     const set = buildSet(patch, ORDER_COLS);
     const order = await this.getOrder(orderId);
@@ -2114,7 +2139,7 @@ export class D1PresaleRepo {
           .bind(...(blind ? [order.skuId,quote.baseA9Raw,quote.maxBoostA9Raw] : []),
             orderId, boxRewards ? orderId : p.payoutId, BigInt(settledBonusRaw).toString(), BigInt(unusedBonusRaw).toString(), nowSec, orderId),
       ];
-      if (blind) stmts.push(...settleBlindCardHolds(this.db, order, reward, nowSec));
+      if (blind && !(boxRewards && await hasAllocatedOrder(this.db,orderId))) stmts.push(...settleBlindCardHolds(this.db, order, reward, nowSec));
 
       if (releasePrep) {
         stmts.push(
@@ -2289,7 +2314,9 @@ export class D1PresaleRepo {
    * Release presale_promo reservations for expired unpaid orders (mutually exclusive with commitInbound)
    * and refunded/cancelled orders that have NO active/in-flight/ambiguous A9 payout or referral credit.
    */
-  async releaseExpiredOrRefundedReservations(nowSec, { budgetLedger = null, limit = 50, onlyOrderId = null } = {}) {
+  async releaseExpiredOrRefundedReservations(nowSec, { budgetLedger = null, limit = 50, onlyOrderId = null, scanThroughSec=0 } = {}) {
+    const checks=await this._hasTable('inv_issues')?inventoryScans[Number(await this._hasTable('direct_scan_proofs'))]:null;
+    const cutoff=(Number.isSafeInteger(scanThroughSec)?Math.min(nowSec,scanThroughSec):0)-LATE_PAYMENT_RESERVE_GRACE_SEC;
     const safeLimit = Math.max(1, Math.min(200, Math.floor(Number(limit || 50))));
     let rows = [];
     try {
@@ -2328,6 +2355,7 @@ export class D1PresaleRepo {
 
     for (const row of rows) {
       const r = rowToReservation(row);
+      if(checks&&!(await this.db.prepare(checks[0]).bind(r.orderId,cutoff).first())?.ok)continue;
       const isExpiredUnpaid = ['PENDING_PAYMENT', 'PENDING_TON'].includes(row.order_status);
       const delta = r.legacyBackfilled
         ? 0n
@@ -2342,7 +2370,7 @@ export class D1PresaleRepo {
           throw new PresaleError('BUDGET_LEDGER_REQUIRED', '秘境加赠预留待核对', 503);
         }
 
-        const stmts = [];
+        const stmts = checks?[this.db.prepare(checks[1]).bind(r.orderId,cutoff)]:[];
         if (isExpiredUnpaid) {
           stmts.push(
             bindSql(this.db,
@@ -2400,7 +2428,7 @@ export class D1PresaleRepo {
           stmts.push(
             bindSql(this.db,
               `UPDATE quest_card_promo_quotas
-                 SET reserved_count = MAX(0, reserved_count - ?), updated_at = ?
+                 SET reserved_count = ${checks?'reserved_count - ?':'MAX(0, reserved_count - ?)'}, updated_at = ?
                  WHERE channel = 'CHEST_REFERRAL' AND tier = ?
                    AND EXISTS (SELECT 1 FROM presale_order_reservations WHERE order_id = ? AND status = 'RELEASED')`,
               Number(r.promoCardCount), nowSec, r.promoCardTier, r.orderId),

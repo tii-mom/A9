@@ -1,3 +1,5 @@
+import {readDraw,pinDraw} from '../../backend/src/inventory-seal.mjs';
+import {inventoryScans} from '../../backend/src/inventory-scan.mjs';
 import {directRunnerStatements} from '../../backend/src/direct-runner-statements.mjs';
 import {chestJobRecoveryStatements} from '../../backend/src/chest-job-recovery-statements.mjs';
 
@@ -47,6 +49,13 @@ function allowed({sql,params}, mode, network, items, index) {
       || sql === 'UPDATE runner_leases SET lease_until = lease_until WHERE 0');
   }
   if (mode !== 'live') return false;
+  if(sql===readDraw)return params.length===2&&params.every(x=>typeof x==='string');
+  if(sql===pinDraw)return params.length===3&&params.every(x=>typeof x==='string')&&params[0].length<=2048;
+  if(inventoryScans.some(pair=>pair.includes(sql)))return params.length===2&&typeof params[0]==='string'&&Number.isSafeInteger(params[1]);
+  if(sql==="SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1" &&
+    params.length===1 && params[0]==='inv_issues')return true;
+  if(sql==="SELECT 1 AS ok FROM p0_orders WHERE order_id=? AND released=0 LIMIT 1")
+    return params.length===1 && typeof params[0]==='string';
   if (sql === 'SELECT changes() AS affected') {
     return params.length === 0 && index === 2 && items.length === 7 &&
       items[1].sql === openingUpdate && items[1].params.length === 4;

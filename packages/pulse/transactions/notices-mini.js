@@ -13,8 +13,10 @@ export function failureNotice(error, t) {
     case 'CARD_SUPPLY_EXHAUSTED':
       // A pause, first-purchase reserve and exhausted supply share this code.
       return t('本档冲关卡暂不可用。如有原单，请先核对，勿重复付款。','Cards unavailable for this tier. Check any existing order before paying again.');
+    case 'PENDING_ORDER_LIMIT':
+      return t('已有订单等待确认，请先查看原单，勿重复付款。','An order is pending. Check it before paying again.');
     case 'CHEST_CARD_SHORTAGE':
-      return t('本档冲关卡暂不可用，未创建订单。请换档或稍后再试。','Cards unavailable for this tier. No order created. Choose another tier or try later.');
+      return t('本档冲关卡暂不可用，未创建订单。请减少数量、换档或稍后再试。','Cards unavailable for this tier. No order created. Reduce quantity, change tier or try later.');
     case 'STARTER_MINIMUM':
       return t('新人卡交易前，买卖双方的可用净余额各需至少 100 A9。','Both sides need a net available balance of at least 100 A9 before trading starter cards.');
     case 'BALANCE_PENDING':
