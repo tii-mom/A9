@@ -49,7 +49,7 @@ for(const surface of ['web','mini']){
   });
 }
 
-for(const surface of ['mini','web'])test(surface+' · Crystal cards use the same print, reveal a single lens on demand and release it on close',async t=>{
+for(const surface of ['mini','web'])test(surface+' · Crystal tiles share a compact print, reveal a full-resolution lens on demand and release it on close',async t=>{
   const {page,state,login,errors}=await openCandidate(t,surface,{motion:'no-preference'});
   await login();
   await page.evaluate(()=>location.hash='/rewards');
@@ -67,16 +67,18 @@ for(const surface of ['mini','web'])test(surface+' · Crystal cards use the same
   assert.match(prints[0],/\/foil\/deal\.webp\?v=[a-f0-9]{16}$/);
   assert.match(prints[1],/\/foil\/rare\.webp\?v=[a-f0-9]{16}$/);
   const artwork=css=>[...css.matchAll(/url\("([^"]+)"\)/g)].map(match=>match[1]);
+  const compact=artwork(info[3][1])[0];
+  assert.match(compact,/\/foil\/rare-2x\.webp\?v=[a-f0-9]{16}$/);
   for(const [i,[grade,image]] of info.entries()){
     assert.equal(grade,'T'+(i+1));
-    assert.deepEqual(artwork(image),[prints[i>=3?1:0]]);
+    assert.deepEqual(artwork(image),[i>=3?compact:prints[0]]);
   }
   for(const tier of [5,4,3,2,1]){
     await page.locator('.member-tier[data-tier=T'+tier+']').click();
     const face=page.locator('.detail-face .pass');
     await face.locator('canvas').waitFor();
     const detail=await face.locator('.emblem').evaluate(el=>getComputedStyle(el).backgroundImage);
-    assert.deepEqual(artwork(detail),artwork(info[tier-1][1]));
+    assert.deepEqual(artwork(detail),[prints[tier>=4?1:0]]);
     assert.equal(await face.locator('canvas').count(),1);
     const label=(10**(tier+1)).toLocaleString('en-US')+' A9';
     assert.equal(await face.locator('b').innerText(),label);

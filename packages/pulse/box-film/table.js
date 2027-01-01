@@ -143,6 +143,7 @@ export function tableScene(ctx,board,targets,front,reduced,bounds,tier,backing) 
       ink.halo({x:ax,y:ay,w:mix(a.w,228,focus),level:4,alpha:link,age:time-second.at,duration:second.beat[2]});
     }
     function card(slot,i) {
+      if(!dim && slot!==hero)return;
       const {level,count}=slot,age=time-slot.at;
       const reveal=age>=0;
       const [begin,end,duration]=slot.beat||manualBeats[level];
@@ -175,9 +176,18 @@ export function tableScene(ctx,board,targets,front,reduced,bounds,tier,backing) 
       if(!alpha)return;
       const p={x,y,w,age,level,alpha,duration};
       if(charged)ink.charge({...p,tilt,t:reduced?0:time-grip.since,alpha:charged,steady:reduced});
-      // Only a square, opaque face or back can conceal the field.
-      const covered=alpha===1 && (turn===0 || turn===1) && Math.abs(tilt)<.08;
-      if(isHero && heroActive)light.behind({...p,...bounds,covered,alpha:1-smooth(time,release,release+.38)});
+      if(isHero && heroActive){
+        // Only the opaque core can hide light. For the large, unpressed
+        // card, tighten the inset at rest and follow the narrower side
+        // through the turn. Leave room for the bevel and perspective.
+        const square=turn===0 || turn===1;
+        const opaque=alpha===1 && Math.abs(tilt)<.08;
+        let cover=0;
+        if(opaque && !press && w>=320 && Math.abs(tilt)<.055){
+          cover=square ? .425 : Math.max(0,.42*Math.abs(Math.cos(Math.PI*turn))-.095);
+        }else if(opaque && square)cover=.39;
+        light.behind({...p,...bounds,cover,alpha:1-smooth(time,release,release+.38)});
+      }
       else if(active && level<5)ink.halo({...p,alpha:1-smooth(age,duration*.64,duration)});
       // The chamber comes into view just before the face is square. Once
       // the hero covers the board, hidden cards do not repaint their worlds.

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createRequire} from 'node:module';
-import {openCandidate} from '../candidate-fixture.mjs';
+import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
+import {card,openCandidate} from '../candidate-fixture.mjs';
 const {chromium,webkit}=createRequire(import.meta.url)('../../../.github/ci-tools/node_modules/playwright');
 
-async function enter(t,engine,{top=false,observe=true,viewport={width:390,height:844}}={}) {
-  const {page,state,login,errors}=await openCandidate(t,'mini',{engine,viewport,density:2});
+async function enter(t,engine,{top=false,observe=true,density=2,viewport={width:390,height:844}}={}) {
+  const {page,state,login,errors}=await openCandidate(t,'mini',{engine,viewport,density,channels:{mini:true}});
   await login();
   if (!observe) await page.evaluate(()=>{window.IntersectionObserver=undefined});
   state.listings=Array.from({length:15},(_,i)=>{
@@ -15,25 +17,31 @@ async function enter(t,engine,{top=false,observe=true,viewport={width:390,height
       askA9Raw:String(BigInt(top?16-i:i+1)*1000000000n)};
   });
   const transfers=[];
-  const ready=page.waitForResponse(r=>new URL(r.url()).pathname==='/foil/rare.webp');
+  const sheet=density<=2?'rare-2x':density<=3?'rare-3x':'rare';
+  const file='/foil/'+sheet+'.webp';
+  const digest=createHash('sha256').update(readFileSync(new URL('..'+file,import.meta.url))).digest('hex');
+  const rare=new URL(file+'?v='+digest.slice(0,16),page.url()).href;
+  const ready=page.waitForResponse(r=>r.url()===rare);
   // Keep a failed layout assertion from leaving an unhandled waiter on teardown.
   ready.catch(()=>{});
   page.on('response',r=>{
-    if(/\/foil\/(rare|crystal)\.webp/.test(r.url()))transfers.push([r.url(),r.status()]);
+    if(/\/foil\/(rare(?:-[23]x)?|crystal)\.webp/.test(r.url()))transfers.push([r.url(),r.status()]);
   });
   await page.evaluate(()=>{location.hash='/market?tab=trade&view=buy'});
   const tiles=page.locator('.offer-grid .listing');
   await tiles.last().waitFor({state:'attached'});
   assert.equal(await tiles.count(),15);
-  const rare=await page.locator('script[data-rare]').evaluate(el=>new URL(el.dataset.rare,document.baseURI).href);
-  const check=async el=>{
+  const check=async (el,{afterNavigation=false}={})=>{
     assert.equal(await (await ready).finished(),null);
     assert.ok(await el.evaluate((el,url)=>getComputedStyle(el).backgroundImage.includes(url),rare));
-    assert.deepEqual(transfers,[[rare,200]]);
+    // Routing every response in openCandidate disables the HTTP cache.
+    // WebKit can request the same URL once again when the list is unmounted.
+    const again=afterNavigation && engine===webkit && transfers.length===2;
+    assert.deepEqual(transfers,again?[[rare,200],[rare,200]]:[[rare,200]]);
     assert.deepEqual(errors,[]);
     assert.equal(state.submissions.length+state.signingActions.length,0);
   };
-  return {page,tiles,transfers,check};
+  return {page,tiles,transfers,check,state};
 }
 
 for(const engine of [chromium,webkit]) {
@@ -69,7 +77,7 @@ test('Mini · a compact market defers the rare sheet until the next row approach
   assert.ok((await face.boundingBox()).y>viewport.height);
 });
 
-test('Mini · first-row T5 and browsers without intersection tracking keep the full print',async t=>{
+test('Mini · first-row T5 and browsers without intersection tracking resolve the appropriate print',async t=>{
   for(const observe of [true,false]){
     const {tiles,check}=await enter(t,chromium,{top:observe,observe});
     if(!observe)await tiles.last().scrollIntoViewIfNeeded();
@@ -81,3 +89,20 @@ test('Mini · resorting an offscreen rare card into the first row immediately lo
   await page.getByLabel('Sort',{exact:true}).selectOption({index:1});
   await check(tiles.first().locator('.pass-5 .emblem'));
 });
+
+for(const [engine,density] of [[webkit,3],[chromium,4]]) {
+  test(engine.name()+' · high-density first row uses one shared sheet at '+density+'x',async t=>{
+    const {tiles,check,state,page}=await enter(t,engine,{density,top:true,viewport:{width:430,height:900}});
+    await check(tiles.first().locator('.pass-5 .emblem'));
+    await check(tiles.nth(3).locator('.pass-4 .emblem'));
+    // The largest list artwork appears on the output side of a fusion review.
+    const n=state.config.questCards.fusionRecipes.T4.requiredCount;
+    state.cards=Array.from({length:n},(_,i)=>card('qc_'+String(i+1).padStart(12,'0'),'T4'));
+    await page.evaluate(()=>location.hash='/market?tab=fusion');
+    await page.locator('.forge-row.ready:has(.pass-4) button.primary').click();
+    const result=page.locator('.forge-preview .pass-5 .emblem');
+    await result.waitFor();
+    await check(result,{afterNavigation:true});
+    assert.equal(await result.evaluate(e=>e.offsetWidth),72);
+  });
+}

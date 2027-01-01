@@ -2,7 +2,19 @@
    Only tiers present on the page resolve a URL. Read-only pages retain
    the combined print in style.css. */
 .pass{--card-print:url(foil/deal.webp)}
-.pass-4,.pass-5{--card-print:url(foil/rare.webp)}
+.pass-4,.pass-5{--card-print:var(--rare-print,url(foil/rare.webp))}
+/* Only bounded slots up to 72 CSS px. Both tiers share one lossless
+   sheet. Unbounded faces, detail lenses and higher densities keep the
+   full print. The off-screen --card-print:none gate still wins. */
+@media (max-resolution:3dppx){
+ .listing-face,.forge-row,.forge-preview,.slot-face,.tx-vault .member-tier .preview-card,
+ .purchase-summary,.exchange .tx-block>.between,.exchange .trade-order{
+  --rare-print:var(--rare-compact,url(foil/rare-3x.webp))
+ }
+}
+@media (max-resolution:2dppx){
+ :root{--rare-compact:url(foil/rare-2x.webp)}
+}
 /* Theme-independent affordances */
 .art,.shine{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:hidden}
 svg[data-badge] {fill:none;stroke:currentColor;stroke-width:1.78;stroke-linecap:round;stroke-linejoin:round}

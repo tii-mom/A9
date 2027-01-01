@@ -30,6 +30,12 @@ test('both surfaces bind the same high-resolution artwork without any extra acco
       if(!i) assert.ok(client.includes('"/'+url+'"'));
       assert.ok(JSON.parse(f.get('_worker.js').match(/^const PUBLIC = new Set\((\[.*\])\);$/m)[1]).includes('/'+n));
     }
+    const compact=['foil/rare-2x.webp','foil/rare-3x.webp'].map(key=>{
+      assert.ok(css.includes('url('+version(f,key)+')'));
+      assert.ok(f.get(key).equals(files.web.get(key)));
+      return f.get(key).length;
+    });
+    assert.ok(compact[0]<100000 && compact[1]<200000);
     if(name!=='mini')continue;
     // Match the local gzip-6 server, excluding HTTP framing and variable API replies.
     const start=['index.html','live.css','finish.css','live.js','mark.svg']
@@ -38,8 +44,13 @@ test('both surfaces bind the same high-resolution artwork without any extra acco
     const trade=gzipSync(f.get('account-actions.js')).length;
     const stake=gzipSync(f.get('stake-actions.js')).length;
     const vault=gzipSync(f.get('vault-actions.js')).length;
-    // Count all five tiers and both modules, even when rare prints stay
-    // below the fold. Compare with the previous unsplit action budget.
+    // Include the vault and the entire action set, even when a list is short.
+    // Measure a separate full-size request for people who open a large detail.
+    const all=start+trade+stake+vault;
+    const list=compact.map(bytes=>all+bytes);
+    const enlarged=list.map(bytes=>bytes+sizes[1]);
+    assert.ok(list.every(bytes=>bytes<579939));
+    t.diagnostic(JSON.stringify({list,enlarged}));
     t.diagnostic(JSON.stringify({start,trade:cards+trade,stake:cards+stake,both:cards+trade+stake,vault,sizes}));
     assert.ok(start<338511 && cards+trade+stake<579939 && vault<15000);
   }

@@ -1638,7 +1638,27 @@ const drawTransfer = (()=>{
   }
   ctx.restore()
  }
- function stream(t,inventory,total,x,y){
+ // While the pools are stationary, print one unopened group with the
+ // ground. Peel from its front in small batches, always ahead of takeoff.
+ // Never reorder overlapping columns. In a four-column fan the first
+ // two are at opposite edges, so either can be printed underneath.
+ const firstCard=.278,spread=.708;
+ function waitingStack(t,inventory,total){
+  if(total<8||total>36||t>=firstCard+spread)return null;
+  const launched=Math.max(0,Math.ceil((t-firstCard)*(total-1)/spread));
+  let offset=0,stack=null;
+  for(let i=inventory.length-1;i>=0;i--){
+   const end=offset+inventory[i][1];
+   if(launched<end){
+    const from=offset+6*Math.max(0,Math.ceil((launched-offset)/6));
+    if(end-from>=4&&(!stack||end-from>stack.end-stack.from))stack={from,end};
+    if(inventory.length!==4||i!==3)break;
+   }
+   offset=end;
+  }
+  return stack;
+ }
+ function stream(t,inventory,total,x,y,stack,printing=false){
   const n=inventory.length;
   if(!n||!total)return [0,0];
   let offset=0,signal=0,accepted=0;
@@ -1656,7 +1676,9 @@ const drawTransfer = (()=>{
    const a=columns[i];
    for(let j=a.count-1;j>=0;j--){
     const k=offset+j;
-    const at=.278+(K===1?.24:k/(K-1)*.708);
+    const parked=!!stack&&k>=stack.from&&k<stack.end;
+    if(parked!==printing)continue;
+    const at=firstCard+(K===1?.24:k/(K-1)*spread);
     const z=step(t,at,at+.58),lead=seed(19+k),u=z*z;
     const weight=j===a.count-1?a.c-j*scale:scale;
     accepted+=weight*ss(z,.66,.98);
@@ -1682,10 +1704,14 @@ const drawTransfer = (()=>{
   for(const item of airborne)leaf(...item);
   return [accepted/total,signal]
  }
- function current(t,x,y,amount){
+ function current(t,x,y,amount,parkRight=false,printing=false){
   let signal=0,accepted=0;
   const n=5+Math.min(13,Math.floor(Math.log10(1+Number(amount))**1.32));
   for(let i=0;i<n;i++){
+   // The right-hand coins have clear ground underneath until launch.
+   // The central coin always stays live, in front of both sides.
+   const parked=parkRight&&i%2===1&&i<n-1;
+   if(parked!==printing)continue;
    const lead=seed(i+72),a=i/(n-1);
    const z=step(t,.488+.54*a,1.074+.54*a);
    const side=i%2?1:-1;
@@ -1711,27 +1737,43 @@ const drawTransfer = (()=>{
   const Y=488+105*(1-rise)-154*lift-5*settle;
   const xL=151,xR=389,yL=Y+bell(t,1.457,1.68)**2*5,yR=Y+bell(t,1.57,1.776)**2*4.7;
   const volume=ss(t,1.213,1.74);
-  // The pools are fixed during flight. After the very last bounce
-  // we can include the settled metalwork too. Always set type live.
+  // An opaque, native-size print is valid only while the ground is still.
+  // Before the first leaf reaches the slot, the doors are motionless too.
   const settled=t>=2.097;
-  function hardware(){
+  const fixed=t>=.256&&t<=1.578;
+  const doors=fixed&&t<=.58,coins=fixed&&t<=.515;
+  const stack=fixed?waitingStack(t,ranks,total):null;
+  function bodies(){
    module(t,xL,yL,0,false,ss(t,.64,1.55),volume);
    module(t,xR,yR,0,true,ss(t,.84,1.6),volume);
-   const [vc,sc]=stream(t,ranks,total,xL,yL);
-   const [vm,sm]=current(t,xR,yR,amount);
+  }
+  function doorsAndLocks(vc,sc,vm,sm){
    front(t,xL,yL,false,vc,sc);
    front(t,xR,yR,true,vm,sm);
+  }
+  function hardware(cached){
+   if(!cached||!doors)bodies();
+   const [vc,sc]=stream(t,ranks,total,xL,yL,cached&&stack);
+   const [vm,sm]=current(t,xR,yR,amount,cached&&coins);
+   if(!cached||!doors)doorsAndLocks(vc,sc,vm,sm);
   }
   function ground(){
     ctx.fillStyle='#03090c';ctx.fillRect(0,0,540,960);
     halo(270,Y-61,433,350,'#115d4a',.32);
     halo(270,Y+129,333,147,'#89ffdc',.071);
-    if(settled)hardware();
   }
-  const fixed=settled || (t>=.256 && t<=1.578);
-  if(!fixed || !backing?.(Y,ground))ground();
+  function print(){
+    ground();
+    if(settled){hardware(false);return}
+    if(doors){bodies();doorsAndLocks(0,0,0,0)}
+    if(stack)stream(t,ranks,total,xL,yL,stack,true);
+    if(coins)current(t,xR,yR,amount,true,true);
+  }
+  const key=settled?'settled':(coins?'coins':doors?'doors':'ground')+(stack?.from??'');
+  const cached=!!((fixed||settled)&&backing?.(key,print));
+  if(!cached)ground();
   ctx.save();ctx.globalAlpha=rise;
-  if(!settled)hardware();
+  if(!settled||!cached)hardware(cached);
   for(const side of [-1,1]){
    const isCard=side<0,ctr=isCard?xL:xR,caption=isCard?tr('冲关卡 · 金库','Cards · Vault'):tr('A9 · 钱包','A9 · Wallet');
    const val='+'+format(isCard?total:Number(amount));
@@ -2384,6 +2426,7 @@ function overlay(mode,data,options) {
     'header,footer{position:absolute;width:min(100%,620px);display:flex;align-items:center;gap:8px;justify-content:center;padding:0 15px}',
     'header{top:max(env(safe-area-inset-top),12px);font-size:14px;font-weight:480}',
     'b{display:flex;align-items:center;font-size:19px;gap:6px;letter-spacing:-.4px}',
+    '@supports(font:-apple-system-body){b{font-kerning:none}}',
     'img{height:28px;width:24px} small{color:#b3c0bf;font-size:13px;margin-right:auto}',
     'footer{bottom:max(env(safe-area-inset-bottom),2.3dvh);flex-wrap:wrap}',
     'button[data-cue]{font-weight:570;font-size:17px;color:#04090c;background:#31f92e;padding:0 27px;min-height:50px}',
@@ -2512,16 +2555,17 @@ function present(initial,options) {
       const sheet=buffer.canvas;
       try{
         if(buffer.isContextLost?.()){discard();return false}
-        if(painted!==key || sheet.width!==canvas.width || sheet.height!==canvas.height){
+        const resize=sheet.width!==canvas.width || sheet.height!==canvas.height;
+        if(painted!==key || resize){
           // Render directly on the main canvas before retaining a copy.
-          // Release both the previous view and the superseded art first.
-          sheet.width=sheet.height=1;
+          // Reuse its allocation for successive opaque prints of the same size.
+          if(resize)sheet.width=sheet.height=1;
           // Match the black base of a fresh opaque surface even where
           // a fractional viewport leaves a partially covered edge pixel.
           ctx.save();ctx.resetTransform();ctx.clearRect(0,0,canvas.width,canvas.height);ctx.restore();
           ctx.save();
           try{paint(ctx)}finally{ctx.restore()}
-          sheet.width=canvas.width;sheet.height=canvas.height;
+          if(resize){sheet.width=canvas.width;sheet.height=canvas.height}
           buffer.drawImage(canvas,0,0);
           if(buffer.isContextLost?.())discard();
           else painted=key;

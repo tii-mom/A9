@@ -1330,7 +1330,11 @@ test('tray and collection use one disposable native backing, with a live fallbac
       return context.apply(this,arguments);
     };
     CanvasRenderingContext2D.prototype.drawImage=function(sheet,...args){
-      if(this.canvas.isConnected && sheets.includes(sheet))window.hits++;
+      if(this.canvas.isConnected){
+        if(sheets.includes(sheet))window.hits++;
+        if(sheet.width===432&&sheet.height===600)window.tickets++;
+        if(sheet.width===384&&sheet.height===384)window.coins++;
+      }
       return paint.call(this,sheet,...args);
     };
     window.sample=()=>{
@@ -1344,7 +1348,7 @@ test('tray and collection use one disposable native backing, with a live fallbac
   let reference;
   for(const route of ['normal','loss','denied','low']){
     await page.evaluate(mode=>{
-      window.hits=0;sheets.length=0;
+      window.hits=window.tickets=window.coins=0;sheets.length=0;
       window.deny=mode==='denied';window.low=mode==='low';
     },route);
     await begin('reveal',{items:[highest]});
@@ -1362,9 +1366,17 @@ test('tray and collection use one disposable native backing, with a live fallbac
       hashes.push(await page.evaluate(()=>sample()));
     }
     await click('[data-cue]');
-    for(const elapsed of [550,500,1210,300]){
-      await draw(elapsed);
+    // At 300ms the large, unopened stack and the right-hand coins are
+    // still on the print. Later samples cross each transition to live art.
+    let prior=0;
+    for(const at of [260,300,490,520,560,600,630,840,1050,2260,2560]){
+      if(at===300)await page.evaluate(()=>{window.tickets=window.coins=0});
+      await draw(at-prior);prior=at;
       hashes.push(await page.evaluate(()=>sample()));
+      if(at===300){
+        const calls=await page.evaluate(()=>[window.tickets,window.coins]);
+        assert.deepEqual(calls,route==='normal'?[13,8]:[33,15],route);
+      }
     }
     if(route==='normal')reference=hashes;
     if(route!=='low')assert.deepEqual(hashes,reference);

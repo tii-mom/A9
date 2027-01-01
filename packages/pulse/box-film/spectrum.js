@@ -337,6 +337,8 @@ export function createSpectrum(screen,tier,plate,backing) {
   }
   // The nine iris blades unfold into a cut-glass corona. The silhouette
   // contracts while the card is edge-on, then opens into a second wave.
+  const color=['#95fffd','#c29eff','#ff9deb','#ffd694','#eefffe','#67bdff','#95fffd'];
+  let ring;
   function corona(ctx,t,x,y,alpha) {
     const turn=smooth(t,.38,1.35), pinch=smooth(t,1.4,1.83);
     const release=smooth(t,2.01,2.47), settle=smooth(t,2.47,3.64);
@@ -346,9 +348,10 @@ export function createSpectrum(screen,tier,plate,backing) {
     const r=270-98*pinch+102*release+74*burst+10*sin(t*1.71);
     ctx.save();ctx.translate(x,y);ctx.rotate(turn*.56+.22*t+.91*release);
     ctx.globalCompositeOperation='lighter';
-    const ring=ctx.createConicGradient(.12,0,0);
-    const color=['#95fffd','#c29eff','#ff9deb','#ffd694','#eefffe','#67bdff','#95fffd'];
-    color.forEach((v,i)=>ring.addColorStop(i/6,v));
+    if(!ring){
+      ring=ctx.createConicGradient(.12,0,0);
+      color.forEach((v,i)=>ring.addColorStop(i/6,v));
+    }
     ctx.strokeStyle=ring;
     for(const d of [0,7,29]){
       ctx.globalAlpha=visible*(d===0?.66:.33);
@@ -403,6 +406,9 @@ export function createSpectrum(screen,tier,plate,backing) {
       const hot=.43+.46*cos(4*t+i*7);
       const r=164+265*k+impact*(48+156*seed)-93*smooth(t,1.26,1.83)*(1-launch);
       const px=x+cos(a)*r,py=y+sin(a)*r*1.45;
+      // Include the rotating glint as well as the shard.
+      const reach=i%5===0 ? 70 : 8;
+      if(px < -reach || px > 540+reach)continue;
       const power=strength*Math.sin(Math.PI*k);
       const sz=(i%7?.9:2.2)+seed*1.5+impact*1.3;
       ctx.globalAlpha=power*.87;
@@ -434,7 +440,7 @@ export function createSpectrum(screen,tier,plate,backing) {
     c.restore();
   }
 
-  function behind({age:t,x,y,w,covered=false,alpha=1,top=0,bottom=960}){
+  function behind({age:t,x,y,w,cover=0,alpha=1,top=0,bottom=960}){
     if(alpha<=.001||t<=0)return;
     // Volumetric light contains no hard edges or glyphs. Composite this
     // layer once on a small sensor to bound overdraw at high pixel ratios.
@@ -449,16 +455,38 @@ export function createSpectrum(screen,tier,plate,backing) {
     field.setTransform(scale,0,0,scale,0,-top*scale);
     // Leave a generous margin around the bevel, rotation, pressure and
     // bilinear footprint. The full-resolution corona remains untouched.
-    if(covered){
+    const radius=cover*w, half=cover>.4 ? .595*w : .55*w;
+    if(cover){
+      // Keep the cut inside the opaque area. Integral sensor coordinates
+      // avoid a partial coverage mask on each pass through the light field.
+      const l=Math.ceil((x-radius)*scale),r=Math.floor((x+radius)*scale);
+      const a=Math.ceil((y-half-top)*scale),b=Math.floor((y+half-top)*scale);
       field.save();field.beginPath();
       field.rect(-4,top-4,548,bottom-top+8);
-      field.rect(x-.39*w,y-.55*w,.78*w,1.1*w);
+      if(r>l)field.rect(l/scale,top+a/scale,(r-l)/scale,(b-a)/scale);
       field.clip('evenodd');
     }
     light(field,t,x,y,w,top,bottom);
-    if(covered)field.restore();
+    if(cover)field.restore();
     screen.save();
-    image(screen,field.canvas,0,top,540,bottom-top,screen.globalAlpha*alpha*smooth(t,0,.25));
+    const power=screen.globalAlpha*alpha*smooth(t,0,.25);
+    // On the compact raster, skip the fully hidden
+    // centre during enlargement too. Use a fixed 32-pixel-aligned origin
+    // at the right to keep the bilinear samples stable as the card moves.
+    const right=416;
+    if(cover && screen.canvas.width===540 && power>.001 && x+radius>=right && x-radius<270){
+      const left=Math.ceil(x-radius);
+      const a=Math.ceil(y-half-top),b=Math.floor(y+half-top);
+      screen.globalAlpha=power;
+      function part(left,offset,w,h){
+        screen.save();screen.beginPath();screen.rect(left,top+offset,w,h);screen.clip();
+        screen.drawImage(field.canvas,0,top,540,bottom-top);screen.restore();
+      }
+      part(0,-2,540,a+2);
+      part(0,b,540,screen.canvas.height-b+2);
+      part(0,a,left,b-a);
+      part(right,a,540-right,b-a);
+    }else image(screen,field.canvas,0,top,540,bottom-top,power);
     corona(screen,t,x,y,alpha*.84);
     scatter(screen,t,x,y,alpha);
     eclipse(t,x,y,w,alpha);

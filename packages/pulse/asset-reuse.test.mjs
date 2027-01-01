@@ -22,13 +22,13 @@ test('poster, catalog, card preload and worker share the current content hashes'
   const files=await collectPwaWeb();
   const css=files.get('live.css'),live=files.get('live.js'),html=files.get('index.html');
   const versions=JSON.parse(files.get('_worker.js').match(/^const VERSIONS = (.+);$/m)[1]);
-  const paths=['foil/deal.webp','foil/rare.webp','foil/crystal.webp','chests/cases.webp',...[0,1,2,3].map(n=>'chests/realm-'+n+'.webp')];
+  const paths=['foil/deal.webp','foil/rare.webp','foil/rare-2x.webp','foil/rare-3x.webp','foil/crystal.webp','chests/cases.webp',...[0,1,2,3].map(n=>'chests/realm-'+n+'.webp')];
   for (const path of paths) {
     const version=createHash('sha256').update(files.get(path)).digest('hex').slice(0,16);
     const key=path+'?v='+version;
     assert.equal(versions['/'+path],version);
     assert.ok(css.includes('url('+key+')'),path);
-    if (path!=='foil/rare.webp' && path!=='foil/crystal.webp') assert.ok(live.includes('"/'+key+'"'),path);
+    if (!path.startsWith('foil/rare') && path!=='foil/crystal.webp') assert.ok(live.includes('"/'+key+'"'),path);
     assert.ok(!live.includes('"/'+path+'"'),path);
     if (path==='foil/deal.webp') assert.ok(html.includes('data-art="./'+key+'"'));
     if (path==='foil/rare.webp') assert.ok(html.includes('data-rare="./'+key+'"'));
