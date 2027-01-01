@@ -51,10 +51,19 @@
   const launch = !hash && ['sku','start','startapp','tgWebAppStartParam','tgWebAppData'].some(k => query.has(k));
   if (document.head && !launch && /^(?:#\/?(?:round(?:[/?].*)?)?)?$/.test(hash)) {
     const art = document.createElement('link');
-    Object.assign(art, {rel:'preload', as:'image', type:'image/webp', fetchPriority:'high',
+    // The split-sheet transaction build can draw all five tiers from one
+    // module. Older hosts and the read-only shell still use native images.
+    const lightweight = !!document.currentScript?.dataset.rare;
+    Object.assign(art, lightweight ?
+      {rel:'modulepreload',href:'./box-film/scenes.js'+(document.documentElement.dataset.worlds?'?v='+document.documentElement.dataset.worlds:''),fetchPriority:'high'} :
+      {rel:'preload', as:'image', type:'image/webp', fetchPriority:'high',
       href:transactionArt || './foil/crystal.webp'});
+    if(lightweight) art.onload=()=>{
+      if(!document.hidden && window.location.hash===hash && !document.querySelector('.tx-quest .emblem'))
+        import(art.href).then(s=>s.warmFan()).catch(()=>{});
+    };
     function decode() {
-      if (!transactionArt || typeof Image!=='function') return;
+      if (lightweight || !transactionArt || typeof Image!=='function') return;
       const sheet = new Image();
       sheet.src = art.href;
       sheet.decode?.().catch(() => {});
@@ -68,7 +77,7 @@
       const styles=document.querySelector('link[as=style]');
       const preload=()=>{
         if (document.hidden || navigator.onLine===false || window.location.hash!==hash) return;
-        art.onload=()=>{ if (!document.querySelector('.tx-quest .emblem')) decode(); };
+        if(!lightweight)art.onload=()=>{ if (!document.querySelector('.tx-quest .emblem')) decode(); };
         document.head.append(art);
       };
       if (styles) styles.onload=styles.onerror=preload;
@@ -101,7 +110,7 @@
       (document[Symbol.for('a9.pulse.retry')] ??= []).push([response.headers.get('retry-after'),Date.now()]);
     }
     if (!response.ok || response.redirected) return {failure:response};
-    return { body: await response.json(), receivedAt: Date.now() };
+    return { body: await response.json(), receivedAt: Date.now(), receivedMono:performance.now(), age:response.headers?.get('age') };
   }
   // Keep both outcomes so a fast 503 cannot hide a concurrent Retry-After.
   const result = Promise.allSettled([read('/api/config'), read('/api/rounds')]);

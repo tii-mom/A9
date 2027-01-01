@@ -143,13 +143,12 @@ async function scenario(browser,out,surface,width,lang,theme,old){
   };
   try {
     await page.goto(origin+'/?lang='+lang+'&theme='+theme+'#/round');
-    if(!old && width<=760){
-      const goal=loc('.quest-scale .phone-goal');
-      await goal.waitFor();
-      assert.equal(await goal.locator('strong').innerText(),'—');
-      assert.equal(await goal.locator('small').first().innerText(),lang==='zh'?'首轮参考价待确认':'Round 1 reference pending');
-      assert.equal(await loc('.price-wait').count(),1);
-      assert.equal(await loc('.price-wait').isVisible(),false);
+    if(!old){
+      // No trustworthy date or target is present in this public response.
+      await loc('.first-prep .plan-clock[data-phase=pending]').waitFor();
+      assert.equal(await loc('.first-target b').innerText(),lang==='zh'?'待公布':'Pending');
+      assert.equal(await loc('.first-count,.price-wait').count(),0);
+      assert.equal(await loc('[data-plan-start]').getAttribute('href'),'#/round?plan=edit');
     }else await loc('.price-wait').waitFor();
     if(!old) await loc('[data-action=guide]').click();
     const guide=loc(old?'main .verify-project':'.start-guide');

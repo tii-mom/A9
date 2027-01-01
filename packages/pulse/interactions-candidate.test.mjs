@@ -115,7 +115,8 @@ test('full candidate web · stake, claims, chest, market, fusion, vault, languag
   await price.fill('0.5');
   await page.getByText('Minimum 1 A9. Up to 9 decimal places.').waitFor();
   await price.fill('120.5');
-  await button('Confirm listing').first().click();
+  await page.locator('.set-price .btn').first().click();
+  await page.locator('.sale-review .btn.primary').click();
   await page.getByText('Listed',{exact:true}).waitFor();
   await page.locator('.m-subtabs a[href$="view=orders"]').click();
   await button('My listings').click();

@@ -127,7 +127,7 @@ header{border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
  box-shadow:inset 0 0 0 max(.7px,.37cqw) #f3faffb3,inset 0 0 2.4cqw #e3faff17}
 .pass-4.pass:after{box-shadow:inset 0 0 0 max(.7px,.42cqw) #f5d696c9,inset 0 0 3cqw #00ed8729}
 .pass-5.pass:after{box-shadow:inset 0 0 0 max(.7px,.42cqw) #e6e4ffde,inset 1cqw 0 3cqw #d074ff30,inset -1cqw 0 3cqw #00eeff30}
-.pass-tier{position:absolute;left:8%;top:3.3%;font-size:19cqw;letter-spacing:-.06em;line-height:1;
+.pass-tier{position:absolute;white-space:nowrap;left:8%;top:3.3%;font-size:19cqw;letter-spacing:-.06em;line-height:1;
  font-weight:700;transform:skewX(-13deg) scaleX(1.14);transform-origin:0 50%;color:#fffaf5;text-shadow:0 .5cqw 1cqw #02090d}
 .stamp{position:absolute;width:18%;right:3.3%;top:2.6%;aspect-ratio:1;background:#04090c url(mark.svg) center/contain no-repeat;border-radius:12%}
 .pass b{position:absolute;bottom:4.1%;left:2%;width:96%;font-size:13cqw;font-weight:700;line-height:1.15;
@@ -1550,3 +1550,55 @@ main .quest-heading a{border:0;background:none;padding-inline:0}
 .realm-receipt .realm-next{padding:8px;min-height:44px;color:var(--accent);background:none;border:0;font:inherit;font-weight:600;cursor:pointer}
 .realm-receipt .box-actions>.btn{flex:1;min-width:0;padding-inline:8px}
 .realm-receipt .replay-status{text-align:center;color:var(--muted)}
+/* Receipts show two independent delivery results and one principal per tier. */
+.realm-cash{display:grid;justify-items:center;gap:5px}
+.realm-delivery{display:inline-flex;align-items:center;gap:6px;font-size:14px;line-height:1.25;font-weight:500;color:var(--muted)}
+.realm-delivery:before{content:"✓";font-size:10px;line-height:12px;text-align:center;width:12px;height:12px;border:1.35px solid;border-radius:50%;color:var(--accent)}
+.realm-delivery.realm-due:before{content:"…";line-height:8px;color:inherit}
+.realm-receipt .realm-due,.realm-due+.realm-amount .realm-unit,.box-record .realm-due{color:var(--muted)}
+.realm-receipt .realm-check:empty{display:none}
+.realm-receipt .box-winnings{padding-bottom:10px}
+.realm-receipt .realm-grades{margin:8px 10px 4px}
+.realm-one{display:grid;grid-template-columns:auto 1fr;justify-items:start;text-align:start;column-gap:14px;row-gap:4px;min-height:clamp(67px,9.6svh,85px);padding:7px 31px 7px 13px}
+.realm-one .realm-thumb{grid-row:1/3;width:clamp(32px,4.75svh,40px)}
+.realm-one .realm-delivery{align-self:end;font-size:13px}
+.realm-one>div{align-self:start;flex-wrap:wrap;line-height:1.3;gap:4px;font-size:clamp(14px,4.3vw,18px);color:var(--ink);font-weight:640}
+.realm-one>div b{font-size:inherit}
+.realm-one>div b:before{content:none}
+.realm-one .realm-enlarge:before{top:calc(50% - 7px);right:16px;width:9px;height:9px;border-width:1.5px}
+.realm-one .realm-enlarge:after{top:calc(50% + 4px);right:11px;width:7px;height:1.5px}
+.realm-principal,.realm-check,.realm-past,.realm-receipt .realm-tally,.realm-receipt .realm-breakdown{margin-inline:9px}
+.realm-receipt .realm-principal{font-size:12px;line-height:1.5}
+.realm-receipt .sheet .realm-principal b{font-size:inherit;color:var(--ink)}
+.realm-principal:has(span){text-wrap:balance}
+.realm-principal span{display:inline-block;margin-inline:5px}
+.realm-receipt .realm-breakdown .realm-tally{justify-content:center}
+.realm-receipt .realm-breakdown summary{padding-block:3px}
+.realm-receipt .box-winnings:has(.realm-grades>:nth-child(3)) .realm-fan{height:min(17svh,165px)}
+@media(max-width:374px),(max-height:700px){
+ .realm-receipt .realm-grades{margin:4px 6px}
+ .realm-receipt .realm-grade:not(.realm-one)>div,.realm-receipt .realm-grade:not(.realm-one)>div b{font-size:12px}
+ .realm-one{column-gap:10px}
+}
+@media(max-height:625px){
+ .realm-receipt .box-winnings{gap:3px;padding-bottom:4px}
+ .realm-receipt .realm-grades{margin:1px 4px}
+ .realm-receipt .realm-principal{line-height:1.3}
+ .realm-receipt .realm-fan,.realm-receipt .box-winnings:has(.realm-grades>:nth-child(3)) .realm-fan{height:min(15svh,88px)}
+ .realm-receipt .realm-amount{font-size:24px}
+ .realm-receipt .realm-tally{margin-top:0}
+ .realm-receipt .realm-left button{padding:0 5px;min-height:34px}
+}
+@media(max-height:500px) and (min-width:580px){
+ dialog.realm-receipt{width:min(670px,calc(100% - 30px));--gap:5px;--pad:8px}
+ .realm-receipt .sheet{padding-inline:14px}
+ .realm-receipt .sheet .box-winnings{position:relative;padding-left:34%;padding-block:4px}
+ .realm-receipt .sheet .box-winnings .realm-fan{position:absolute;left:1%;width:32%;height:min(44svh,160px)!important;top:50%;transform:translateY(-50%)}
+ .realm-receipt .realm-cash{gap:2px}
+ .realm-receipt .realm-grade:not(.realm-one){min-height:52px}
+ .realm-receipt .realm-breakdown summary{padding-block:1px}
+ .realm-receipt .realm-one{padding-block:4px;min-height:55px}
+ .realm-receipt .realm-one .realm-thumb{width:30px}
+ .realm-receipt .realm-delivery{font-size:13px}
+ .realm-receipt .realm-grades{margin-inline:7px}
+}

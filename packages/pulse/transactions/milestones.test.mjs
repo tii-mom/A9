@@ -86,7 +86,7 @@ test('only a unique, registered batch_1 genesis execution is shown',async()=>{
 });
 
 test('newbie receipt rejects stale, duplicate, partial and foreign cards',()=>{
-  const card={tier:'T1',status:'OWNED',ownerWalletKey:'owner',faceValueRaw:'100000000000'};
+  const card={tier:'T1',status:'OWNED',ownerWalletKey:'owner',sourceKind:'NEWBIE_FREE',faceValueRaw:'100000000000'};
   const cards=Array.from({length:20},(_,i)=>({...card,cardId:'qc_'+String(i).padStart(12,'0')}));
   const data={claimed:true,count:20,cards};
   assert.deepEqual(newbieReceipt(data,'owner'),{count:20,limit:{text:'2,000',exact:'2,000.000000000 A9'}});

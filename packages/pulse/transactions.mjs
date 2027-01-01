@@ -341,6 +341,7 @@ async function transactionStyles() {
     'quest-mini.css','mini-details.css','mini-pages.css','mini-wide.css',
     'transactions/style.css','transactions/dashboard.css','transactions/flagship.css','transactions/motion.css',
     'transactions/visual/base.css','transactions/visual/phone.css',
+    'transactions/newcomer.css','transactions/trade-detail.css','transactions/preselection.css','transactions/preparation.css',
   ].map(path=>readFile(resolve(root,path),'utf8')));
   // Both releases share a sheet. At fractional widths above 760px only Mini
   // keeps the sheet controls. :where preserves the original selector weights.
@@ -420,7 +421,7 @@ async function buildSurface(surface,out,direct,shared,standalone,collectOnly=fal
     files.set('tonconnect-manifest.json',JSON.stringify({...manifest,url,termsOfUseUrl:url+'/terms.html',privacyPolicyUrl:url+'/privacy.html'}));
   }
   const connect="connect-src 'self' https://api.a9.lat https://config.ton.org https://raw.githubusercontent.com https://bridge.tonapi.io https://bridge.ton.space https://bridge.tonkeeper.com";
-  const policy = s=>s.replace("connect-src 'self'",connect+"; media-src 'self'").replace("img-src 'self' data:", "img-src 'self' data: https:");
+  const policy = s=>s.replace("connect-src 'self'",connect+"; media-src 'self'").replace("img-src 'self' data:", "img-src 'self' data: blob: https:");
   // Render the transaction shell before the first module, using the same geometry as the live view.
   const {questFrame}=await import('./transactions/dashboard.js');
   const recoveryFrame = web && direct ? '<p id="direct-recovery" class="direct-recovery" role="status" hidden></p>' : '';

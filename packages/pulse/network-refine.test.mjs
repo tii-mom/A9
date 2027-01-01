@@ -73,7 +73,7 @@ test('offline shell, foreground reads and safe PWA updates',{timeout:45000},asyn
     const wake=()=>page.evaluate(()=>{
       const reads=[],fetchOriginal=window.fetch;
       window.fetch=(url,options)=>{
-        if(['/api/config','/api/rounds'].includes(url))reads.push(url);
+        if(/^\/api\/(?:config|rounds)(?:\?|$)/.test(url))reads.push(url);
         return fetchOriginal(url,options);
       };
       for(const hidden of [true,false]){
@@ -87,7 +87,7 @@ test('offline shell, foreground reads and safe PWA updates',{timeout:45000},asyn
       delete document.hidden;
       return reads.sort();
     });
-    assert.deepEqual(await wake(),['/api/config','/api/rounds']);
+    assert.deepEqual(await wake(),['/api/config?fresh=1','/api/rounds?fresh=1']);
     await market();
     await page.context().setOffline(true);
     await page.waitForFunction(()=>!navigator.onLine&&document.documentElement.hasAttribute('data-pwa-offline'));

@@ -1,0 +1,56 @@
+/* A single T1 selector in Vault and Sell. Only the active group owns a form. */
+dialog.workbench:has(.trade-detail){max-height:calc(94dvh - env(safe-area-inset-top))}
+dialog.workbench .sheet.trade-detail{grid-template-columns:repeat(2,minmax(0,1fr));gap:11px 9px;padding-bottom:calc(20px + env(safe-area-inset-bottom))}
+.trade-detail>:not(.btn),.trade-detail>.primary,.trade-detail>.btn:nth-last-child(2):not(.btn+.btn){grid-column:1/-1}
+.trade-detail>.detail-face.realm-specimen{width:min(47%,20dvh,164px);margin:0 auto 6px}
+.trade-detail>.btn,.sale-review>.btn{margin-top:0;min-height:46px}
+.trade-detail>.bill-row:not(.trade-totals){min-height:34px;padding:2px 0 9px;margin:0}
+.trade-totals.bill-row{display:flex;align-items:center;justify-content:space-between;padding:0;margin:0;min-height:26px;border:0;gap:8px;flex-wrap:wrap}
+.trade-totals>*,.trade-group>span,.sale-card strong.trade-amount,.sale-review strong.trade-amount{white-space:nowrap}
+.trade-totals.bill-row>b{font-size:16px;color:var(--ink)}
+.trade-totals.bill-row>b strong{font:750 22px var(--meter);color:var(--accent)}
+.trade-totals.bill-row small,.trade-totals.bill-row small strong{color:var(--muted);font:13px var(--ui)}
+.trade-groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(43%,135px),1fr));gap:9px}
+.trade-group{display:flex;place-items:center;gap:7px;min-height:47px;padding:7px 10px;border:1px solid var(--edge);border-radius:12px;text-decoration:none;background:var(--quiet);font-size:13px;color:var(--muted);line-height:1.3;flex-wrap:wrap;position:relative}
+.trade-group strong{font:750 17px var(--meter);color:var(--ink)}
+.trade-group[aria-current]{border-color:var(--accent);background:var(--limebg);color:var(--accent)}
+.trade-group[aria-current]:after{content:'✓';width:13px;height:13px;text-align:center;font:700 11px/13px var(--meter);border-radius:50%;border:1px solid currentColor;margin-left:auto}
+.trade-detail .trade-group{min-height:65px;flex-direction:column;align-items:flex-start;justify-content:center;gap:3px;padding:9px 12px}
+.trade-detail .trade-group strong{font-size:20px}
+.trade-detail .trade-group:after{content:'';position:absolute;right:15px;top:45%;width:7px;height:7px;transform:rotate(45deg);border:solid currentColor;border-width:1px 1px 0 0}
+.exchange .sale-card.trade-first{background:linear-gradient(140deg,color-mix(in srgb,var(--tile) 90%,#168985),var(--panel) 85%);border:1px solid var(--line)}
+.trade-detail .trade-terms,.sale-card .trade-terms{font-size:12.5px;line-height:1.55;margin:2px 0;color:var(--muted);padding-left:20px;position:relative}
+.trade-terms strong{color:var(--ink);white-space:nowrap}
+.trade-terms>span:lang(zh){display:block}
+.sale-review .trade-terms{position:relative;padding-left:20px}
+.trade-terms:before{content:'i';position:absolute;left:0;top:3px;border:1px solid currentColor;width:11px;height:11px;text-align:center;font:700 10px/11px var(--meter);border-radius:50%}
+.sale-values,.sale-basis{display:flex;gap:3px 8px;flex-wrap:wrap;justify-content:space-between;align-items:center;min-width:0}
+.sale-values{border-top:1px solid var(--line);padding-top:8px}
+.sale-values .bill-row{width:max-content;max-width:100%;min-height:0;border:0;margin:0;padding:2px 0;font-size:12px;gap:8px}
+.sale-values .bill-row strong{max-width:72%;font-size:12px}
+.sale-basis{font-size:12px;font-weight:600}
+.sale-basis span{color:var(--muted);font-weight:400}
+.sale-card .set-price,.exchange .sale-card{gap:7px}
+.sale-card .set-price p{margin:0;line-height:1.45}
+.sale-card .set-price .proceeds .bill-row{min-height:24px;padding:0;font-size:13px}
+.sale-choice{display:flex;align-items:center;gap:8px;position:relative;min-height:40px;flex:none;padding:3px 10px;border-radius:10px;color:var(--ink);font:12px/1.3 ui-monospace,monospace;background:var(--tile);white-space:nowrap}
+.sale-choice small{display:block;color:var(--muted);font-size:11px}
+.sale-choice:after{content:'';width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-3px 0 0}
+.sale-choice:focus-within{outline:2px solid var(--accent)}
+.sale-card .sale-choice select{position:absolute;inset:0;width:100%;height:100%;max-width:none;opacity:0;cursor:pointer;font-size:16px}
+.sale-card .set-price>.btn{min-height:44px;scroll-margin-bottom:calc(78px + max(env(safe-area-inset-bottom),var(--tg-bottom,0px)))}
+.sheet.sale-review .bill-row{min-height:35px;padding-block:5px;margin:0}
+.sale-review .muted{margin:0;font-size:13px}
+@media(max-width:374px){
+ .exchange .sale-card{padding:11px 12px}
+ .trade-group{padding:7px;gap:4px;font-size:12px}
+ .trade-group strong{font-size:16px}
+ .sale-picker label,.sale-card .trade-terms{font-size:12px}
+ .sale-choice{font-size:11px;padding-inline:7px}
+ .sale-card .set-price,.exchange .sale-card{gap:4px}
+ .sale-card .trade-terms{margin-top:0;line-height:1.4}
+ .sale-values{padding-top:6px}
+ dialog.workbench .sheet.trade-detail{row-gap:9px}
+ .sale-card .set-price .proceeds .bill-row{min-height:22px}
+ .trade-detail>.detail-face.realm-specimen{width:min(45%,18dvh)}
+}

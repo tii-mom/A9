@@ -384,6 +384,9 @@ async function openCandidate(t,surface,{writeEnabled=true,viewport,channels={},e
   };
   await page.route('**/*',async route=>{
     const request=route.request(),url=new URL(request.url());
+    // WebKit also sends local image handles through the route interceptor.
+    // Let only this page's own in-memory images resolve, never an HTTP URL.
+    if(url.protocol==='blob:' && request.url().startsWith('blob:'+origin+'/')) return route.continue();
     if(![origin,'https://api.a9.lat'].includes(url.origin)) return route.abort();
     const path=url.pathname;
     if(path.startsWith('/api/')) {

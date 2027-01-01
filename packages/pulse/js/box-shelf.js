@@ -23,7 +23,7 @@ export function checkedBoxes(result,selection) {
   let requested;
   if (selection!==undefined) {
     check(Array.isArray(selection) && selection.length===1 && boxes.length===1 &&
-      /^box_[a-f0-9]{32}$/.test(result.openingId));
+      typeof result.openingId==='string' && /^box_[a-f0-9]{32}$/.test(result.openingId));
     requested=selection[0];
     check(requested && typeof requested.orderId==='string' && /^[a-f0-9]{32}$/.test(requested.orderId) &&
       validQuantity(requested.quantity) && validQuantity(requested.number) && requested.number<=requested.quantity &&
@@ -50,9 +50,9 @@ export function checkedBoxes(result,selection) {
     }
     const reward=item.reward;
     check(['PENDING','REVIEW','DELIVERED'].includes(item.status) &&
-      (item.status!=='DELIVERED' || item.a9Delivered && item.cardsDelivered) &&
-      /^box_[a-f0-9]{32}$/.test(item.openingId) && Number.isSafeInteger(item.openedAt) &&
-      (!item.a9Delivered || /^(?:[a-f\d]{64}|[a-z\d+/_-]{43}=?)$/i.test(item.payoutTxHash || '')) &&
+      ((item.status==='DELIVERED') === (item.a9Delivered && item.cardsDelivered)) &&
+      typeof item.openingId==='string' && /^box_[a-f0-9]{32}$/.test(item.openingId) && Number.isSafeInteger(item.openedAt) &&
+      (!item.a9Delivered || typeof item.payoutTxHash==='string' && /^(?:[a-f\d]{64}|[a-z\d+/_-]{43}=?)$/i.test(item.payoutTxHash)) &&
       matchAward(sku,reward));
   }
   if (requested) return boxes;
@@ -173,7 +173,7 @@ function saveVideo(t,item,signal,demo) {
 }
 
 const exceptional=item=>matchAward(skuFor(item),item.reward)?.weightBps<=700;
-function resultRow(t,item,replay,save,realmReward) {
+function resultRow(t,item,replay,save,{realmReward,raw}) {
   const row=node('div','box-record');
   const head=node('div','box-head');
   head.append(art(skuFor(item)),node('b','',title(t,item)+' · '+serial(t,item)));
@@ -182,6 +182,11 @@ function resultRow(t,item,replay,save,realmReward) {
   head.append(watch,button(t('分享','Share'),()=>save(item),'box-save'));
   row.append(head);
   row.insertAdjacentHTML('beforeend',realmReward(t,item.reward.a9Raw,item.reward.cards));
+  if (!item.a9Delivered) {
+    const amount=row.querySelector('.realm-amount');
+    amount.firstChild.replaceWith(t('应收 ','Due ')+raw(item.reward.a9Raw));
+    amount.classList.add('realm-due');
+  }
   row.append(node('small','',deliveryText(t,[item])));
   return row;
 }
@@ -204,19 +209,31 @@ function trophy(cards,cardFace) {
 
 // Inspect the card in the receipt itself. This view only reads the tier,
 // quantity and face value. It has no reference to an opening action.
-function inspectCard(t,{tier,count},signal,{cardFace,illuminate,raw}) {
+function inspectCard(t,{tier,count},signal,{cardFace,illuminate,raw},delivered) {
   const {modal,body}=sheet(t(tier+' 冲关卡',tier+' quest card'),signal);
   modal.classList.add('realm-inspect');
   const art=node('div','realm-specimen');
   const value=cardValue([{tier,count:1}]);
   art.innerHTML=cardFace(tier,value);
-  const label=t('每张锁仓额度 · 需自备本金','Entry capacity per card');
-  const owned=t('本次获得 '+count+' 张 '+tier+' 卡',count+(count===1?' card in this realm':' cards in this realm'));
+  const label=t('每张锁仓额度 · 需自备本金','Principal you need per card');
+  const owned=delivered ? t('本次获得 '+count+' 张 '+tier+' 卡',count+(count===1?' card in this realm':' cards in this realm'))
+    : t(tier+' × '+count+' · 待入库',tier+' × '+count+' · Vault deposit pending');
   body.append(art,node('p','',label+' · '+raw(value)+' A9'),node('strong','',owned));
   illuminate(art,tier);
 }
 
-async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,film},ui) {
+// A read may advance delivery, never change the sealed reward or the owner.
+// Both arguments have already passed checkedBoxes for this wallet session.
+export function sameOpening(first,updated) {
+  return !!updated && key(first)===key(updated) && first.skuId===updated.skuId &&
+    first.quantity===updated.quantity && first.openingId===updated.openingId &&
+    first.openedAt===updated.openedAt && first.reward?.a9Raw===updated.reward?.a9Raw &&
+    first.reward?.rewardId===updated.reward?.rewardId && !!matchAward(skuFor(first),updated.reward) &&
+    (!first.a9Delivered || updated.a9Delivered && first.payoutTxHash===updated.payoutTxHash) &&
+    (!first.cardsDelivered || updated.cardsDelivered);
+}
+
+async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,film,read,refresh},ui) {
   const {cardFace,realmAmount,realmInventory,raw}=ui;
   const {reward,skuId}=item;
   const items=[{skuId,a9Raw:reward.a9Raw,cards:reward.cards,rewardId:reward.rewardId}];
@@ -232,22 +249,47 @@ async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,
   const amount=BigInt(reward.a9Raw),cards=reward.cards;
   const summary=node('section','box-winnings');
   const base=BigInt(skuFor(item).blindRewards[0].a9Raw);
-  summary.append(trophy(cards,cardFace));
-  summary.insertAdjacentHTML('beforeend',realmAmount(amount)+realmInventory(t,cards));
+  const single=cards.length===1;
+  const cash=node('div','realm-cash');
+  const note=node('small','realm-check');
+  note.setAttribute('role','status');
+  summary.append(trophy(cards,cardFace),cash);
+  if (replay) summary.append(node('small','realm-past',t('历史记录 · 回看不会再次发放','History · Replays do not issue rewards again')));
+  summary.append(note);
+  summary.insertAdjacentHTML('beforeend',realmInventory(t,cards));
+  const tally=summary.querySelector('.realm-tally');
+  const cardStatus=node('span','realm-delivery');
+  tally.querySelector('h3').replaceWith(cardStatus);
+  let receipt=item;
+  const principal=node('small','realm-principal');
+  summary.append(principal);
   summary.querySelectorAll('.realm-grade').forEach((grade,i)=>{
     const card=cards[i];
+    const value=raw(cardValue([{tier:card.tier,count:1}]))+' A9';
+    if (single) {
+      grade.classList.add('realm-one');
+      grade.querySelector('div').before(cardStatus);
+      grade.querySelector('b').before(t(' 冲关卡 × ',' quest card × '));
+      principal.append(t('卡面 ',''),node('b','',value),
+        t(' 是每张 '+card.tier+' 冲关时需自备的本金',' of your own funds required per '+card.tier+' card'));
+    } else {
+      if (!i) principal.append(t('每张需自备本金','Your principal per card'));
+      principal.append(node('span','',card.tier+' · '+value));
+    }
     const view=button('',()=>{
-      if(!signal.aborted && current() && modal.open)inspectCard(t,card,signal,ui);
+      if(!signal.aborted && current() && modal.open)inspectCard(t,card,signal,ui,receipt.cardsDelivered);
     },'realm-enlarge');
     view.setAttribute('aria-label',t('放大查看 '+card.tier+' 冲关卡','Inspect '+card.tier+' quest card'));
     view.setAttribute('aria-haspopup','dialog');
     grade.append(view);
   });
   const details=node('details','realm-breakdown');
-  details.append(node('summary','box-progress',(demo?t('模拟 · ','Demo · '):'')+deliveryText(t,[item])),
-    node('small','',name),
+  details.append(node('summary','box-progress',t('查看奖励明细','Reward details')),
+    node('small','',name+' · '+t('批次 ','Batch ')+item.orderId.slice(-8)),
     node('small','',t('保底 ','Min ')+raw(base)+t(' + 加赠 ',' + bonus ')+raw(amount-base)+' A9'),
-    node('small','',t('累计冲关额度','Total entry capacity')+' · '+raw(cardValue(cards))+' A9'));
+    node('small','',t('卡面是冲关自备本金，不计入钱包到账金额。','Card values are required principal, not wallet credits.')));
+  if (single) details.append(tally);
+  else details.append(node('small','',t('全部用卡所需本金','Principal for all cards')+' · '+raw(cardValue(cards))+' A9'));
   summary.append(details);
   if (demo) summary.append(node('small','demo-disclaimer',t('本地演示，不扣款、不发放奖励','Local demo · No charge or real rewards')));
   body.append(summary);
@@ -293,8 +335,49 @@ async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,
   }
   const view=link(t('查看我的秘境','My realms'),vault);
   view.onclick=()=>modal.close();
-  const done=button(t('收下','Done'),()=>modal.close(),'btn realm-done primary');
-  actions.append(view,done);
+  const done=button('',()=>modal.close(),'btn realm-done primary');
+  let refreshOnClose=false;
+  const record=button(t('查看原记录','Check record'),async()=>{
+    if (!current() || signal.aborted || !modal.open) return;
+    record.disabled=true;
+    details.open=true;
+    note.textContent=t('正在核对原记录…','Checking the original record…');
+    try {
+      const list=await read();
+      const found=list.find(row=>key(row)===key(item));
+      if (!current() || signal.aborted || !modal.open) return;
+      check(sameOpening(receipt,found));
+      if (next && !list.some(o=>sealed(o) && key(o)===key(next))) summary.querySelector('.realm-left')?.remove();
+      if (replay && !refreshOnClose && (receipt.status!==found.status || receipt.cardsDelivered!==found.cardsDelivered || receipt.a9Delivered!==found.a9Delivered)) {
+        refreshOnClose=true;
+        modal.addEventListener('close',()=>{if (current()) refresh?.();},{once:true,signal});
+      }
+      receipt=found;
+      paintDelivery();
+    } catch {
+      if (!signal.aborted && current() && modal.open)
+        note.textContent=t('原记录暂未核实，请稍后重试，无需重付或重开。','Record unavailable. Retry later. Do not pay or open again.');
+    } finally { record.disabled=false; }
+  });
+  function paintDelivery(){
+    const paid=receipt.a9Delivered, stored=receipt.cardsDelivered, complete=paid && stored;
+    head.textContent=replay || complete ? heading : t('奖励核对中','Verifying rewards');
+    modal.setAttribute('aria-label',head.textContent+' · '+name);
+    const state=node('span','realm-delivery',paid
+      ? replay?t('当时钱包已到账','Previously credited to wallet'):t('钱包已到账','Credited to wallet')
+      : t('钱包到账核对中','Wallet credit pending'));
+    state.classList.toggle('realm-due',!paid);
+    cash.replaceChildren(state);
+    cash.insertAdjacentHTML('beforeend',realmAmount(amount,paid));
+    if (!paid) cash.lastElementChild.prepend(t('应收 ','Due '));
+    cardStatus.textContent=stored?t('金库已入库','In your Vault'):t('金库待入库','Vault deposit pending');
+    cardStatus.classList.toggle('realm-due',!stored);
+    note.textContent=complete?'':(receipt.status==='REVIEW'?t('待复核 · ','Under review · '):'')+
+      t('稍后查看原记录，无需重复操作。','Check this record later. No need to repeat the action.');
+    done.textContent=replay || !complete ? t('关闭','Close') : t('收下','Done');
+    actions.replaceChildren(complete || !read ? view : record,done);
+  }
+  paintDelivery();
   footer.append(actions);
   body.append(footer);
   return modal;
@@ -305,9 +388,9 @@ async function reveal({t,item,signal,current,replay=false,demo,order=[],advance,
 export function boxShelf(options) {
   return boxShelfView(options,{cardFace,illuminate,realmReward,realmAmount,realmInventory,raw});
 }
-export function boxShelfView({t,current,open,refresh,afterOpen=refresh,demo=false},ui) {
+export function boxShelfView({t,current,open,read,refresh,afterOpen=refresh,demo=false},ui) {
   let busy=false;
-  const replay=item=>{if (!busy && current()) void reveal({t,item,signal:begin(),current,replay:true,demo},ui);};
+  const replay=item=>{if (!busy && current()) void reveal({t,item,signal:begin(),current,replay:true,demo,read,refresh},ui);};
   const save=item=>{if (!busy && current()) saveVideo(t,item,begin(),demo);};
   async function submit(item,order,dismiss) {
     if (busy || !current()) return;
@@ -330,7 +413,7 @@ export function boxShelfView({t,current,open,refresh,afterOpen=refresh,demo=fals
       modal.remove();
       const opened=result[0];
       const updated=order.map(o=>key(o)===key(item)?opened:o);
-      receipt=await reveal({t,item:opened,signal,current,demo,order:updated,advance:submit,film},ui);
+      receipt=await reveal({t,item:opened,signal,current,demo,order:updated,advance:submit,film,read},ui);
       confirmed=opened;
     } catch {
       if (signal.aborted || !modal.open || !current()) return;
@@ -418,7 +501,7 @@ export function boxShelfView({t,current,open,refresh,afterOpen=refresh,demo=fals
         const end=Math.min(shown+20,list.length);
         const fragment=document.createDocumentFragment();
         for(;shown<end;shown++){
-          const item=list[shown],row=resultRow(t,item,replay,save,ui.realmReward);
+          const item=list[shown],row=resultRow(t,item,replay,save,ui);
           row.prepend(node('small','',t('批次 ','Batch ')+item.orderId.slice(-8)));
           fragment.append(row);
         }

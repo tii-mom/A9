@@ -8,7 +8,15 @@ const canvas=document.createElement('canvas');
 const skuIds=['chest_v3_bronze','chest_v3_diamond','chest_v3_gold','chest_v3_singularity'];
 // Original sealed receipts share the case, never the additional T5.
 const revised=['chest_v3_resonance','chest_v3_shift','chest_v3_prism'];
-const skuIndex=sku=>sku==='chest_v3_legendary'?3:revised.includes(sku)?revised.indexOf(sku)+1:skuIds.indexOf(sku);
+// Receipt-only compatibility for sealed orders. V11 shares the V10 split
+// locations but a different amount, and occasionally another source card.
+// This check cannot advertise a SKU or create, price, or draw an order.
+const sealedSkus=['chest_v3_pulse2','chest_v3_resonance2','chest_v3_shift2','chest_v3_prism2'];
+const sealedAmounts=[
+  [500,550,600,750,5000],[2500,2800,3250,5000,12500,12500],
+  [12500,13500,15000,20000,30000,55000,55000],[25000,26000,29000,33000,50000,50000,100000]
+];
+const skuIndex=sku=>sealedSkus.includes(sku)?sealedSkus.indexOf(sku):sku==='chest_v3_legendary'?3:revised.includes(sku)?revised.indexOf(sku)+1:skuIds.indexOf(sku);
 const names=['Pulse Realm','Resonance Realm','Shift Realm','Singularity Realm'];
 let english=false;
 const tr=(zh,en)=>english?en:zh;
@@ -63,11 +71,11 @@ const numerals=new Intl.NumberFormat('en-US');
 const format=n=>numerals.format(n);
 let prism=false,mintAmount,mintWidth,mintInk;
 let tier,row,degree,look,extra,top,pack,prize,openAt,materials;
-let caseImage,realmFallback=false;
+let caseImage,realmFallback=false,newPulse=false;
 const coinBand=n=>n<10000?0:n<50000?1:n<150000?2:n<500000?3:n<1000000?4:5;
-function configure(t,j,hasPrism,probability){
+function configure({index:t,code:j,prism:hasPrism,probability,amount,base}){
  prism=hasPrism;
- tier=Number(t);row=Number(j);pack=catalog[tier];prize=[probability,pack.r[row][1],pack.r[row][2]];
+ tier=Number(t);row=Number(j);pack=catalog[tier];prize=[probability,amount,base];
  look=ranks[tier][row];degree=[0,1,2,3,4,3,4,3,2][look];extra=look===5||look===6;top=degree===4;
  materials=Object.entries(prize[2]).reverse();
  if(prism)materials.splice(1,0,['5',1]);
@@ -1438,7 +1446,7 @@ function opening(t){
  ctx.restore();
  if(op<-.067){
   const a=1-ss(op,-.352,-.067);
-  const sub=[tr('最高 12,500 A9','Up to 12,500 A9'),tr('保底 1 张 T3','Guaranteed T3'),tr('50% 开出 T4','50% chance of a T4'),tr('保底 1 张 T4   ·   5% 直发双 T4','Guaranteed T4   ·   5% chance of two T4s')][tier];
+  const sub=[newPulse?tr('最高 5,000 A9','Up to 5,000 A9'):tr('最高 12,500 A9','Up to 12,500 A9'),tr('保底 1 张 T3','Guaranteed T3'),tr('50% 开出 T4','50% chance of a T4'),tr('保底 1 张 T4   ·   5% 直发双 T4','Guaranteed T4   ·   5% chance of two T4s')][tier];
   ctx.save();ctx.globalAlpha=a;
   lettering(sub,270,693,22,470,'#c9d1d0',-.24);
   const marks=cues['t'+tier].locks;
@@ -1989,25 +1997,38 @@ function receipt({items}) {
   if (!Array.isArray(items) || items.length!==1) return null;
   const [item]=items,index=skuIndex(item?.skuId);
   if (index<0 || !Array.isArray(item.cards)) return null;
-  const code=catalog[index].r.findIndex(r=>String(r[1])+'000000000'===String(item.a9Raw));
-  if (code<0) return null;
-  const [chance,amount,base]=catalog[index].r[code];
-  // Verified receipts, not a draw. A split keeps the original amount
-  // and underlying performance. Only its second branch adds one T5.
-  let prism=item.skuId===skuIds[3] && code===5,probability=chance;
-  if (revised.includes(item.skuId)) {
-    const split=[-1,4,5,4][index],extraChance=[0,.1,.5,2][index];
-    const firstId=code+1+Number(code>split);
-    const bonus=code===split && item.rewardId===firstId+1;
-    if (!bonus && item.rewardId!==firstId) return null;
-    prism=bonus || (index===3 && code===5);
-    if (code===split) probability=bonus?extraChance:chance-extraChance;
-  } else if (item.rewardId!=null) return null;
+  const sealed=sealedSkus.includes(item.skuId);
+  const split=[-1,4,5,4][index];
+  let code,amount,prism=false;
+  if(sealed || revised.includes(item.skuId)){
+    // Map the one-based reward ID, never the amount. The pair straddles
+    // the same original scene and only the second entry contains a T5.
+    if(!Number.isInteger(item.rewardId) || item.rewardId<1)return null;
+    const id=item.rewardId-1;
+    code=id-Number(split>=0 && id>split);
+    if(code>=catalog[index].r.length)return null;
+    amount=sealed?sealedAmounts[index][id]:catalog[index].r[code][1];
+    if(String(amount)+'000000000'!==item.a9Raw)return null;
+    prism=(split>=0 && id===split+1) || (index===3 && code===5);
+  } else {
+    if(item.rewardId!=null)return null;
+    code=catalog[index].r.findIndex(r=>String(r[1])+'000000000'===String(item.a9Raw));
+    if(code<0)return null;
+    amount=catalog[index].r[code][1];
+    prism=item.skuId===skuIds[3] && code===5;
+  }
+  const [chance,,original]=catalog[index].r[code];
+  const base={...original};
+  if(sealed && index===0)base[1]??=1;
+  if(sealed && index===2 && code===2)base[2]=1;
+  const bonus=[0,.1,.5,2][index];
+  const probability=code===split && (sealed || revised.includes(item.skuId))
+    ? (prism?bonus:chance-bonus) : chance;
   if (item.weightBps!=null && item.weightBps!==Math.round(probability*100)) return null;
   const inventory=Object.entries(prism?{...base,5:1}:base).reverse();
   if (item.cards.length!==inventory.length || !inventory.every(([id,count])=>
       item.cards.some(card=>card?.tier==='T'+id && card.count===count))) return null;
-  return {index,code,prism,probability,amount,inventory,quantity:1};
+  return {index,code,prism,probability,amount,base,inventory,quantity:1};
 }
 
 let useBaked=false;
@@ -2157,6 +2178,18 @@ async function prepareCase(signal) {
 async function preparePrint(signal,inventory) {
   const needed=inventory.map(([id])=>Number(id)).filter(id=>!ticketCache.has(id));
   if (!needed.length) return [];
+  if(globalThis.customElements?.get('a9-crystal')) {
+    // Product and receipt share the already-decoded image. The legacy
+    // host/exporter and a missing renderer keep their native sheet path.
+    try {
+      const {fullPrint}=await import('./scenes.js');
+      const images=await Promise.all(needed.map(fullPrint));
+      const faces=new Map(needed.map((level,i)=>[level,images[i]]));
+      return {faces};
+    }catch {
+      if(signal.aborted)throw Error('Card print cancelled');
+    }
+  }
   const {art,rare}=document.querySelector('script[data-art][data-rare]')?.dataset || {};
   const split=/^\.\/foil\/deal\.webp\?v=[a-f0-9]{16}$/.test(art) &&
     /^\.\/foil\/rare\.webp\?v=[a-f0-9]{16}$/.test(rare);
@@ -2223,7 +2256,7 @@ async function prepareScene(mode,reduced,signal,inventory) {
     // Print in parallel with case decoding when the exact typeface is
     // already live. Otherwise keep the original last-moment font choice.
     if(!signal.aborted && document.fonts?.check('700 48px Rubik')){
-      for(const [id] of inventory)ticketImage(Number(id),prints[id>=4?1:0]);
+      for(const [id] of inventory)ticketImage(Number(id),prints.faces?.get(Number(id))??prints[id>=4?1:0]);
     }
     return prints;
   }));
@@ -2245,7 +2278,7 @@ function prewarm(mode,data,reduced,prints) {
     } finally {ctx=previous}
     return thumb;
   }
-  for (const [id] of data.inventory) ticketImage(Number(id),prints[id>=4?1:0]);
+  for (const [id] of data.inventory) ticketImage(Number(id),prints.faces?.get(Number(id))??prints[id>=4?1:0]);
   if (mode==='reveal') {
     mintAmount='+'+format(prize[1]);
     ctx.save();ctx.font='610 '+(prize[1]>=1000000?61:prize[1]>=100000?67:71)+'px Rubik';
@@ -2560,7 +2593,8 @@ function present(initial,options) {
   active?.('abort');
   clearTimeout(idleTimer);
   const artSku=initial==='store'?options.skuId:options.items?.[0]?.skuId;
-  realmFallback=artSku===skuIds[0] || revised.includes(artSku);
+  newPulse=artSku===sealedSkus[0];
+  realmFallback=artSku===skuIds[0] || revised.includes(artSku) || sealedSkus.includes(artSku);
   if (english!==(options.lang==='en')) {
     ticketCache.clear();
     english=options.lang==='en';
@@ -2569,7 +2603,7 @@ function present(initial,options) {
     // Storage needs only an unopened shell. No row or reward exists here.
     tier=data.index;pack=catalog[tier];openAt=cues['t'+tier].sec;
     lockerLayer=ticketLayer(1080,864);
-  } else if (initial==='reveal') configure(data.index,data.code,data.prism,data.probability);
+  } else if (initial==='reveal') configure(data);
   economySky=navigator.deviceMemory<=2 || navigator.hardwareConcurrency<=2;
   canvas.width=economySky?486:devicePixelRatio>=2?810:630;
   canvas.height=canvas.width*16/9;
@@ -2847,7 +2881,7 @@ function present(initial,options) {
       }
       fitStage();
       thumb=prewarm(mode,data,staticMode,prints);
-      for(const image of prints||[])image?.close?.();
+      if(Array.isArray(prints))for(const image of prints)image?.close?.();
       if(!staticMode && mode!=='store' && !(navigator.deviceMemory<=2 || navigator.hardwareConcurrency<=2) && ctx.resetTransform){
         try{
           const layer=document.createElement('canvas');

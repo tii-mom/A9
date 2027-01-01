@@ -56,6 +56,16 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
       let shelfReads=0, openRequests=0;
       let phase,reads=0,singles=0,balances=0,sessions=0,proofs=0,reconnects=0;
       const captured=new Map();
+      let firstMarker;
+      async function assertNoPrivateStorage(){
+        // The public anti-regression marker is scoped to the observed chain and controller.
+        assert.ok(firstMarker);
+        const stored=await page.evaluate(key=>({
+          local:localStorage.length, session:sessionStorage.length, phase:localStorage.getItem(key)
+        }),firstMarker);
+        if(stored.phase!==null) assert.match(stored.phase,/^[1-4]$/);
+        assert.deepEqual([stored.local,stored.session],[stored.phase===null?0:1,0]);
+      }
       const startup=[];
       await page.clock.install();
       const built=async file=>readFile(join(out,file));
@@ -131,6 +141,10 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
             await api.http('https://api.a9.lat'+path+url.search,{method:req.method(),headers,body:req.postData()??undefined});
           if(phase===undefined && read && res.ok) captured.set(urlKey,res.clone());
           let body=await res.text();
+          if(pub && path==='/api/config' && res.ok){
+            const {network,contracts}=JSON.parse(body).data;
+            firstMarker='a9.first.seen.'+network+'.'+contracts.roundController;
+          }
           if(path==='/api/presale/boxes' && read) shelfReads++;
           if(path==='/api/presale/boxes/open' && !read) openRequests++;
           if(path==='/api/auth/session') sessions++;
@@ -289,7 +303,8 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
             await shelf.locator('.box-actions .primary').click();
             await finishReveal();
             await page.locator('.box-dialog .box-winnings').waitFor();
-            assert.match(await page.locator('.box-dialog').innerText(),/A9 待到账/);
+            assert.match(await page.locator('.box-dialog').innerText(),/钱包到账核对中/);
+            assert.match(await page.locator('.realm-receipt .realm-amount').innerText(),/^应收 /);
             await api.deliverBoxes();
             for(let remaining=quantity-1;remaining>0;remaining--){
               await page.waitForFunction(n=>document.querySelectorAll('.box-shelf .box-slot').length===n,remaining);
@@ -298,7 +313,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
               await page.locator('.realm-next').click();
               await finishReveal();
               await page.locator('.box-dialog .box-winnings').waitFor();
-              assert.equal(await page.locator('.realm-receipt h2').innerText(),'本次收获');
+              assert.equal(await page.locator('.realm-receipt h2').innerText(),'奖励核对中');
               assert.ok((await page.locator('.realm-receipt').getAttribute('aria-label')).endsWith('第 '+(quantity-remaining)+' 个'));
               await api.deliverBoxes();
             }
@@ -344,7 +359,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
           await page.locator('.realm-receipt .primary').click();
           assert.equal(submissions,1);
           await snap('received');
-          assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
+          await assertNoPrivateStorage();
           await verifyLogout();
           assert.equal(await rows.count(),0);
           await page.close();
@@ -452,7 +467,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
         assert.equal(reads,completed);
         phase=undefined;
         captured.clear();
-        assert.deepEqual(await page.evaluate(()=>[localStorage.length,sessionStorage.length]),[0,0]);
+        await assertNoPrivateStorage();
         await verifyLogout();
         const loggedOut=[reads,balances,sessions];
         await visible(true);

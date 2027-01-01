@@ -1,6 +1,6 @@
 // Optical overlays on the D edition. Work in the coordinates of the original
 // contact sheet so a glint stays on its cut even in a perspective projection.
-import {windows as cuts} from './plate.js';
+import {windows as cuts,rareRims} from './plate.js';
 import {emerald} from './emerald.js';
 import {eclipse} from './eclipse.js';
 const {sin,cos,PI}=Math;
@@ -19,11 +19,7 @@ const bevels=[null,
   'M405 1037C410 1092 459 1127 530 1116Q491 1100 483 1059L489 1091Q418 1085 405 1037Z '+
   'M569 970C650 937 733 1008 713 1084Q706 974 569 970Z M714 1071C696 1161 575 1210 480 1192L488 1172Q614 1213 714 1071Z',
   'M908 889L944 891L1085 1130L1055 1179H786L767 1139Z M921 913L1055 1130H803Z M803 1131L1055 1131L1055 1177H788Z',
-  'M301 48L504 354L298 651L90 354Z M301 130L437 354L298 592L161 354Z',
-  'M630 316C644 217 798 94 937 138C1078 180 1080 352 966 465C906 524 897 529 845 606C808 658 720 644 732 573C747 502 869 509 865 448C854 399 777 470 729 454C684 439 708 397 666 380Q625 358 630 316Z '+
-  'M642 334C680 212 805 132 921 143C1064 175 1042 345 959 443C891 520 867 533 839 590C813 636 736 633 746 574C754 520 892 515 875 440C862 385 771 451 739 443C710 434 709 394 671 374Q647 357 642 334Z '+
-  'M725 321C726 236 924 149 927 259C922 348 744 423 725 321Z M736 321C743 250 917 187 917 268C908 347 742 410 736 321Z '+
-  'M717 486Q630 506 650 550C679 593 745 488 717 486Z'
+  ...rareRims
 ];
 const hues=['','#c7f9ff','#c1ff25','#35baff','#12ffaa','#6bebff'];
 function refract(c,l,x,y,t,tilt){
@@ -90,7 +86,7 @@ function lamps(c,positions,t){
 }
 // Refraction uses a second sample of the existing, stationary print. Clip
 // before moving the image so the bevel stays fixed while the view changes.
-// The film already has a 432x600 print. The gallery shares the CSS atlas.
+// The film already has a 432x600 print. The gallery supplies its shared 432x600 image or the fallback atlas.
 const accents={light,spark,path,cycle,lamps,cascade,caustic,glass(){}};
 const lenses=new WeakMap();
 function optics(plate,level){
@@ -99,7 +95,7 @@ function optics(plate,level){
   if(!pair){pair=[];lenses.set(plate,pair)}
   if(pair[level])return pair[level];
   const [x,y,w,h]=cuts[level];
-  const atlas=plate.naturalWidth>0;
+  const atlas=plate.naturalWidth===1122;
   const ox=level===4?300:844,oy=level===4?355:303;
   const sx=atlas?x:0,sy=atlas?y:0,sw=atlas?w:432,sh=atlas?h:600;
   function glass(c,shape,dx,dy,opacity=1,scale=1){

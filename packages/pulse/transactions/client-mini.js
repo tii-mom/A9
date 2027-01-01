@@ -5,9 +5,9 @@ export function privateClient(options) {
   return createSession(options);
 }
 
-export async function reviewAndSend({client, wallet, current, send, intent}) {
+export async function reviewAndSend({client, wallet, current, send, intent, nowSec}) {
   const assertConnected = signerGuard(client,wallet,current);
   assertConnected();
   await client.check(wallet);
-  return sendReviewed(client,wallet,intent,assertConnected,send);
+  return sendReviewed(client,wallet,intent,assertConnected,send,null,nowSec);
 }

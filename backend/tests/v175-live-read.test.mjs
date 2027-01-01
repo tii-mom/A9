@@ -14,6 +14,7 @@ import { createV175ChainReader } from '../src/v175/chain-reader.mjs';
 import { cellFromBits, parseBoc, serializeBoc } from '../src/ton-cell.mjs';
 import { encodeAddressBits, deriveTicketAddress, deriveJettonWalletAddress, V175_CODE } from '../src/v175/index.mjs';
 import { loadPublicData } from '../../packages/pulse/js/public-data.js';
+import { firstTime } from '../../packages/pulse/js/first-clock.js';
 
 import {addr,rc,master,owner,rpcFixture,controller,now,num,walletCode,rcCode,masterCode,ticketCode,round,pack,bits,address} from './helpers/v175-rpc.mjs';
 function client() {
@@ -492,7 +493,7 @@ test('public whole-job deadline aborts stalled transport, including the retry; n
   assert.equal((await f.read('rounds')).status,200);
 });
 
-test('verified NO_ROUND is cacheable for 5/10 seconds; a 60s-old display never gains age on read',async t=>{
+async function noRoundFixture(t) {
   const f=await publicFixture(t);
   const [config,,aux]=parseBoc(f.rpc.info.data)[0].refs;
   const protocol=[0,0,2435000,0,0,0,0,0,0,0];
@@ -500,6 +501,88 @@ test('verified NO_ROUND is cacheable for 5/10 seconds; a 60s-old display never g
     +'0'+bits(0,16),[config,aux]));
   f.rpc.methods.get_protocol_state=protocol.map(num);
   f.rpc.methods.get_pool_schedule=[2435,0,2435,0,0].map(num);
+  return f;
+}
+
+test('A9-05/06: date revisions do not reuse JSON or fetch another block until a fresh probe',async t=>{
+  const f=await noRoundFixture(t);
+  const probe=probeAs(f,'192.0.2.85');
+  const plan={network:'mainnet',roundId:1,revision:1,published:true,plannedOpenAt:now+1};
+  const read=async (value,path='config')=>{
+    f.env.A9_FIRST_ROUND_PLAN=JSON.stringify(value);
+    const response=await probe(path);
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    return (await response.json()).data;
+  };
+  const initial=await read(plan);
+  assert.deepEqual(initial.firstRound,{...plan,serverTime:now,enabled:true});
+  const calls=f.calls;
+  f.advance(1);
+  const delayed={...plan,revision:2,plannedOpenAt:now+60};
+  assert.deepEqual((await read(delayed)).firstRound,{...delayed,serverTime:now+1,enabled:true});
+  const withdrawal={...plan,revision:3,published:false};
+  assert.deepEqual((await read(withdrawal)).firstRound,{...withdrawal,plannedOpenAt:null,serverTime:now+1,enabled:true});
+  assert.equal(f.calls,calls);
+  assert.equal((await read(withdrawal,'config?fresh=1')).poolState.currentRoundId,0);
+  assert.ok(f.calls>calls);
+  assert.deepEqual(await read(withdrawal,'rounds?fresh=1'),[]);
+});
+
+function pulseReader(t,probe) {
+  // Route only the two public GETs into the local Worker. The existing mock
+  // underneath it remains the sole RPC transport, including fresh probes.
+  const simulatedRpc=globalThis.fetch;
+  t.mock.method(globalThis,'fetch',(path,init)=>{
+    if (/^\/api\/(config|rounds)(\?fresh=1)?$/.test(path)) {
+      assert.equal(init.method,'GET');
+      assert.equal(init.credentials,'omit');
+      return probe(path.slice(5));
+    }
+    return simulatedRpc(path,init);
+  });
+  return ()=>loadPublicData({expectedNetwork:'mainnet',forceFresh:true});
+}
+
+test('A9-35: rollback after opening signals disabled draft prefills without changing the live round',async t=>{
+  const f=await publicFixture(t);
+  const probe=probeAs(f,'192.0.2.86');
+  f.env.A9_FIRST_ROUND_PLAN=JSON.stringify({network:'mainnet',roundId:1,revision:1,published:true,plannedOpenAt:now+604800});
+  const read=pulseReader(t,probe);
+  const open=await read();
+  assert.equal(open.state,'STAKING_OPEN');
+  assert.equal(open.config.firstRound,undefined);
+  f.env.A9_FIRST_ROUND_PREPARATION='0';
+  const cached=await probe('config');
+  assert.equal(cached.headers.get('cache-control'),'no-store');
+  assert.deepEqual((await cached.json()).data.firstRound,{enabled:false});
+  const disabled=await read();
+  assert.deepEqual(disabled.config.firstRound,{enabled:false});
+  assert.equal(disabled.first,null);
+  assert.equal(disabled.state,open.state);
+  assert.deepEqual(disabled.rawRounds,open.rawRounds);
+  assert.equal(firstTime(disabled,disabled.roundReceived).target,round[4]*1000);
+  delete f.env.A9_FIRST_ROUND_PREPARATION;
+  assert.equal((await read()).config.firstRound,undefined);
+});
+
+test('A9-02/06/35: local Worker → Pulse sees the same T, zero only checks the round, rollback removes the plan',async t=>{
+  const f=await noRoundFixture(t);
+  const plan={network:'mainnet',roundId:1,revision:1,published:true,plannedOpenAt:now+604800};
+  f.env.A9_FIRST_ROUND_PLAN=JSON.stringify(plan);
+  const read=pulseReader(t,probeAs(f,'192.0.2.87'));
+  const first=await read();
+  assert.equal(firstTime(first,first.first.received).seconds,604800);
+  f.env.A9_FIRST_ROUND_PLAN=JSON.stringify({...plan,plannedOpenAt:now,revision:2});
+  const zero=await read();
+  assert.equal(zero.state,'NO_ROUND');
+  assert.equal(firstTime(zero).phase,'waiting');
+  f.env.A9_FIRST_ROUND_PREPARATION='0';
+  assert.equal((await read()).first,null);
+});
+
+test('verified NO_ROUND is cacheable for 5/10 seconds; a 60s-old display never gains age on read',async t=>{
+  const f=await noRoundFixture(t);
   const a=await f.read('config');
   const b=await f.read('rounds');
   for(const res of [a,b]) {

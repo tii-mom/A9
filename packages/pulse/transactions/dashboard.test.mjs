@@ -20,6 +20,7 @@ function snapshot(active,ms) {
     A9_ROUND_CONTROLLER_ADDRESS:controller,A9_OBS_SECONDS:'43200'},{
     syncedAt:ms,currentRoundId:active?1:0,poolRemainingRaw:'1234567890123456789'});
   Object.assign(config,{p0UsdE8:'116000',targetMultiplierBps:15000,estimatedTargetPriceUsdE8:'174000'});
+  config.firstRound={enabled:false}; // Explicit rollback must retain the former no-round market route.
   config.chestMall={skus:Object.values(CHEST_MALL_CATALOG)};
   const now=Math.floor(ms/1000);
   const rounds=active?[{
@@ -48,6 +49,7 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   page.on('pageerror',e=>errors.push(e.name));
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url()),path=url.pathname;
+    if(url.protocol==='blob:' && req.url().startsWith('blob:'+origin+'/'))return route.continue();
     if(url.origin!==origin || req.method()!=='GET' || path==='/wallet.js' ||
         (path.startsWith('/api/')&&!Object.hasOwn(data,path))){
       errors.push('Unexpected '+req.method()+' '+path);
@@ -62,8 +64,8 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   const fits=async()=>assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth && document.body.scrollWidth<=innerWidth),true);
   await page.goto(origin+'/#/round');
   await find('.price-wait').waitFor({state:'attached'});
-  await page.waitForFunction(()=>performance.getEntriesByType('resource').some(e=>e.name.includes('/foil/deal.webp?')));
-  assert.deepEqual(requests.filter(p=>p.startsWith('/foil/')),['/foil/deal.webp']);
+  await page.waitForFunction(()=>performance.getEntriesByType('resource').some(e=>e.name.includes('/box-film/scenes.js')));
+  assert.deepEqual(requests.filter(p=>p.startsWith('/foil/')),[]);
   if(mini) {
     assert.match(await find('.phone-goal').innerText(),/\$0.00174[\s\S]*\$0.00116/);
     assert.equal(await find('.target-scale').isVisible(),false);
@@ -135,11 +137,11 @@ for (const surface of ['web','mini']) test(surface+' · transaction dashboard, p
   await page.keyboard.press('Escape');
   if(!mini) await page.setViewportSize({width:1380,height:900});
   await page.evaluate(()=>document.fonts.ready);
-  assert.equal(await find('link[rel=modulepreload]').getAttribute('href'),await find('script[type=module]').getAttribute('src'));
+  assert.equal(await find('link[rel=modulepreload][href*="live.js"]').getAttribute('href'),await find('script[type=module]').getAttribute('src'));
   const preload=await find('link[rel=preload][as=style][href*="live.css"]').getAttribute('href');
   assert.equal(preload,await find('link[rel=stylesheet]:not([data-finish])').getAttribute('href'));
-  assert.equal(await find('link[rel=preload][as=image][href*="deal.webp"]').getAttribute('fetchpriority'),'high');
-  for (const path of ['/live.js','/live.css','/fonts/rubik-ui.woff2','/foil/deal.webp']) {
+  assert.equal(await find('link[rel=modulepreload][href*="scenes.js"]').getAttribute('fetchpriority'),'high');
+  for (const path of ['/live.js','/live.css','/fonts/rubik-ui.woff2','/box-film/scenes.js']) {
     assert.equal(requests.filter(p=>p===path).length,1,path);
   }
   // The decorative fan keeps its front stamp and all three emblems. It

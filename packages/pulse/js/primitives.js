@@ -36,12 +36,43 @@ export function icon(name, size=20) {
 // Keep the printed card ranks explicit. Decorative fans need neither an
 // amount nor the stamp on the occluded cards. All other cards keep both.
 const ranks = ['pass-1','pass-2','pass-3','pass-4','pass-5'];
+// The public read-only renderer, old browsers and the no-script export
+// keep the original sheets. The two transaction surfaces register one shared
+// element, even if a mobile action bundle also imports the UI helpers.
+const prints=typeof __A9_TRANSACTION_UI__!=='undefined' && __A9_TRANSACTION_UI__ &&
+  globalThis.customElements && globalThis.ResizeObserver && globalThis.Path2D;
+let scenes,attempt=0;
+function sceneModule(){
+  if (typeof __A9_TRANSACTION_UI__!=='undefined' && __A9_TRANSACTION_UI__) return scenes??=import(new URL('./box-film/scenes.js'+(document.documentElement.dataset.worlds?'?v='+document.documentElement.dataset.worlds:'')+(attempt?'#'+attempt:''),document.baseURI).href)
+    .catch(error=>{scenes=undefined;attempt++;throw error});
+}
+if(prints && !customElements.get('a9-crystal')){
+  customElements.define('a9-crystal',class extends HTMLElement {
+    connectedCallback() {
+      sceneModule().then(({mount})=>mount(this)).catch(()=>this.fallback());
+    }
+    disconnectedCallback(){this.release?.()}
+    fallback(){
+      if(!this.isConnected)return;
+      this.style.removeProperty('--card-print');
+      this.style.removeProperty('--pair-view');
+      this.removeAttribute('data-print');
+    }
+  });
+}
+export async function fullPrint(level) {
+  if(prints)return (await sceneModule()).fullPrint(level);
+}
 export function cardFace(tier, valueRaw, fan = false) {
   const rank = ranks[['T1','T2','T3','T4','T5'].indexOf(tier)];
   if (!rank) return '';
   const stamp = fan === 'back' ? '' : '<span class="stamp"></span>';
   const amount = fan ? '' : ` <b>${a9Markup(valueRaw)} A9</b>`;
-  return `<span class="pass ${rank}"><span class="emblem" style="${views[tier[1]]}" aria-hidden="true"></span><span class="pass-tier">${tier}</span>${stamp}${amount}</span>`;
+  const level=tier[1];
+  const scene=prints
+    ? `<a9-crystal class="emblem" data-level="${level}" style="${views[level]};--card-print:none" aria-hidden="true"></a9-crystal>`
+    : `<span class="emblem" style="${views[level]}" aria-hidden="true"></span>`;
+  return `<span class="pass ${rank}">${scene}<span class="pass-tier">${tier}</span>${stamp}${amount}</span>`;
 }
 
 // Read the versioned URL already resolved by the stylesheet. The large
@@ -60,7 +91,7 @@ function crystalPrint(face){
 }
 
 // A single animated overlay for the enlarged specimen. Grids, piles and
-// lists use the shared static sheet, even if the user owns thousands of cards.
+// lists use shared static prints, even if the user owns thousands of cards.
 export async function illuminate(host,tier,{swipe=false}={}) {
   const face=host?.querySelector('.pass');
   if(!face||!/^T[1-5]$/.test(tier))return;
@@ -68,12 +99,16 @@ export async function illuminate(host,tier,{swipe=false}={}) {
   if(motion.matches)return;
   const dialog=host.closest('dialog');
   const visible=()=>face.isConnected&&(!dialog||dialog.open);
-  let draw;
+  let draw,plate;
+  face.querySelector('a9-crystal')?.setAttribute('data-large-print','');
   try {
-    ({drawCrystal:draw}=await import(new URL('./box-film/crystal.js',document.baseURI).href));
+    [{drawCrystal:draw},plate]=await Promise.all([
+      import(new URL('./box-film/crystal.js',document.baseURI).href),
+      level>=4?fullPrint(level).catch(()=>null):null
+    ]);
   } catch {return} // The printed card and amount work offline without the lens.
   if(!visible()||motion.matches||face.querySelector('canvas'))return;
-  const plate=level>=4?crystalPrint(face):null;
+  if(level>=4 && !plate)plate=crystalPrint(face);
   const glass=document.createElement('canvas');
   // Occlusion in the arch or eclipse must be able to darken the scene.
   if(plate)glass.style.mixBlendMode='normal';

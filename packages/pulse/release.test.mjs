@@ -424,6 +424,15 @@ test('transaction assets · exact content hashes only, with lazy wallet and unch
         return new Response('local',{status,headers:{'content-type':type}});
       }}});
     };
+    const worlds=version('box-film/scenes.js'),plate=version('box-film/plate.js');
+    assert.ok(html.includes('data-worlds="'+worlds+'"'));
+    for(const n of ['scenes','player','crystal'])
+      assert.ok(String(files.get('box-film/'+n+'.js')).includes('./plate.js?v='+plate));
+    assert.ok(String(files.get('box-film/player.js')).includes('./scenes.js?v='+worlds));
+    for(const path of ['box-film/plate.js','box-film/scenes.js']) {
+      assert.match((await get('/'+path+'?v='+version(path))).headers.get('cache-control'),/immutable/);
+      assert.doesNotMatch((await get('/'+path+'?v=old')).headers.get('cache-control'),/immutable/);
+    }
     const web=surface==='web';
     const canonical=await get('https://www.a9.lat/?lang=en','text/html');
     assert.equal(canonical.headers.get('location'),web?'https://a9.lat/?lang=en':null);
@@ -549,7 +558,8 @@ async function checkTransactionStyles(files, html, surface, version, worker, sta
     `:where([data-mini]){@media not all and (max-width:760px){${detail}}${wide}}`,
     ...await Promise.all(['transactions/style.css','transactions/dashboard.css',
       'transactions/flagship.css','transactions/motion.css',
-      'transactions/visual/base.css','transactions/visual/phone.css'].map(read))];
+      'transactions/visual/base.css','transactions/visual/phone.css',
+      'transactions/newcomer.css','transactions/trade-detail.css','transactions/preselection.css','transactions/preparation.css'].map(read))];
   const client = [html,files.get('live.js'),files.get('wallet.js'),files.get('account-actions.js')||'',files.get('stake-actions.js')||'',files.get('vault-actions.js')||''].join('\n');
   assert.doesNotMatch(client,/<img crossorigin [^>]*src="mark\.svg"/);
   const source = async names => (await Promise.all(names.map(n=>read('js/'+n+'.js')))).join('\n');

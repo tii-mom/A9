@@ -1564,7 +1564,10 @@ export default {
     const isRoundsRead = isGet && (url.pathname === '/api/rounds' || /^\/api\/rounds\/\d+$/.test(url.pathname));
     const isSessionRead = isGet && url.pathname === '/api/auth/session';
     const isConfigRead = isGet && url.pathname === '/api/config';
-    const isMarketPublicRead = isGet && (
+    // Lightweight construction only. The preview stays session-authenticated
+    // and outside PUBLIC_PATHS and every shared response cache.
+    const isCardRead = isGet && (
+      url.pathname === '/api/cards/preview' ||
       url.pathname === '/api/market/listings' ||
       url.pathname === '/api/market/trades' ||
       url.pathname === '/api/cards/supply-transparency'
@@ -1575,19 +1578,19 @@ export default {
       request.headers.get('authorization') || request.headers.get('cookie'),
     );
     const isLightPublicRead = isRoundsRead || isSessionRead || isConfigRead
-      || isMarketPublicRead || isWarmupLeaderboardRead || isWarmupCurrentRead;
+      || isCardRead || isWarmupLeaderboardRead || isWarmupCurrentRead;
     const needBudgetLedger = !isLightPublicRead;
     const needPromoEngine = !isLightPublicRead;
     const needIdentityStore = !isLightPublicRead;
-    const needSocialStore = !isRoundsRead && !isSessionRead && !isConfigRead && !isMarketPublicRead;
+    const needSocialStore = !isRoundsRead && !isSessionRead && !isConfigRead && !isCardRead;
     const needQuestCardEngine = !isRoundsRead && !isSessionRead && !isWarmupLeaderboardRead;
     const needPredictionEngine = !isLightPublicRead;
     const needProgressionEngine = !isLightPublicRead;
-    const needChestEngine = !isRoundsRead && !isSessionRead && !isMarketPublicRead
+    const needChestEngine = !isRoundsRead && !isSessionRead && !isCardRead
       && !isWarmupLeaderboardRead && (!isWarmupCurrentRead || hasWarmupAuthCreds);
     const needV17RewardEngine = !isLightPublicRead;
     const needBroadcaster = !isLightPublicRead;
-    const needPresaleEngine = !isRoundsRead && !isSessionRead && !isMarketPublicRead
+    const needPresaleEngine = !isRoundsRead && !isSessionRead && !isCardRead
       && !isWarmupLeaderboardRead && !isWarmupCurrentRead;
 
     const budgetLedger = needBudgetLedger
@@ -2080,7 +2083,11 @@ export default {
       if (out.status === 503) jsonExtraHeaders['retry-after'] = '2';
       if (display && isPublicReadRoute && !chainError && out.body?.ok === true) {
         // Never let a browser or downstream cache extend the 15-second live window.
-        if (!ps.poolSchedule?.roundActive && age <= 5000) jsonExtraHeaders['cache-control'] = 'public, max-age=5, s-maxage=10, must-revalidate';
+        // Published plans, revisions and withdrawals carry a response-time
+        // clock. Keep sharing the verified chain snapshot, not the dated JSON.
+        const schedule = isConfigRead && out.body.data?.firstRound;
+        const dynamic = schedule && (schedule.revision > 0 || !schedule.enabled);
+        if (!dynamic && !ps.poolSchedule?.roundActive && age <= 5000) jsonExtraHeaders['cache-control'] = 'public, max-age=5, s-maxage=10, must-revalidate';
         if (displayResult?.publish) {
           const put = displayResult.publish();
           if (ctx?.waitUntil) ctx.waitUntil(put);

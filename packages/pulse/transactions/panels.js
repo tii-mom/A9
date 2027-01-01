@@ -44,20 +44,6 @@ export function rewardDial(t, progress) {
     </svg><b>${value}</b><span>${t('奖金解锁','Unlocked')}</span></div>`;
 }
 
-// The Vault keeps a snapshot between refreshes. Keep the server tile counts
-// separate from the strict per-card breakdown used by the detail sheet.
-export function vaultInventory({cards,summaryByTier,newbieClaimed,newbieQuota}) {
-  const breakdown = new Map(faces.map((_,i)=>['T'+(i+1),{tradable:0,bound:0}]));
-  for (const card of cards) {
-    if (card.status !== 'OWNED') continue;
-    const counts = breakdown.get(card.tier);
-    if (!counts) continue;
-    if (card.tradable === true) counts.tradable++;
-    if (card.tradable === false) counts.bound++;
-  }
-  return {summaryByTier,newbieClaimed,newbieQuota,breakdown};
-}
-
 // The five tiers stay in a fixed order. Refresh only the faces whose count
 // changed, keeping the buttons alive for keyboard and dialog focus return.
 export function inventoryTiles(t, summary, buttons) {

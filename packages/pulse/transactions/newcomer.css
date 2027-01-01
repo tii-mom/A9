@@ -1,0 +1,62 @@
+/* Reuse the Vault panels and the actual T1 face at all three stages. */
+.tx-private .guest-card.newcomer{position:relative;isolation:isolate;gap:9px;padding:18px;min-height:224px}
+.newcomer:after{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(130deg,transparent 55%,#ffffff25 55.2%,transparent)}
+.tx-private .newcomer h2,.tx-private .newcomer h2 svg:first-child{color:inherit!important}
+.tx-private .newcomer strong{font-size:clamp(20px,6vw,30px);max-width:63%}
+.tx-private .newcomer p{font-size:13px;max-width:61%;line-height:1.5}
+.tx-private .newcomer .btn{min-height:44px;margin:4px 0 0;padding:9px 16px;font-size:14px;border-radius:25px}
+.newcomer small,.starter-terms button,.newbie-result .moment-label,.newbie .gift-text small{display:flex;align-items:center;gap:5px}
+.newcomer small,.starter-terms button{font-size:12px}
+.newcomer .starter-fan{position:absolute;pointer-events:none;top:18%;right:4%;width:min(20%,104px);aspect-ratio:.72}
+.starter-fan .pass{position:absolute;inset:0;filter:drop-shadow(0 4px 6px #0003);transform:rotate(13deg) translateY(9%)}
+.starter-fan .pass:first-child{transform:translateX(-44%) rotate(-12deg)}
+.starter-fan .pass:nth-child(2){transform:translateX(-20%) rotate(2deg)}
+.tx-private .guide-unlock.starter-terms{gap:8px;padding:14px 16px}
+.starter-terms button{color:var(--accent);min-height:38px;margin:-5px 0;white-space:nowrap}
+.tx-private .starter-terms p{font-size:12px}
+.starter-terms .unlock-rule{margin:4px 0}
+.starter-terms .unlock-rule strong{font-size:24px}
+.starter-terms .unlock-rule>div{font-size:13px}
+.starter-rules{text-align:start;color:var(--ink)}
+.starter-rules p{color:var(--muted);line-height:1.6;font-size:14px}
+.starter-rules h3{font-size:16px}
+.starter-top:empty{display:none}
+.starter-top .newbie{border-radius:18px;padding:14px;gap:12px}
+.starter-top .gift-art .pass{width:37px}
+.starter-top .gift-art{display:grid;width:40px}
+.starter-top .gift-text{gap:6px;font-size:15px}
+.starter-top .newbie .btn{border-radius:24px}
+.newbie .gift-text small svg,.newbie-result .moment-label svg{color:var(--accent);border:1px solid currentColor;border-radius:50%;flex:none}
+.tx-private .gift-banner.newbie button,.starter-status button{min-height:46px;padding-inline:14px;font-size:14px}
+.starter-status{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;color:var(--muted)}
+.starter-top .starter-status{padding:6px 12px;background:var(--tile);border-radius:16px;min-height:52px}
+.starter-status :is(a,button),.starter-return{color:var(--accent);white-space:nowrap}
+.starter-status a,.starter-return{display:inline-flex;align-items:center;min-height:44px}
+.starter-return{font-size:13px;gap:3px}
+.newbie-result .moment-label{justify-content:center;padding-inline:36px}
+.newbie-result .starter-explain{margin:10px 0 0;color:#cbd5d4;font-size:14px}
+.newbie-result .starter-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px 0;padding:14px 8px;border:1px solid #a5ffec33;border-radius:18px;background:#75e4d00c;margin:24px 0 18px;font-size:12px;color:#c3cdcf}
+.starter-summary b{display:block;margin-top:4px;font-size:18px;color:white}
+.starter-summary>span+span{border-left:1px solid #ffffff24}
+.starter-summary p{grid-column:1/-1}
+.newbie-result .starter-return{color:var(--green)}
+dialog.moment.newbie-result{
+ --starter-inset:max(env(safe-area-inset-top),var(--tg-top,0px));
+ padding-top:max(clamp(28px,8dvh,100px),calc(var(--starter-inset) + 20px));
+ padding-bottom:max(30px,env(safe-area-inset-bottom),var(--tg-bottom,0px));
+}
+.newbie-result .moment-close{top:max(12px,calc(var(--starter-inset) + 6px));width:44px;height:44px}
+@media(max-width:370px){
+ .tx-private .guest-card.newcomer{min-height:204px;padding:16px;gap:8px}
+ .tx-private .newcomer p{font-size:12px}
+ .starter-top .newbie{padding:12px 10px;gap:9px}
+ .starter-top .gift-art{width:34px}
+ .starter-top .gift-art .pass{width:33px}
+ .starter-top .gift-text{font-size:14px}
+ .starter-top .gift-text small{font-size:11px}
+}
+@media(max-width:340px){.newcomer .starter-fan{width:17%}.starter-top .gift-art{display:none}}
+@media(max-height:780px){
+ dialog.moment.newbie-result{padding-top:max(40px,calc(var(--starter-inset) + 20px));padding-bottom:max(16px,env(safe-area-inset-bottom),var(--tg-bottom,0px))}
+ .newbie-result .starter-summary{margin:14px 0}
+}

@@ -12,13 +12,13 @@ export function createVaultViews(ui) {
       a.onclick=()=>dialog.close();
       return a;
     };
-    dialog.append(link(dialog.classList.contains('newbie-result')?t('去合成升级 T2','Fuse into T2'):t('去合成','Fuse cards'),'#/market?tab=fusion',true),
+    dialog.append(link(t('去合成','Fuse cards'),'#/market?tab=fusion',true),
       share || link(t('去秘境商城','Browse realms'),'#/market'),
       link(t('查看金库','View vault'),'#/rewards'),el('div','share-feedback'));
     dialog.showModal();
   }
 
-  function showNewbie(t,{count,limit}) {
+  function showNewbie(t,{count},rules,back) {
     const title=t('新人冲关卡已入库','Starter cards delivered');
     const dialog=panel(t,title,'gift-result newbie-result');
     const art=momentArt();
@@ -37,11 +37,26 @@ export function createVaultViews(ui) {
     roll.append(track);
     qty.append(roll,el('small','',t(' 张 T1 冲关卡',' T1 cards')));
     qty.setAttribute('aria-label','+'+count+' T1');
-    const quota=el('strong','moment-factor',limit.text+t(' A9 额度',' A9 capacity'));
-    quota.title=limit.exact;
-    dialog.append(el('div','moment-label',title),art,qty,quota,
-      el('p','moment-next',t('10 张新人卡可合成 1 张绑定 T2','Fuse 10 starter cards into one bound T2')));
-    giftActions(dialog,t);
+    const label=el('div','moment-label',title);
+    label.insertAdjacentHTML('afterbegin',icon('check',17));
+    const terms=el('div','starter-summary');
+    const line=(title,value)=>{
+      const span=el('span','',title);
+      span.append(el('b','',value));
+      return span;
+    };
+    terms.append(line(t('每轮最多用','Per round'),t('1 张新人卡','1 starter card')),
+      line(t('每张自备本金','Your stake per card'),'100 A9'),
+      el('p','',t('冲关另需准备 GRAM，锁仓后卡不退。','Bring GRAM too. Staking consumes the card.')));
+    const info=el('button','btn primary wide',t('查看用卡规则','View card rules'));
+    info.setAttribute('aria-haspopup','dialog');
+    info.onclick=()=>rules(dialog);
+    const vault=el('a','btn wide',t('查看金库','View Vault')); vault.href='#/rewards';
+    vault.onclick=()=>dialog.close();
+    dialog.append(label,art,qty,el('p','starter-explain',t('领卡不会增加钱包余额','Cards do not increase your wallet balance.')),
+      terms,info,vault);
+    if(back){back.onclick=()=>dialog.close();dialog.append(back);}
+    dialog.showModal();
   }
 
   function showFreeChest(t,receipt,chest,share) {
@@ -83,15 +98,41 @@ export function createVaultViews(ui) {
     }
   }
 
-  function renderGifts({slot,chain,id,eligible,mine,chests,assist,count,claim,chestMall,validChest,openGift,shareButton}) {
+  function renderGifts({slot,chain,id,eligible,top,retry,chests,assist,status,claim,chestMall,validChest,openGift,shareButton}) {
     slot.replaceChildren();
     chain.replaceChildren();
     if(id && eligible && !chests?.some(c=>c.chestId===id))
       slot.append(giftBanner(t('点一下帮好友助力','Help a friend'),t('仅限已激活钱包，无需转账','Active wallet · No transfer'),t('立即助力','Help now'),()=>assist(id),'assist'));
-    if(count) slot.append(giftBanner(t('新人礼 · '+count+' 张 T1','Welcome · '+count+' T1 cards'),
-      t('每个账户限领一次','Once per account'),t('免费领取','Claim free'),()=>claim('newbie'),'newbie'));
-    else if(mine?.newbieClaimed) slot.append(el('small','muted',t('新人冲关卡已领取','Starter cards claimed')));
-    else if(mine?.newbieQuota?.claimable===false) slot.append(el('small','muted',t('新人冲关卡已领完','Starter cards unavailable')));
+    const destination=top||slot;
+    top?.replaceChildren();
+    if(typeof status==='number') {
+      const bar=giftBanner(t('新人礼 · '+status+' 张 T1','Welcome · '+status+' T1 cards'),
+        top?t('资格已确认 · 限领一次','Eligible · Once only'):t('每个账户限领一次','Once per account'),
+        t('免费领取','Claim free'),()=>claim('newbie'),'newbie');
+      if(top)bar.querySelector('small').insertAdjacentHTML('afterbegin',icon('check',12));
+      destination.append(bar);
+    } else {
+      const text={
+        claimed:t('已领取','Already claimed'),disabled:t('新人礼暂不可用','Starter cards paused'),
+        empty:t('本批已领完','This batch has run out'),ineligible:t('暂不符合领取条件','Currently ineligible'),
+        sending:t('正在领取，请勿重复操作','Claiming, please wait'),
+        checking:t('正在核对领取结果','Checking your claim'),reading:t('正在查询领取资格','Checking eligibility'),
+        unknown:t('领取资格待核实','Eligibility unverified'),
+      };
+      const line=el('div','starter-status',text[status]);
+      line.setAttribute('role','status');
+      if(status==='claimed'){
+        const vault=el('a','',t('查看金库','View Vault'));
+        vault.href='#/rewards';
+        line.append(vault);
+      }
+      if(['unknown','checking','empty','disabled','ineligible'].includes(status)){
+        const check=el('button','',t('重新核对','Check again'));
+        check.onclick=retry;
+        line.append(check);
+      }
+      destination.append(line);
+    }
     if (!chests) {
       if(chests===null) chain.append(el('p','',t('宝箱待确认','Chests unavailable')));
       return;

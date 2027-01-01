@@ -1061,9 +1061,11 @@ export class QuestCardEngine {
     };
   }
 
-  async listUserCards(userId, { status = null, tier = null } = {}, nowSec = Math.floor(Date.now() / 1000)) {
-    this._releaseExpiredLocks(nowSec);
-    this._releaseExpiredStakeIntents(nowSec);
+  async listUserCards(userId, { status = null, tier = null, reconcileExpired = true } = {}, nowSec = Math.floor(Date.now() / 1000)) {
+    if (reconcileExpired) {
+      this._releaseExpiredLocks(nowSec);
+      this._releaseExpiredStakeIntents(nowSec);
+    }
     const uid = String(userId || '').trim();
     const items = [];
     let tierKey;

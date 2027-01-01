@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createRequire} from 'node:module';
-import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
 import {card,openCandidate} from '../candidate-fixture.mjs';
 const {chromium,webkit}=createRequire(import.meta.url)('../../../.github/ci-tools/node_modules/playwright');
 
@@ -17,13 +15,6 @@ async function enter(t,engine,{top=false,observe=true,density=2,viewport={width:
       askA9Raw:String(BigInt(top?16-i:i+1)*1000000000n)};
   });
   const transfers=[];
-  const sheet=density<=2?'rare-2x':density<=3?'rare-3x':'rare';
-  const file='/foil/'+sheet+(density<=3?'.avif':'.webp');
-  const digest=createHash('sha256').update(readFileSync(new URL('..'+file,import.meta.url))).digest('hex');
-  const rare=new URL(file+'?v='+digest.slice(0,16),page.url()).href;
-  const ready=page.waitForResponse(r=>r.url()===rare);
-  // Keep a failed layout assertion from leaving an unhandled waiter on teardown.
-  ready.catch(()=>{});
   page.on('response',r=>{
     if(/\/foil\/(rare(?:-(?:[23]x|t[45]))?|crystal)\.(?:avif|webp)/.test(r.url()))transfers.push([r.url(),r.status()]);
   });
@@ -32,12 +23,30 @@ async function enter(t,engine,{top=false,observe=true,density=2,viewport={width:
   await tiles.last().waitFor({state:'attached'});
   assert.equal(await tiles.count(),15);
   const check=async (el,{afterNavigation=false}={})=>{
-    assert.equal(await (await ready).finished(),null);
-    assert.ok(await el.evaluate((el,url)=>getComputedStyle(el).backgroundImage.includes(url),rare));
-    // Routing every response in openCandidate disables the HTTP cache.
-    // WebKit can request the same URL once again when the list is unmounted.
-    const again=afterNavigation && engine===webkit && transfers.length===2;
-    assert.deepEqual(transfers,again?[[rare,200],[rare,200]]:[[rare,200]]);
+    await page.waitForFunction(node=>node.hasAttribute('data-print'),await el.elementHandle());
+    const image=await el.evaluate(node=>{
+      const width=node.offsetWidth*Math.max(2,devicePixelRatio);
+      return {size:+node.dataset.print,expected:width<=144?144:width<=288?288:432,
+        src:node.style.getPropertyValue('--card-print'),canvas:node.querySelector('canvas')!==null};
+    });
+    assert.equal(image.size,image.expected);
+    assert.match(image.src,/^url\("blob:/);
+    assert.equal(image.canvas,false);
+    // Sorting must not generate a separate image for each listing.
+    if (!afterNavigation){
+      const copies=await page.locator('.listing .emblem[data-print]').evaluateAll(elements=>{
+        const seen=new Map();
+        for (const node of elements){
+          const key=node.dataset.level+':'+node.dataset.print;
+          const url=node.style.getPropertyValue('--card-print');
+          if(seen.has(key)&&seen.get(key)!==url)return false;
+          seen.set(key,url);
+        }
+        return true;
+      });
+      assert.equal(copies,true);
+    }
+    assert.deepEqual(transfers,[]);
     assert.deepEqual(errors,[]);
     assert.equal(state.submissions.length+state.signingActions.length,0);
   };
@@ -54,6 +63,7 @@ for(const engine of [chromium,webkit]) {
     assert(bounds.y>844+280);
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     assert.deepEqual(transfers,[]);
+    assert.equal(await face.getAttribute('data-print'),null);
     const original=await face.elementHandle();
     await page.evaluate(y=>scrollBy(0,y-innerHeight-145),bounds.y);
     await check(face);
@@ -91,7 +101,7 @@ test('Mini · resorting an offscreen rare card into the first row immediately lo
 });
 
 for(const [engine,density] of [[webkit,3],[chromium,4]]) {
-  test(engine.name()+' · high-density first row uses one shared sheet at '+density+'x',async t=>{
+  test(engine.name()+' · high-density first row shares one print per rank and size at '+density+'x',async t=>{
     const {tiles,check,state,page}=await enter(t,engine,{density,top:true,viewport:{width:430,height:900}});
     await check(tiles.first().locator('.pass-5 .emblem'));
     await check(tiles.nth(3).locator('.pass-4 .emblem'));

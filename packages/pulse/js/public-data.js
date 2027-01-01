@@ -1,8 +1,11 @@
+import {firstSnapshot} from './first-clock.js';
 import {isBlind} from './blind-box.js';
 import {BLIND_CHEST_TIERS,BLIND_CHEST_VERSION} from '../../../backend/src/paid-chest-rewards.mjs';
 // Public reads only. Amounts use A9 raw units, GRAM nano or USD E8. Dates use milliseconds.
 const terminal = new Set(['SUCCEEDED', 'FAILED_PERMANENT', 'TECHNICAL_ABORTED']);
 const minimumHits = 8;
+const preparationUI = typeof __A9_TRANSACTION_UI__ === 'undefined' || __A9_TRANSACTION_UI__;
+let latestRead = 0;
 
 // Keep the shared v17 testnet preview. Mainnet must identify the reviewed C contracts.
 function matchesProtocol(config) {
@@ -194,7 +197,7 @@ async function read(path, signal) {
     if (typeof document!=='undefined') (document[Symbol.for('a9.pulse.retry')] ??= []).push([response.headers.get('retry-after'),Date.now()]);
   }
   if (!response.ok || response.redirected) return {failure:response};
-  return { body: await response.json(), receivedAt: Date.now() };
+  return { body: await response.json(), receivedAt: Date.now(), receivedMono:performance.now(), age:response.headers.get('age') };
 }
 
 function retryDelay(response) {
@@ -223,7 +226,7 @@ export function takeRetryDeadline() {
   return until;
 }
 
-function unpack({body, receivedAt}) {
+function unpack({body, receivedAt, receivedMono, age}) {
   requireField(body?.ok === true && !body.error && body.data != null
     && body.isDemo !== true && body.mode !== 'demo', 'INVALID_RESPONSE');
   // Never promote a display-only fallback to an actionable model. The existing
@@ -231,7 +234,8 @@ function unpack({body, receivedAt}) {
   if (body.degraded || body.stale || body.data.degraded || body.data.stale) {
     throw Object.assign(Error('Synchronizing'), {code:'SERVICE_NOT_READY',transient:true});
   }
-  return { data: body.data, receivedAt };
+  const cacheAge = age == null ? 0 : /^\d+$/.test(age) ? Number(age)*1000 : Infinity;
+  return { data: body.data, receivedAt, receivedMono, cacheAge, ts:body.ts };
 }
 
 function takeEarlyRead() {
@@ -246,17 +250,22 @@ function takeEarlyRead() {
   return early;
 }
 
-export async function loadPublicData({ expectedNetwork = 'testnet', signal, onPending } = {}) {
+export async function loadPublicData({ expectedNetwork = 'testnet', signal, onPending, forceFresh = false } = {}) {
   requireField(['testnet', 'mainnet'].includes(expectedNetwork), 'NETWORK_MISMATCH');
   signal?.throwIfAborted();
-  const early = takeEarlyRead();
+  forceFresh = preparationUI && forceFresh;
+  const request = ++latestRead;
+  const startup = takeEarlyRead();
+  if (forceFresh) startup?.controller.abort();
+  const early = forceFresh ? null : startup;
   requireField(!globalThis.document?.hidden, 'PAGE_HIDDEN');
   const controller = early?.controller ?? new AbortController();
   const abort = () => controller.abort();
   signal?.addEventListener('abort', abort, { once: true });
   const timer = early ? null : setTimeout(abort, 8000);
   try {
-    const pending = early?.result ?? Promise.allSettled([read('/api/config', controller.signal), read('/api/rounds', controller.signal)]);
+    const suffix = forceFresh ? '?fresh=1' : '';
+    const pending = early?.result ?? Promise.allSettled([read('/api/config'+suffix, controller.signal), read('/api/rounds'+suffix, controller.signal)]);
     if (!early?.settled) onPending?.();
     const results = await pending;
     const failures = results.map(r=>r.value?.failure).filter(r=>r && !r.redirected);
@@ -285,8 +294,6 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal, onPe
       }
       return unpack(result.value);
     });
-    const now = Date.now();
-    const roundAgeMs = Math.max(0, now - list.receivedAt);
     const config = settings.data;
     const { network, protocolVersion, syncedAt, poolState, candleCount, observationSeconds } = config;
     requireField(config.isDemo !== true && config.mode !== 'demo', 'INVALID_RESPONSE');
@@ -296,8 +303,27 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal, onPe
       && (config.minQualifiedCandles === undefined || config.minQualifiedCandles === minimumHits)
       && Number.isSafeInteger(observationSeconds) && observationSeconds > 0 && observationSeconds <= 0xffffffff,
     'PROTOCOL_MISMATCH');
+    const id = poolState?.currentRoundId;
+    // For the first round compare the indexer against the two server clocks.
+    // Never let a change to device time extend an authoritative validity window.
+    // Older servers without response timestamps retain the original freshness checks.
+    const mono = performance.now();
+    const timed = preparationUI && (id === 0 || id === 1) &&
+      [settings,list].every(r=>Number.isSafeInteger(r.ts) && r.ts >= 1e12 && r.ts <= 0xffffffff*1000);
+    let now = Date.now();
+    let roundAgeMs = Math.max(0, now - list.receivedAt);
+    if (timed) {
+      for (const r of [settings,list]) {
+        requireField(r.cacheAge <= 10000 && (!forceFresh || !r.cacheAge), 'STALE_CONFIG');
+        r.receivedAt = r.ts + r.cacheAge;
+        r.receivedMono = (r.receivedMono ?? mono) - r.cacheAge;
+      }
+      const current = r => r.ts + Math.max(0,mono - r.receivedMono);
+      requireField(Math.abs(current(settings)-current(list)) <= 8000, 'STALE_CONFIG');
+      now = Math.max(current(settings),current(list));
+      roundAgeMs = now - list.ts;
+    }
     requireField(poolState?.dataAvailable === true && fresh(syncedAt, settings.receivedAt, now, 60000), 'STALE_CONFIG');
-    const id = poolState.currentRoundId;
     requireField(Array.isArray(list.data) && Number.isSafeInteger(id) && id >= 0 && id <= 0xffffffff
       && (id === 0 ? list.data.length === 0 : list.data.at(-1)?.roundId === id), 'ROUND_MISMATCH');
     const rounds = [];
@@ -323,12 +349,20 @@ export async function loadPublicData({ expectedNetwork = 'testnet', signal, onPe
       }
       rounds.push(roundView(item, config));
     }
-    return {
-      network, protocolVersion, syncedAt, roundAgeMs, poolRemainingRaw: amount(poolState.poolRemainingRaw),
+    requireField(request === latestRead, 'STALE_CONFIG');
+    let deadline = syncedAt + 60000;
+    for (const row of rounds) deadline = Math.min(deadline,row.chainReadAt + (terminal.has(row.state) ? 60000 : 15000));
+    const data = {
+      network, protocolVersion, syncedAt, roundAgeMs, roundReceived:mono-roundAgeMs, validForMs:deadline-now,
+      poolRemainingRaw: amount(poolState.poolRemainingRaw),
       // History renders from verified rows. Staking only reads the unmodified
       // current round, or the verified empty list before the first round.
       ...readShop(config), rawRounds: list.data.slice(-1), rounds, ...(rounds.at(-1) ?? noRound),
     };
+    // Keep the explicit build flag here so the read-only bundle cannot
+    // retain the local anti-rollback marker through an indirect constant.
+    if (typeof __A9_TRANSACTION_UI__ === 'undefined' || __A9_TRANSACTION_UI__) data.first = firstSnapshot(data,settings);
+    return data;
   } catch (error) {
     if (signal?.aborted) throw error;
     if (typeof error?.code === 'string') throw error;

@@ -75,7 +75,7 @@ export function createSession({surface, origin, request = fetch, expired = () =>
   async function requestData(method, path, body, idempotencyKey, publicRequest = false) {
     requireThat(site === origin && /^\/api\/[a-z]/.test(path), 'ORIGIN_FORBIDDEN');
     requireThat(!closing, 'SESSION_CHANGED');
-    if (!publicRequest && (!key || (mini && (!bearer || now() >= until)))) {
+    if (!publicRequest && (!key || (mini && (!bearer || performance.now() >= until)))) {
       expire();
       requireThat(false, 'AUTH_REQUIRED');
     }
@@ -118,6 +118,12 @@ export function createSession({surface, origin, request = fetch, expired = () =>
     if (!response.ok || result?.ok !== true) {
       const code = result?.error?.code || 'API_UNAVAILABLE';
       throw Object.assign(new Error(code), {code,status:response.status,details:result?.error?.details, proofStatus:result?.error?.proofStatus});
+    }
+    // A stale envelope can otherwise be lost when the caller receives
+    // only data. Never promote such a read to eligibility or a verified claim.
+    if (path==='/api/cards/mine' || path==='/api/cards/preview' || path==='/api/cards/claim-newbie') {
+      requireThat(!result.stale && !result.degraded && !result.snapshotStale &&
+        !result.data?.stale && !result.data?.degraded && !result.data?.snapshotStale,'CARD_CHANGED');
     }
     return result.data;
   }
@@ -206,8 +212,12 @@ export function createSession({surface, origin, request = fetch, expired = () =>
       requireThat(user.transport === transport && /^[a-f0-9]{64}$/.test(user.bearerToken)
         && Number.isSafeInteger(user.expiresAt) && user.expiresAt > now() && user.expiresAt <= now()+905);
       bearer = user.bearerToken;
-      until = user.expiresAt;
-      timer = setTimeout(expire,until*1000-Date.now());
+      // Keep the verified remaining lifetime. Adjusting the phone clock
+      // after login must not extend it or trigger a premature sign-out.
+      const remaining = user.expiresAt*1000-Date.now();
+      requireThat(remaining > 0 && remaining <= 905000,'SESSION_CHANGED');
+      until = performance.now()+remaining;
+      timer = setTimeout(expire,remaining);
     } else requireThat(!user.bearerToken);
     key = wallet;
     try {
@@ -253,13 +263,19 @@ export function signerGuard(client,wallet,current) {
 // A double click must not race a second review or wallet prompt. Server-side
 // single-use authorization remains authoritative across clients and reloads.
 const pending = new WeakMap(), submitted = new WeakSet();
-export async function sendReviewed(client,wallet,intent,assertConnected,send,recheck) {
+export async function sendReviewed(client,wallet,intent,assertConnected,send,recheck,nowSec) {
   assertConnected();
   const tx = intent.transaction;
+  const first = intent.roundId===1 && ['stake','claim','early_exit'].includes(intent.action);
+  const currentTime = first && nowSec ? nowSec : now;
+  const unexpired = () => {
+    const at=currentTime();
+    return Number.isSafeInteger(at) && at>0 && tx.validUntil>at;
+  };
   const key = [wallet,intent.action,intent.refId].join('/');
   const active = pending.get(client) ?? new Set();
   requireThat(!active.has(key) && !submitted.has(intent) && Number.isSafeInteger(tx?.validUntil) &&
-    tx.validUntil > now(), 'SIGNING_ORDER_RECHECK_REQUIRED');
+    unexpired(), 'SIGNING_ORDER_RECHECK_REQUIRED');
   const payload = JSON.stringify(intent);
   pending.set(client,active);
   active.add(key);
@@ -271,14 +287,14 @@ export async function sendReviewed(client,wallet,intent,assertConnected,send,rec
         throw Object.assign(error,{code:'SIGNING_REVIEW_UNKNOWN'});
       throw error;
     }
-    requireThat(reviewed?.intentId && reviewed.expiresAt === tx.validUntil && tx.validUntil > now() &&
+    requireThat(reviewed?.intentId && reviewed.expiresAt === tx.validUntil && unexpired() &&
       (intent.action !== 'presale' || reviewed.intentId === 'web17-pay:' + intent.refId) &&
       payload === JSON.stringify(intent), 'SIGNING_ORDER_RECHECK_REQUIRED');
     assertConnected();
     if (recheck) {
       await recheck(tx);
       assertConnected();
-      requireThat(tx.validUntil > now() && payload === JSON.stringify(intent),'SIGNING_ORDER_RECHECK_REQUIRED');
+      requireThat(unexpired() && payload === JSON.stringify(intent),'SIGNING_ORDER_RECHECK_REQUIRED');
     }
     // A missing response may still mean the user signed. Never hand the
     // same prepared object to the bridge a second time.

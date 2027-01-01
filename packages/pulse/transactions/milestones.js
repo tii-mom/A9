@@ -202,12 +202,13 @@ export function showFusion(t,output,remaining) {
   return dialog;
 }
 
-export function newbieReceipt(result,wallet) {
+export function newbieReceipt(result,wallet,count=20) {
   const cards=result?.cards;
   if (result?.claimed!==true || result.alreadyClaimed || !Array.isArray(cards) || !cards.length ||
-      (result.count!=null && cards.length!==result.count) ||
+      result.count!==count || cards.length!==count ||
       !cards.every(c=>c?.tier==='T1' && /^qc_[a-f0-9]{12}$/.test(c.cardId) && c.status==='OWNED' &&
-        (!c.ownerWalletKey || c.ownerWalletKey===wallet) && c.faceValueRaw==='100000000000') ||
+        c.ownerWalletKey===wallet && (c.ownerUserId==null || c.ownerUserId===wallet) &&
+        c.sourceKind==='NEWBIE_FREE' && c.lockedRoundId==null && c.faceValueRaw==='100000000000') ||
       new Set(cards.map(c=>c.cardId)).size!==cards.length) return null;
   return {count:cards.length,limit:a9Display(BigInt(cards.length)*BigInt(cards[0].faceValueRaw))};
 }

@@ -2,7 +2,7 @@ import {realmIndex} from '../js/realm-art.js';
 import {isBlind,blindLabel} from '../js/blind-box.js';
 import {a9Display,raw} from '../js/money.js';
 import {panel} from './milestones.js';
-import {icon} from '../js/primitives.js';
+import {icon,fullPrint} from '../js/primitives.js';
 
 async function localImage(path) {
   const image=new Image();
@@ -35,7 +35,9 @@ export async function invitePoster(t,code,link,sku,valid) {
   // that retain failed imports. Fragments do not change the HTTP request.
   const realm=realmIndex(sku?.skuId);
   const [{drawPoster},mark,foil]=await Promise.all([
-    artwork(),localImage('/mark.svg'),localImage(realm>=0?realmArt[realm]:offer?'/chests/cases.webp':'/foil/deal.webp')
+    artwork(),localImage('/mark.svg'),offer
+      ? localImage(realm>=0?realmArt[realm]:'/chests/cases.webp')
+      : fullPrint(1).catch(()=>null).then(image=>image||localImage('/foil/deal.webp'))
   ]);
   if (valid && !valid())return;
   return drawPoster(t,code,link,offer,mark,foil,realm>=0);

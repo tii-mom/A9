@@ -1,6 +1,7 @@
 import {businessNetwork} from '../v175/business.mjs';
 import {ensureOpeningBalance} from '../business-balance.mjs';
 import { readTransparency } from '../card-supply-transparency.mjs';
+import { QUEST_CARD_TIERS } from '../quest-card-engine.mjs';
 // A9 Protocol v17.3 — 冲关卡 (/api/cards/*) 与二级交易市场 (/api/market/*) 路由模块。
 export async function handleQuestCardsRoutes(ctx) {
   const {
@@ -44,6 +45,29 @@ export async function handleQuestCardsRoutes(ctx) {
     if (!pilotAllows(env, id.accountId)) return pilotDenied();
     const binding = id;
     return ok(await questCardEngine.claimNewbieCards({ userId: id.accountId, walletAddress: binding?.walletAddress || null }, nowSec));
+  }
+
+  // Unlike the Vault read below, trying combinations may neither claim pending
+  // rewards nor unlock expired listings/intents. Never take the owner from URL
+  // parameters. Only fields needed to show and re-check a selection may leave.
+  if (method === 'GET' && pathname === '/api/cards/preview') {
+    const { accountId, walletKey } = await auth.wallet();
+    if (!walletKey || accountId !== walletKey) return err('AUTH_REQUIRED', 'wallet session required', 401);
+    if (!questCardEngine?.listUserCards) return err('QUEST_CARDS_DISABLED', 'quest card engine unavailable', 503);
+    const result = await questCardEngine.listUserCards(accountId, { status: 'OWNED', reconcileExpired: false }, nowSec);
+    if (!Array.isArray(result?.cards)) return err('CARD_READ_UNAVAILABLE', '冲关卡数据暂不可用', 503);
+    const cards = [];
+    for (const card of result.cards) {
+      if (card?.status !== 'OWNED' || card.lockedRoundId !== null ||
+          card.ownerUserId !== accountId || card.ownerWalletKey !== walletKey ||
+          !Object.hasOwn(QUEST_CARD_TIERS, card.tier) || card.faceValueRaw !== QUEST_CARD_TIERS[card.tier].faceValueRaw ||
+          typeof card.sourceKind !== 'string' || !/^[A-Z][A-Z0-9_]{0,63}$/.test(card.sourceKind) ||
+          card.sourceKind === 'SAMPLE' || (card.sourceKind === 'NEWBIE_FREE' && card.tier !== 'T1') ||
+          typeof card.cardId !== 'string' || !/^qc_[a-f0-9]{12}$/.test(card.cardId)) continue;
+      const { cardId, serialNo, tier, sourceKind, faceValueRaw, ownerUserId, ownerWalletKey, status, lockedRoundId } = card;
+      cards.push({ cardId, serialNo, tier, sourceKind, faceValueRaw, ownerUserId, ownerWalletKey, status, lockedRoundId });
+    }
+    return ok({ cards });
   }
 
   if (method === 'GET' && pathname === '/api/cards/mine') {

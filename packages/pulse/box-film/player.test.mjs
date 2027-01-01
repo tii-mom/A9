@@ -24,7 +24,7 @@ async function snapshot(page,name) {
   await page.screenshot({path:fileURLToPath(new URL(name+'.png',output))});
 }
 async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dropFoil=false,dropAtlas=false,
-                         splitPrints=false,missingPrint,invalidCase,app=false}={}) {
+                         splitPrints=false,generated=false,missingPrint,invalidCase,app=false}={}) {
   const versions=new Map();
   if(splitPrints)for(const name of ['deal','rare']){
     const file='/foil/'+name+'.webp';
@@ -33,7 +33,8 @@ async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dro
   }
   const tags=splitPrints?'<script type="application/json" data-art="./foil/deal.webp'+versions.get('/foil/deal.webp')+
     '" data-rare="./foil/rare.webp'+versions.get('/foil/rare.webp')+'">{}</script>':'';
-  const csp=app?policy.replace("connect-src 'none'","connect-src 'self'"):policy;
+  const local=generated?policy.replace("img-src 'self' data:","img-src 'self' data: blob:"):policy;
+  const csp=app?local.replace("connect-src 'none'","connect-src 'self'"):local;
   const meta=app?'<meta http-equiv="Content-Security-Policy" content="'+csp+'">':'';
   const browser=await engine.launch(engine===chromium?{args:['--disable-background-networking','--host-resolver-rules=MAP * ~NOTFOUND','--enable-unsafe-swiftshader']}:undefined);
   const page=await browser.newPage({viewport:{width,height},serviceWorkers:'block',hasTouch:true,isMobile:true});
@@ -47,10 +48,11 @@ async function player(t,{engine=chromium,disableGL=true,width=320,height=568,dro
   page.on('console',msg=>{if (/Content Security Policy|refused to/i.test(msg.text())) errors.push(msg.text())});
   await page.route('**/*',async route=>{
     const url=new URL(route.request().url());
+    if(generated && url.protocol==='blob:' && url.origin===origin)return route.continue();
     const path=url.pathname;
     requests.push(path);
     if (url.origin!==origin || route.request().method()!=='GET' ||
-      !/^\/(?:box-film\/(?:(?:player|audio|crystal|emerald|eclipse|plate|deck-art|spectrum|deal|table|foley)\.js|fallback[0-3]\.webp)|foil\/(?:crystal|deal|rare)\.webp|chests\/(?:cases|realm-[0-3])\.webp|fonts\/rubik-ui\.woff2|mark\.svg)?$/.test(path)) {
+      !/^\/(?:box-film\/(?:(?:player|audio|crystal|emerald|eclipse|plate|scenes|deck-art|spectrum|deal|table|foley)\.js|fallback[0-3]\.webp)|foil\/(?:crystal|deal|rare)\.webp|chests\/(?:cases|realm-[0-3])\.webp|fonts\/rubik-ui\.woff2|mark\.svg)?$/.test(path)) {
       errors.push('Unexpected request: '+url.href);
       return route.abort();
     }
@@ -1518,4 +1520,59 @@ for(const fault of ['missing API','fetch rejected','decode rejected','missing ra
   await draw(2700);await click('[data-all]');
   assert.ok(countShown(await draw(15000),'T5',1));
   await click('[data-cue]');await complete('done');
+});
+
+test('sealed Pulse replay switches the caption, layout and payout each time without inheriting a later edition',async t=>{
+  const {page,begin,draw,click,complete}=await player(t);
+  const latest={skuId:'chest_v3_pulse2',rewardId:5,a9Raw:'5000000000000',
+    weightBps:100,cards:[{tier:'T3',count:1},{tier:'T1',count:1}]};
+  const old=rows[4];
+  for(const lang of ['zh','en']){
+    for(const item of [old,latest,old]) {
+      const isNew=item===latest;
+      await begin('reveal',{items:[item],lang,replay:true});
+      const captions=await draw(320);
+      const label=value=>(lang==='zh'?'最高 ':'Up to ')+value+' A9';
+      assert.ok(captions.includes(label(isNew?'5,000':'12,500')));
+      assert.ok(!captions.includes(label(isNew?'12,500':'5,000')));
+      await draw(2600);
+      assert.equal(await page.locator('[data-slot]').count(),isNew?2:1);
+      await click('[data-all]');
+      const settled=await draw(15000);
+      assert.equal(countShown(settled,'T1',1),isNew);
+      assert.ok(countShown(settled,'T3',1));
+      assert.ok(settled.includes(isNew?'+5,000':'+12,500'));
+      await click('[data-cue]');await complete('done');
+    }
+  }
+  for(const change of [{skuId:old.skuId},{a9Raw:old.a9Raw},{cards:old.cards},{weightBps:1},{rewardId:1},{rewardId:undefined}]) {
+    assert.equal(await page.evaluate(item=>film.reveal({items:[item],replay:true}),{...latest,...change}),'fallback');
+  }
+});
+
+for(const engine of [chromium,webkit])test(engine.name()+' · generated T5 and double T4 reuse their existing gallery images on reveal and replay',async t=>{
+  const {page,requests,begin,draw,click,complete}=await player(t,{engine,app:true,splitPrints:true,generated:true});
+  await page.evaluate(async()=>{
+    customElements.define('a9-crystal',class extends HTMLElement{});
+    window.createdPrints=0;
+    const make=URL.createObjectURL;
+    URL.createObjectURL=file=>{
+      if(file.type==='image/bmp')createdPrints++;
+      return make.call(URL,file);
+    };
+    const {fullPrint}=await import('/box-film/scenes.js');
+    await Promise.all([fullPrint(4),fullPrint(4),fullPrint(5)]);
+  });
+  assert.equal(await page.evaluate(()=>createdPrints),2);
+  for(const replay of [false,true]){
+    await begin('reveal',{items:[highest],replay});
+    await draw(2700);await click('[data-all]');
+    const end=await draw(15000);
+    assert.ok(countShown(end,'T5',1)&&countShown(end,'T4',2));
+    await click('[data-cue]');
+    if(!replay){await draw(2400);await draw(700)}
+    await complete('done');
+    assert.equal(await page.evaluate(()=>createdPrints),highest.cards.length);
+    assert.ok(!requests.some(path=>path.startsWith('/foil/')));
+  }
 });

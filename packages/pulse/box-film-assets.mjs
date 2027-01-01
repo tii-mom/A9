@@ -9,7 +9,7 @@ export const realmClips=Object.freeze([...new Set(BLIND_CHEST_HISTORY.flatMap(({
 export const boxFilmAssets = Object.freeze([
   ...realmClips,
   'box-film/player.js', 'box-film/audio.js', 'box-film/deal.js', 'box-film/table.js',
-  'box-film/foley.js', 'box-film/deck-art.js', 'box-film/plate.js', 'box-film/crystal.js',
+  'box-film/foley.js', 'box-film/deck-art.js', 'box-film/plate.js', 'box-film/scenes.js', 'box-film/crystal.js',
   'box-film/emerald.js', 'box-film/eclipse.js', 'box-film/spectrum.js',
   ...[0,1,2,3].map(i=>'box-film/fallback'+i+'.webp'),
 ]);

@@ -1,3 +1,5 @@
+import {installPlan,planView,syncFirst} from './first-controls.js';
+import {openReminder} from './preparation-ui.js';
 import {experience} from './experience.js';
 import './route-metadata.js';
 import {installFinish} from '../transactions/visual/finish.js';
@@ -328,6 +330,8 @@ function body(match) {
     `${questHeading(t,'')}<div class="quest-grid public-grid" data-pending>${participation(true)}</div>`;
   if (!data) return `<div class="loading" role="status" aria-label="${t('读取中','Loading')}"><i></i><i></i><i></i></div>`;
   if (r.tab === 'market') return market(data,t,marketQuery(match),experience);
+  if (__A9_TRANSACTION_UI__ && ['edit','saved'].includes(planView(data,match)))
+    return '<section data-plan-view></section>';
   return quest();
 }
 
@@ -344,6 +348,7 @@ function showReadStatus() {
   app.prepend(hint);
 }
 
+let suspendedPlan, verifyTarget, offlineFirst;
 let paintedHash, sheetReturn, sheetActive = false;
 function render(repaint = false, match = route(), previous) {
   // The empty Quest skeleton has no draft or focus target. Reading scrollY
@@ -357,9 +362,14 @@ function render(repaint = false, match = route(), previous) {
     match.route.path === '/round' && match.query.view !== 'stakes' &&
     app.firstElementChild?.matches('.tx-quest:not([data-pending])') &&
     previous.roundId === data.roundId && previous.state === data.state &&
+    (data.roundId!==1 || transactionView(previous)===transactionView(data)) &&
     previous.roundBasePriceUsdE8 === data.roundBasePriceUsdE8 &&
     previous.targetPriceUsdE8 === data.targetPriceUsdE8 && previous.qualifiedCandles === data.qualifiedCandles;
   const preserve = repaint === true && paintedHash === location.hash && !skeleton && !keepQuest;
+  const restorePlan = __A9_TRANSACTION_UI__ && match.query.plan==='edit' ?
+    (preserve && experience.plans.capturePlan(app)) || (suspendedPlan?.hash===location.hash && suspendedPlan.draft) : null;
+  if(__A9_TRANSACTION_UI__ && (suspendedPlan?.hash!==location.hash || data && !experience.suspended?.()))
+    suspendedPlan=null;
   const restore = preserve && experience ? experience.captureDraft(app) : undefined;
   const top = preserve && scrollY;
   paintedHash = location.hash;
@@ -383,6 +393,14 @@ function render(repaint = false, match = route(), previous) {
     if (sheetReturn) sheetReturn.replaced = true;
   }
   experience?.mount({app,match,t,data,render,restore,openChest,reuseTrade});
+  if(__A9_TRANSACTION_UI__ && offlineFirst && error==='OFFLINE' && match.route.path==='/round') {
+    const target=app.querySelector('.public-info');
+    if(target) experience.plans.offlinePlan(offlineFirst).then(html=>{
+      if(html && target.isConnected && error==='OFFLINE') target.insertAdjacentHTML('beforeend',html);
+    }).catch(()=>{ /* A restricted browser may block even local reads. */ });
+  }
+  if(__A9_TRANSACTION_UI__ && !keepQuest)
+    installPlan({app,match,data,t,experience,surface:__A9_SURFACE__,show,restorePlan,tickClock});
   tickClock();
   if (preserve && document.activeElement === document.body) window.scrollTo(0,top);
   showReadStatus();
@@ -489,6 +507,12 @@ document.addEventListener('click',e=>{
   const button = e.target.closest('button');
   if (!button) return;
   const {action,chart:mode,round,chest,restore} = button.dataset;
+  if (__A9_TRANSACTION_UI__ && action === 'plan-reminder' && data?.first) {
+    const wallet=experience.owner(), hash=location.hash;
+    void openReminder({t,show,button,data,modal,current:()=>!document.hidden && hash===location.hash &&
+      wallet===experience.owner() && !!data?.first && button.isConnected});
+    return;
+  }
   if (__A9_TRANSACTION_UI__ && action === 'about') {
     show(t('核对 A9 信息','Safety & verification'),experience.about(t,data?.config,true));
     experience.supplyPanel(modal.querySelector('.verify-project'),t);
@@ -544,7 +568,7 @@ document.addEventListener('click',e=>{
     refresh(false,true);
     return;
   }
-  if (action === 'refresh') { modal.close(); refresh(true); }
+  if (action === 'refresh') { modal.close(); refresh(true,false,true); }
   if (!data) return;
   if (__A9_TRANSACTION_UI__ && action === 'round-info') show(t('冲关详情','Round details'),quest(true));
   if (__A9_TRANSACTION_UI__ && action === 'chest-info') {
@@ -579,6 +603,9 @@ document.addEventListener('click',e=>{
 // of the public round snapshot must not restart their observer or reset forms.
 const activeVault = () => experience && app.querySelector('.tx-vault.tx-member');
 function clear(code) {
+  if (__A9_TRANSACTION_UI__ && data?.first && app.querySelector('.plan-editor'))
+    suspendedPlan={hash:location.hash,draft:experience.plans.capturePlan(app)};
+  if(__A9_TRANSACTION_UI__ && data) offlineFirst=data.first || data.roundId===1 && data.state==='STAKING_OPEN' && data.config.firstRound?.enabled!==false ? data : null;
   expiresAt = 0;
   retrying = false;
   clearTimeout(expiry);
@@ -606,9 +633,12 @@ function stop(code) {
 function transactionView({config}) {
   return JSON.stringify([config.checkoutChannels,config.presaleHotWallet,config.presaleSaleWallet,
     config.p0UsdE8,config.targetMultiplierBps,config.estimatedTargetPriceUsdE8,config.chestMall?.openEnabled,
-    config.questCards?.enabled,config.questCards?.chestReferralDrops]);
+    config.questCards?.enabled,config.questCards?.chestReferralDrops,config.firstRoundReminder,
+    config.firstRound?.enabled,config.questCards?.newbieFreeCount,config.questCards?.tiers,
+    config.earlyWindowSeconds,config.failEarlyBurnBps,config.failLateBurnBps,config.earlyExitBurnBps,
+    config.paused,config.emergencyPaused,config.questCards?.stakeEnabled,config.contracts?.stakingEnabled]);
 }
-async function refresh(reset = false, manual = false) {
+async function refresh(reset = false, manual = false, forceFresh = false) {
   if (document.hidden || (onTeam && !manual)) return;
   // Local networks can serve the first read even when onLine reports false.
   if (disconnected) return stop('OFFLINE');
@@ -628,14 +658,13 @@ async function refresh(reset = false, manual = false) {
   if (reset && (!data || Date.now() >= expiresAt)) clear();
   try {
     const update = await loadPublicData({
-      expectedNetwork:network,signal:current.signal,onPending:paintedHash===undefined ? render : undefined,
+      expectedNetwork:network,forceFresh,signal:current.signal,onPending:paintedHash===undefined ? render : undefined,
     });
     if (current.signal.aborted) return;
-    let deadline = update.syncedAt + 60000;
-    for (const item of update.rounds) deadline = Math.min(deadline,item.chainReadAt + (isActive(item) ? 15000 : 60000));
-    const duration = deadline - Date.now();
+    const duration = update.validForMs;
+    const deadline = Date.now()+duration;
     if (duration <= 0) throw Object.assign(new Error('Expired'), {code:'STALE_ROUND'});
-    const changed = !data || (experience && transactionView(data) !== transactionView(update)) ||
+    const changed = !data || !!data.first!==!!update.first || (experience && transactionView(data) !== transactionView(update)) ||
       data.roundId !== update.roundId || data.state !== update.state ||
       data.poolRemainingRaw !== update.poolRemainingRaw ||
       !samePublicRows(data.rounds,update.rounds) || !samePublicRows(data.skus,update.skus) ||
@@ -647,6 +676,8 @@ async function refresh(reset = false, manual = false) {
     showReadStatus();
     const previous = data;
     data = update;
+    offlineFirst=null;
+    if (data.first?.plannedOpenAt!==previous?.first?.plannedOpenAt) verifyTarget=null;
     if (changed) experience?.updateOffers(data);
     received = performance.now() - update.roundAgeMs;
     if (!changed) tickClock();
@@ -673,7 +704,7 @@ async function refresh(reset = false, manual = false) {
         if (timing) timing.innerHTML = testPeriods();
       }
       if (!activeVault()) render(true,route(),previous);
-    } else if (modal.open && modal.querySelector('[data-action=refresh]')) {
+    } else if (modal.open && modal.querySelector('[data-read]')) {
       modal.querySelector('[data-read]').textContent = date(data.chainReadAt)+' UTC+8';
     }
     clearTimeout(expiry);
@@ -694,6 +725,7 @@ async function refresh(reset = false, manual = false) {
     if (transient && data && Date.now() < expiresAt && !onTeam) {
       retrying = true;
       showReadStatus();
+      if (__A9_TRANSACTION_UI__ && data.first) tickClock();
     } else clear(err.code || 'API_UNAVAILABLE');
     if (!onTeam) nextRead = setTimeout(refresh,Math.min(wait,2147483647));
   } finally {
@@ -736,16 +768,35 @@ window.addEventListener('hashchange',()=>{
   if (!withinMarket) enterView(app);
   if (scrolled) window.scrollTo(0,0);
 });
-document.addEventListener('visibilitychange',()=>document.hidden ? stop() : refresh(true));
+document.addEventListener('visibilitychange',()=>document.hidden ? stop() : refresh(true,false,true));
 window.addEventListener('offline',()=>{ disconnected=true; stop('OFFLINE'); });
-window.addEventListener('online',()=>{ disconnected=false; refresh(true); });
+window.addEventListener('online',()=>{ disconnected=false; refresh(true,false,true); });
 window.addEventListener('pagehide',()=>stop());
-window.addEventListener('pageshow',e=>{ if (e.persisted) refresh(true); });
+window.addEventListener('pageshow',e=>{ if (e.persisted) refresh(true,false,true); });
 // The display clock is independent of polling and expiry. Re-anchor to every
 // fresh server timestamp, and sleep on pages without a visible countdown.
 let clockTick;
 function tickClock() {
   clearTimeout(clockTick);
+  if (__A9_TRANSACTION_UI__ && !document.hidden && (data?.first || data?.roundId===1 && data.state==='STAKING_OPEN')) {
+    const time=syncFirst(data,app,t,retrying || disconnected);
+    if (time) {
+      if ((time.phase==='verifying'||time.phase==='closed') && verifyTarget!==time.target) {
+        // Stagger the reconfirmation. Never enter a transaction or send a reminder here.
+        clockTick=setTimeout(()=>{
+          // A poll in flight will repaint, or respect the server's retry window.
+          if(pending && !pending.signal.aborted) return;
+          verifyTarget=time.target;
+          refresh(false,false,true);
+        },100+Math.random()*550);
+      } else if (time.delay!=null) clockTick=setTimeout(tickClock,Math.max(1,time.delay));
+      if(data.first || !document.getElementById('timer')) return;
+      const next=clock(data,time.at ?? now());
+      const timer=document.getElementById('timer');
+      if(timer.textContent!==next) timer.textContent=next;
+      return;
+    }
+  }
   const timer = document.getElementById('timer');
   if (!timer || !data || document.hidden) return;
   const at = now();

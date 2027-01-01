@@ -1,3 +1,4 @@
+import * as plans from './preselection.js';
 import {accountReader} from './account-reader.js';
 import * as accountUI from './account-ui.js';
 import {markRealm} from '../js/realm-art.js';
@@ -23,7 +24,10 @@ import {bindSheet,cardFace,icon,illuminate} from '../js/primitives.js';
 import {walletButton, connectionFeedback, showAmount} from './controls.js';
 import {dashboard, priceStatus, guide, guidePool, pricePanel, questFrame, resources} from './dashboard.js';
 import {about, reference, foldedReference, bindReferenceIcons} from './verification.js';
-import {privateView, marketTools, decodeChests, mountCatalog, catalogSummary, walletArt, vaultInventory, inventoryTiles, rewardDial, rewardProgress, face, newbieOffer, referralDrops} from './panels.js';
+import {privateView, marketTools, decodeChests, mountCatalog, catalogSummary, walletArt, inventoryTiles, rewardDial, rewardProgress, face, referralDrops} from './panels.js';
+
+import {starterRoute,endStarter,welcomeGuest,showStarterRules,eligibility,newStarterBatch} from './newcomer.js';
+import {tradeInventory,detailTradeRows,tradeGroups,starterTerms} from './trade-inventory.js';
 
 const surface = __A9_SURFACE__;
 const mini = surface === 'mini';
@@ -80,7 +84,7 @@ let me, sdk, render, busy = false, dialog;
 let suspended = document.hidden, resumeVersion = 0, checkingSession = false;
 let orderVersion = 0, resumeTimer, resumeAfter=0, resumeFailures=0, resumeFlight=null, masked = false;
 const client = privateClient({surface, origin:location.origin, expired:reset, telegramInitData:()=>initData});
-const canPay = config => (mini || window.top === window) && checkoutAvailable(config, channel);
+const canPay = (config,at) => (mini || window.top === window) && checkoutAvailable(config,channel,at);
 const btn = (label,fn,style='') => {
   const b = el('button','btn '+style,label);
   b.type = 'button';
@@ -112,6 +116,7 @@ function say(text='',order) {
   if (text) noticeTimer = setTimeout(()=>say(),text.includes(returnNote()) ? 16000 : 8000);
 }
 function failure(e) {
+  if(e?.code==='STAKE_NOT_ELIGIBLE') return t('当前账户暂不符合本轮参与条件。','This account is not eligible for this round.');
   if(e?.code==='INSUFFICIENT_GRAM') return t('GRAM 不足，需补足转账金额和网络费。','Add GRAM for the transfer and network fees.');
   if(e?.code==='INSUFFICIENT_A9') return t('A9 余额不足，请先补足 A9。','Not enough A9. Top up first.');
   const shared = failureNotice(e, t) || teamIssue(e?.code,t);
@@ -144,6 +149,7 @@ function reset() {
   }
   cancelVaultCopy?.();
   vaultViews?.closeBoxes();
+  if(me)endStarter();
   snapshot=null;
   resumeVault=null;
   forgetSelection();
@@ -923,10 +929,11 @@ async function ensureSigner(wallet) {
   verifySession(wallet);
   requireThat(sdk.current()?.address === wallet,'SESSION_CHANGED');
 }
-function present({title,rows,prepare,after,existing=false,config,purchase,orderMemo}) {
+function present({title,rows,prepare,checkoutAt,beforeSend,after,existing=false,config,purchase,orderMemo}) {
   const wallet = me?.walletKey;
   verifySession(wallet);
-  requireThat((existing || canPay(config)) && !dialog?.open,'CHECKOUT_CHANNEL_CLOSED');
+  const at=checkoutAt?.();
+  requireThat((existing || ((!checkoutAt || Number.isFinite(at)) && canPay(config,at))) && !dialog?.open,'CHECKOUT_CHANNEL_CLOSED');
   const owner = me;
   const review = dialog = el('dialog',purchase?'tx-dialog buy-review':'tx-dialog tx-review');
   review.setAttribute('aria-label',title);
@@ -984,7 +991,13 @@ function present({title,rows,prepare,after,existing=false,config,purchase,orderM
     const intent = await prepare();
     let attempted = false, state, returned;
     try {
-      await reviewAndSend({client,wallet,current:sdk.current,intent,strictReview:__A9_DIRECT_CHECKOUT_V1__,send:tx=>{
+      await reviewAndSend({client,wallet,current:sdk.current,intent,
+        nowSec:checkoutAt && (()=>Math.floor(checkoutAt()/1000)),strictReview:__A9_DIRECT_CHECKOUT_V1__,send:tx=>{
+        if (beforeSend) {
+          verifySession(wallet);
+          requireThat(me===owner && !suspended && !document.hidden,'SESSION_CHANGED');
+          beforeSend();
+        }
         if (purchase) returned=delivery.arm({wallet,config,...purchase});
         attempted = action.signing = true;
         if (orderMemo) action.market={wallet,orderMemo};
@@ -1193,7 +1206,12 @@ function scheduleResumeTimer(targetAt) {
   }, wait);
 }
 function liveBoxes({boxShelf,checkedBoxes},wallet,current,refresh,afterOpen=refresh) {
-  return boxShelf({t,current,refresh,afterOpen,async open(selection){
+  return boxShelf({t,current,refresh,afterOpen,async read(){
+    verifySession(wallet);
+    const result=await client.get('/api/presale/boxes?walletAddress='+encodeURIComponent(wallet));
+    verifySession(wallet);
+    return checkedBoxes(result);
+  },async open(selection){
     if (selection.length!==1) throw new Error('INVALID_BOX_SELECTION');
     const {orderId,number}=selection[0],items=[{orderId,number}];
     const result=await verifiedPost(wallet,'/api/presale/boxes/open',{walletAddress:wallet,items});
@@ -1303,6 +1321,7 @@ async function resume() {
 }
 document.addEventListener('visibilitychange',()=>document.hidden ? suspend() : resume());
 window.addEventListener('pagehide',suspend);
+window.addEventListener('offline',()=>refreshWelcome?.(settings));
 window.addEventListener('online',()=>{ if (suspended || !me) void resume(); else void delivery.wake(); });
 window.addEventListener('focus',()=>{ if (suspended) void resume(); else void delivery.wake(); });
 let firstShow = true;
@@ -1707,11 +1726,11 @@ async function fill(host,fn) {
   }
 }
 // Every action here is a deliberate click. No write runs just because a link was opened.
-async function verifiedPost(wallet,path,body) {
+async function verifiedPost(wallet,path,body,active) {
   verifySession(wallet);
   await client.check(wallet);
   verifySession(wallet);
-  requireThat(!suspended && !document.hidden,'SESSION_CHANGED');
+  requireThat(!suspended && !document.hidden && (!active || active()),'SESSION_CHANGED');
   const result = await client.post(path,body,crypto.randomUUID());
   verifySession(wallet);
   return result;
@@ -1942,6 +1961,8 @@ function renderSquad(host,wallet,query,write) {
   });
 }
 
+// One claim attempt per verified session, independent of tab and redraw.
+const starterChecks=new WeakMap();
 function personal(host,wallet,query,team,config,hasDraft) {
   const write = async (path,body,after) => {
     await verifiedPost(wallet,path,body);
@@ -1968,7 +1989,10 @@ function personal(host,wallet,query,team,config,hasDraft) {
   const refresh=el('button','refresh-vault');
   // Start private reads together on entry. No prefetch before sign-in or
   // cross-route cache. All panels are attached before responses are painted.
-  let version=0;
+  let version=0, starterRead='reading';
+  const fromPlan=query.from==='plan' && config?.firstRound?.enabled!==false && starterRoute(location.hash);
+  let top=starterRoute(location.hash) ? el('div','starter-top') : null;
+  if(top)layout.append(top);
   void refreshHoldings(false);
   const pending=el('button','vault-next');
   const pendingInfo=el('strong','',t('正在核对待处理订单…','Checking pending orders…'));
@@ -2176,6 +2200,13 @@ function personal(host,wallet,query,team,config,hasDraft) {
     tab.dataset.view=key;
     tab.onclick=()=>{
       if (saved.tab===key) return;
+      if(top) {
+        endStarter();
+        top.remove();
+        top=null;
+        host.closest('main')?.querySelector('.starter-return')?.remove();
+        gifts();
+      }
       select(key,true);
       views[key].classList.add('tab-arrived');
       if (key!=='boxes' && tabs.getBoundingClientRect().bottom>innerHeight*.48) tabs.scrollIntoView({block:'start'});
@@ -2251,10 +2282,8 @@ function personal(host,wallet,query,team,config,hasDraft) {
         art.innerHTML=face(tier);
         sheet.append(art);
         illuminate(art,tier);
-        row(sheet,t('可交易','Tradable'),counts.tradable);
-        row(sheet,t('绑定','Bound'),counts.bound);
-        row(sheet,t('单卡额度','Per card'),...a9Line(10n**BigInt(Number(tier[1])+10)));
-        sheet.append(link(t('去卖卡','Sell'),'#/market?tab=trade&view=sell&tier='+tier,'btn'),
+        detailTradeRows({sheet,t,counts,tier,row,link,el,a9Line});
+        sheet.append(
           link(t('去合成','Fuse'),'#/market?tab=fusion','btn'),
           link(t('去冲关','Quest'),'#/round','btn primary'));
       };
@@ -2295,28 +2324,95 @@ function personal(host,wallet,query,team,config,hasDraft) {
       if(current()) void refreshHoldings(true);
     }
   }
+  function giftStatus() {
+    return starterChecks.get(owner) || (!navigator.onLine ? 'unknown' : starterRead || eligibility(saved.mine,config));
+  }
+  function retryStarter() {
+    if(!current() || starterChecks.get(owner)==='sending')return;
+    starterChecks.delete(owner);
+    void refreshHoldings(true);
+  }
+  async function claimStarter() {
+    const count=giftStatus(), visitHash=location.hash;
+    const active=()=>current() && visitHash===location.hash;
+    if(!active() || typeof count!=='number')return;
+    starterChecks.set(owner,'sending');
+    gifts();
+    const checking=t('正在核对领取结果，请先查看金库。','Checking your claim. Please check the Vault first.');
+    const already=t('已领取，请在金库查看冲关卡。','Already claimed. Check your Vault cards.');
+    let confirmedInventory;
+    const submit=async lock=>{
+      if(!active())return;
+      if(!lock)return checking;
+      // A fresh, authenticated read inside the cross-tab lock precedes any
+      // write. Neither a stale banner nor a page restore can claim by itself.
+      const prior=await client.get('/api/cards/mine');
+      if(!active())return;
+      const ready=eligibility(prior,config);
+      if(ready!==count || !navigator.onLine) {
+        if(typeof ready==='string' && ready!=='unknown')starterChecks.set(owner,ready);
+        return ready==='claimed'?already:ready==='empty'?t('本批已领完','This batch has run out'):checking;
+      }
+      tradeInventory(prior,wallet,config.questCards);
+      const result=await verifiedPost(wallet,'/api/cards/claim-newbie',{},
+        ()=>active() && navigator.onLine && eligibility(prior,config)===count);
+      if(!active())return;
+      if(result?.alreadyClaimed===true){
+        starterChecks.set(owner,'claimed');
+        return already;
+      }
+      const batch=newStarterBatch(result,prior.cards);
+      const receipt=newbieReceipt(batch,wallet,count);
+      if(!receipt)return checking;
+      const mine=await client.get('/api/cards/mine');
+      if(!active())return;
+      if(mine?.newbieClaimed!==true)return checking;
+      const inventory=tradeInventory(mine,wallet,config.questCards);
+      const ids=new Set(batch.cards.map(c=>c.cardId));
+      const cards=mine.cards.filter(c=>ids.has(c?.cardId));
+      if(!newbieReceipt({...batch,cards},wallet,count))return checking;
+      confirmedInventory=inventory;
+      starterChecks.set(owner,'claimed');
+      const back=fromPlan && top && config?.firstRound?.enabled!==false ? link(t('返回我的预选','Back to my plan'),'#/round?plan=saved','starter-return') : null;
+      if(top) {
+        endStarter();
+        top.remove();
+        top=null;
+      }
+      vaultViews.showNewbie(t,receipt,dialog=>showStarterRules(dialog,t,config),back);
+    };
+    try {
+      return await (navigator.locks ? navigator.locks.request('a9-starter',{ifAvailable:true},submit) : submit(true));
+    } catch(error) {
+      if(!active())return;
+      if(['NEWBIE_CARD_QUOTA_EXHAUSTED','PROMO_CARD_QUOTA_EXHAUSTED'].includes(error.code)){
+        starterChecks.set(owner,'empty');
+        return t('本批已领完','This batch has run out');
+      }
+      if(error.code==='QUEST_CARDS_DISABLED')starterChecks.set(owner,'disabled');
+      return failureNotice(error,t) || checking;
+    } finally {
+      if(starterChecks.get(owner)==='sending')starterChecks.set(owner,'checking');
+      // A newer mount of the same account must also reconcile this write.
+      if(current())void refreshHoldings(true,confirmedInventory);
+      else if(me===owner)resumeVault?.();
+    }
+  }
   async function claim(kind) {
-    const cards=kind==='newbie';
+    if(kind==='newbie')return claimStarter();
     let opening=false;
     try {
-      const result=await verifiedPost(wallet,cards?'/api/cards/claim-newbie':'/api/chests/starter',{});
+      const result=await verifiedPost(wallet,'/api/chests/starter',{});
       if(!current()) return;
-      if(cards) {
-        if(result?.alreadyClaimed===true) return t('已领取，请在金库查看冲关卡。','Already claimed. Check your Vault cards.');
-        const receipt=newbieReceipt(result,wallet);
-        if(!receipt) return t('还不能确认发了几张卡，请查看金库。','Card count pending. Check your Vault.');
-        vaultViews.showNewbie(t,receipt);
-      } else {
-        requireThat(Array.isArray(result?.chests) && result.chests.every(validChest));
-        saved.chests=result.chests;
-        gifts();
-        const bronze=result.chests.find(c=>c.tier==='bronze' && c.slotIndex===1 && c.status==='READY' && c.requiredAssists===0);
-        if(result.created===true && bronze && config?.chestMall?.openEnabled===true) {
-          opening=true;
-          return openGift(bronze);
-        }
-        return t('请在金库查看宝箱进度。','Check chest progress in your Vault.');
+      requireThat(Array.isArray(result?.chests) && result.chests.every(validChest));
+      saved.chests=result.chests;
+      gifts();
+      const bronze=result.chests.find(c=>c.tier==='bronze' && c.slotIndex===1 && c.status==='READY' && c.requiredAssists===0);
+      if(result.created===true && bronze && config?.chestMall?.openEnabled===true) {
+        opening=true;
+        return openGift(bronze);
       }
+      return t('请在金库查看宝箱进度。','Check chest progress in your Vault.');
     } catch(error) {
       if(error.code==='PROMO_CARD_QUOTA_EXHAUSTED') return t('赠卡额度已用完。','Gift quota exhausted.');
       throw error;
@@ -2325,15 +2421,25 @@ function personal(host,wallet,query,team,config,hasDraft) {
     }
   }
   function gifts() {
-    const count=newbieOffer(saved.mine,config);
-    tabs.querySelector('[data-view=benefits]').classList.toggle('has-gift',!!count || saved.chests?.length===0 && config?.chestMall?.enabled===true);
+    const status=giftStatus();
+    tabs.querySelector('[data-view=benefits]').classList.toggle('has-gift',typeof status==='number' || saved.chests?.length===0 && config?.chestMall?.enabled===true);
     if(slot) feed.gifts({slot,chain,id:pendingChest,eligible:target?.ref!==me.referralCode?.toUpperCase(),
-      mine:saved.mine,chests:saved.chests,assist:id=>assist(wallet,id),count,claim,chestMall:config?.chestMall,
+      status,top,retry:retryStarter,chests:saved.chests,assist:id=>assist(wallet,id),claim,chestMall:config?.chestMall,
       validChest,openGift,shareButton});
   }
-  refreshWelcome=value=>{if(current()){config=value;gifts();}};
-  async function refreshHoldings(fresh=true) {
-    if(fresh)feed.reset();
+  refreshWelcome=value=>{
+    if(!current())return;
+    const recover=!config && value && starterRead==='unknown';
+    config=value;
+    if(recover)void refreshHoldings(true);
+    else gifts();
+  };
+  async function refreshHoldings(fresh=true,confirmedInventory) {
+    starterRead='reading';
+    if(fresh){
+      gifts();
+      feed.reset();
+    }
     const seq=++version;
     const valid=()=>current() && seq===version;
     let failed=false;
@@ -2344,9 +2450,14 @@ function personal(host,wallet,query,team,config,hasDraft) {
         const value=await request;
         if(!valid())return;
         saved[key]=value;
+        if(key==='mine') {
+          starterRead=null;
+          if(value.newbieClaimed===true && starterChecks.get(owner)!=='sending')starterChecks.set(owner,'claimed');
+        }
       } catch (error) {
         if(!valid())return;
         failed=true;
+        if(key==='mine')starterRead=error.code==='QUEST_CARDS_DISABLED'?'disabled':'unknown';
         if(!saved[key])saved[key]=null;
         say(failureNotice(error,t) || t('更新失败，请刷新后再查看。','Sync failed. Refresh to verify.'));
       }
@@ -2354,9 +2465,9 @@ function personal(host,wallet,query,team,config,hasDraft) {
     };
     await Promise.all([
       read('user',readBalance(wallet,fresh),display),
-      read('mine',client.get('/api/cards/mine').then(m=>{
-        requireThat(Array.isArray(m?.cards) && m.cards.every(c=>!c.ownerWalletKey || c.ownerWalletKey===wallet));
-        return vaultInventory(m);
+      read('mine',confirmedInventory || client.get('/api/cards/mine').then(m=>{
+        requireThat(!m?.stale && !m?.degraded && !m?.snapshotStale && Array.isArray(m?.cards) && m.cards.every(c=>!c.ownerWalletKey || c.ownerWalletKey===wallet));
+        return tradeInventory(m,wallet,config?.questCards);
       }),()=>{tiles();gifts();}),
       read('chests',client.get('/api/chests/me').then(r=>{
         requireThat(Array.isArray(r?.freeChests) && r.freeChests.every(validChest));
@@ -2492,6 +2603,15 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
   resumeVault = null;
   cancelVaultCopy?.();
   if (data?.config) settings = data.config;
+  if(starterRoute(location.hash)) {
+    if(!me)welcomeGuest(app,t,()=>settings);
+    if(match.query.from==='plan' && data?.config?.firstRound?.enabled!==false){
+      const back=el('a','starter-return',t('返回预选','Back to plan'));
+      back.href='#/round?plan=saved';
+      back.insertAdjacentHTML('afterbegin',icon('arrowLeft',14));
+      app.querySelector('.page-head .title')?.after(back);
+    }
+  }
   for (const connect of app.querySelectorAll('[data-connect]')) connect.onclick = ()=>run(signIn);
   if (signingIn && !me) connectionFeedback(t,true);
   const wallet = suspended || document.hidden ? null : me?.walletKey;
@@ -2576,7 +2696,9 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
   }
   const presentFor = config => options => present({...options,config});
   const ctx = {host,t,client,config:data.config,rounds:data.rawRounds,tab,wallet,present:presentFor(data.config),
-    tier:query.tier,
+    tier:query.tier,group:query.group,roundReceived:data.roundReceived,fromPlan:query.from==='plan' && data.config.firstRound?.enabled!==false,
+    surface,current:()=>current(),reloadRound:()=>{ if(current() && !market)paint(); },
+    canPayAt:ms=>Number.isFinite(ms) && canPay(data.config,ms),
     onChange(confirmedOrder) {
       if (confirmedOrder && me?.walletKey===wallet) {
         // Checking the original order can finish before the wallet returns.
@@ -2619,7 +2741,7 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
       }
       if (!current()) return;
       if (!market) return views.renderRoundView(ctx,accountUI);
-      await views.renderCardsView(ctx,accountUI);
+      await views.renderCardsView(ctx,accountUI,{tradeInventory,tradeGroups,starterTerms,checkoutAvailable});
       if (current()) restore?.(host);
     });
   }
@@ -3210,7 +3332,27 @@ document.querySelector('#header').addEventListener('click',event=>{
   if (me) walletMenu();
   else void run(signIn);
 });
+// No SDK, attribution or bonus reconciliation when trying a draft. Keep
+// the verified key transient. Reject late responses across sign-in changes.
+const planOwner = () => !leaving && !suspended && !document.hidden ? me?.walletKey ?? null : null;
+async function checkPlanOwner() {
+  const owner=me, wallet=planOwner();
+  requireThat(wallet,'AUTH_REQUIRED');
+  await client.check(wallet);
+  requireThat(me===owner && wallet===planOwner(),'SESSION_CHANGED');
+  return wallet;
+}
+async function readPlanCards() {
+  const owner=me, wallet=await checkPlanOwner();
+  requireThat(me===owner && wallet===planOwner(),'SESSION_CHANGED');
+  const result=await client.get('/api/cards/preview');
+  requireThat(me===owner && wallet===planOwner() && Array.isArray(result?.cards) &&
+    result.cards.every(card=>card?.ownerWalletKey===wallet),'SESSION_CHANGED');
+  return result;
+}
 export const experience = {
+  plans,owner:planOwner,checkPlanOwner,readCards:readPlanCards,
+  suspended:()=>document.hidden || leaving || (!!me && suspended),
   captureDraft,updateOffers,
   // Build the final sheet once. Read-only and retired offers keep the public layout.
   detail(sku,config) {

@@ -1,24 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {vaultInventory, newbieOffer, inventoryTiles} from './panels.js';
+import {newbieOffer, inventoryTiles} from './panels.js';
+import {tradeInventory} from './trade-inventory.js';
+import {QUEST_CARD_TIERS as tiers} from '../../../backend/src/quest-card-engine.mjs';
 import {openCandidate, card, wallet, seller} from '../candidate-fixture.mjs';
 
-test('Vault retains five detail counts, keeps server totals independent and leaves the shared response intact',()=>{
-  const cards=Object.freeze(Array.from({length:4000},(_,i)=>Object.freeze({
-    tier:['T1','T2','T3','T4','T5','constructor',null][i%7],
-    tradable:[true,false,1,null][i%4],status:i%3?'OWNED':'LISTED',
-  })));
-  const mine=Object.freeze({cards,summaryByTier:{T1:{owned:99}},newbieClaimed:false,
+test('Vault and Sell use the same unique IDs, retain only counts in Vault and reject conflicting revisions',()=>{
+  const cards=Object.freeze(Array.from({length:4000},(_,i)=>Object.freeze(
+    card('qc_'+i.toString(16).padStart(12,'0'),'T'+(i%5+1),wallet,{
+      tradable:i%2===0,status:i%3?'OWNED':'LISTED',sourceKind:i%20===0?'NEWBIE_FREE':'CHEST',
+    }))));
+  const summaryByTier=Object.fromEntries(Object.keys(tiers).map(tier=>[tier,{owned:cards.filter(c=>c.status==='OWNED' && c.tier===tier).length}]));
+  const mine=Object.freeze({cards,summaryByTier,newbieClaimed:false,
     newbieQuota:{perUserCount:20,claimable:true},pendingStakeIntents:[{}]});
-  const saved=vaultInventory(mine);
+  const read=(input=mine,sale=false)=>tradeInventory(input,wallet,{tiers},sale);
+  const saved=read();
   assert.equal(saved.breakdown.size,5);
   assert.equal('cards' in saved || 'pendingStakeIntents' in saved,false);
+  assert.deepEqual(Object.keys(saved.groups),[]);
   assert.equal(newbieOffer(saved),20);
   assert.equal(inventoryTiles(zh=>zh,saved.summaryByTier),inventoryTiles(zh=>zh,mine.summaryByTier));
+  const sale=read({...mine,cards:[...cards,cards[20]]},true);
   for(const [tier,counts] of saved.breakdown){
     const owned=cards.filter(c=>c.status==='OWNED' && c.tier===tier);
-    assert.deepEqual(counts,{tradable:owned.filter(c=>c.tradable===true).length,bound:owned.filter(c=>c.tradable===false).length});
+    assert.equal(counts.tradable,owned.filter(c=>c.tradable).length);
+    assert.equal(counts.bound,owned.filter(c=>!c.tradable).length);
+    assert.equal(sale.groups[tier].length,counts.regular);
+    assert.equal(counts.starter,tier==='T1'?sale.groups.starter.length:0);
   }
+  for(const bad of [{status:'LISTED'},{sourceKind:'CHEST'},{tradable:false},{ownerUserId:seller},{faceValueRaw:'1'},{lockedRoundId:1}]){
+    assert.throws(()=>read({...mine,cards:[...cards,{...cards[20],...bad}]}),{code:'CARD_CHANGED'});
+  }
+  const invalidSummary={...summaryByTier,T1:{...summaryByTier.T1,tradableOwned:0}};
+  for(const bad of [{cards:null},{summaryByTier:null},{cards:cards.slice(3)},{summaryByTier:invalidSummary},{stale:true}])assert.throws(()=>read({...mine,...bad}),{code:'CARD_CHANGED'});
 });
 
 for(const surface of ['web','mini']){
@@ -57,35 +71,26 @@ for(const surface of ['mini','web'])test(surface+' · Crystal tiles share a comp
   const cards=page.locator('.member-tier .pass');
   assert.equal(await cards.count(),5);
   assert.equal(await cards.locator('canvas').count(),0);
+  await page.waitForFunction(()=>document.querySelectorAll('.member-tier .emblem[data-print]').length===5);
   const info=await cards.evaluateAll(nodes=>nodes.map(el=>{
-    const image=getComputedStyle(el.querySelector('.emblem'));
-    return [el.querySelector('.pass-tier').textContent,image.backgroundImage,image.backgroundPosition];
+    const image=el.querySelector('.emblem');
+    return [el.querySelector('.pass-tier').textContent,image.dataset.print,image.style.getPropertyValue('--card-print')];
   }));
   assert.equal(new Set(info.map(a=>a[2])).size,5);
-  const prints=await page.locator('script[data-art][data-rare]').evaluate(el=>
-    [el.dataset.art,el.dataset.rare].map(path=>new URL(path,document.baseURI).href));
-  assert.match(prints[0],/\/foil\/deal\.webp\?v=[a-f0-9]{16}$/);
-  assert.match(prints[1],/\/foil\/rare\.webp\?v=[a-f0-9]{16}$/);
-  const artwork=css=>[...css.matchAll(/url\("([^"]+)"\)/g)].map(match=>match[1]);
-  const compact=artwork(info[3][1]);
-  assert.equal(compact.length,2);
-  assert.match(compact[0],/\/foil\/rare-2x\.avif\?v=[a-f0-9]{16}$/);
-  assert.match(compact[1],/\/foil\/rare-2x\.webp\?v=[a-f0-9]{16}$/);
-  for(const [i,[grade,image]] of info.entries()){
+  for(const [i,[grade,width,image]] of info.entries()){
     assert.equal(grade,'T'+(i+1));
-    assert.deepEqual(artwork(image),i>=3?compact:[prints[0]]);
+    assert.equal(width,'144');
+    assert.match(image,/^url\("blob:/);
   }
   for(const tier of [5,4,3,2,1]){
     await page.locator('.member-tier[data-tier=T'+tier+']').click();
     const face=page.locator('.detail-face .pass');
     await face.locator('canvas').waitFor();
-    const detail=await face.locator('.emblem').evaluate(el=>getComputedStyle(el).backgroundImage);
-    if(tier>=4){
-      assert.equal(artwork(detail).length,1);
-      const url=new URL(artwork(detail)[0]);
-      assert.equal(url.pathname,'/foil/rare-t'+tier+'.webp');
-      assert.match(url.search,/^\?v=[a-f0-9]{16}$/);
-    }else assert.deepEqual(artwork(detail),[prints[0]]);
+    const detail=face.locator('.emblem[data-print="432"]');
+    await detail.waitFor();
+    const ink=await detail.evaluate(el=>el.style.getPropertyValue('--card-print'));
+    assert.match(ink,/^url\("blob:/);
+    assert.notEqual(ink,info[tier-1][2]);
     assert.equal(await face.locator('canvas').count(),1);
     const label=(10**(tier+1)).toLocaleString('en-US')+' A9';
     assert.equal(await face.locator('b').innerText(),label);
@@ -93,6 +98,8 @@ for(const surface of ['mini','web'])test(surface+' · Crystal tiles share a comp
     await page.keyboard.press('Escape');
     await page.waitForFunction(()=>!currentLens.isConnected && !currentLens.width);
   }
+  assert.equal(await page.evaluate(()=>performance.getEntriesByType('resource').filter(e=>
+    /\/foil\/(deal|rare|crystal)/.test(e.name)).length),0);
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.locator('.member-tier[data-tier=T5]').click();
   await page.locator('.detail-face .pass').waitFor();

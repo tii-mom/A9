@@ -15,7 +15,7 @@ export function privateClient(options) {
   return createSession(options,direct);
 }
 
-export async function reviewAndSend({client, wallet, current, send, intent, strictReview = false, continuity, prepareDirect}) {
+export async function reviewAndSend({client, wallet, current, send, intent, nowSec, strictReview = false, continuity, prepareDirect}) {
   const assertConnected = signerGuard(client,wallet,current);
   assertConnected();
   if (prepareDirect) {
@@ -50,5 +50,5 @@ export async function reviewAndSend({client, wallet, current, send, intent, stri
       tx.messages?.length===1 && friendlyWallet(receipt.payTo)===tx.messages[0].address && receipt.payTonNano===tx.messages[0].amount &&
       receipt.status==='PENDING_PAYMENT' && mainnetKey(receipt.walletAddress)===wallet,'SIGNING_ORDER_RECHECK_REQUIRED');
   };
-  return sendReviewed(client,wallet,intent,assertConnected,send,strictReview && intent.startProof && recheck);
+  return sendReviewed(client,wallet,intent,assertConnected,send,strictReview && intent.startProof && recheck,nowSec);
 }

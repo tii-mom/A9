@@ -17,7 +17,7 @@ const combined='foil/crystal.webp';
 const version=(f,name)=>name+'?v='+hash(f.get(name)).slice(0,16);
 const source=await readFile(new URL('./'+combined,import.meta.url));
 
-test('both surfaces bind the same high-resolution artwork without any extra account transfer', t=>{
+test('both surfaces bind identical fallback art and the same shared printable scenes under the existing traffic cap', t=>{
   for(const [name,f] of Object.entries(files)){
     const html=f.get('index.html'),css=f.get('live.css'),client=f.get('live.js');
     const sizes=printNames.map(key=>f.get(key).length);
@@ -51,22 +51,22 @@ test('both surfaces bind the same high-resolution artwork without any extra acco
     for(const image of modern)for(const tier of detail)assert.ok(image+tier<sizes[1]);
     assert.ok(compact.every(bytes=>bytes<sizes[1]));
     if(name!=='mini')continue;
-    // Match the local gzip-6 server, excluding HTTP framing and variable API replies.
-    const start=['index.html','live.css','finish.css','live.js','mark.svg']
-      .reduce((bytes,n)=>bytes+gzipSync(f.get(n)).length,0)+f.get('fonts/rubik-ui.woff2').length+sizes[0];
-    const cards=start+sizes[1];
-    const trade=gzipSync(f.get('account-actions.js')).length;
-    const stake=gzipSync(f.get('stake-actions.js')).length;
-    const vault=gzipSync(f.get('vault-actions.js')).length;
-    // Include the vault and the entire action set, even when a list is short.
-    // Measure a separate full-size request for people who open a large detail.
-    const all=start+trade+stake+vault;
-    const list=modern.map(bytes=>all+bytes);
-    const enlarged=list.map(bytes=>bytes+detail[1]);
-    assert.ok(list.every(bytes=>bytes<579939));
-    t.diagnostic(JSON.stringify({list,enlarged,compact,modern,detail}));
-    t.diagnostic(JSON.stringify({start,trade:cards+trade,stake:cards+stake,both:cards+trade+stake,vault,sizes}));
-    assert.ok(start<338511 && cards+trade+stake<579939 && vault<15000);
+    // The high-resolution sheets stay available as a fallback. In the
+    // transaction client only the shared drawing code is sent to ordinary
+    // lists, and the existing moving glass arrives on the first detail.
+    const bytes=names=>names.reduce((n,path)=>n+gzipSync(f.get(path)).length,0);
+    const print=bytes(['box-film/scenes.js','box-film/plate.js']);
+    const lens=bytes(['box-film/crystal.js','box-film/emerald.js','box-film/eclipse.js']);
+    const start=bytes(['index.html','live.css','finish.css','live.js','mark.svg'])+
+      f.get('fonts/rubik-ui.woff2').length+print;
+    const trade=bytes(['account-actions.js']);
+    const stake=bytes(['stake-actions.js']);
+    const vault=bytes(['vault-actions.js']);
+    const list=start+trade+stake+vault;
+    const enlarged=list+lens;
+    assert.ok(print<16000 && enlarged<579939 && start<338511);
+    assert.ok(!/base64,|openai|abcase|abwindow/.test(f.get('box-film/scenes.js')));
+    t.diagnostic(JSON.stringify({start,trade,stake,vault,print,lens,list,enlarged,legacy:[sizes,compact,modern,detail]}));
   }
 });
 

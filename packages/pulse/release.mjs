@@ -18,7 +18,7 @@ const upstreams = {
   testnet: 'https://a9-readonly-20261212-62e4e24.pages.dev',
   mainnet: 'https://api.a9.lat',
 };
-const modules = new Set(['realm-art','blind-box','box-offer','realm-rewards','entry-cost','experience', 'live', 'live-market', 'install', 'round-guide', 'public-data', 'route-metadata', 'money', 'icons', 'primitives'].map(name => 'js/' + name + '.js'));
+const modules = new Set(['first-clock','first-controls','preparation-ui','realm-art','blind-box','box-offer','realm-rewards','entry-cost','experience', 'live', 'live-market', 'install', 'round-guide', 'public-data', 'route-metadata', 'money', 'icons', 'primitives'].map(name => 'js/' + name + '.js'));
 // One cascade order for the read-only links and the transaction bundle.
 const shellSheets = ['style.css', 'market.css', 'account.css', 'live.css', 'live-market.css'];
 const stylesheet = path => '<link rel="stylesheet" href="' + path + '">';
@@ -566,6 +566,25 @@ export async function versionAssets(files, cache = {}, prune = css => css) {
   };
   for (const name of files.keys()) {
     if (/^(?:fonts\/[\w-]+\.woff2|(?:foil|chests)\/[\w-]+\.(?:avif|webp)|chests\/motion\.css|wallet\.js|poster-art\.js|(?:account|stake|vault)-actions\.js|greenpaper\/reader\.js)$/.test(name)) record(name);
+  }
+  // Production only. Fingerprint the shared geometry first, then the scene
+  // module. Its preload, first custom element and replay must all use one URL.
+  if (files.has('box-film/scenes.js')) {
+    const url=name=>'./'+name+'.js?v='+versions['/box-film/'+name+'.js'];
+    const attach=(source,dependency)=>{
+      const file='box-film/'+source+'.js', code=String(files.get(file));
+      const token="'./"+dependency+".js'";
+      // The second surface may already be sharing a stamped module.
+      const updated=code.replace(token,"'"+url(dependency)+"'");
+      if (!updated.includes("'"+url(dependency)+"'")) throw Error('Review card dependency in '+file);
+      files.set(file,updated);
+    };
+    record('box-film/plate.js');
+    for(const file of ['scenes','crystal','player']) attach(file,'plate');
+    record('box-film/scenes.js');
+    attach('player','scenes');
+    files.set('index.html',files.get('index.html').replace(/<html\b[^>]*>/,tag=>
+      tag.slice(0,-1)+' data-worlds="'+versions['/box-film/scenes.js']+'">'));
   }
   // Keep external metadata and URLs with their own query strings untouched.
   const stamp = text => text.replace(/(url\(["']?|(?:src|srcset|href|data-art|data-rare)=["']|import\(["'])(\.\/|\/)?([\w./-]+)(?=["')])/g,

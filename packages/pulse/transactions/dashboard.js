@@ -1,5 +1,6 @@
 import {icon, policyLinks, questHeading} from '../js/primitives.js';
-import {a9Markup, usd} from '../js/money.js';
+import {prepare,clockBlock,launchQuote} from '../js/preparation-ui.js';
+import {a9Markup, usd, raw} from '../js/money.js';
 
 export function detailButton(action, symbol, name) {
   return `<button class="mini-info" data-action="${action}" aria-haspopup="dialog">
@@ -19,8 +20,7 @@ const quote=value=>value.replace(/0+$/,'').replace(/\.$/,'');
 // A frozen launch reference and a target are not an executable quote.
 export function pricePanel(t, r, includePhone=false) {
   const c=r.config;
-  const preset=!r.roundId && String(c?.p0UsdE8)==='116000' && c.targetMultiplierBps===15000 &&
-    String(c.estimatedTargetPriceUsdE8)==='174000';
+  const preset=!r.roundId && launchQuote(c);
   const base=r.roundId ? r.roundBasePriceUsdE8 : preset ? c.p0UsdE8 : null;
   const target=r.roundId ? r.targetPriceUsdE8 : preset ? c.estimatedTargetPriceUsdE8 : null;
   const openPrice=usd(base), targetPrice=usd(target);
@@ -50,7 +50,7 @@ export function pricePanel(t, r, includePhone=false) {
     </div>`;
   }
   return `<section class="target-scale${r.roundId?'':' price-wait'}">
-    <div class="scale-caption"><b>${caption} <span>/ USD</span></b><span>${t('目标价','Target')}${preset?' <em>+50%</em>':''}</span></div>
+    <div class="scale-caption"><b>${caption} <span>/ USD</span></b><span>${t('目标价','Target')}${preset?' <em>+'+raw(c.targetMultiplierBps-10000,2)+'%</em>':''}</span></div>
     <div class="scale-values${digits>14?' long':''}" style="--digits:${digits}"><strong title="${openPrice}">${start}</strong><i${base==null || target==null?' hidden':''}></i>
       <b title="${targetPrice}">${goal}</b></div>
     <div class="hour-track" aria-hidden="true">${'<i class="hit"></i>'.repeat(filled)}${'<i></i>'.repeat(12-filled)}</div>
@@ -74,7 +74,7 @@ export function questFrame(t,content) {
   // The old view is still mounted during a refresh. Deal only on entry or
   // when replacing the initial skeleton, never on a poll or locale repaint.
   const deal=content && !globalThis.document?.querySelector('#app > .tx-quest:not([data-pending])');
-  return `<div class="tx-quest"${content?'':' data-pending role="status" aria-label="'+t('加载冲关','Loading quest')+'"'}>
+  return `<div class="tx-quest${content?.preparing?' first-prep':''}${content?.actual?' first-open':''}"${content?'':' data-pending role="status" aria-label="'+t('加载冲关','Loading quest')+'"'}>
     <div class="quest-status">${content?.status||''}</div>
     <div class="quest-stage" aria-hidden="true"${deal?' data-deal':''}>
       <div class="halo"></div>${content?.art||''}
@@ -91,15 +91,24 @@ export function dashboard({t,data:r,fan,roundName,label,clock,historyRows},signe
   const name=r.roundId?roundName(r.roundId):label('NO_ROUND');
   const active=['STAKING_OPEN','OBSERVING'].includes(r.state);
   const more=r.roundId?`data-round="${r.roundId}"`:'data-action="rules"';
+  const first=r.first && prepare(t,r);
+  const actual=active && r.roundId===1 && r.state==='STAKING_OPEN';
+  const rates=[r.config?.failEarlyBurnBps,r.config?.failLateBurnBps,r.config?.earlyExitBurnBps];
+  const [early,late,exit]=!first ? ['5%','10%','15%'] : rates.map(n=>
+    Number.isSafeInteger(n) && n>=0 && n<=10000?raw(n,2)+'%':t('待核实','Pending'));
   if(!details) return questFrame(t,{
-    status:`<strong><i${['FAILED_PERMANENT','TECHNICAL_ABORTED'].includes(r.state)?' class="miss"':''}></i>${name}${r.roundId?' · '+label(r.state):''}${active?` <b id="timer" role="timer">${clock(r)}</b>`:''}</strong>
+    preparing:!!first,actual,
+    status:`<strong><i${['FAILED_PERMANENT','TECHNICAL_ABORTED'].includes(r.state)?' class="miss"':''}></i>${first?.name||name}${!first && r.roundId?' · '+label(r.state):''}${active?` <b id="timer" role="timer">${clock(r)}</b>`:''}</strong>
       <button data-action="expand-price" aria-haspopup="dialog">${icon('chart',16)}${t('行情','Prices')}</button>`,
-    art:fan(),prices:pricePanel(t,r,true),cta:entry(t,r,signedIn),
-    gift:`<div class="phone-gift"><a href="#/rewards?view=benefits">${icon('cards',17)}${t('查看新人领卡资格','Check starter cards')}${icon('arrowRight',15)}</a><span>${t('在金库核对','In Vault')}</span></div>`,
+    art:fan(),prices:first?.prices||pricePanel(t,r,true),
+    cta:first?.cta || entry(t,r,signedIn)+(actual?
+      `<a data-plan-start hidden href="#/round?plan=saved">${t('查看已保存的预选','View saved plan')}</a>`:''),
+
+    gift:first?.gift || `<div class="phone-gift">${actual?'<small class="actual-deadline"></small>':''}<a href="#/rewards?view=benefits&gift=starter">${icon('cards',17)}${t('查看新人领卡资格','Check starter cards')}${icon('arrowRight',15)}</a><span>${t('在金库核对','In Vault')}</span></div>`,
     tools:`<button data-action="guide" aria-haspopup="dialog">${icon('help',17)}${t('玩法指南','Guide')}</button>
       <button data-action="round-info" aria-haspopup="dialog">${icon('trophy',17)}${t('本轮详情','Details')}</button>
       <a href="#/team">${icon('team',17)}${t('战队','Squad')}</a>`,
-    risk:`<button data-action="rules" aria-haspopup="dialog">${icon('shieldAlert',14)}<span>${t('未通关损失本金 <b>5% / 10%</b> · 提前解押损失 <b>15%</b>','Stake loss · Failure <b>5% / 10%</b> · Early exit <b>15%</b>')}</span>${icon('chevronRight',13)}</button>`
+    risk:`<button data-action="rules" aria-haspopup="dialog">${icon('shieldAlert',14)}<span>${t('未通关损失本金 <b>'+early+' / '+late+'</b> · 提前解押损失 <b>'+exit+'</b>','Stake loss · Failure <b>'+early+' / '+late+'</b> · Early exit <b>'+exit+'</b>')}</span>${icon('chevronRight',13)}</button>`
   });
   const tile = (key,title,value) => `<button class="tile" ${more} aria-haspopup="dialog">
     ${key==='target'?icon('target',28):'<i class="instrument '+key+'" aria-hidden="true"></i>'}
@@ -110,12 +119,15 @@ export function dashboard({t,data:r,fan,roundName,label,clock,historyRows},signe
     ${tile('layers',t('本轮锁仓','Staked'),r.roundId?a9Markup(r.totalAcceptedStakeRaw)+' A9':t('开轮后启用','Awaiting round'))}
     ${r.roundId ? tile('target',t('开轮基准价 / 目标价','Open / Target'),quote(usd(r.roundBasePriceUsdE8))+' / '+quote(usd(r.targetPriceUsdE8))):''}
     </section>`;
+  const timing=first?`<div class="first-details">${clockBlock(t,r)}
+    <p>${t('计划开放前 7 天可提前准备。预选不扣款、不占卡。正式开轮后，需本人重新核对并确认。','Prepare in the 7 days before the scheduled opening. Plans reserve no cards or funds. Review and confirm after actual opening.')}</p>
+    <p>${t('实际开轮后通常有 24 小时锁仓，随后观察 12 小时，至少 8 个小时均价达标才通关。截止前 30 秒停止新签。','Normally, 24 hours to stake, then 12 hours of observation. Meet the target for 8 hourly averages to pass. No new signatures in the last 30 seconds.')}</p></div>`:'';
   const previous = r.rounds.slice(-4,-1).reverse();
   const past = `<section class="panel past"><div class="between"><h2>${t('已结算战报','Past rounds')}</h2>
     ${previous.length ? `<button class="all-rounds" data-action="history">${t('全部','All')} ${icon('chevronRight',16)}</button>` : icon('history',19)}</div>
     ${previous.length ? historyRows(previous) : `<div class="empty-reports">${icon('flag',22)}
       <div>${t('还没有已确认的往期战报','No verified reports yet')}<small>${t('结算后显示达标次数和锁仓量','Qualifying hours and stakes appear after settlement')}</small></div></div>`}</section>`;
-  return `<div class="quest-grid mini-round round-info">${questHeading(t,name,'',true)}${stats}${past}
+  return `<div class="quest-grid mini-round round-info">${questHeading(t,first?t('第 1 轮','Round 1'):name,'',true)}${timing}${stats}${past}
     <a class="inline" href="#/round?view=stakes">${t('我的锁仓和待确认订单','Stakes & pending orders')}${icon('arrowRight',16)}</a></div>`;
 }
 
@@ -146,7 +158,7 @@ export function guide(t, config) {
         [t('合成 · 同级卡 10 合 1','Fuse 10 cards into 1'),t('升一级，单卡额度变为 10 倍。','Move up one tier for 10× the card limit.')],
         [t('邀请好友开启秘境','Invite friends to open realms'),t('好友绑定邀请并完成整单后，你按购买数量得卡，送完为止。','Friends must link your invite. Earn cards per realm after the entire order completes, while supplies last.')],
       ])}
-      <div class="guide-actions"><a class="btn primary" href="#/rewards?view=benefits">${t('领新人卡','Starter cards')}</a>
+      <div class="guide-actions"><a class="btn primary" href="#/rewards?view=benefits&gift=starter">${t('领新人卡','Starter cards')}</a>
         <a class="btn" href="#/market">${t('开启秘境','Get realms')}</a></div>
     </article>
     <button class="guide-risk" data-action="rules">${icon('shieldAlert',16)}${t('未通关或提前解押会损失本金 · 规则','Failure or early exit costs principal · Rules')}${icon('chevronRight',14)}</button>

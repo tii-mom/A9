@@ -80,6 +80,25 @@ function ok(data, status = 200) {
   return { status, body: { ok: true, data, ts: Date.now() } };
 }
 
+// One explicitly published UTC plan for this deployment. Warmup registration,
+// its targets and its private invite/reward state are not scheduling inputs.
+// A withdrawal is a new revision with published:false, never an old timestamp.
+function firstRoundPlan(env, nowSec) {
+  const network = env.A9_NETWORK;
+  const enabled = env.A9_FIRST_ROUND_PREPARATION !== '0';
+  const view = { network, roundId: 1, enabled, published: false, plannedOpenAt: null,
+    revision: 0, serverTime: nowSec };
+  if (!enabled || !env.A9_FIRST_ROUND_PLAN) return view;
+  let plan;
+  try { plan = JSON.parse(env.A9_FIRST_ROUND_PLAN); } catch { return view; }
+  if (plan?.network !== network || plan.roundId !== 1 ||
+      !Number.isSafeInteger(plan.revision) || plan.revision < 1 ||
+      typeof plan.published !== 'boolean') return view;
+  const when = plan.plannedOpenAt;
+  if (plan.published && (!Number.isSafeInteger(when) || when < 1e9 || when > 0xffffffff)) return view;
+  return { ...view, revision: plan.revision, published: plan.published, plannedOpenAt: plan.published ? when : null };
+}
+
 // Only the actual indexer read describes the age of a round. The legacy
 // updatedAt describes response assembly; it remains unchanged for old clients.
 function matchesRoundSource(item, env) {
@@ -906,8 +925,18 @@ export function createApiRouter({
       if (method === 'GET' && pathname === '/api/config') {
         const ps = stateStore.getProtocolState();
         const base = buildV15ConfigPayload(env, ps);
-        // Frozen launch reference only. Never a live quote or a staking input.
         if (env.A9_PROTOCOL_VERSION === 'v17.5') {
+          const first = ps?.currentRoundId === 1 ? stateStore.getRound?.(1) : null;
+          if (base.poolState.dataAvailable && !base.poolState.endAt && ps.codeVerified === true &&
+              ['mainnet', 'testnet'].includes(env.A9_NETWORK) &&
+              (ps.currentRoundId === 0 || (first?.roundId === 1 && first.round?.status === 0 && matchesRoundSource(first, env)))) {
+            base.firstRound = firstRoundPlan(env, nowSec);
+          } else if (ps?.currentRoundId === 1 && env.A9_FIRST_ROUND_PREPARATION === '0') {
+            // Rollback also suppresses saved draft prefills after opening,
+            // without projecting a plan or changing the actual round.
+            base.firstRound = { enabled: false };
+          }
+          // Frozen launch reference only. Never a live quote or a staking input.
           const p0 = 116000n, multiplier = 15000n;
           base.p0UsdE8 = p0.toString();
           base.targetMultiplierBps = Number(multiplier);
