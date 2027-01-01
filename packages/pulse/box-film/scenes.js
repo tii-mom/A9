@@ -577,10 +577,14 @@ export function mount(node) {
     if(node.closest('.quest-stage .fan'))apply(node,1);
     resize.observe(node);
   }
-  node.release=()=>{
-    resize.unobserve(node);
-    near?.unobserve(node);
-    remove(node);
-    node.release=null;
-  };
+  node.release=release;
+}
+// The shared observers outlive the view. A closure over the first mounted
+// node here could keep its entire detached list in the same lexical scope.
+// disconnectedCallback invokes this as a method on the individual card.
+function release() {
+  resize.unobserve(this);
+  near?.unobserve(this);
+  remove(this);
+  this.release=null;
 }
