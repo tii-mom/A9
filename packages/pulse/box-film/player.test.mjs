@@ -1432,9 +1432,11 @@ for(const engine of [chromium,webkit])test(engine.name()+' app releases the deco
   const {page,requests,begin,draw,click,complete}=await player(t,{engine,app:true,splitPrints:true});
   await page.evaluate(()=>{
     const context=HTMLCanvasElement.prototype.getContext,bitmap=window.createImageBitmap;
-    window.coins=[];window.cases=[];window.sheets=[];window.poses=[];window.visibleCases=0;
+    window.coins=[];window.cases=[];window.sheets=[];window.prints=new Set();window.poses=[];window.visibleCases=0;
     const paint=CanvasRenderingContext2D.prototype.drawImage;
     CanvasRenderingContext2D.prototype.drawImage=function(source,...args){
+      if(source.src?.includes('/foil/')&&this.canvas.width===432&&this.canvas.height===600)
+        prints.add(new URL(source.src).pathname);
       if(!this.canvas.isConnected || !cases.includes(source))return paint.call(this,source,...args);
       const [x,y,w,h]=args;
       poses.push([x,y,w,h]);
@@ -1460,7 +1462,9 @@ for(const engine of [chromium,webkit])test(engine.name()+' app releases the deco
   for(const round of [1,2]){
     await begin('reveal',{items:[highest]});
     assert.deepEqual(await page.evaluate(()=>[cases.length,cases.at(-1)?.width,cases.at(-1)?.height]),[round,2880,2160],JSON.stringify(requests));
-    assert.deepEqual(await page.evaluate(()=>sheets.map(s=>[s.width,s.height])),[[0,0],[0,0]]);
+    const imageCache=engine===webkit;
+    assert.deepEqual(await page.evaluate(()=>Array.from(prints).sort()),imageCache?[dealPrint,rarePrint]:[]);
+    assert.deepEqual(await page.evaluate(()=>sheets.map(s=>[s.width,s.height])),imageCache?[]:[[0,0],[0,0]]);
     await draw(730);await draw(730);await draw(318);await draw(342);
     assert.deepEqual(await page.evaluate(()=>poses.splice(0)),[0,10,20,33,47].map(n=>[n%8*360,Math.floor(n/8)*360,360,360]));
     assert.equal(await page.evaluate(()=>visibleCases),round);

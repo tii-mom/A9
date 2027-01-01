@@ -153,10 +153,11 @@ function star(x,y,w,c,a=1,aspect=1){
 function emblem(x,y,w,c){
  ctx.save();ctx.translate(x-w*.5,y-w*.5);ctx.scale(w/360,w/360);ctx.fillStyle=c;ctx.fill(logo,'evenodd');ctx.restore();
 }
+const appleWebKit=globalThis.CSS?.supports?.('font','-apple-system-body');
 // WebKit can reuse different kerning metrics between the coin and
 // return frames. Match the live animation across seeks, leaving the
 // rest of the type, including its explicit tracking, untouched.
-const appleText=globalThis.CSS?.supports?.('font','-apple-system-body') && ctx && 'fontKerning' in ctx;
+const appleText=appleWebKit && ctx && 'fontKerning' in ctx;
 function lettering(s,x,y,size,weight,color,space=0,align='center'){
  ctx.save();ctx.fillStyle=color;ctx.font=weight+' '+size+'px Rubik, "PingFang SC","Microsoft YaHei",sans-serif';
  ctx.textAlign=align;ctx.textBaseline='middle';
@@ -2188,7 +2189,10 @@ async function preparePrint(signal,inventory) {
   for (let attempt=0;attempt<2 && !signal.aborted;attempt++) {
     try {
       if (!attempt && split) {
-        const bitmap=canDecodeBitmap();
+        // WebKit can keep separate caches for fetch and CSS images even
+        // at the same immutable URL. Keep the opening, receipt and page
+        // in its image cache. Other engines can retire each bitmap early.
+        const bitmap=!appleWebKit && canDecodeBitmap();
         const requests=[art,rare].map((path,i)=>
           needed.some(id=>Number(id>=4)===i)?read('../'+path.slice(2),bitmap):null);
         try{return await Promise.all(requests)}
