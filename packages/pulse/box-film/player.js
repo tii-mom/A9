@@ -2071,6 +2071,11 @@ async function prepareCase(signal) {
   for(const id of atlas.keys())if(id!==tier){releaseCase(atlas[id]);delete atlas[id]}
   if(atlas[tier]?.complete && !decodedCases.has(atlas[tier]))delete atlas[tier];
   const sheet=loadAtlas(tier);
+  const decoding=decodeAtlas(sheet);
+  // Start the fetch now, but arm its fallback once the initiating task
+  // returns. Synchronous AudioContext startup can occupy most of the
+  // deadline while the browser cannot deliver the fetch or blob callbacks.
+  if (sheet.url) await Promise.resolve();
   // Only promote an image after decoding. WebP dimensions can arrive
   // long before its pixels, even when the transfer ultimately fails.
   let timer;
@@ -2087,7 +2092,7 @@ async function prepareCase(signal) {
       else fallback();
     },300);
   });
-  try { await Promise.race([decodeAtlas(sheet),still]) }
+  try { await Promise.race([decoding,still]) }
   catch { await reserve() }
   finally { clearTimeout(timer) }
 }
