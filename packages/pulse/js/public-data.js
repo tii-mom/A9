@@ -189,16 +189,38 @@ async function read(path, signal) {
     method: 'GET', mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     cache: 'no-store', headers: { Accept: 'application/json' }, signal,
   });
+  if (!response.redirected && (response.status===429 || response.status===503 && response.headers.has('retry-after'))) {
+    // The other endpoint can still be pending when the page is hidden.
+    if (typeof document!=='undefined') (document[Symbol.for('a9.pulse.retry')] ??= []).push([response.headers.get('retry-after'),Date.now()]);
+  }
   if (!response.ok || response.redirected) return {failure:response};
   return { body: await response.json(), receivedAt: Date.now() };
 }
 
 function retryDelay(response) {
-  const value = response.headers.get('retry-after')?.trim();
+  return delayFrom(response.headers.get('retry-after'),Date.now());
+}
+
+function delayFrom(header,at) {
+  const value = header?.trim();
   if (value && /^\d+$/.test(value) && Number.isSafeInteger(Number(value)*1000)) return Number(value)*1000;
   const date = new Date(value);
-  if (Number.isFinite(date.getTime()) && date.toUTCString() === value) return Math.max(0,date.getTime()-Date.now());
+  if (Number.isFinite(date.getTime()) && date.toUTCString() === value) return Math.max(0,date.getTime()-at);
   return 15000;
+}
+
+// An aborted pair cannot supply a snapshot. Its server-directed cooldown
+// still applies to subsequent public reads in this document, including resume.
+export function takeRetryDeadline() {
+  const key=Symbol.for('a9.pulse.retry');
+  const hints=document[key];
+  if (!hints) return 0;
+  const early=document[Symbol.for('a9.pulse.early')];
+  if (early && performance.now()-early.started<8000) return 0; // Consume the active pair normally.
+  delete document[key];
+  let until=0;
+  for (const [header,at] of hints) until=Math.max(until,at+delayFrom(header,at));
+  return until;
 }
 
 function unpack({body, receivedAt}) {

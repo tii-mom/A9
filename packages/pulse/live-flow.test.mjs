@@ -92,7 +92,7 @@ async function fixture(t, surface, network = 'testnet') {
       const headers = await req.allHeaders();
       if (url.search || headers.cookie || headers.authorization || headers.referer) return block(route);
       state.reads.push(path);
-      if (state.fail === path) return route.fulfill({ status:state.retryAfter ? 429 : 503,
+      if (state.fail === path) return route.fulfill({ status:state.status ?? (state.retryAfter ? 429 : 503),
         headers:state.retryAfter ? {'retry-after':state.retryAfter} : {}, json:{ ok:false } });
       const json = { ok:true, data:state.responses[path], ts:state.responses['/api/config'].syncedAt };
       if (path === '/api/rounds' && state.holdNext) {
@@ -1016,6 +1016,45 @@ test('503 on initial public GET retries at 1.5/3.5/7.5s, jitters, recovers and r
   await visible('.status[data-round="4"]');
   assert.equal(await find('[data-read-retry]').count(),0);
 });
+
+for (const [surface,launch,code] of [['mini',true,429],['web',false,503]]) {
+  test(surface+': partial public cooldown survives cancelling the other read',async t=>{
+    const {page,state,open,visible,find}=await fixture(t,surface,'mainnet');
+    if (!launch) {
+      await open('#/round');
+      await visible('#timer');
+    }
+    const held=state.holdNext=Promise.withResolvers();
+    state.fail='/api/config';
+    state.retryAfter='20';
+    state.status=code;
+    const received=page.waitForResponse(r=>r.url().endsWith('/api/config') && r.status()===code);
+    if (launch) await open('#/round');
+    else await page.clock.fastForward(8000);
+    const finish=await held.promise;
+    await (await received).finished();
+    const count=launch ? 2 : 4;
+    assert.equal(state.reads.length,count);
+    const toggle=hidden=>page.evaluate(hidden=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value:hidden});
+      document.dispatchEvent(new Event('visibilitychange'));
+    },hidden);
+    await page.clock.fastForward(1200);
+    await toggle(true);
+    await finish();
+    delete state.fail;
+    await page.clock.fastForward(8800);
+    await toggle(false);
+    state.responses=snapshot(initial+(launch?0:8000)+20000,'mainnet',3);
+    await page.clock.fastForward(9999);
+    await visible('#app [data-action=refresh]');
+    assert.equal(state.reads.length,count,'no early pair');
+    assert.equal(await find('#timer').count(),0);
+    await page.clock.fastForward(1);
+    await visible('.status[data-round="3"]');
+    assert.equal(state.reads.length,count+2);
+  });
+}
 
 test('429 survives manual retry, background and foreground, with no hidden public polling',async t=>{
   const {page,state,open,visible,click,find}=await fixture(t,'mini','mainnet');

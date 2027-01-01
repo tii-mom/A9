@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadPublicData, samePublicRows } from './js/public-data.js';
+import { loadPublicData, samePublicRows, takeRetryDeadline } from './js/public-data.js';
 import { buildV15ConfigPayload, mapV15RoundDetail } from '../../backend/src/v15-indexer.mjs';
 import { CHEST_MALL_CATALOG } from '../../backend/src/chest-engine.mjs';
 import { createApiRouter } from '../../backend/src/api.mjs';
@@ -458,6 +458,22 @@ test('startup must revalidate the pair at consumption time, including network an
       assert.equal(globalThis.fetch.mock.callCount(), 2);
     });
   }
+});
+
+test('interrupted early reads retain the longest deadline but no previous snapshot',async t=>{
+  const {start,page}=await pageFixture(t);
+  globalThis.fetch.mock.mockImplementation(async path=>path==='/api/config'
+    ? new Response(null,{status:429,headers:{'retry-after':'27'}})
+    : new Response(null,{status:503,headers:{'retry-after':new Date(ms+45000).toUTCString()}}));
+  start();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(takeRetryDeadline(),0,'an intact early pair still goes through normal validation');
+  page.hidden=true;
+  page.dispatchEvent(new Event('visibilitychange'));
+  Date.now.mock.mockImplementation(()=>ms+18000);
+  page.hidden=false;
+  assert.equal(takeRetryDeadline(),ms+45000);
+  assert.equal(takeRetryDeadline(),0,'the handoff cannot extend the cooldown');
 });
 
 test('startup and regular reads respect the longest Retry-After, including HTTP dates and mixed failures',async t=>{

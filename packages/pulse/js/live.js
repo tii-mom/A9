@@ -2,7 +2,7 @@ import {experience} from './experience.js';
 import './route-metadata.js';
 import {installFinish} from '../transactions/visual/finish.js';
 import {installGuide} from './install.js';
-import {loadPublicData,samePublicRows} from './public-data.js';
+import {loadPublicData,samePublicRows,takeRetryDeadline} from './public-data.js';
 import {a9Line, a9Markup, scale, usd} from './money.js';
 import {bindSheet, captureNavigation, enterView, cardFace, icon, paperLink, paperPath, policyLinks, questHeading, ticketArt} from './primitives.js';
 import {roundGuide} from './round-guide.js';
@@ -617,6 +617,7 @@ async function refresh(reset = false, manual = false) {
   if (pending && !pending.signal.aborted) return;
   clearTimeout(nextRead);
   // Manual retries and foreground resumes must also respect Retry-After.
+  retryUntil = Math.max(retryUntil,takeRetryDeadline());
   const cooldown = retryUntil - Date.now();
   if (cooldown > 0) {
     if (!data && !onTeam) clear('RATE_LIMITED');

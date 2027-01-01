@@ -114,33 +114,65 @@ export function supplyPanel(host,t) {
   const panel=document.createElement('section');
   panel.className='supply';
   host.append(panel);
-  let timer,visible=false,reading=false,closed=false;
+  const modal=host.closest('dialog');
+  let timer,visible=false,reading=false,closed=false,painted,expires;
+  const current=()=>!closed && panel.isConnected && (!modal || modal.open);
   const low=p=>p.availableCount<=p.maxSupply/10;
   const badge=p=>low(p) ?
     '<em>'+ (p.availableCount ? t('余量 ≤ 10%','≤ 10% left') : t('暂无余量','None available'))+'</em>' : '';
   async function refresh(){
-    if(closed || reading || !visible || !panel.isConnected || document.hidden)return;
+    if(!current())return dispose();
+    // Timers can be suspended across a lock. Check the displayed snapshot's
+    // own deadline before using a cache another panel may already have renewed.
+    if(painted && Date.now()>=expires){
+      clearTimeout(timer);
+      panel.replaceChildren();
+      painted=null;
+    }
+    if(reading || !visible || document.hidden ||
+        (painted && painted===snapshot && Date.now()<validUntil))return;
     reading=true;
     const data=await readPools();
     reading=false;
-    if(closed || !panel.isConnected)return;
-    if(!data?.pools || Date.now()>=validUntil){panel.replaceChildren();return;}
+    if(!current())return dispose();
+    if(!visible || document.hidden || !data?.pools || data!==snapshot || Date.now()>=validUntil)return;
     clearTimeout(timer);
+    painted=data;
+    expires=validUntil;
     panel.innerHTML='<header><strong>'+t('首批可交易卡','Batch 1 · Tradable cards')+'</strong><span>'+
       t('可用 / 上限 · 已扣预留','Available / cap · Excludes reserves')+'</span></header><div>'+
       data.pools.map(p=>'<div'+(low(p)?' class="low"':'')+'><b>'+p.tier+'</b><strong>'+num(p.availableCount)+'</strong><small> / '+num(p.maxSupply)+badge(p)+
         '</small><progress aria-label="'+p.tier+'" max="'+p.maxSupply+'" value="'+p.availableCount+'"></progress></div>').join('')+'</div>';
-    timer=setTimeout(()=>{panel.replaceChildren();void refresh();},Math.max(0,validUntil-Date.now()));
+    schedule();
   }
-  const observer=new IntersectionObserver(([entry])=>{
-    if(!panel.isConnected){observer.disconnect();clearTimeout(timer);return;}
-    visible=entry.isIntersecting;
-    if(visible)void refresh();
-  });
-  observer.observe(panel);
-  host.closest('dialog')?.addEventListener('close',()=>{
+  function schedule(){
+    const remaining=expires-Date.now();
+    if(remaining>0)timer=setTimeout(schedule,remaining);
+    else void refresh();
+  }
+  function check(){
+    // A queued close may belong to the sheet this one replaced.
+    if(!current())dispose();
+  }
+  function dispose(){
+    if(closed)return;
     closed=true;
     observer.disconnect();
+    removal.disconnect();
     clearTimeout(timer);
-  },{once:true});
+    document.removeEventListener('visibilitychange',refresh);
+    modal?.removeEventListener('close',check);
+  }
+  const observer=new IntersectionObserver(entries=>{
+    if(!current())return dispose();
+    visible=entries[entries.length-1].isIntersecting;
+    if(visible)void refresh();
+  });
+  // Replacing a sheet in an open dialog or changing routes need not fire
+  // close or cross an intersection threshold. Watch only the parent chain.
+  const removal=new MutationObserver(check);
+  for(let node=panel.parentNode;node;node=node.parentNode)removal.observe(node,{childList:true});
+  modal?.addEventListener('close',check);
+  document.addEventListener('visibilitychange',refresh);
+  observer.observe(panel);
 }

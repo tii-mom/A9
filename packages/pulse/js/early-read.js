@@ -96,6 +96,10 @@
       method: 'GET', mode: 'same-origin', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
       cache: 'no-store', headers: { Accept: 'application/json' }, signal,
     });
+    if (!response.redirected && (response.status===429 || response.status===503 && response.headers.has('retry-after'))) {
+      // Keep just the server's deadline hint if the pair is interrupted before the module takes it.
+      (document[Symbol.for('a9.pulse.retry')] ??= []).push([response.headers.get('retry-after'),Date.now()]);
+    }
     if (!response.ok || response.redirected) return {failure:response};
     return { body: await response.json(), receivedAt: Date.now() };
   }
