@@ -1,4 +1,5 @@
 // Privileged, read-only projections. Never include in a public API response.
+import {poolSummary} from './finite-pool.mjs';
 import {checkBusiness} from './v175/business.mjs';
 export async function inventorySnapshot(db,network,now,round){
  const queries=[
@@ -6,7 +7,7 @@ export async function inventorySnapshot(db,network,now,round){
   `SELECT * FROM inv_balance ORDER BY seq,pool_key`,
   `SELECT h.batch_id,h.pool_key,CASE WHEN h.owner_type<>'CHEST' THEN h.owner_type
    WHEN h.owner_ref LIKE '%:ref' THEN 'referral' ELSE 'buyer' END channel,
-   CASE WHEN h.owner_type<>'CHEST' THEN 'other'
+   CASE WHEN h.owner_ref LIKE 'f40:%' THEN 'pool' WHEN h.owner_type<>'CHEST' THEN 'other'
    WHEN v.bonus_status='SETTLED' OR o.inbound_tx_hash IS NOT NULL THEN 'paid' ELSE 'pending' END phase,
    sum(h.reserved_count) n FROM quest_card_supply_reservations h
    LEFT JOIN presale_orders o ON o.order_id=CASE WHEN h.owner_ref LIKE '%:ref' THEN substr(h.owner_ref,1,length(h.owner_ref)-4) ELSE h.owner_ref END
@@ -47,7 +48,7 @@ export async function inventorySnapshot(db,network,now,round){
   }
  }
  const errors=await checkBusiness(db,network,true);
- const budget={base:200000000-used.principal,bonus:48000000-used.bonus,approvedBase:(policy?.base??0)-used.principal,
+ const budget={base:(policy?.pool?policy.base:200000000)-used.principal,bonus:(policy?.pool?policy.bonus:48000000)-used.bonus,approvedBase:(policy?.base??0)-used.principal,
   approvedBonus:(policy?.bonus??0)-used.bonus,ledger};
- return {now,round,history,pools,holds,quotas,sealed:sealed.n,delivering:delivering.n,budget,policy,errors,audit,rates,moves};
+ return {...(policy?.pool?{realms:await poolSummary(db)}:{}),now,round,history,pools,holds,quotas,sealed:sealed.n,delivering:delivering.n,budget,policy,errors,audit,rates,moves};
 }

@@ -38,7 +38,9 @@ test('V10 · exact current and historical receipts have matching fast-start MP4s
     assert.ok(bytes.indexOf('moov')>0 && bytes.indexOf('moov')<bytes.indexOf('mdat'));
     assert.ok(bytes.includes('avc1') && bytes.includes('mp4a') && bytes.length<12000000);
   }
-  assert.equal(seen.size,54);
+  assert.equal([...seen].filter(n=>!n.includes('/f40-')).length,54);
+  assert.equal([...seen].filter(n=>n.includes('/f40-')).length,34);
+  assert.equal(seen.size,88);
 });
 
 test('V10 · the next serial never switches orders, duplicates or advances a collected item',()=>{

@@ -1832,7 +1832,11 @@ export default {
           if (!present.has('d1_migrations')) {
             missingMigrations.push('MIGRATION_TRACKING_MISSING');
           } else if (isV175Protocol(env.A9_PROTOCOL_VERSION)) {
-            missingMigrations.push(...await checkStandaloneD1(env.DB, {jointCandidate: env.A9_D1_JOINT_REHEARSAL === '1',businessNetwork:businessNetwork(env),requireV11:env.A9_REALM_EDITION==='v11'}));
+            missingMigrations.push(...await checkStandaloneD1(env.DB, {jointCandidate: env.A9_D1_JOINT_REHEARSAL === '1',businessNetwork:businessNetwork(env),requireV11:['v11','f40'].includes(env.A9_REALM_EDITION)}));
+            if(env.A9_REALM_EDITION==='f40' && (!businessNetwork(env) ||
+              !(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name='0016_f40.sql'").first()) ||
+              !(await env.DB.prepare("SELECT 1 FROM inv_policy WHERE json_extract(body,'$.pool') IS NOT NULL").first())))
+              missingMigrations.push('POOL_NOT_APPROVED');
           } else {
             const migrationRecords = [
               ['0032_reconcile_genesis_card_counts.sql', '0032'],

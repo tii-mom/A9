@@ -1,6 +1,6 @@
 import {realmAttr} from './realm-art.js';
 import {boxOffer} from './box-offer.js';
-import {isBlind,blindCard,blindLabel,blindDescription} from './blind-box.js';
+import {isBlind,blindCard,liveRange,blindLabel,blindDescription} from './blind-box.js';
 import { icon } from './primitives.js';
 import { raw,a9Line,a9Display } from './money.js';
 
@@ -118,7 +118,7 @@ export function buySummary(sku,t,config,total=sku.totalPayNano,received=sku.base
       <small>${t('钱包网络费另计','Wallet network fee extra')}</small>
     </div></div>
     ${blind?`<div class="buy-line"><span>${t('单个保底 · 最高','Per realm · Min / max')}</span>
-      <strong>${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} A9</strong></div>
+      <strong>${raw(liveRange(sku)[0])} – ${raw(liveRange(sku)[1])} A9</strong></div>
     <div class="buy-line"><span>${t('冲关卡','Cards')}</span><strong>${blindLabel(sku,t)}</strong></div>
     <p>${notice}</p>`:`<div class="buy-line"><span>${t('钱包实收','To wallet')}</span>
       <strong title="${html(amount.exact)}">${html(amount.text)} A9</strong></div>

@@ -1,3 +1,4 @@
+import {POOL_SKUS} from './paid-chest-rewards.mjs';
 // A9 Protocol v17.3 — Zero-contract Chest Mall hot-wallet order, payout & refund engine.
 //
 // Core rules: 6 fixed integer Chest Mall SKUs (0.99–500 GRAM), +0.06 GRAM single delivery gas,
@@ -556,7 +557,7 @@ export class PresaleEngine {
     minOrderTon = 5n,
     maxOrderTon = 500n,
     defaultQuotaTon = null,
-    totalCapA9Raw = 200_000_000n * A9_RAW,
+    totalCapA9Raw,
     open = false,
     bronzeLaunchOnly = false,
     chestRewardVersion: rewardVersion = FIXED_CHEST_VERSION, realmEdition,
@@ -603,7 +604,7 @@ export class PresaleEngine {
     this.defaultQuotaNano = (defaultQuotaTon === null || defaultQuotaTon === undefined || defaultQuotaTon === '' || defaultQuotaTon === 'unlimited' || Number(defaultQuotaTon) === 0)
       ? null
       : toUnits(defaultQuotaTon, 'defaultQuotaTon');
-    this.totalCapA9Raw = BigInt(totalCapA9Raw);
+    this.totalCapA9Raw = BigInt(totalCapA9Raw ?? (realmEdition==='f40'?370_000_000n:200_000_000n)*A9_RAW);
     this.open = Boolean(open);
     this.bronzeLaunchOnly = Boolean(bronzeLaunchOnly);
     this.promoEngine = promoEngine;
@@ -690,7 +691,7 @@ export class PresaleEngine {
     walletAddress,
     tonAmount,
     nowSec = Math.floor(Date.now() / 1000),
-    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false, directSession = null, guardOrdinary = false, quantity } = {},
+    { referrerId = null, tgUserId = null, skuId = null, openMode = 'INSTANT', inventorySnapshot = null, idempotencyKey = null, direct = false, directSession = null, guardOrdinary = false, quantity, poolRevision } = {},
   ) {
     if (!walletAddress) throw new PresaleError('BAD_WALLET', 'walletAddress required');
     if (!this.open) throw new PresaleError('PRESALE_CLOSED', 'presale is closed');
@@ -829,6 +830,11 @@ export class PresaleEngine {
     };
     if (quantity !== undefined) order.quantity = quantity;
     order.direct = direct;
+    if(POOL_SKUS.includes(order.skuId)){
+      if(!this.repo.sealOnce||!Number.isSafeInteger(poolRevision)||poolRevision<0)
+        throw new PresaleError('POOL_CHANGED','请刷新奖池后重新确认',409);
+      order.poolRevision=poolRevision;
+    }
     try { order.checkoutQuoteJson = makeCheckoutQuote(order, this); }
     catch { throw new PresaleError('INVALID_CHECKOUT_QUOTE', '订单报价暂不可用，请稍后重试', 503); }
     const reservation = {
@@ -879,6 +885,7 @@ export class PresaleEngine {
       if (!outcome?.ok) {
         const replay = await existingOrder();
         if (replay) return replay;
+        if (outcome?.code === 'POOL_CHANGED') throw new PresaleError(outcome.code,outcome.message,409);
         if (outcome?.code === 'PAYOUT_RUNNER_OFFLINE') throw new PresaleError(outcome.code,'秘境发货服务尚未就绪',503);
         if (outcome?.code === 'CHECKOUT_CHANNEL_CLOSED') throw new PresaleError(outcome.code,'Direct checkout unavailable');
         if (outcome?.code === 'DIRECT_ORDER_UNRESOLVED') throw new PresaleError(outcome.code,'Check previous order');
@@ -1508,7 +1515,7 @@ export class PresaleEngine {
           continue;
         }
         const generate=()=>Array.from({length:Number(count)},()=>blindRewardAt(matchedSku,blindTicket(this.randomFn)));
-        const draws=quantity&&this.repo.sealOnce?await this.repo.sealOnce(o.orderId,matchedSku,generate):generate();
+        const draws=quantity&&this.repo.sealOnce?await this.repo.sealOnce(o.orderId,matchedSku,generate,Number(count),this.randomFn):generate();
         if(!Array.isArray(draws)||draws.length!==Number(count)||draws.some(row=>!row))throw Error('INVENTORY_SEAL_REVIEW');
         if (quantity) boxRewards = draws;
         bonusA9Raw = draws.reduce((sum, row) => sum + BigInt(row.a9Raw), 0n) - baseA9Raw;

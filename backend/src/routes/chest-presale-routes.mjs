@@ -1,3 +1,4 @@
+import {POOL_SKUS} from '../paid-chest-rewards.mjs';
 import { checkoutPolicy } from '../v175/checkout.mjs';
 import { REALM_S53_SKUS, hasRewardIds, SINGULARITY_SKU } from '../paid-chest-rewards.mjs';
 import { protectOrdinary } from '../ordinary-checkout-guard.mjs';
@@ -126,7 +127,7 @@ export async function handleChestPresaleRoutes(ctx) {
     const idempotencyKey = extractHeader(headers, 'x-idempotency-key') || null;
     if (direct && (identity.purpose !== 'cookie' || !identity.sessionHash || !/^[A-Za-z0-9._:-]{8,128}$/.test(idempotencyKey || '') || !skuId || openMode !== 'INSTANT' ||
         (Object.hasOwn(body,'recoverOnly') && body.recoverOnly!==true) ||
-        Object.keys(body).some(k=>!['walletAddress','skuId','openMode','referrerId','recoverOnly','quantity'].includes(k))))
+        Object.keys(body).some(k=>!['walletAddress','skuId','openMode','referrerId','recoverOnly','quantity','poolRevision'].includes(k))))
       return err('INVALID_DIRECT_INTENT','Invalid purchase attempt',400);
     const ref = await resolveReferrer(body?.referrerId, identity.network);
     const previousRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
@@ -168,7 +169,7 @@ export async function handleChestPresaleRoutes(ctx) {
       const minGramNano = BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000');
       const hb = await checkRunnerHeartbeatGate(['presale', 'payout_daemon', 'daemon'], env, runnerHeartbeatReader, nowSec, {
         flow: 'presale',
-        blindBox: Boolean(matchedSku?.blindRewards), prism:matchedSku?.skuId===SINGULARITY_SKU, realms:hasRewardIds(matchedSku?.skuId), v11:REALM_S53_SKUS.includes(matchedSku?.skuId), vault: quantity !== undefined,
+        blindBox: Boolean(matchedSku?.blindRewards), prism:matchedSku?.skuId===SINGULARITY_SKU, realms:hasRewardIds(matchedSku?.skuId), finite:POOL_SKUS.includes(matchedSku?.skuId), v11:REALM_S53_SKUS.includes(matchedSku?.skuId), vault: quantity !== undefined,
         requiredA9Raw: reqA9Raw,
         minGramNano,
       });
@@ -179,7 +180,7 @@ export async function handleChestPresaleRoutes(ctx) {
     }
     if (socialStore && ref) await socialStore.bindReferral(walletAddress, ref, nowSec);
     const effectiveRef = socialStore ? await resolveReferrer(await socialStore.getReferrer(walletAddress), identity.network) : null;
-    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, quantity, inventorySnapshot, idempotencyKey, direct, directSession: identity.sessionHash, guardOrdinary: !direct && protectOrdinary(env) }));
+    return ok(await presaleEngine.createOrderIntent(walletAddress, amount ?? null, nowSec, { referrerId: effectiveRef, tgUserId: identity.accountId, skuId, openMode, quantity, poolRevision:body?.poolRevision, inventorySnapshot, idempotencyKey, direct, directSession: identity.sessionHash, guardOrdinary: !direct && protectOrdinary(env) }));
   }
 
   // 自助取消本人未付款订单（需钱包会话）；已入账或已过期订单拒绝。

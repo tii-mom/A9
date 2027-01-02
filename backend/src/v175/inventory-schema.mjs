@@ -1,8 +1,10 @@
-import {BLIND_CHEST_HISTORY,vaultCardSlots} from '../paid-chest-rewards.mjs';
+import {V11_HISTORY,BLIND_CHEST_HISTORY,vaultCardSlots} from '../paid-chest-rewards.mjs';
 export const inventoryName='0015_inventory.sql';
 export const genesis=[300000,50000,10000,800,80];
-const rewards=BLIND_CHEST_HISTORY.flatMap(pack=>pack.blindRewards.map(row=>
+export const rewardSlots=list=>list.flatMap(pack=>pack.blindRewards.map(row=>
  [pack.skuId,row.a9Raw,row.rewardId??0,vaultCardSlots(pack.skuId),row.cards.flatMap(c=>Array(c.count).fill(c.tier))]));
+const rewards=rewardSlots(V11_HISTORY);
+export const allSlots=rewardSlots(BLIND_CHEST_HISTORY);
 const oldJoin="LEFT JOIN quest_card_supply_reservations z ON z.batch_id='batch_1'";
 const newJoin="LEFT JOIN inv_order_totals z ON 1=1";
 export function upgradeAudit(sql){

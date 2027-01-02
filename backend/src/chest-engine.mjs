@@ -18,7 +18,7 @@
 
 import { parseDecimalUnits, formatUnits } from './money.mjs';
 import { addressKey } from './ton-address.mjs';
-import { fixedChestDetails, REALM_S53_TIERS, BLIND_CHEST_TIERS, BLIND_CHEST_HISTORY, BLIND_CHEST_VERSION, FIXED_CHEST_VERSION } from './paid-chest-rewards.mjs';
+import { fixedChestDetails, POOL_TIERS, REALM_S53_TIERS, BLIND_CHEST_TIERS, BLIND_CHEST_HISTORY, BLIND_CHEST_VERSION, FIXED_CHEST_VERSION } from './paid-chest-rewards.mjs';
 import { randomHex } from './auth.mjs';
 import { utcDayFromSec } from './growth-engine.mjs';
 import {
@@ -168,10 +168,12 @@ export const BLIND_CHEST_ARCHIVE = Object.freeze(Object.fromEntries(BLIND_CHEST_
 })));
 export const BLIND_CHEST_CATALOG = Object.freeze(Object.fromEntries(
   BLIND_CHEST_TIERS.map(({skuId})=>[skuId,BLIND_CHEST_ARCHIVE[skuId]])));
+export const POOL_CATALOG=Object.freeze(Object.fromEntries(POOL_TIERS.map(p=>[p.skuId,BLIND_CHEST_ARCHIVE[p.skuId]])));
 export const REALM_S53_CATALOG = Object.freeze(Object.fromEntries(
   REALM_S53_TIERS.map(({skuId})=>[skuId,BLIND_CHEST_ARCHIVE[skuId]])));
 export const ALL_CHEST_CATALOG = Object.freeze({ ...CHEST_MALL_CATALOG, ...BLIND_CHEST_ARCHIVE });
 export function getChestCatalog(version = FIXED_CHEST_VERSION, edition = 'v10') {
+  if (edition==='f40' && version===BLIND_CHEST_VERSION) return POOL_CATALOG;
   if (edition==='v11' && version===BLIND_CHEST_VERSION) return REALM_S53_CATALOG;
   if (edition!=='v10') throw Error('Unsupported realm edition');
   if (version === BLIND_CHEST_VERSION) return BLIND_CHEST_CATALOG;

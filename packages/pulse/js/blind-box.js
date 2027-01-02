@@ -11,17 +11,17 @@ export function boxQuote({priceNano,deliveryFeeNano},quantity) {
 }
 export const boxTerms = t => t('同档每单 1–10 个，发货费只收一次。收款确认后存入金库，每次免费开启 1 个，付款无法撤销。',
   'Buy 1–10 realms of one tier per order with one delivery fee. Stored in your Vault after payment is verified. Open one at a time for free. Sales are final. ');
-export function pickQuantity(t,initial,onChange) {
+export function pickQuantity(t,initial,onChange,max=10) {
   const picker=document.createElement('fieldset');
   picker.className='box-pick';
   const label=document.createElement('legend');
   const limit=document.createElement('span');
-  limit.textContent=t('每单最多 10 个','Max 10 per order');
+  limit.textContent=t('每单最多 '+max+' 个','Max '+max+' per order');
   label.append(t('购买数量','Quantity'),limit);
   picker.append(label);
   let current=initial;
   const select=next=>{
-    if (picker.disabled || !validQuantity(next) || current===next) return;
+    if (picker.disabled || !validQuantity(next) || next>max || current===next) return;
     current=next;
     sync();
     onChange(current);
@@ -42,7 +42,7 @@ export function pickQuantity(t,initial,onChange) {
   const options=amounts.map(n=>step(n));
   picker.onkeydown=event=>{
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat) return;
-    const next={ArrowLeft:current-1,ArrowRight:current+1,Home:1,End:10}[event.key];
+    const next={ArrowLeft:current-1,ArrowRight:current+1,Home:1,End:max}[event.key];
     if (next===undefined) return;
     event.preventDefault();
     select(next);
@@ -51,8 +51,9 @@ export function pickQuantity(t,initial,onChange) {
   function sync() {
     qty.textContent=String(current);
     down.disabled=current===1;
-    up.disabled=current===10;
+    up.disabled=current===max;
     options.forEach((el,i)=>{
+      el.disabled=amounts[i]>max;
       const pressed=String(amounts[i]===current);
       if (el.getAttribute('aria-pressed')!==pressed) el.setAttribute('aria-pressed',pressed);
     });
@@ -109,13 +110,23 @@ export function orderSku(config,id) {
 
 // Count every matching outcome once, even if it contains two of the tier.
 // Retired products keep the odds on the version the buyer purchased.
+export function liveOdds(sku,match){
+  const n=sku.pool.counts.reduce((sum,v,i)=>sum+(match(sku.blindRewards[i],i)?v:0),0);
+  return sku.pool.remaining?Number((100*n/sku.pool.remaining).toFixed(4)):0;
+}
+export function liveRange(sku){
+  const rows=sku.pool?.remaining?sku.blindRewards.filter((r,i)=>sku.pool.counts[i]):null;
+  return rows?[rows[0].a9Raw,rows.at(-1).a9Raw]:[sku.baseA9Raw,sku.maxA9Raw];
+}
 export function tierOdds(sku,tier,minimum=1) {
+  if(sku.pool)return liveOdds(sku,r=>r.cards.some(c=>c.tier===tier&&c.count>=minimum));
   return sku.blindRewards.reduce((sum,r)=>
     sum+(r.cards.some(c=>c.tier===tier && c.count>=minimum)?r.weightBps:0),0)/100;
 }
 
 export function blindLabel(sku,t) {
-  const tier=sku.blindRewards.at(-1).cards.find(c=>c.tier!=='T5').tier;
+  if(sku.pool&&!sku.pool.remaining)return t('已售罄','Sold out');
+  const tier=sku.pool?[...sku.blindRewards.at(-1).cards].reverse().find(c=>c.tier!=='T5').tier:sku.blindRewards.at(-1).cards.find(c=>c.tier!=='T5').tier;
   const odds=tierOdds(sku,tier);
   const top=tierOdds(sku,'T5');
   const base=odds===100 ? t('保底 '+tier,'1+ '+tier) : t(odds+'% 开出 '+tier,odds+'% for '+tier);
@@ -126,7 +137,7 @@ export function blindDescription(sku,t) {
   const price=sku.priceNano==null?sku.priceGram:raw(sku.priceNano);
   const total=sku.totalPayNano==null?sku.totalPayGram:raw(sku.totalPayNano);
   return [t(sku.zh,sku.en),t('单价 ','Unit price ')+price+' GRAM',
-    t('保底 ','Min ')+raw(sku.baseA9Raw)+' A9',t('最高 ','Max ')+raw(sku.maxA9Raw)+' A9',
+    t('保底 ','Min ')+raw(liveRange(sku)[0])+' A9',t('最高 ','Max ')+raw(liveRange(sku)[1])+' A9',
     t('买 1 个应付 ','Total for one ')+total+' GRAM'].join(' · ');
 }
 
@@ -137,6 +148,6 @@ export function blindCard(sku,t) {
     <span class="m-plinth" aria-hidden="true"><span class="m-float"><span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${sku.tier}"></span></span></span>
     <span class="m-sku-info">
       <b>${price} <small>GRAM</small></b>
-      <span class="blind-high">${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} A9</span>
+      <span class="blind-high">${raw(liveRange(sku)[0])} – ${raw(liveRange(sku)[1])} A9</span>
     </span>`;
 }

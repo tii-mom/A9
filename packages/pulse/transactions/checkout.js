@@ -101,6 +101,7 @@ function amountEquals(a, b) {
 // A fresh intent can be retried only when the documented HTTP status and
 // code agree. A timeout, ambiguous reply or replay must keep its recovery key.
 export function stockRejection(error,sku) {
+  if(error.status===409&&error.code==='POOL_CHANGED')return error.code;
   if (error.status===503 && error.code==='CARD_SUPPLY_EXHAUSTED') return 'CHEST_CARD_SHORTAGE';
   if (error.status===400 && error.code==='PROMO_CARD_QUOTA_EXHAUSTED')
     return isBlind(sku)?'BLIND_INVITE_SHORTAGE':'CHEST_CARD_SHORTAGE';

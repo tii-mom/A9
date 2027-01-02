@@ -1,11 +1,11 @@
-import {BLIND_CHEST_TIERS,REALM_S53_TIERS} from './paid-chest-rewards.mjs';
+import {BLIND_CHEST_TIERS,POOL_TIERS,REALM_S53_TIERS} from './paid-chest-rewards.mjs';
 import {gate,protect,N} from './season-pace.mjs';
 export const mode='fresh60';
 export const counts=Object.freeze([0,300000,49988,9999,800,80]);
 export function cardVector(reward){
  return counts.map((_,k)=>reward.cards.filter(c=>c.tier==='T'+k).reduce((a,c)=>a+c.count,0));
 }
-export const limits=new Map([...BLIND_CHEST_TIERS,...REALM_S53_TIERS].map(p=>[p.skuId,counts.map((_,k)=>Math.max(...p.blindRewards.map(g=>cardVector(g)[k])))]));
+export const limits=new Map([...BLIND_CHEST_TIERS,...POOL_TIERS,...REALM_S53_TIERS].map(p=>[p.skuId,counts.map((_,k)=>Math.max(...p.blindRewards.map(g=>cardVector(g)[k])))]));
 export function quoteSeason(t,r,s,q,repeat){
  if(!Number.isSafeInteger(r)||!limits.has(s?.skuId)||!Number.isInteger(q)||q<1||q>10)return 'invalid';
 

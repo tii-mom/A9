@@ -120,10 +120,10 @@ export async function compactStyle(css) {
 // never contain the demo price list, draw routine or order defaults.
 export const publicRewards = {name:'public-blind-rewards',setup(b){
   b.onLoad({filter:/\/backend\/src\/paid-chest-rewards\.mjs$/},async()=>{
-    const {BLIND_CHEST_VERSION,BLIND_CHEST_HISTORY,BLIND_CHEST_TIERS,REALM_S53_SKUS}=await import('../../backend/src/paid-chest-rewards.mjs');
-    const specs=BLIND_CHEST_HISTORY.map(({skuId,tier,zh,en,blindRewards})=>({skuId,tier,zh,en,blindRewards}));
+    const {BLIND_CHEST_VERSION,BLIND_CHEST_HISTORY,BLIND_CHEST_TIERS,POOL_SKUS,REALM_S53_SKUS}=await import('../../backend/src/paid-chest-rewards.mjs');
+    const specs=BLIND_CHEST_HISTORY.map(({skuId,tier,zh,en,blindRewards,lots})=>({skuId,tier,zh,en,blindRewards,lots}));
     return {contents:'export const BLIND_CHEST_VERSION='+JSON.stringify(BLIND_CHEST_VERSION)+
-      ',REALM_S53_SKUS='+JSON.stringify(REALM_S53_SKUS)+
+      ',POOL_SKUS='+JSON.stringify(POOL_SKUS)+',REALM_S53_SKUS='+JSON.stringify(REALM_S53_SKUS)+
       ',BLIND_CHEST_HISTORY='+JSON.stringify(specs)+
       ',BLIND_CHEST_TIERS='+JSON.stringify(BLIND_CHEST_TIERS.map(({skuId})=>({skuId})))+';',loader:'js'};
   });

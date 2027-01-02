@@ -1,7 +1,7 @@
 import {realmAttr} from './realm-art.js';
 // The same order sheet serves the offline demo and both checkout paths.
 // Keep the quantity controls mounted while reading the odds or rules.
-import {blindLabel,tierOdds,cardValue,pickQuantity,boxQuote} from './blind-box.js';
+import {liveRange,liveOdds,blindLabel,tierOdds,cardValue,pickQuantity,boxQuote} from './blind-box.js';
 import {fixedCards} from './public-data.js';
 import {tierBadge,realmCards} from './realm-rewards.js';
 import {raw} from './money.js';
@@ -27,15 +27,17 @@ function fixedComparison(sku,legacySkus) {
 
 export function outcomes(sku,t,legacySkus) {
   const rows=sku.blindRewards;
+  const p=sku.pool;
+  const odds=i=>p?(p.remaining?liveOdds(sku,(_,k)=>k===i)+'%<br><small>'+p.counts[i]+t(' 份',' left')+'</small>':'–'):rows[i].weightBps/100+'%';
   const minimum=rows.map(r=>cardValue(r.cards)).reduce((a,b)=>a<b?a:b);
   const tiers=[...new Set(rows.flatMap(r=>r.cards.map(c=>c.tier)))].sort().reverse();
   const previous=fixedComparison(sku,legacySkus);
   return `<section class="blind-odds">
-    <p>${t('每个秘境独立抽取一行奖励。','One independent draw per realm.')}</p>
+    <p>${p?t('未抽 '+p.remaining+' / '+p.total+' 份。下表为下一抽概率。连购逐个抽，抽中后不放回。','Undrawn '+p.remaining+' / '+p.total+'. Next-draw odds. Bundles draw one at a time without replacement.'):sku.pool===null?t('暂时无法核对余量。以下为期初占比。','Stock unavailable. Initial shares below.'):t('每个秘境独立抽取一行奖励。','One independent draw per realm.')}</p>
     <table aria-label="${t('单个秘境的奖励概率','Odds per realm')}">
       <thead><tr><th scope="col">${t('概率','Odds')}</th><th scope="col" class="realm-currency">${t('实收 A9','Total A9')}</th>
         ${tiers.map(tier=>`<th scope="col" aria-label="${tier} ${t('冲关卡张数','card count')}">${tierBadge(tier)}</th>`).join('')}</tr></thead>
-      <tbody>${rows.map(r=>`<tr${r.cards.some(c=>c.tier==='T5')?' class="has-t5"':''}><td>${r.weightBps/100}%</td><td>${raw(r.a9Raw)}</td>${tiers.map(tier=>{
+      <tbody>${rows.map((r,i)=>`<tr${r.cards.some(c=>c.tier==='T5')?' class="has-t5"':''}><td>${odds(i)}</td><td>${raw(r.a9Raw)}</td>${tiers.map(tier=>{
         const card=r.cards.find(c=>c.tier===tier);
         return card ? `<td class="realm-qty">${card.count}</td>` : '<td class="realm-none">–</td>';
       }).join('')}</tr>`).join('')}</tbody>
@@ -61,7 +63,7 @@ function fusionExample(rows,tiers,t) {
 function rules(sku,t,tiers) {
   const t5=tierOdds(sku,'T5');
   const twins=tierOdds(sku,'T4',2);
-  const withT5=sku.blindRewards.reduce((bps,r)=>bps+(r.cards.some(c=>c.tier==='T4'&&c.count>=2) &&
+  const withT5=sku.pool?liveOdds(sku,r=>r.cards.some(c=>c.tier==='T4'&&c.count>=2)&&r.cards.some(c=>c.tier==='T5')):sku.blindRewards.reduce((bps,r)=>bps+(r.cards.some(c=>c.tier==='T4'&&c.count>=2) &&
     r.cards.some(c=>c.tier==='T5') ? r.weightBps : 0),0)/100;
   const limit=raw(cardValue([{tier:'T5',count:1}]));
   const drop=t5
@@ -93,7 +95,7 @@ function rules(sku,t,tiers) {
       ${ruleItem(t('冲关卡奖励','Card rewards'),blindLabel(sku,t),
         `<p>${twins?t(twins+'% 开出至少 2 张 T4。',twins+'% give at least two T4s. '):''}${drop}
         ${withT5?t('同时获得双 T4 和 T5 的概率为 '+withT5+'%，已计入上述概率。',withT5+'% give both. This is included in both rates.'):''}</p>`+
-        (known&&twins?fusionExample(sku.blindRewards,tiers,t):''))}
+        (known&&twins&&!sku.pool?fusionExample(sku.blindRewards,tiers,t):''))}
     </div>
   </div>`;
 }
@@ -124,10 +126,12 @@ export function addInviteTab(modal,t,sku) {
 export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',recipient='',alert='',legacySkus}={}) {
   const tabs=[['buy',t('概览','Overview')],['odds',t('概率','Odds')],['rules',t('规则','Rules')]];
   if (billing) tabs.push(['bill',t('付款','Payment')]);
+  const p=sku.pool;
+  const stock=p?(p.active?p.available?t('可订 '+p.available+' / '+p.total,'Available '+p.available+' / '+p.total):p.remaining?t('待付款占满','Fully reserved'):t('已售罄','Sold out'):t('暂停销售','Paused')):t('暂未开放','Unavailable');
   const main=`${alert}<div class="bo-hero buy-total" data-metal="${sku.tier}">
       <div class="bo-range">
         <span>${t('单个奖励范围','Rewards per realm')}</span>
-        <b>${raw(sku.baseA9Raw)} – ${raw(sku.maxA9Raw)} <small>A9</small></b>
+        <b>${raw(liveRange(sku)[0])} – ${raw(liveRange(sku)[1])} <small>A9</small></b>
         <span class="bo-unit">${raw(sku.priceNano)} GRAM${t(' / 个',' each')}</span>
       </div>
       <span class="bo-art"><span class="m-chest-art"${realmAttr(sku.skuId)} data-metal="${sku.tier}" aria-hidden="true"></span></span>
@@ -139,6 +143,7 @@ export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',
         ${recipient}
       </div>
       <div class="bo-note">${icon('vault',16)}<span>${demo?t('存入金库，每次免费开 1 个。模拟免网络费。','Sent to your Vault. Open one at a time for free. No demo network fee.'):t('收款后入库，逐个免费开。付款不可撤销。','Stored on payment. Free to open one by one. Sales are final.')}</span></div>
+      ${sku.pool!==undefined?`<div class="bo-note"><span>${stock} · ${t('首期含 A9 和冲关卡，第二期起仅含冲关卡。确认收款后随机抽取，结算前概率可能变化。','First edition includes A9 and cards. Later editions contain cards only. Drawn on verified payment. Odds can change before settlement.')}</span></div>`:''}
       ${notice}
       ${action}
     </div>`;
@@ -191,6 +196,8 @@ export function bindBoxQuote(modal,t,pricing,initial,onChange) {
   const line=cost.querySelector('.bo-price');
   const unit=raw(pricing.priceNano);
   const due=modal.querySelector('.bo-due');
+  const max=Math.min(pricing.available??10,10);
+  initial=Math.min(initial,max);
   let quantity=initial;
   function update(value) {
     quantity=value;
@@ -204,7 +211,7 @@ export function bindBoxQuote(modal,t,pricing,initial,onChange) {
     }
     onChange(quote,value);
   }
-  const picker=pickQuantity(t,initial,update);
+  const picker=pickQuantity(t,initial,update,max);
   cost.prepend(picker);
   update(initial);
   return {get quantity(){return quantity;},lock(value){picker.disabled=value;}};

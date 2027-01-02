@@ -36,6 +36,8 @@ export function failureNotice(error, t) {
     case 'SOLD_OUT':
     case 'EXCEEDS_POOL':
       return t('本档 A9 可用额度不足，暂不可下单。','Not enough A9. Orders paused for this tier.');
+    case 'POOL_CHANGED':
+      return t('奖池已变化，请刷新并重新核对剩余概率。','Stock changed. Refresh and review the remaining odds.');
     case 'QUOTE_CHANGED':
       return t('价格、费用或收款方有变，请重新查看订单。','Price, fee or recipient changed. Review the order.');
     case 'CHECKOUT_CHANNEL_CLOSED':

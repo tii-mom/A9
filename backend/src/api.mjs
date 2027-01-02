@@ -1,3 +1,5 @@
+import {poolSummary} from './finite-pool.mjs';
+import {POOL_SKUS} from './paid-chest-rewards.mjs';
 import {approveT9,t9Entry,myStarter} from './t9-consent.mjs';
 import {handleT9Reward} from './routes/t9-reward.mjs';
 import { REALM_S53_SKUS, BLIND_CHEST_TIERS, hasRewardIds, SINGULARITY_SKU } from './paid-chest-rewards.mjs';
@@ -371,7 +373,7 @@ function resolveTicketRoundRange(query = {}, stateStore = null) {
   return { fromRound, toRound, currentRoundId, roundIds };
 }
 
-async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n, hardStopA9Raw = null, blindBox = false, vault = false, prism = false, realms = false, v11 = false } = {}) {
+async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSec, { flow = null, requiredA9Raw = 0n, minGramNano = 100_000_000n, hardStopA9Raw = null, blindBox = false, vault = false, prism = false, realms = false, finite = false, v11 = false } = {}) {
   if (env?.A9_REQUIRE_RUNNER_HEARTBEAT !== '1') return { ok: true };
   if (typeof runnerHeartbeatReader !== 'function') {
     return { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'runner heartbeat reader unavailable' };
@@ -402,7 +404,7 @@ async function checkRunnerHeartbeatGate(roles, env, runnerHeartbeatReader, nowSe
     let stop = check.reason === 'STATUS_NOT_OK'
       ? { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: 'payout runner reported a non-ok status' }
       : null;
-    if (blindBox && expectedNetwork === 'mainnet' && (meta?.blindBoxV3 !== true || (v11 && meta?.realmRewardsV11 !== true) || (realms && meta?.realmRewardsV10 !== true) || ((prism || realms) && meta?.singularityT5 !== true) || (vault && meta?.blindBoxVaultV1 !== true))) {
+    if (blindBox && expectedNetwork === 'mainnet' && (meta?.blindBoxV3 !== true || (finite && meta?.realmF40 !== true) || (v11 && meta?.realmRewardsV11 !== true) || (realms && meta?.realmRewardsV10 !== true) || ((prism || realms) && meta?.singularityT5 !== true) || (vault && meta?.blindBoxVaultV1 !== true))) {
       stop = { ok: false, code: 'PAYOUT_RUNNER_OFFLINE', reason: '秘境发货服务尚未就绪' };
     } else if (inv?.ok === false) {
       const low = ['LOW_GRAM_GAS', 'LOW_A9_INVENTORY', 'LOW_INVENTORY', 'A9_BELOW_MIN_THRESHOLD', 'GRAM_BELOW_MIN_THRESHOLD'].includes(inv.reason);
@@ -716,7 +718,7 @@ export function createApiRouter({
       }
       const health = await checkRunnerHeartbeatGate(['payout_daemon'], env, runnerHeartbeatReader, nowSec, {
         flow: 'presale',
-        blindBox, prism:body?.skuId===SINGULARITY_SKU, realms:hasRewardIds(body?.skuId), v11:REALM_S53_SKUS.includes(body?.skuId), vault: blindBox && body?.quantity !== undefined, requiredA9Raw,
+        blindBox, prism:body?.skuId===SINGULARITY_SKU, realms:hasRewardIds(body?.skuId), finite:POOL_SKUS.includes(body?.skuId), v11:REALM_S53_SKUS.includes(body?.skuId), vault: blindBox && body?.quantity !== undefined, requiredA9Raw,
         minGramNano: BigInt(env.A9_HOT_WALLET_MIN_GRAM_NANO || '100000000'),
         hardStopA9Raw: hardStop.value,
       });
@@ -944,7 +946,12 @@ export function createApiRouter({
         }
         const bronzeLaunchOnly = env.A9_BRONZE_LAUNCH_ONLY === '1' || presaleEngine?.bronzeLaunchOnly === true;
         const activeCatalog = presaleEngine?.catalog ?? getChestCatalog(env.A9_CHEST_REWARD_VERSION,env.A9_REALM_EDITION);
-        const activeSkus = Object.values(activeCatalog);
+        const finite=POOL_SKUS.includes(Object.keys(activeCatalog)[0]);
+        let live;
+        if(finite&&dbHandle){
+          try{live=await poolSummary(dbHandle)}catch{ /* unavailable inventory must not disrupt old receipt lookup */ }
+        }
+        const activeSkus = Object.values(activeCatalog).map(s=>finite?{...s,pool:live?.[s.skuId]??null}:s);
         const blind = Boolean(activeSkus[0].blindRewards);
         const allowedSkus = bronzeLaunchOnly ? [activeSkus[0].skuId] : Object.keys(activeCatalog);
         if (env.A9_PROTOCOL_VERSION === 'v17.5') base.checkoutChannels = checkoutPolicy(env);
@@ -1026,8 +1033,8 @@ export function createApiRouter({
           ...(blind ? { realmSkus: configSkus } : {}),
           // Retired products are for receipts and recovery only, even after a rollback.
           ...(blind ? { maxQuantity:10, feePerOrder:true, storeInVault:true,
-            chestRewardVersion: activeSkus[0].chestRewardVersion, legacySkus: [...CHEST_MALL_CATALOG_LIST, ...Object.values(BLIND_CHEST_ARCHIVE).filter(old=>!activeSkus.some(s=>s.skuId===old.skuId))] }
-            : env.A9_CHEST_REWARD_VERSION ? { legacySkus: Object.values(BLIND_CHEST_ARCHIVE) } : {}),
+            chestRewardVersion: activeSkus[0].chestRewardVersion, legacySkus: [...CHEST_MALL_CATALOG_LIST, ...Object.values(BLIND_CHEST_ARCHIVE).filter(old=>!POOL_SKUS.includes(old.skuId)&&!activeSkus.some(s=>s.skuId===old.skuId))] }
+            : env.A9_CHEST_REWARD_VERSION ? { legacySkus: Object.values(BLIND_CHEST_ARCHIVE).filter(s=>!POOL_SKUS.includes(s.skuId)) } : {}),
           deliveryFeeGram: nanoToGramText(configDeliveryFeeNano) ?? CHEST_DELIVERY_GAS_GRAM,
           deliveryFeeNano: configDeliveryFeeNano,
           refundFeeGram: nanoToGramText(configRefundFeeNano) ?? CHEST_REFUND_GAS_GRAM,

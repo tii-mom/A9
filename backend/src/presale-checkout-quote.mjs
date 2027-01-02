@@ -1,3 +1,4 @@
+import {POOL_SKUS} from './paid-chest-rewards.mjs';
 import { addressKey, parseTonAddress, normalizeTonAddress } from './ton-address.mjs';
 import { parseDecimalUnits } from './money.mjs';
 import { hasRewardIds, BLIND_CHEST_VERSION, blindChestSpec, FIXED_CHEST_VERSION, LEGACY_CHEST_VERSION } from './paid-chest-rewards.mjs';
@@ -10,6 +11,7 @@ const DIRECT_VERSION = 3;
 // and v1-only checkout readers must not accept a v2 order.
 export function chestRewardVersion(quote) {
   const spec = blindChestSpec(quote?.skuId);
+  if(POOL_SKUS.includes(quote?.skuId)&&(!Number.isSafeInteger(quote.poolRevision)||quote.poolRevision<0))return null;
   if (hasRewardIds(quote?.skuId) && !Object.hasOwn(quote,'quantity')) return null;
   if (quote && Object.hasOwn(quote,'quantity') &&
       (!spec || !Number.isInteger(quote.quantity) || quote.quantity < 1 || quote.quantity > 10 ||
@@ -64,6 +66,7 @@ export function makeCheckoutQuote(order, { network, jettonMasterAddress, saleWal
     ...(order.direct ? {version:DIRECT_VERSION,entry:'direct-v1'} : {version:VERSION}),
     chestRewardVersion: spec ? BLIND_CHEST_VERSION : FIXED_CHEST_VERSION,
     ...(spec ? { maxBoostA9Raw: String((parseDecimalUnits(spec.maxA9) - parseDecimalUnits(spec.baseA9)) * BigInt(order.quantity ?? 1)) } : {}),
+    ...(order.poolRevision!==undefined?{poolRevision:order.poolRevision}:{}),
     ...(order.quantity !== undefined ? {quantity:order.quantity} : {}),
     policy: REFUND_POLICY,
     ...identity(order),

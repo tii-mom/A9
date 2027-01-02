@@ -833,7 +833,7 @@ export function createPayoutDaemon({
         directHot: addressKey(presaleEngine.hotWalletAddress),
         directMaster: addressKey(presaleEngine.jettonMasterAddress),
         // The Direct payment protocol and the reward format version are independent.
-        blindBoxV3: true, blindBoxVaultV1: true, singularityT5: true, realmRewardsV10: true, realmRewardsV11: true,
+        blindBoxV3: true, blindBoxVaultV1: true, singularityT5: true, realmRewardsV10: true, realmRewardsV11: true, realmF40: true,
         directV3,
         ...(Number.isSafeInteger(checkoutLeaseEpoch) && checkoutLeaseEpoch>0
           ? {checkoutRunnerVersion:'a9-v175-r4-lease-v1',checkoutLeaseEpoch} : {}),

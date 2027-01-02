@@ -54,7 +54,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
         t.diagnostic(surface+' logout confirmed by HTTP response and database');
       }
       let shelfReads=0, openRequests=0;
-      let phase,reads=0,singles=0,balances=0,sessions=0,proofs=0,reconnects=0;
+      let phase,publicAge=0,reads=0,singles=0,balances=0,sessions=0,proofs=0,reconnects=0;
       const captured=new Map();
       let firstMarker;
       async function assertNoPrivateStorage(){
@@ -141,6 +141,13 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
             await api.http('https://api.a9.lat'+path+url.search,{method:req.method(),headers,body:req.postData()??undefined});
           if(phase===undefined && read && res.ok) captured.set(urlKey,res.clone());
           let body=await res.text();
+          // Advance the server timestamp on a replay too. The first-round
+          // UI deliberately ignores changes to the device's wall clock.
+          if(pub&&publicAge&&res.ok){
+            const response=JSON.parse(body);
+            if(Number.isSafeInteger(response.ts))response.ts+=publicAge;
+            body=JSON.stringify(response);
+          }
           if(pub && path==='/api/config' && res.ok){
             const {network,contracts}=JSON.parse(body).data;
             firstMarker='a9.first.seen.'+network+'.'+contracts.roundController;
@@ -437,6 +444,7 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
         await visible(true);
         const paused=reads;
         await page.clock.fastForward(10000);
+        publicAge=61000;
         assert.equal(reads,paused);
         await visible(false);
         // Both snapshots show step 2. Wait for the previously expanded receipt
@@ -457,9 +465,10 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
         if (!await compact.evaluate(el=>el.open)) await summary.click();
         await stage(3);
         const completed=reads;
-        // The virtual payment clock has outrun the active round's 15s TTL.
+        // The config and round snapshots have both passed their expiry.
         // No catalog sharing until public data passes verification again.
         assert.equal(await orders.locator('.order-share button').count(),0);
+        publicAge=0;
         await page.clock.setFixedTime(new Date(verifiedAt));
         await page.evaluate(()=>dispatchEvent(new Event('online')));
         await orders.locator('.order-share .make-poster').waitFor();

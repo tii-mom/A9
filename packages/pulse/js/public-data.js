@@ -1,6 +1,6 @@
 import {firstSnapshot} from './first-clock.js';
 import {isBlind} from './blind-box.js';
-import {REALM_S53_SKUS,BLIND_CHEST_TIERS,BLIND_CHEST_VERSION} from '../../../backend/src/paid-chest-rewards.mjs';
+import {POOL_SKUS,BLIND_CHEST_HISTORY,REALM_S53_SKUS,BLIND_CHEST_TIERS,BLIND_CHEST_VERSION} from '../../../backend/src/paid-chest-rewards.mjs';
 // Public reads only. Amounts use A9 raw units, GRAM nano or USD E8. Dates use milliseconds.
 const terminal = new Set(['SUCCEEDED', 'FAILED_PERMANENT', 'TECHNICAL_ABORTED']);
 const minimumHits = 8;
@@ -56,6 +56,17 @@ function fresh(at, receivedAt, checkedAt, ttl) {
   return Number.isSafeInteger(at) && at >= 1e12 && at <= receivedAt + 5000 && checkedAt - at <= ttl;
 }
 
+function verifiedPool(item){
+  const spec=BLIND_CHEST_HISTORY.find(p=>p.skuId===item.skuId);
+  const p=item.pool;
+  if(!p)return null;
+  requireField(p.total===spec.lots&&Number.isInteger(p.remaining)&&p.remaining>=0&&p.revision===p.total-p.remaining&&
+    Number.isInteger(p.pending)&&p.pending>=0&&p.pending<=p.remaining&&p.available===p.remaining-p.pending&&
+    typeof p.active==='boolean'&&Array.isArray(p.counts)&&p.counts.length===spec.blindRewards.length&&
+    p.counts.every((n,i)=>Number.isSafeInteger(n)&&n>=0&&n<=p.total*spec.blindRewards[i].weightBps/10000)&&
+    p.counts.reduce((a,b)=>a+b,0)===p.remaining,'INVALID_POOL');
+  return p;
+}
 function catalog(items) {
   if (items == null) return [];
   requireField(Array.isArray(items), 'INVALID_CATALOG');
@@ -73,6 +84,7 @@ function catalog(items) {
     const maxBoostA9Raw = amount(item.maxBoostA9Raw);
     requireField(priceNano > 0n && baseA9Raw > 0n && priceNano + deliveryFeeNano === totalPayNano, 'INVALID_CATALOG');
     if (blind) return {skuId,tier,zh,en,priceNano,deliveryFeeNano,totalPayNano,baseA9Raw,maxBoostA9Raw,
+      ...(POOL_SKUS.includes(skuId)?{pool:verifiedPool(item)}:{}),
       maxA9Raw:amount(item.maxA9Raw),blindRewards:item.blindRewards,chestRewardVersion:item.chestRewardVersion,
       cardQuotaA9Raw:null,guaranteedCardsZh:null,guaranteedCardsEn:null};
     // Older or inconsistent configuration must not be advertised as a double offer.
@@ -109,7 +121,7 @@ function readShop(config) {
     if (versioned || mall.chestRewardVersion === BLIND_CHEST_VERSION || skus.some(isBlind)) {
       // A pre-release V3 server may still use the original skus field.
       requireField(skus.length === BLIND_CHEST_TIERS.length && skus.every(isBlind) &&
-        [BLIND_CHEST_TIERS.map(p=>p.skuId),REALM_S53_SKUS].some(ids=>ids.every(id=>skus.some(s=>s.skuId===id))), 'INVALID_CATALOG');
+        [BLIND_CHEST_TIERS.map(p=>p.skuId),REALM_S53_SKUS,POOL_SKUS].some(ids=>ids.every(id=>skus.some(s=>s.skuId===id))), 'INVALID_CATALOG');
     }
     if (versioned) {
       requireField(Array.isArray(mall.skus) && mall.skus.length === 0 &&
@@ -384,7 +396,7 @@ export function samePublicRows(before,after) {
     if (keys.length !== Object.keys(b).length) return false;
     for (const key of keys) {
       if (a[key] === b[key] || key === 'serverTime' || key === 'chainReadAt' || key === 'secondsRemaining') continue;
-      if ((key !== 'timing' && key!=='blindRewards') || JSON.stringify(a[key]) !== JSON.stringify(b[key])) return false;
+      if ((key !== 'timing' && key!=='blindRewards' && key!=='pool') || JSON.stringify(a[key]) !== JSON.stringify(b[key])) return false;
     }
   }
   return true;

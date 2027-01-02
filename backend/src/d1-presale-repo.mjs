@@ -1,3 +1,7 @@
+import {poolRead,poolOrder,sampleLots} from './finite-pool.mjs';
+import {extra as poolDDL,changed} from './v175/pool-schema.mjs';
+const poolGuards=JSON.stringify(Object.fromEntries(Object.entries({...poolDDL,...changed}).filter(([name,sql])=>name!=='direct_blind_rewards'&&/^CREATE (TRIGGER|VIEW)/.test(sql))));
+import {POOL_SKUS} from './paid-chest-rewards.mjs';
 import { aggregateBoxes, openingGuard, completeOpening, isOpening } from './blind-vault.mjs';
 import { matchesWallet, walletForms } from './wallet-lookup.mjs';
 import { bindSql } from './d1-statement.mjs';
@@ -9,7 +13,7 @@ import { PresaleError, fullChainHash, inboundHashKeys, RESERVING_STATUSES, MAX_U
 import { addressKey, addressAliases } from './ton-address.mjs';
 import { readCheckoutQuote, chestRewardVersion } from './presale-checkout-quote.mjs';
 import { maximumChestCardRequirements } from './chest-card-inventory.mjs';
-import {readDraw,pinDraw} from './inventory-seal.mjs';
+import {readDraw,pinDraw,pinPoolDraw} from './inventory-seal.mjs';
 import {inventoryScans} from './inventory-scan.mjs';
 import {allocate,hasAllocatedOrder} from './inventory.mjs';
 import { seasonHold } from './d1-season.mjs';
@@ -436,6 +440,7 @@ export class D1PresaleRepo {
           WHERE sale=json_extract(o.checkout_quote_json,'$.payTo') AND master=json_extract(o.checkout_quote_json,'$.jettonMasterAddress'))
         AND (json_extract(o.checkout_quote_json,'$.chestRewardVersion')<>'${BLIND_CHEST_VERSION}'
           OR EXISTS(${blindBoxHeartbeatSql('mainnet')}))
+        AND (o.sku_id NOT IN ('${POOL_SKUS.join("','")}') OR EXISTS(${blindBoxHeartbeatSql('mainnet',true,true,true,true,true)}))
         AND (o.sku_id NOT IN ('${REALM_S53_SKUS.join("','")}') OR EXISTS(${blindBoxHeartbeatSql('mainnet',true,true,true,true)}))
         AND (o.sku_id NOT IN ('${REALM_V10_SKUS.join("','")}') OR EXISTS(${blindBoxHeartbeatSql('mainnet',true,true,true)}))
         AND (o.sku_id<>'${SINGULARITY_SKU}' OR EXISTS(${blindBoxHeartbeatSql('mainnet',false,true)}))
@@ -1633,6 +1638,9 @@ export class D1PresaleRepo {
       if(await this._hasTable('business_profile'))return {ok:false,code:'SEASON_UNAVAILABLE',message:'请核对秘境版本'};
       seasonal=quote.network==='testnet' && await this._hasTable('p0_season');
     }
+    const finite=POOL_SKUS.includes(o.skuId);
+    const stale={ok:false,code:'POOL_CHANGED',message:'奖池已变化或正在结算，请刷新后重新确认'};
+    if(finite&&(!this.businessNetwork||!seasonal||!await this._hasTable('f40_stock')))return stale;
     let cardRound = 1;
     if (cardRequirements) {
       try {
@@ -1658,11 +1666,13 @@ export class D1PresaleRepo {
         LEFT JOIN quest_card_chest_jobs j ON j.order_id = o.order_id
         WHERE o.sku_id IS NOT NULL AND o.status NOT IN ('EXPIRED','CANCELLED','REFUNDED','REFUNDED_FREE','REFUNDED_MINUS_FEE','DUST_IGNORED')
           AND (o.status <> 'COMPLETED' OR j.status IS NULL OR j.status <> 'DONE')
+          AND o.sku_id NOT IN ('${POOL_SKUS.join("','")}')
           AND NOT EXISTS (SELECT 1 FROM quest_card_supply_reservations r
             WHERE r.owner_type='CHEST' AND r.owner_ref=o.order_id)
         LIMIT 1`).first();
       if (legacy) return { ok: false, code: 'CARD_INVENTORY_RECONCILIATION_REQUIRED', message: '历史宝箱订单待核对，请稍后重试' };
       const current = await this.db.prepare('SELECT MAX(round_id) AS round_id FROM rounds_cache WHERE stake_open_at > 0 AND stake_open_at <= ?').bind(nowSec).first();
+      if(finite&&!(current?.round_id>=1&&current.round_id<=10))return stale;
       cardRound = Math.max(1, Number(current?.round_id || 1));
       if (!Number.isSafeInteger(cardRound) || cardRound > (seasonal ? 53 : 10)) return { ok: false, code: 'CARD_SUPPLY_EXHAUSTED', message: '本批宝箱卡片库存暂不可用' };
     }
@@ -1699,7 +1709,7 @@ export class D1PresaleRepo {
         })
         : null;
       if (blind && !budgetPrep) throw new PresaleError('BUDGET_LEDGER_REQUIRED', '秘境加赠预算暂不可用', 503);
-      if (blind && BigInt(budgetPrep.nextSpentStr) + legacyProtectedRaw > BigInt(PROMO_BUDGET_BUCKETS.presale_promo))
+      if (blind && BigInt(budgetPrep.nextSpentStr) + legacyProtectedRaw > (finite?90000000000000000n:BigInt(PROMO_BUDGET_BUCKETS.presale_promo)))
         throw new PresaleError('PROMO_BUDGET_EXHAUSTED', '本档秘境加赠预算不足');
 
       let whereClause = `WHERE EXISTS (
@@ -1809,10 +1819,10 @@ export class D1PresaleRepo {
       }
 
       // Never reserve money or cards against a pre-V11 database, including an upgrade race.
-      if (REALM_S53_SKUS.includes(o.skuId)) {
+      if (finite||REALM_S53_SKUS.includes(o.skuId)) {
         whereClause += ' AND NOT EXISTS (SELECT 1 FROM json_each(?) g WHERE NOT EXISTS ' +
           '(SELECT 1 FROM sqlite_master m WHERE m.type IN (\'trigger\',\'view\') AND m.name=g.key AND m.sql=g.value))';
-        tailArgs.push(realmGuards);
+        tailArgs.push(finite||await this._hasTable('f40_stock')?poolGuards:realmGuards);
       }
       // Tag only rows actually inserted. Missing/partial schema must abort the batch.
       const migrated = !o.direct && await this._hasTable('direct_authorizations');
@@ -1923,13 +1933,16 @@ export class D1PresaleRepo {
 
       let allocated=false;
       if (seasonal) {
-        const hold = await seasonHold(this.db,o,cardRound,blind,quote.quantity);
+        const caps=finite?await poolOrder(this.db,o,quote.quantity):null;
+        if(finite&&!caps)return stale;
+        const hold = await seasonHold(this.db,o,cardRound,blind,quote.quantity,caps);
         if (hold.reason) return {ok:false,code:'CARD_SUPPLY_EXHAUSTED',message:hold.reason==='paused'?'秘境暂停售卖，原订单仍可查询':hold.reason==='paceFirst'?'本轮余量留给首购':'本轮秘境余量不足，请减少数量或稍后再试'};
         stmts.push(hold.statement);
         if(hold.policy){
           allocated=true;
-          stmts.push(...allocate(this.db,o,cardRound,nowSec,hold.policy,cardRequirements,
-            needCardReserve?{[resv.promoCardTier]:Number(resv.promoCardCount)}:null));
+          stmts.push(...allocate(this.db,o,cardRound,nowSec,hold.policy,
+            caps?Object.fromEntries(caps.slice(1).map((n,i)=>['T'+(i+1),n])):cardRequirements,
+            needCardReserve?{[resv.promoCardTier]:Number(resv.promoCardCount)}:null,finite));
         }
       }
       if (!allocated && cardRequirements) stmts.push(...buildSupplyReserveStatements(this.db, {
@@ -1957,6 +1970,7 @@ export class D1PresaleRepo {
         await this.db.batch(stmts);
         return { ok: true };
       } catch (e) {
+        if (/POOL_CHANGED/.test(String(e)))return stale;
         if (/SEASON_CHANGED/.test(String(e))) continue;
         if(allocated&&/INVENTORY_PENDING/.test(String(e)))return {ok:false,code:'PENDING_ORDER_LIMIT',message:'已有待确认订单，请先查看原订单'};
         if(allocated&&/INVENTORY_SHORT|CHECK constraint failed: v=1/.test(String(e)))
@@ -2054,13 +2068,17 @@ export class D1PresaleRepo {
   /**
    * Single D1 transaction (db.batch) for confirmed order bonus roll + payout queue + unused bonus release.
    */
-  async sealOnce(id,sku,generator){
+  async sealOnce(id,sku,generator,qty,random){
     if(!await hasAllocatedOrder(this.db,id))return generator();
     const get=()=>this.db.prepare(readDraw).bind(id,sku).first();
     let sealed=await get();
-    if(!sealed){
-      const body=JSON.stringify(generator().map(({a9Raw,rewardId})=>({a9Raw,rewardId})));
-      await this.db.prepare(pinDraw).bind(body,id,sku).run();
+    for(let i=0;!sealed&&i<5;i++){
+      const pool=POOL_SKUS.includes(sku)?(await this.db.prepare(poolRead).bind(sku).all()).results:null;
+      if(pool && pool.reduce((a,r)=>a+r.remaining,0)<qty){sealed=await get();break}
+      const rows=pool?sampleLots(sku,pool,qty,random):generator();
+      const body=JSON.stringify(rows.map(({a9Raw,rewardId})=>({a9Raw,rewardId})));
+      if(pool)await this.db.prepare(pinPoolDraw).bind(body,id,sku,pool.reduce((a,r)=>a+r.remaining,0)).run();
+      else await this.db.prepare(pinDraw).bind(body,id,sku).run();
       sealed=await get();
     }
     if(!sealed)throw Error('INVENTORY_SEAL_REVIEW');

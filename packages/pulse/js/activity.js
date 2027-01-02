@@ -51,6 +51,7 @@ function draw(s){
  const names={chest_v3_bronze:t('脉冲','Pulse'),chest_v3_resonance:t('共振','Resonance'),chest_v3_shift:t('跃迁','Shift'),chest_v3_prism:t('奇点','Singularity')};
  Object.assign(names,{chest_v3_pulse2:names.chest_v3_bronze,chest_v3_resonance2:names.chest_v3_resonance,
   chest_v3_shift2:names.chest_v3_shift,chest_v3_prism2:names.chest_v3_prism});
+ for(const tier of ['pulse','resonance','shift','prism'])names['chest_v3_'+tier+'3']=names['chest_v3_'+tier+'2'];
  const describe=x=>who(x.person)+'  '+(name[x.kind]||t('资产变动','Transfer'))+' · '+(x.price?money(x.price)+' A9':x.kind==='open'||x.kind==='buy'?(names[x.sku]||'')+' × '+x.qty:t('金库','Vault'));
  field('event',e?describe(e):t('等待第一笔动态','Waiting for activity'));
  field('history',s.events.slice(1).map(x=>describe(x)+(x.peer?'  ←  '+who(x.peer):'')).join('\n'));

@@ -47,6 +47,7 @@ export function formatOpsView(snapshot) {
   const tiers = day.byTier.map(row => {
     const total = cumulative.byTier.find(t => t.sku === row.sku);
     const title = ALL_CHEST_CATALOG[row.sku].zh + ({
+      chest_v3_pulse3:'（首期）',chest_v3_resonance3:'（首期）',chest_v3_shift3:'（首期）',chest_v3_prism3:'（首期）',
       chest_v3_pulse2:'（V11）',chest_v3_resonance2:'（V11）',chest_v3_shift2:'（V11）',chest_v3_prism2:'（V11）',
       chest_v3_legendary:'（旧版）',chest_v3_singularity:'（旧版 1%）',
       chest_v3_diamond:'（旧版）', chest_v3_gold:'（旧版）',

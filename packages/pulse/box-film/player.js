@@ -16,7 +16,9 @@ const sealedAmounts=[
   [500,550,600,750,5000],[2500,2800,3250,5000,12500,12500],
   [12500,13500,15000,20000,30000,55000,55000],[25000,26000,29000,33000,50000,50000,100000]
 ];
-const skuIndex=sku=>sealedSkus.includes(sku)?sealedSkus.indexOf(sku):sku==='chest_v3_legendary'?3:revised.includes(sku)?revised.indexOf(sku)+1:skuIds.indexOf(sku);
+const finiteSkus=["chest_v3_pulse3","chest_v3_resonance3","chest_v3_shift3","chest_v3_prism3"];
+const finiteReceipts=[[[2500,2388,5,0,0,0,0],[5000,2640,5,0,0,0,0],[1500,2880,5,0,0,0,0],[300,2880,6,0,0,0,0],[200,2880,6,1,0,0,0],[400,3600,6,1,0,0,0],[100,24000,6,1,1,0,0]],[[2500,11988,9,0,0,0,0],[2500,13440,9,0,0,0,0],[2000,13440,8,1,0,0,0],[500,13440,7,1,0,0,0],[400,15600,7,1,0,0,0],[100,15600,7,1,1,0,0],[300,15600,6,1,1,0,0],[1200,15600,6,0,1,0,0],[400,24000,6,0,1,0,0],[70,60000,6,0,1,0,0],[20,60000,6,0,1,1,0],[10,60000,6,0,1,0,1]],[[3000,59988,7,3,4,0,0],[2000,64800,7,3,5,0,0],[4000,72000,7,3,0,1,0],[700,96000,7,3,1,1,0],[200,144000,7,3,5,1,0],[50,264000,7,3,10,1,0],[50,264000,7,3,10,1,1]],[[2500,119988,0,5,2,1,0],[2500,124800,0,5,4,1,0],[1500,139200,0,1,7,1,0],[2550,158400,0,1,9,1,0],[450,158400,0,1,5,2,0],[200,240000,0,5,5,2,0],[200,240000,0,5,5,2,1],[100,480000,0,5,20,2,1]]];
+const skuIndex=sku=>finiteSkus.includes(sku)?finiteSkus.indexOf(sku):sealedSkus.includes(sku)?sealedSkus.indexOf(sku):sku==='chest_v3_legendary'?3:revised.includes(sku)?revised.indexOf(sku)+1:skuIds.indexOf(sku);
 const names=['Pulse Realm','Resonance Realm','Shift Realm','Singularity Realm'];
 let english=false;
 const tr=(zh,en)=>english?en:zh;
@@ -73,9 +75,9 @@ let prism=false,mintAmount,mintWidth,mintInk;
 let tier,row,degree,look,extra,top,pack,prize,openAt,materials;
 let caseImage,realmFallback=false,newPulse=false;
 const coinBand=n=>n<10000?0:n<50000?1:n<150000?2:n<500000?3:n<1000000?4:5;
-function configure({index:t,code:j,prism:hasPrism,probability,amount,base}){
+function configure({index:t,code:j,prism:hasPrism,probability,amount,base,finite}){
  prism=hasPrism;
- tier=Number(t);row=Number(j);pack=catalog[tier];prize=[probability,amount,base];
+ tier=Number(t);row=Number(j);pack=catalog[tier];prize=[probability,amount,base,finite];
  look=ranks[tier][row];degree=[0,1,2,3,4,3,4,3,2][look];extra=look===5||look===6;top=degree===4;
  materials=Object.entries(prize[2]).reverse();
  if(prism)materials.splice(1,0,['5',1]);
@@ -1468,7 +1470,7 @@ function summary(age){
  if(prism){
   lettering(lab,270,191,52,650,'#f8ffff',-.82)
  }else{
-  const tag=r?lab+'   ·   '+prize[0]+'%':lab;
+  const tag=r&&!prize[3]?lab+'   ·   '+prize[0]+'%':lab;
   lettering(tag,270,190,top?37:34,610,r?'#ffda80':'#f5f8f6',-.65)
  }
  ctx.restore();
@@ -1997,6 +1999,15 @@ function receipt({items}) {
   if (!Array.isArray(items) || items.length!==1) return null;
   const [item]=items,index=skuIndex(item?.skuId);
   if (index<0 || !Array.isArray(item.cards)) return null;
+  if(finiteSkus.includes(item.skuId)){
+    if(!Number.isInteger(item.rewardId))return null;
+    const id=item.rewardId-1,r=finiteReceipts[index][id];
+    if(!r||item.a9Raw!==String(r[1])+'000000000'||(item.weightBps!=null&&item.weightBps!==r[0]))return null;
+    const inventory=r.slice(2).map((v,k)=>[String(k+1),v]).filter(([,n])=>n).reverse();
+    if(inventory.length!==item.cards.length||!inventory.every(([k,v])=>item.cards.some(c=>c.tier==='T'+k&&c.count===v)))return null;
+    const code=[[0,1,2,2,2,3,4],[0,1,1,1,2,2,2,2,3,4,4,4],[0,1,2,3,4,5,5],[0,1,2,3,4,4,4,5]][index][id];
+    return {index,code,prism:!!r[6],probability:r[0]/100,amount:r[1],base:Object.fromEntries(inventory.filter(([k])=>k!=='5')),inventory,quantity:1,finite:true};
+  }
   const sealed=sealedSkus.includes(item.skuId);
   const split=[-1,4,5,4][index];
   let code,amount,prism=false;

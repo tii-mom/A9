@@ -1,5 +1,5 @@
-import { REALM_S53_SKUS, REALM_V10_SKUS, SINGULARITY_SKU, vaultCardSlots } from './paid-chest-rewards.mjs';
-import { ALL_CHEST_CATALOG, BLIND_CHEST_ARCHIVE, BLIND_CHEST_CATALOG, REALM_S53_CATALOG, getChestCatalog } from './chest-engine.mjs';
+import { POOL_SKUS, REALM_S53_SKUS, REALM_V10_SKUS, SINGULARITY_SKU, vaultCardSlots } from './paid-chest-rewards.mjs';
+import { ALL_CHEST_CATALOG, BLIND_CHEST_ARCHIVE, BLIND_CHEST_CATALOG, POOL_CATALOG, REALM_S53_CATALOG, getChestCatalog } from './chest-engine.mjs';
 import { evaluateRunnerHeartbeat, resolveRunnerHeartbeatMaxAgeSec } from './readiness.mjs';
 import { readRunnerPresaleSnapshot } from './operator-overview.mjs';
 import { opsQueries } from './ops-dashboard-queries.mjs';
@@ -100,7 +100,7 @@ function only(rows) {
 
 // Current batch commitments and the selected day's fulfilled awards. No user
 // identifiers leave the query. Cast A9 totals to text before the JS boundary.
-const stride = "(CASE WHEN o.sku_id IN ('"+SINGULARITY_SKU+"','" + REALM_S53_SKUS[3]+"','"+REALM_V10_SKUS[2]+"') THEN "+vaultCardSlots(SINGULARITY_SKU)+" ELSE 32 END)";
+const stride = "(CASE WHEN o.sku_id IN ('"+SINGULARITY_SKU+"','" + POOL_SKUS[3]+"','"+REALM_S53_SKUS[3]+"','"+REALM_V10_SKUS[2]+"') THEN "+vaultCardSlots(SINGULARITY_SKU)+" ELSE 32 END)";
 // Use the same SKU-dependent slot layout as mintOpenedCards. Attribute delivered
 // awards to their own opening day even if the rest of the order is still sealed.
 const deliveredBoxes = `UNION ALL
@@ -164,7 +164,7 @@ export async function readOpsDashboard({ db, env, nowSec, previous = false, gram
     const queries = opsQueries({ skus, network, nowSec, ...period, maxAgeSec, vaultRules:vault && vaultRules, hasIds,
       saleAddresses: aliases(env.A9_PRESALE_SALE_WALLET_ADDRESS || env.A9_TEAM_WALLET_ADDRESS),
       hotAddresses: aliases(env.A9_PRESALE_HOT_WALLET_ADDRESS) });
-    if ([BLIND_CHEST_CATALOG, REALM_S53_CATALOG].includes(active)) queries.push([boxStock(vault), JSON.stringify(Object.keys(BLIND_CHEST_ARCHIVE)), period.start, period.end]);
+    if ([BLIND_CHEST_CATALOG, POOL_CATALOG, REALM_S53_CATALOG].includes(active)) queries.push([boxStock(vault), JSON.stringify(Object.keys(BLIND_CHEST_ARCHIVE)), period.start, period.end]);
     if (missing.length) queries[1][3] = JSON.stringify(missing.map(value => [value, addressKey(value)]));
     const batch = await db.batch(queries.map(([sql,...args]) => args.length ? db.prepare(sql).bind(...args) : db.prepare(sql)));
     if (!Array.isArray(batch) || batch.length !== queries.length || batch.some(r => r?.success !== true || !Array.isArray(r.results))) {
@@ -205,7 +205,7 @@ export async function readOpsDashboard({ db, env, nowSec, previous = false, gram
     pendingRefundNano: refunds.pendingRefundNano, paidRefundNano: refunds.paidRefundNano,
   }, { gramUsd, poolBps: env.A9_OPS_POOL_BPS });
   return {
-    ...([BLIND_CHEST_CATALOG, REALM_S53_CATALOG].includes(active) ? { blindBoxes: boxMetrics(batch[6].results) } : {}),
+    ...([BLIND_CHEST_CATALOG, POOL_CATALOG, REALM_S53_CATALOG].includes(active) ? { blindBoxes: boxMetrics(batch[6].results) } : {}),
     network, asOf: nowSec, period, day: summarize(tiers,buyers,growth,open,true,active),
     cumulative: summarize(tiers,buyers,growth,open,false,active), funds, health,
     current: { unpaidOrders: open.unpaidOrders, lockedOrders: open.lockedOrders,

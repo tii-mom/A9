@@ -1,5 +1,6 @@
 // Offline import only. No HTTP route or signing keys. The host must authenticate
 // the canonical document AND its independent anchor against trusted governance.
+import {preparePool} from './pool-policy.mjs';
 import {directPromos} from '../../src/inventory-promo.mjs';
 import {tiers,vector} from './inventory-upgrade.mjs';
 import {catalogDigest} from '../../src/v175/d1-catalog.mjs';
@@ -62,8 +63,11 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
    db.prepare('INSERT INTO quest_card_batch_caps VALUES(?,?,?,1,?,0,?,?,?)').bind(batch,tier+'_TRADABLE',tier,counts[tier],first,last,now),
    db.prepare("INSERT INTO inv_moves(batch_id,pool_key,kind,ref,delta,at) VALUES(?,?,'ISSUE',?,?,?)").bind(batch,tier+'_TRADABLE',digest,counts[tier],now));
  }else if(kind==='policy'){
-  guard(exact(doc,[...common,'base','bonus','firstBase','firstBonus','quotas']));
-  guard(integer(doc.base,200000000)&&integer(doc.bonus,48000000)&&integer(doc.firstBase,doc.base)&&
+  const pool=Object.hasOwn(doc,'pool');
+  guard(exact(doc,[...common,'base','bonus','firstBase','firstBonus','quotas',...(pool?['pool']:[])]));
+  guard(!await db.prepare("SELECT 1 FROM inv_policy WHERE json_extract(body,'$.pool') IS NOT NULL").first(),'POOL_ALREADY_ACTIVE');
+  if(pool)stmts.push(...await preparePool(db,doc,att,now));
+  guard(integer(doc.base,pool?370000000:200000000)&&integer(doc.bonus,pool?90000000:48000000)&&integer(doc.firstBase,doc.base)&&
     integer(doc.firstBonus,doc.bonus)&&doc.firstBase>0&&doc.firstBonus>0&&Array.isArray(doc.quotas),'BUDGET');
   stmts.push(db.prepare('INSERT INTO p3_guard SELECT coalesce(sum(principal),0)<=? AND coalesce(sum(bonus),0)<=? FROM p0_usage').bind(doc.base,doc.bonus));
   const keys=new Set();

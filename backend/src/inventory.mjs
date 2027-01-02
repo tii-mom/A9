@@ -5,7 +5,7 @@ export const inventoryOrder="SELECT 1 AS ok FROM p0_orders WHERE order_id=? AND 
 export const hasInventory=async db=>(await db.prepare(inventoryProbe).bind('inv_issues').first())?.ok===1;
 export const hasAllocatedOrder=async(db,id)=>await hasInventory(db)&&(await db.prepare(inventoryOrder).bind(id).first())?.ok===1;
 
-export function allocate(db,order,round,now,policy,requirements,invite){
+export function allocate(db,order,round,now,policy,requirements,invite,firstOnly=false){
  const out=[db.prepare(`INSERT INTO inv_admissions SELECT order_id,?,?,expires_at FROM presale_orders WHERE order_id=?`)
   .bind(policy,now,order.orderId)];
  for(const [channel,spec] of [['buyer',requirements],['referral',invite]]){
@@ -21,7 +21,7 @@ export function allocate(db,order,round,now,policy,requirements,invite){
     SELECT batch_id,pool_key,'CHEST',?,?,take,take,'RESERVED',?,? FROM (
      SELECT batch_id,pool_key,min(v,?-coalesce(sum(v) OVER(ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0)) take
      FROM (SELECT batch_id,pool_key,seq,min(free,${channel}) v FROM inv_balance
-     WHERE pool_key=? AND free>0 AND ${channel}>0 AND ? BETWEEN first_round AND last_round
+     WHERE pool_key=? AND free>0 ${firstOnly?'AND seq=1':''} AND ${channel}>0 AND ? BETWEEN first_round AND last_round
      AND effective<=? AND (ends IS NULL OR ends>?))) WHERE take>0`)
     .bind(ref,round,now,now,n,tier+'_TRADABLE',round,now,now),
     db.prepare(`INSERT INTO p3_guard SELECT coalesce(sum(reserved_count),0)=? FROM quest_card_supply_reservations

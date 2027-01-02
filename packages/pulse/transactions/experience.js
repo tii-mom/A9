@@ -2748,6 +2748,7 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
   load();
 }
 function available(sku,config) {
+  if(sku.pool!==undefined&&(!sku.pool?.active||!sku.pool.available))return false;
   const hot=config.presaleHotWallet;
   if (!canPay(config) || hot?.enabled!==true || hot.open!==true || !Array.isArray(hot.allowedSkus) ||
       !hot.allowedSkus.includes(sku.skuId) || !isBlind(sku) && sku.chestRewardVersion!=='fixed-2x-v1') return false;
@@ -2760,6 +2761,7 @@ function available(sku,config) {
 const DIRECT_ATTEMPT_KEY = 'a9.direct.v1';
 const directQuoteKey = (sku, config, quantity) => [
   ...(quantity===undefined?[]:[quantity]),
+  ...(sku.pool?[sku.pool.revision]:[]),
   sku.skuId, sku.priceNano, sku.totalPayNano, sku.baseA9Raw, sku.maxBoostA9Raw, sku.cardQuotaA9Raw, sku.chestRewardVersion,
   ...(isBlind(sku)?[JSON.stringify(sku.blindRewards)]:[]),
   config?.network, config?.protocolVersion,
@@ -3019,7 +3021,7 @@ function showChest({sku,modal,data:{config},render,quantity}) {
 // attributes are never read back to determine what gets paid.
 function quantityControl(modal,sku,pricing,onChange=()=>{},initial=1) {
   if (!isBlind(sku)) return {};
-  return bindBoxQuote(modal,t,pricing,initial,onChange);
+  return bindBoxQuote(modal,t,{...pricing,available:sku.pool?.available},initial,onChange);
 }
 // The invitation contains only the selected SKU and the signed-in user's public code.
 // Opening either link previews the offer. A purchase still needs its own confirmation.
@@ -3127,7 +3129,7 @@ function legacyChest(sku,modal,config,render,reward,initial=1) {
     // post-login attribution has not consumed it yet. The server resolves it
     // (and keeps first-touch attribution); self-referral is never sent.
     const referrerId = pendingReferrer();
-    const order = await client.post('/api/presale/intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',quantity,
+    const order = await client.post('/api/presale/intent',{walletAddress:wallet,skuId:sku.skuId,openMode:'INSTANT',quantity,...(sku.pool?{poolRevision:sku.pool.revision}:{}),
       ...(referrerId ? {referrerId} : {})},crypto.randomUUID()).catch(error=>{
       const code=stockRejection(error,sku);
       if (code) throw Object.assign(new Error(code),{code});
@@ -3247,7 +3249,7 @@ function directChest(sku,modal,config,render,reward,initial=1) {
       let order;
       try {
         order=await client.post('/api/presale/direct-intent',{walletAddress:wallet,skuId:sku.skuId,
-          openMode:'INSTANT',quantity,...(referrerId ? {referrerId} : {})},attempt.key);
+          openMode:'INSTANT',quantity,...(sku.pool?{poolRevision:sku.pool.revision}:{}),...(referrerId ? {referrerId} : {})},attempt.key);
       } catch (error) {
         // The risk gate can also reject a replay with an existing order. Only
         // this brand-new request can release its own unchanged creating record.

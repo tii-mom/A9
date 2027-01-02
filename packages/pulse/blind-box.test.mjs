@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {resolve} from 'node:path';
-import {REALM_S53_CATALOG} from '../../backend/src/chest-engine.mjs';
+import {POOL_CATALOG,REALM_S53_CATALOG} from '../../backend/src/chest-engine.mjs';
 import {BLIND_CHEST_CATALOG,ALL_CHEST_CATALOG,CHEST_MALL_CATALOG} from '../../backend/src/chest-engine.mjs';
 import {CHEST_REFERRAL_CARD_REWARDS} from '../../backend/src/quest-card-engine.mjs';
 import {fixture,payableOrder,openCandidate,wallet} from './candidate-fixture.mjs';
@@ -21,7 +21,7 @@ import {posterOffer} from './transactions/poster.js';
 import {raw} from './js/money.js';
 
 const skus=Object.values(BLIND_CHEST_CATALOG);
-const retired=Object.values(ALL_CHEST_CATALOG).filter(s=>!skus.includes(s) && !Object.hasOwn(REALM_S53_CATALOG,s.skuId));
+const retired=Object.values(ALL_CHEST_CATALOG).filter(s=>!skus.includes(s) && !Object.hasOwn(REALM_S53_CATALOG,s.skuId) && !Object.hasOwn(POOL_CATALOG,s.skuId));
 function configure(state) {
   const {config}=state;
   config.chestMall={enabled:true,skus,legacySkus:retired,chestRewardVersion:'blind-box-v3'};

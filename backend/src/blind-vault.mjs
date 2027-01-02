@@ -1,3 +1,4 @@
+import {POOL_SKUS} from './paid-chest-rewards.mjs';
 // A paid box is an entitlement, never a balance or a transferable asset.
 // Amounts are exact raw integers. V10 identifies equal-amount outcomes with an immutable row ID.
 import { blindChestSpec, sealedReward as rewardAt, vaultCardSlots } from './paid-chest-rewards.mjs';
@@ -290,7 +291,7 @@ export async function mintOpenedCards(db,engine,job,now,{auditOnly=false}={}) {
   for (const {tier,count} of total.cards) {
     const hold = holds.find(h=>h.pool_key===tier+'_TRADABLE');
     const max = Math.max(...blindChestSpec(job.sku_id).blindRewards.map(r=>r.cards.find(c=>c.tier===tier)?.count ?? 0));
-    if (!hold || hold.initial_count!==max*quote.quantity || hold.reserved_count+hold.minted!==count ||
+    if (!hold || (POOL_SKUS.includes(job.sku_id)?hold.initial_count<count||hold.initial_count>max*quote.quantity:hold.initial_count!==max*quote.quantity) || hold.reserved_count+hold.minted!==count ||
         hold.status!==(hold.reserved_count ? 'RESERVED':'CONSUMED')) invalid();
   }
   for (const [index,row] of rows.entries()) {
