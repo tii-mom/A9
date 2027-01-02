@@ -170,6 +170,10 @@ test('init-local creates a new SQLite baseline once and --prepare writes baselin
     await cp(join(REPO, 'backend/migrations', sourceName), join(copyRoot, 'backend/migrations', sourceName));
   }
   await cp(join(REPO, 'backend/src/v175'), join(copyRoot, 'backend/src/v175'), { recursive: true });
+  // The v17.5 catalog verifier imports these versioned reward and schema definitions.
+  for (const file of ['paid-chest-rewards.mjs','direct-schema.mjs','money.mjs','finite-pool.mjs','genesis-gates.mjs']) {
+    await cp(join(REPO, 'backend/src', file), join(copyRoot, 'backend/src', file));
+  }
   const [BASELINE_MIGRATION] = STANDALONE_RELEASE_MIGRATIONS;
   await mkdir(join(copyRoot,'backend/db/release'));
   const frozen = join(REPO,'backend/db/release',BASELINE_MIGRATION);

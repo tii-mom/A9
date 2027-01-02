@@ -398,7 +398,9 @@ test('CLI --check-gate 只校验不执行：合法授权/回执通过；缺/过�
   const dir = await scratch(t);
   const invPath = await writeJson(dir, 'inventory.json', makeFixture());
   const target = `d1:${D1_CLEAN.id}`;
-  const authPath = await writeJson(dir, 'auth.json', validAuth([target]));
+  // This subprocess uses the wall clock. The unit tests above use their own fixed clock.
+  const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+  const authPath = await writeJson(dir, 'auth.json', validAuth([target], { expiresAt }));
   const receiptPath = await writeJson(dir, 'receipt.json', validReceipt(target));
   const fake = await makeFakeWrangler(dir);
   const env = { ...process.env, PATH: `${fake.binDir}:${process.env.PATH}`, A9_WRANGLER_BIN: join(fake.binDir, 'wrangler') };
