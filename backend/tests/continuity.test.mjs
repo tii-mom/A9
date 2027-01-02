@@ -205,3 +205,37 @@ test('0017 interrupted upgrade leaves 0016 schema and historical data in place f
  assert.equal(await upgradeProtectedPool(db,network),true);
  assert.equal(await upgradeProtectedPool(db,network),false);await audit(db);
 });
+test('legacy counters cannot overwrite rare commitments after a sale; the last planned slot counts once',async t=>{
+ const db=await prep(t),u=setup(db,()=>.99999,'f40'),p=packs[3];
+ const o=await u.buy(p.skuId,7,'protect-legacy',q);
+ await u.pay(o);
+ assert.throws(()=>db.exec("INSERT INTO round_card_supply_caps VALUES(1,'T4',80,67,1)"),/RARE_ROUND_REVIEW/);
+ db.exec("INSERT INTO round_card_supply_caps VALUES(1,'T5',8,0,1)");
+ db.exec("INSERT INTO quest_card_chest_drop_plans VALUES('old',1,'old',NULL,'old','T5',1,1,1,'PLANNED',NULL,1,1)");
+ assert.equal((await get(db,'SELECT t5 FROM c17_limits WHERE round=1')).t5,0);
+ await assert.rejects(u.buy(p.skuId,1,'old-protected',{poolRevision:7}),{code:'CARD_SUPPLY_EXHAUSTED'});
+ await db.batch([db.prepare("UPDATE round_card_supply_caps SET minted_count=1 WHERE tier='T5'"),
+  db.prepare("UPDATE quest_card_chest_drop_plans SET status='MINTED',card_id='old-card' WHERE order_id='old'")]);
+ assert.equal((await get(db,'SELECT t5 FROM c17_limits WHERE round=1')).t5,0);
+ assert.throws(()=>db.exec("UPDATE round_card_supply_caps SET minted_count=2 WHERE tier='T5'"),/RARE_ROUND_REVIEW/);
+ assert.equal((await get(db,"SELECT minted_count n FROM round_card_supply_caps WHERE tier='T5'")).n,1);
+ await audit(db);
+});
+test('pure-card orders and old counters draw on the same rare capacity in either order',async t=>{
+ const db=await prep(t,false);seedHistory(db);
+ const doc=issue('batch_rare',[0,0,0,0,10],{buyer:{T1:0,T2:0,T3:0,T4:0,T5:10},
+  referral:{T1:0,T2:0,T3:0,T4:0,T5:0},first:11,last:15,ends:null,
+  period:{number:2,basis:'TRADABLE_DUAL',offers:[{sku:packs[0].tier,price,units:10,cards:{T5:1}}]}});
+ await (await signed(db,doc)).apply();await round(db,11);
+ db.exec("INSERT INTO round_card_supply_caps VALUES(11,'T5',8,1,1)");
+ const [offer]=await cardOffers(db,200101);
+ const adapter=cardPeriod(db,{identify:async()=>({owner:'buyer',wallet:buyer}),now:()=>200101,network,
+  recipient:seller,inspect:async()=>{}});
+ const buy=(id,qty)=>adapter.reserve(null,{...offer,id,qty,expires:200201});
+ await assert.rejects(buy('eight',8),/RARE_ROUND_FULL/);
+ await buy('seven',7);
+ assert.equal((await get(db,'SELECT t5 FROM c17_limits WHERE round=11')).t5,0);
+ assert.throws(()=>db.exec("UPDATE round_card_supply_caps SET minted_count=2 WHERE tier='T5'"),/RARE_ROUND_REVIEW/);
+ await assert.rejects(buy('last',1),/RARE_ROUND_FULL/);
+ assert.equal((await get(db,'SELECT count(*) n FROM c17_live')).n,1);await audit(db);
+});

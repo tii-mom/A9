@@ -28,12 +28,23 @@ add(`CREATE VIEW c17_load AS SELECT q.round,
  FROM c17_quotes q JOIN p0_orders s USING(order_id) LEFT JOIN inv_seals x USING(order_id)
  WHERE s.released=0 GROUP BY q.round`);
 // Old cap counters and locked legacy bonus jobs share the same order-round ceiling.
+add(`CREATE VIEW c17_committed AS SELECT d.round,
+ (80-coalesce(l.t4,0)-coalesce(p.t4,0)-coalesce((SELECT minted_count FROM round_card_supply_caps WHERE round_id=d.round AND tier='T4'),0)) t4,
+ (8-coalesce(l.t5,0)-coalesce(p.t5,0)-coalesce((SELECT minted_count FROM round_card_supply_caps WHERE round_id=d.round AND tier='T5'),0)) t5
+ FROM (SELECT round_id round FROM rounds_cache) d LEFT JOIN c17_load l USING(round)
+ LEFT JOIN (SELECT round,sum(qty*json_extract(cards,'$.T4')) t4,sum(qty*json_extract(cards,'$.T5')) t5
+ FROM c17_live GROUP BY round) p USING(round)`);
 add(`CREATE VIEW c17_limits AS SELECT d.round,
- (80-coalesce(l.t4,0)-coalesce((SELECT minted_count FROM round_card_supply_caps WHERE round_id=d.round AND tier='T4'),0)-
- (SELECT count(*) FROM quest_card_chest_drop_plans WHERE round_id=d.round AND tier='T4' AND enforce_supply_cap=1 AND status='PLANNED')) t4,
- (8-coalesce(l.t5,0)-coalesce((SELECT minted_count FROM round_card_supply_caps WHERE round_id=d.round AND tier='T5'),0)-
- (SELECT count(*) FROM quest_card_chest_drop_plans WHERE round_id=d.round AND tier='T5' AND enforce_supply_cap=1 AND status='PLANNED')) t5
- FROM (SELECT round_id round FROM rounds_cache) d LEFT JOIN c17_load l USING(round)`);
+ d.t4-(SELECT count(*) FROM quest_card_chest_drop_plans WHERE round_id=d.round AND tier='T4' AND enforce_supply_cap=1 AND status='PLANNED') t4,
+ d.t5-(SELECT count(*) FROM quest_card_chest_drop_plans WHERE round_id=d.round AND tier='T5' AND enforce_supply_cap=1 AND status='PLANNED') t5
+ FROM c17_committed d`);
+// A legacy grant increments its counter *before* changing its PLANNED row to MINTED.
+// Count it once here. Do not reroll a saved plan or mark it skipped on conflict.
+for(const [name,event] of [['insert','INSERT'],['update','UPDATE OF minted_count,round_id,tier']])
+ add(`CREATE TRIGGER c17_legacy_${name} AFTER ${event} ON round_card_supply_caps
+ WHEN NEW.tier IN ('T4','T5') AND NEW.minted_count>0 AND (SELECT rare FROM c17_scope)='ORDER_ROUND'
+ AND EXISTS(SELECT 1 FROM c17_committed WHERE round=NEW.round_id AND CASE NEW.tier WHEN 'T4' THEN t4 ELSE t5 END<0)
+ BEGIN SELECT RAISE(ABORT,'RARE_ROUND_REVIEW'); END`);
 // All prior commitments, including old non-p0 sales. Count each order only once.
 add(`CREATE VIEW c17_legacy AS SELECT coalesce(sum(CAST(o.a9_amount_raw AS INTEGER)/1000000000),0) principal,
  coalesce(sum(CAST(CASE WHEN v.bonus_status='RESERVED' THEN v.reserved_bonus_raw ELSE o.bonus_a9_raw END AS INTEGER)/1000000000),0) bonus
