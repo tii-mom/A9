@@ -1,3 +1,4 @@
+import {periodCheckout} from './period-checkout.mjs';
 import {cardOffers} from './card-period.mjs';
 import {poolSummary} from './finite-pool.mjs';
 import {POOL_SKUS} from './paid-chest-rewards.mjs';
@@ -564,6 +565,7 @@ export function parseApiQuery(url) {
 }
 
 export function createApiRouter({
+  periodAuthority = null,
   env = {},
   stateStore,
   promoEngine = null,
@@ -768,6 +770,15 @@ export function createApiRouter({
           identity.network !== '-239' || typeof nonce !== 'string' || !/^[a-f0-9]{32}$/.test(nonce)) return null;
       return sha256HexStr('a9:direct:continuity:v1:' + nonce + ':' + identity.sessionHash);
     };
+    const periodEnabled=env.A9_REALM_EDITION==='f40'&&env.A9_CARD_PERIOD_CHECKOUT==='1'&&
+      env.A9_BRONZE_LAUNCH_ONLY!=='1'&&env.A9_NETWORK==='mainnet'&&env.A9_PROTOCOL_VERSION==='v17.5'&&
+      !!periodAuthority&&presaleEngine?.open===true&&presaleEngine.bronzeLaunchOnly!==true&&
+      presaleEngine.network==='mainnet'&&presaleEngine.repo?.db===dbHandle&&
+      presaleEngine.deliveryFeeNano===60000000n&&typeof env.A9_CARD_PERIOD_RECIPIENT==='string'&&
+      normalizeTonAddress(presaleEngine.saleWalletAddress)===env.A9_CARD_PERIOD_RECIPIENT&&
+      normalizeTonAddress(env.A9_TEAM_WALLET_ADDRESS)===env.A9_CARD_PERIOD_RECIPIENT;
+    const periodService=()=>periodCheckout(dbHandle,{network:env.A9_NETWORK,recipient:env.A9_CARD_PERIOD_RECIPIENT,
+      authority:periodAuthority,now:()=>nowSec});
     const routeCtx = {
       directCheckTag,
       method, pathname, query, body, headers, origin, nowSec, browserOrigin, directRecovery,
@@ -782,6 +793,18 @@ export function createApiRouter({
       checkRunnerHeartbeatGate, resolveRequestedChestSku, extractAdminToken,
       timingSafeEqualStr, extractHeader,
     };
+      if(method==='POST'&&(pathname==='/api/presale/period'||(pathname==='/api/wallet/signing-review'&&body?.action==='card_period'))){
+        if(!periodEnabled||!gatedCheckout)return err('PERIOD_CLOSED','纯卡期暂未开放',403);
+        const {identity}=await walletAccount(body?.walletAddress??null);
+        if(!identity?.accountId||identity.network!=='-239'||!identity.walletKey||!pilotAllows(env,identity.accountId))return pilotDenied();
+        const actor={owner:String(identity.accountId),wallet:identity.walletKey.toLowerCase()};
+        try{
+          const checkout=periodService();
+          return ok(pathname==='/api/presale/period'
+            ?await checkout.reserve(actor,body,extractHeader(headers,'x-idempotency-key'))
+            :await checkout.review(actor,body));
+        }catch{return err('PERIOD_REVIEW','请刷新纯卡库存并在金库核对原订单，请勿重复付款',409)}
+      }
       if (method === 'POST' && pathname === '/api/wallet/signing-review') {
         const wallet = await auth.wallet();
         if (!['claim', 'early_exit'].includes(body?.action) && !pilotAllows(env, wallet.walletKey)) return pilotDenied();
@@ -952,7 +975,11 @@ export function createApiRouter({
         if(finite&&dbHandle){
           try{
             live=await poolSummary(dbHandle);
-            if(!Object.values(live).some(x=>x?.active))cardEditions=await cardOffers(dbHandle,Math.floor(Date.now()/1000));
+            if(!Object.values(live).some(x=>x?.active)){
+              cardEditions=await cardOffers(dbHandle,nowSec);
+              if(cardEditions.length&&periodEnabled&&(checkoutPolicy(env).web||checkoutPolicy(env).mini))
+                cardEditions=await periodService().offers();
+            }
           }catch{ /* unavailable inventory must not disrupt old receipt lookup */ }
         }
         const activeSkus = Object.values(activeCatalog).map(s=>finite?{...s,pool:live?.[s.skuId]??null}:s);

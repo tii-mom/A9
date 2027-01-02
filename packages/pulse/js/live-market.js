@@ -47,7 +47,7 @@ function chestCard(sku, t) {
 }
 
 // A later offer must never inherit a first-edition payment button or Jetton promise.
-export function periodOverview(skus,offers,t){
+export function periodOverview(skus,offers,t,details=false){
   const valid=Array.isArray(offers)&&offers.length>0&&offers.length<=4&&offers.every(f=>
     f?.kind==='CARDS_ONLY'&&f.a9===0&&Number.isSafeInteger(f.number)&&f.number>=2&&f.number===offers[0].number&&
     Number.isSafeInteger(f.price)&&f.price>0&&Number.isSafeInteger(f.available)&&f.available>=0&&f.available<=f.units&&
@@ -56,15 +56,25 @@ export function periodOverview(skus,offers,t){
       /^T[1-5]$/.test(k)&&Number.isSafeInteger(v)&&v>0&&v<=33));
   if(!valid)return readOnly(t('本期奖表待核验，旧单仍可查看。','Edition under review. Previous orders remain available.'),t,false);
   const n=offers[0].number;
-  return `<div class="m-caption" data-card-edition="${n}"><p>${t('第 '+n+' 期 · 仅含冲关卡，不含 A9','Edition '+n+' · Cards only, no A9')}</p>
-    <p>${t('首期已购奖励保留。本期付款入口尚未开放。','Earlier purchases keep their rewards. Checkout is not open yet.')}</p></div>
-   <div class="m-grid blind-grid">${offers.map(f=>{
+  const ready=offers.every(f=>f.checkout===true&&/^0:[0-9a-f]{64}$/.test(f.recipient)&&
+    f.batch===offers[0].batch&&f.recipient===offers[0].recipient&&/^batch_[a-zA-Z0-9_-]{1,48}$/.test(f.batch)&&
+    /^[0-9a-f]{64}$/.test(f.digest)&&f.currentRound>=11&&f.price<=900000000000000&&
+    /^T[123]$/.test(f.tier)&&Number.isInteger(f.gift)&&f.gift>0);
+
+  const notice=`<div class="panel" data-card-edition="${n}"><strong>${t('第 '+n+' 期 · 仅含冲关卡，不含 A9','Edition '+n+' · Cards only, no A9')}</strong>
+    <p>${ready?t('首期已购奖励保留。每单收一次发货费。','Earlier rewards are preserved. One delivery fee per order.'):t('首期已购奖励保留。本期付款入口尚未开放。','Earlier purchases keep their rewards. Checkout is not open yet.')}</p></div>`;
+  if(details)return notice+offers.map(f=>{
+    const s=skus.find(x=>x.tier===f.sku);
+    return `<p>${html(t(s.zh,s.en))} · ${gram(String(f.price))} · ${Object.entries(f.cards).map(([k,v])=>k+' × '+v).join(' · ')}</p>`;
+  }).join('');
+  return notice+`<div class="m-grid blind-grid">${offers.map(f=>{
     const s=skus.find(x=>x.tier===f.sku);
     return `<article class="m-sku" data-metal="${html(s.tier)}"><strong class="m-title">${html(t(s.zh,s.en))}</strong>
      <span class="m-plinth">${chestArt(s)}</span>
-     <span class="m-sku-info"><b>${Object.entries(f.cards).map(([k,v])=>k+' × '+v).join(' · ')}</b>
-     <span>${t('余 ','Remaining ')}${f.available}</span></span>
-     <span class="m-foot"><b>${gram(String(f.price))}</b></span></article>`;
+     <span class="box-actions"><b>${Object.entries(f.cards).map(([k,v])=>k+' × '+v).join(' · ')}</b>
+     <small>${t('余 ','Remaining ')}${f.available}</small></span>
+     <span class="m-foot"><b>${gram(String(f.price))}</b></span>
+     ${ready&&f.available?'<div class="box-actions" data-card-sale="'+html(f.sku)+'"></div>':''}</article>`;
    }).join('')}</div>`;
 }
 

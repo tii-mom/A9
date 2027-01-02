@@ -1,4 +1,5 @@
 // Privileged, read-only projections. Never include in a public API response.
+import {claimsSQL,firstPlan} from './genesis-gates.mjs';
 import {progress,operations,protectedProbe} from './continuity.mjs';
 import {poolSummary} from './finite-pool.mjs';
 import {checkBusiness} from './v175/business.mjs';
@@ -56,5 +57,9 @@ export async function inventorySnapshot(db,network,now,round){
  }
  const budget={base:(policy?.pool?policy.base:200000000)-used.principal,bonus:(policy?.pool?policy.bonus:48000000)-used.bonus,approvedBase:(policy?.base??0)-used.principal,
   approvedBonus:(policy?.bonus??0)-used.bonus,ledger};
- return {continuity,progress:progress(pools),...(policy?.pool&&continuity?{realms:await poolSummary(db)}:{}),now,round,history,pools,holds,quotas,sealed:sealed.n,delivering:delivering.n,budget,policy,errors,audit,rates,moves};
+ const meter=progress(pools);
+ const plan=continuity?firstPlan(meter,await db.prepare(claimsSQL).first(),continuity.tiers,round,
+  !!(await db.prepare("SELECT 1 FROM sqlite_master WHERE name='g18_approvals'").first())&&
+  !!(await db.prepare("SELECT 1 FROM c17_period p JOIN g18_approvals a USING(seq) WHERE p.number=2 AND a.kind='SIX_AND_DUAL' AND a.evidence=p.evidence").first())):null;
+ return {continuity,progress:meter,plan,...(policy?.pool&&continuity?{realms:await poolSummary(db)}:{}),now,round,history,pools,holds,quotas,sealed:sealed.n,delivering:delivering.n,budget,policy,errors,audit,rates,moves};
 }

@@ -1,3 +1,4 @@
+import {genesisPrefix} from './genesis-schema.mjs';
 import {continuityPrefix} from './continuity-schema.mjs';
 import {poolPrefix,auditPool} from './pool-schema.mjs';
 import {inventoryPrefix} from './inventory-schema.mjs';
@@ -16,7 +17,8 @@ export async function checkBusiness(db,network,requireV11=false){
     ddl(r)==='CREATE TABLE _cf_KV ( key TEXT PRIMARY KEY, value BLOB ) WITHOUT ROWID')).map(r=>
     r.type==='table'&&r.name==='d1_migrations'&&ddl(r)==='CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)'
      ?{...r,sql:'CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT UNIQUE)'}:r),{jointCandidate:true});
-  const protectedSchema=continuityPrefix(catalog);
+  const g=genesisPrefix(catalog);
+  const protectedSchema=g&&continuityPrefix(g);
   const pool=protectedSchema&&poolPrefix(protectedSchema);
   const prefix=pool&&inventoryPrefix(pool);
   const prior=prefix&&priorCatalog(prefix,requireV11);

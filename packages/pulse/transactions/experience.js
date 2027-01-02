@@ -1,3 +1,4 @@
+import {encodeTextCommentBoc} from '../../../backend/src/vendor/v15-tx.js';
 import * as plans from './preselection.js';
 import {accountReader} from './account-reader.js';
 import * as accountUI from './account-ui.js';
@@ -603,10 +604,49 @@ function watchRealms(grid) {
   }
 }
 
+// Independent card-only checkout. No first-edition prize, presale memo, or payout path is reused.
+function mountPeriod(grid,config){
+  for(const slot of grid.querySelectorAll('[data-card-sale]')){
+    const f=config.chestMall.cardEditions.find(x=>x.sku===slot.dataset.cardSale);
+    if(!f?.checkout||f.a9!==0||slot.childElementCount)continue;
+    const pick=el('select','btn');
+    pick.setAttribute('aria-label',t('购买数量','Quantity'));
+    for(let n=1;n<=Math.min(10,f.available);n++)pick.append(new Option('× '+n,String(n)));
+    const label=t('购买纯卡秘境','Buy cards only');
+    const buy=btn(me?label:t('连接钱包','Connect wallet'),async()=>{
+      if(!me)return signIn();
+      const wallet=me.walletKey,qty=Number(pick.value),total=String(f.price*qty+f.feeNano);
+      const cards=Object.entries(f.cards).map(([k,n])=>k+' × '+n).join(' · ');
+      requireThat(qty>0&&qty<=10&&Number.isSafeInteger(+total)&&f.available>=qty&&slot.isConnected);
+      present({title:t('第 '+f.number+' 期 · 纯卡秘境','Edition '+f.number+' · Cards only'),config,
+        rows:[[t('每盒冲关卡','Cards per box'),cards],[t('A9 奖励','A9 reward'),t('不含 A9','No A9')],
+         [t('单价 × 数量','Price × units'),String(f.price/1e9)+' GRAM × '+qty],
+         [t('每盒有效邀请','Per eligible referral'),f.tier+' × '+f.gift],
+         [t('发货费','Delivery'),String(f.feeNano/1e9)+' GRAM'],
+         [t('实付（网络费另计）','Total excluding network fee'),String(+total/1e9)+' GRAM'],
+         [t('收款地址','Recipient'),f.recipient,null,'wallet']],
+        prepare:async()=>{
+          const o=await verifiedPost(wallet,'/api/presale/period',{walletAddress:wallet,sku:f.sku,
+            batch:f.batch,digest:f.digest,qty});
+          requireThat(o?.wallet===wallet&&o.recipient===f.recipient&&o.sku===f.sku&&o.qty===qty&&o.batch===f.batch&&
+            o.digest===f.digest&&o.kind==='CARDS_ONLY'&&o.a9===0&&o.total===total&&/^pc_[a-f0-9]{40}$/.test(o.id)&&
+            Number.isSafeInteger(o.expires)&&JSON.stringify(o.cards)===JSON.stringify(f.cards),'SIGNING_ORDER_RECHECK_REQUIRED');
+          return {action:'card_period',refId:o.id,transaction:{validUntil:o.expires,messages:[{address:o.recipient,
+            amount:total,payload:encodeTextCommentBoc('A9_CARDS:'+o.id)}]}};
+        },beforeSend:()=>verifySession(wallet),after:async()=>{
+          location.hash='#/rewards?view=boxes';
+          return t('到账以金库核验为准，请勿重复付款。','Check receipt in Vault. Do not pay again.');
+        }});
+    },'primary');
+    if(!canPay(config))buy.disabled=true;
+    slot.append(pick,buy);
+  }
+}
 function mountOffers(app,data,openChest) {
   const grid = app.querySelector('.m-live .m-grid');
   if (!grid) { forgetSelection(); return; }
   if (grid.classList.contains('blind-grid')) watchRealms(grid);
+  if(data.config?.chestMall?.cardEditions)mountPeriod(grid,data.config);
   // Direct login and a delayed cookie restore keep the original sheet mounted.
   const pending=me && document.querySelector('#modal[open] .realm-share[data-await-share]');
   if (pending) {
@@ -2138,6 +2178,10 @@ function personal(host,wallet,query,team,config,hasDraft) {
     const {cardOrders,cardInvites,periodReview}=cardHistory;
     if(periodReview)boxes.append(el('p','',t('纯卡记录待核对','Card-only records pending review')));
     for(const item of (Array.isArray(cardOrders)?cardOrders:[])){
+      if(item?.kind===null&&item.a9===0&&Number.isInteger(item.number)){
+        boxes.append(el('p','',t('第 '+item.number+' 期纯卡秘境 · 等待核款，请勿重复支付','Cards only · Awaiting verification. Do not pay again.')));
+        continue;
+      }
       if(!item||item.a9!==0||item.kind!=='PAID'||!Number.isInteger(item.number)||item.number<2||
         !Number.isInteger(item.qty)||item.qty<1||item.qty>10||!Array.isArray(item.opened))continue;
       const label=t('第 '+item.number+' 期 · 仅含冲关卡，不含 A9','Edition '+item.number+' · Cards only, no A9');

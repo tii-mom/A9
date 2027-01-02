@@ -38,7 +38,7 @@ export function sampleLots(sku,rows,q,testRandom){
 export async function poolSummary(db){
   const {results}=await db.prepare(`SELECT s.sku,s.id,s.remaining,h.pending,
    (SELECT rare FROM c17_scope) rare,cap.t4,cap.t5,
-   p.accepting AND EXISTS(SELECT 1 FROM c17_scope WHERE seq=(SELECT seq FROM inv_policy))
+   p.accepting AND EXISTS(SELECT 1 FROM c17_scope s JOIN g18_approvals a USING(seq) WHERE s.seq=(SELECT seq FROM inv_policy) AND a.kind=s.rare AND s.proof=a.evidence)
    AND NOT EXISTS(SELECT 1 FROM c17_wait w WHERE w.sku=s.sku AND (w.inbound_tx_hash IS NOT NULL
      OR w.revision<>(SELECT sum(original-remaining) FROM f40_stock WHERE sku=s.sku)))
    AND EXISTS(SELECT 1 FROM inv_policy WHERE json_extract(body,'$.pool')=?

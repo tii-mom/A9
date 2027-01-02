@@ -9,7 +9,7 @@ import {a9Line, a9Markup, scale, usd} from './money.js';
 import {bindSheet, captureNavigation, enterView, cardFace, icon, paperLink, paperPath, policyLinks, questHeading, ticketArt} from './primitives.js';
 import {roundGuide} from './round-guide.js';
 import {bindBoxTabs} from './box-offer.js';
-import {market, chestDetail, updateTrade} from './live-market.js';
+import {market, periodOverview, chestDetail, updateTrade} from './live-market.js';
 
 if (__A9_TRANSACTION_UI__) installFinish();
 const app = document.querySelector('#app');
@@ -496,6 +496,7 @@ function report(r,fromList) {
 
 // A launch or login return can only open this read-only detail sheet.
 function openChest(id,recover=false,quantity) {
+  if (!recover && data?.config?.chestMall?.cardEditions) return;
   const sku = data?.skus.find(s=>s.skuId === id) || (recover && data?.legacySkus?.find(s=>s.skuId===id));
   if (!sku) return;
   show(t(sku.zh,sku.en),experience?.detail(sku,data.config) ?? chestDetail(sku,t,(experience || sku.blindRewards) && data.config));
@@ -575,6 +576,10 @@ document.addEventListener('click',e=>{
     const blind=data.skus.some(s=>s.blindRewards);
     const stock=blind && data.config?.network==='mainnet'
       ? `<button type="button" class="btn wide bo-supply-link" data-action="box-supply">${t('查看冲关卡库存','View card supply')} ${icon('chevronRight',16)}</button>` : '';
+    if(data.config?.chestMall?.cardEditions){
+      const info=periodOverview(data.skus,data.config.chestMall.cardEditions,t,true);
+      return show(t('秘境详情','Realm details'),info+stock);
+    }
     return show(blind?t('秘境详情','Realm details'):t('宝箱详情','Chest details'),experience.catalogSummary(data.skus,t)+stock);
   }
   if (__A9_TRANSACTION_UI__ && action === 'box-supply' && data.config?.network==='mainnet') {

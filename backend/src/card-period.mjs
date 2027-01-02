@@ -7,12 +7,12 @@ const wallet=s=>typeof s==='string'&&/^0:[0-9a-f]{64}$/.test(s);
 const time=n=>Number.isSafeInteger(n)&&n>0;
 export async function cardOffers(db,now){
  check(time(now),'TIME');
- return (await db.prepare(`SELECT p.number,f.*,r.digest,f.units-coalesce((
+ return (await db.prepare(`SELECT p.number,f.*,r.digest,(SELECT max(round_id) FROM rounds_cache WHERE stake_open_at>0 AND stake_open_at<=?) currentRound,f.units-coalesce((
  SELECT sum(qty) FROM c17_live l WHERE l.batch=f.batch AND l.sku=f.sku),0) available
- FROM c17_period p JOIN c17_offers f USING(batch) JOIN inv_receipts r USING(seq) JOIN inv_issues i ON i.batch_id=p.batch
+ FROM c17_period p JOIN g18_approvals g ON g.seq=p.seq AND g.kind=p.basis AND g.evidence=p.evidence JOIN c17_offers f USING(batch) JOIN inv_receipts r ON r.seq=p.seq JOIN inv_issues i ON i.batch_id=p.batch
  WHERE i.effective<=? AND (i.ends IS NULL OR i.ends>?) AND (SELECT max(round_id) FROM rounds_cache
  WHERE stake_open_at>0 AND stake_open_at<=?) BETWEEN i.first_round AND i.last_round
- AND (SELECT accepting FROM p0_season WHERE id=1)=1 ORDER BY f.sku`).bind(now,now,now).all()).results
+ AND (SELECT accepting FROM p0_season WHERE id=1)=1 ORDER BY f.sku`).bind(now,now,now,now).all()).results
  .map(f=>({...f,cards:JSON.parse(f.cards),a9:0,kind:'CARDS_ONLY',feeNano:60000000}));
 }
 export function cardPeriod(db,{identify,inspect,now,network,recipient}){
@@ -51,7 +51,7 @@ export function cardPeriod(db,{identify,inspect,now,network,recipient}){
    await db.prepare(`INSERT INTO c17_orders SELECT ?,?,?,?,?,?,?,?,
     (SELECT max(round_id) FROM rounds_cache WHERE stake_open_at>0 AND stake_open_at<=?),?,?,?`)
     .bind(id,batch,sku,owner,address,inviter,inviteWallet,qty,at,at,expires,total).run();
-  }catch(e){const r=await replay();if(r)return r;throw e}
+  }catch(e){const r=await replay();if(r){check(r.expires>now()&&!(await state(id)),"ORDER_CLOSED");return r}throw e}
   return order(id);
  }
  async function settle(id,reference){
@@ -60,7 +60,8 @@ export function cardPeriod(db,{identify,inspect,now,network,recipient}){
   check(o&&time(at)&&at>=o.at,'ORDER');
   const existing=await state(id);
   if(existing){check(existing.receipt===reference,'RECEIPT_CONFLICT');return existing}
-  const event=await inspect({order:{...o},network,reference,recipient});
+  const proof=await get('SELECT digest FROM c17_period JOIN inv_receipts USING(seq) WHERE batch=?',o.batch);
+  const event=await inspect({order:{...o,digest:proof?.digest},network,reference,recipient});
   check(event?.verified===true&&event.final===true&&event.network===network&&event.id===id&&event.reference===reference&&
     typeof reference==='string'&&/^[a-f0-9]{64}$/.test(reference),'UNVERIFIED');
   if(event.kind==='PAID'){
@@ -92,7 +93,7 @@ export function cardPeriod(db,{identify,inspect,now,network,recipient}){
     statements.push(db.prepare(`INSERT INTO quest_cards(card_id,serial_no,owner_user_id,owner_wallet_key,tier,face_value_raw,
      tradable,fusable,source_kind,source_ref,status,created_at,updated_at)
      VALUES(?,CASE WHEN ? IN ('T4','T5') THEN (SELECT coalesce(max(serial_no),0)+1 FROM quest_cards WHERE tier=?) END,
-     ?,?,?,?,1,1,?,?,'OWNED',?,?)`).bind(card,tier,tier,who,address,tier,spec.faceValueRaw,channel,id,at,at),
+     ?,?,?,?,1,?,?,?,'OWNED',?,?)`).bind(card,tier,tier,who,address,tier,spec.faceValueRaw,+(tier!=='T5'),channel,id,at,at),
      db.prepare('INSERT INTO c17_grants VALUES(?,?,?,?,?)').bind(card,id,box,channel,tier));
    }
   };

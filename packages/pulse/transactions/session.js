@@ -288,6 +288,7 @@ export async function sendReviewed(client,wallet,intent,assertConnected,send,rec
       throw error;
     }
     requireThat(reviewed?.intentId && reviewed.expiresAt === tx.validUntil && unexpired() &&
+      (intent.action !== 'card_period' || reviewed.intentId === 'a9cards:'+intent.refId) &&
       (intent.action !== 'presale' || reviewed.intentId === 'web17-pay:' + intent.refId) &&
       payload === JSON.stringify(intent), 'SIGNING_ORDER_RECHECK_REQUIRED');
     assertConnected();

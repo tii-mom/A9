@@ -22,13 +22,13 @@ export function checkoutStateFresh(stateStore, nowSec) {
     && syncedAt <= nowSec * 1000 + 5000 && nowSec * 1000 - syncedAt <= 60000;
 }
 export function newCheckout(path, action) {
-  return path === '/api/t9/rewards/claim' || path === '/api/presale/intent' || path === '/api/presale/direct-intent' || path === '/api/cards/payment-intents'
+  return path === '/api/presale/period' || path === '/api/t9/rewards/claim' || path === '/api/presale/intent' || path === '/api/presale/direct-intent' || path === '/api/cards/payment-intents'
     || path === '/api/cards/fuse' || path === '/api/market/official-cap'
     || path === '/api/cards/stake-intent'
     || /^\/api\/cards\/stake-intent\/[^/]+\/signing-prepare$/.test(path)
     || path === '/api/market/listings' || /^\/api\/market\/listings\/[^/]+\/(lock|payment-prepare)$/.test(path)
     || (path === '/api/wallet/signing-review'
-      && ['card_fuse','card_market','official_cap','presale','stake'].includes(action));
+      && ['card_fuse','card_market','official_cap','presale','stake','card_period'].includes(action));
 }
 
 // Only run for new risk, not for order lookup, existing payments or refunds.

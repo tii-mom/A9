@@ -20,7 +20,7 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
  const {seq,kind,effective,issued,announced}=doc;
  const digest=await catalogDigest(doc);
  const att=await verify({network,digest,proof});
- guard(att?.digest===digest&&att?.network===network&&att.approved===true&&att.anchored===true&&att.published===true&&
+ guard((!att?.proof||att.proof===proof)&&att?.digest===digest&&att?.network===network&&att.approved===true&&att.anchored===true&&att.published===true&&
   att.owners===rule.multisigOwners&&Array.isArray(att.verifiedOwners)&&att.verifiedOwners.every(x=>typeof x==='string'&&x.length>0&&x.trim()===x)&&
   new Set(att.verifiedOwners).size>=rule.multisigThreshold&&att.verifiedOwners.length<=rule.multisigOwners,'NOT_AUTHORIZED');
  guard(integer(issued)&&integer(effective)&&integer(announced)&&announced<=issued&&issued<=effective&&
@@ -40,7 +40,7 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
   const protectedSchema=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='c17_period'").first();
   if(protectedSchema)guard(doc.period,'GOVERNANCE_REQUIRED');
   else guard(db.localInventoryLab===true&&att.synthetic===true,'GOVERNANCE_REQUIRED');
-  guard(exact(doc,[...common,'batch','counts','buyer','referral','first','last','ends','face',...(protectedSchema?['period','scopeEvidence']:[]),...(doc.grants?['grants']:[])]));
+  guard(exact(doc,[...common,'batch','counts','buyer','referral','first','last','ends','face',...(protectedSchema?['period','scopeEvidence','rule']:[]),...(doc.grants?['grants']:[])]));
   guard(/^batch_[a-zA-Z0-9_-]{1,48}$/.test(batch)&&batch!=='batch_1'&&
     integer(first,53)&&first>=1&&integer(last,53)&&last>=first&&(ends===null||integer(ends)&&ends>now));
   guard([counts,buyer,referral,face].every(v=>exact(v,tiers))&&tiers.some(t=>counts[t]>0)&&tiers.every(t=>
@@ -52,7 +52,7 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
   }
   guard(tiers.every(t=>face[t]===issueFace(counts)[t]),'FACE_MISMATCH');
   // Older, unscoped schemas are limited to the existing local simulator.
-  // 0017 verifies the signed manifest and both actual thresholds below before any batch executes.
+  // 0018 verifies the signed manifest and all three actual thresholds below before any batch executes.
   stmts.push(db.prepare('INSERT INTO inv_issues VALUES(?,?,?,?,?,?)').bind(batch,seq,effective,ends,first,last));
   for(const tier of tiers)if(counts[tier])stmts.push(
    db.prepare('INSERT INTO quest_card_batch_caps VALUES(?,?,?,1,?,0,?,?,?)').bind(batch,tier+'_TRADABLE',tier,counts[tier],first,last,now),
@@ -60,7 +60,7 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
   if(protectedSchema)await authorizePeriod(db,doc,att,now,stmts);
  }else if(kind==='policy'){
   const pool=Object.hasOwn(doc,'pool');
-  guard(exact(doc,[...common,'base','bonus','firstBase','firstBonus','quotas',...(pool?['pool','rare','odds','scopeEvidence']:[])]));
+  guard(exact(doc,[...common,'base','bonus','firstBase','firstBonus','quotas',...(pool?['pool','rare','odds','scopeEvidence','rule']:[])]));
   guard(!await db.prepare("SELECT 1 FROM inv_policy WHERE json_extract(body,'$.pool') IS NOT NULL").first(),'POOL_ALREADY_ACTIVE');
   if(pool)stmts.push(...await preparePool(db,doc,att,now));
   guard(integer(doc.base,pool?370000000:200000000)&&integer(doc.bonus,pool?90000000:48000000)&&integer(doc.firstBase,doc.base)&&

@@ -771,6 +771,7 @@ const RATE_LIMIT_RULES = Object.freeze([
   { method: 'POST', prefix: '/api/prediction/activate', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/t9/rewards/', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/direct-intent', limit: 20, windowSec: 60 },
+  { method: 'POST', prefix: '/api/presale/period', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/intent', limit: 20, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/boxes/open', limit: 30, windowSec: 60 },
   { method: 'POST', prefix: '/api/presale/orders/', limit: 20, windowSec: 60 },

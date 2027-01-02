@@ -93,6 +93,12 @@ test('card-only approved edition never exposes the prior payment action',async()
  assert.match(render(offer),/T1 × 2/);
  assert.doesNotMatch(render(offer),/data-chest=|data-buy/);
  assert.match(render({...offer,a9:500}),/待核验/);
+ const approved={...offer,checkout:true,batch:'batch_2',currentRound:11,recipient:'0:'+'a'.repeat(64),tier:'T1',gift:5};
+ assert.match(render(approved),/data-card-sale/);
+ assert.doesNotMatch(render({...approved,currentRound:10}),/data-card-sale/);
+ const detail=periodOverview(skus,[approved],x=>x,true);
+ assert.match(detail,/不含 A9/);assert.match(detail,/T1 × 2/);
+ assert.doesNotMatch(detail,/data-card-sale|data-chest|保底|最高/);
 });
 test('strict round cap on phone keeps the full prize table visible, switches off ten-pack',async t=>{
  const {page,state,origin,login,errors}=await openCandidate(t,'web',{

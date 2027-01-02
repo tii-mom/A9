@@ -62,7 +62,7 @@ const id=i=>'0:'+i.toString(16).padStart(2,'0').repeat(32);
 const init=async(db)=>{
  db.exec('UPDATE p0_season SET accepting=0');
  await upgradePool(db,network);
- await enact(db,{...policy,...await poolPolicy('LEGACY_ONLY')});
+ await (await signed(db,{...policy,...await poolPolicy('LEGACY_ONLY')})).apply();
  db.exec('UPDATE p0_season SET accepting=1');
  await audit(db);
  return db;

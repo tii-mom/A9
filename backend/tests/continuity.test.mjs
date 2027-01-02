@@ -1,5 +1,5 @@
 import {handleChestPresaleRoutes} from '../src/routes/chest-presale-routes.mjs';
-import {seedHistory} from './helpers/period-history.mjs';
+import {seedHistory,seedNewcomers} from './helpers/period-history.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ready,network,round,setup,seller,buyer,policy,checkBusiness,issue,enact,proposal,trust,pressure} from './inventory-fixture.mjs';
@@ -88,7 +88,7 @@ test('40 percent protected invitation supply prevents activity cannibalization, 
 });
 const period=(extra={})=>issue('batch_cards',[40,0,0,0,0],{buyer:{T1:20,T2:0,T3:0,T4:0,T5:0},
  referral:{T1:20,T2:0,T3:0,T4:0,T5:0},first:11,last:15,ends:null,
- period:{number:2,basis:'TRADABLE_DUAL',offers:[{sku:packs[0].tier,price,units:10,cards:{T1:2}}]},...extra});
+ period:{number:2,basis:'SIX_AND_DUAL',offers:[{sku:packs[0].tier,price,units:10,cards:{T1:2}}]},...extra});
 test('neither first-batch reservations nor round 11 authorize an issue, even with valid signatures',async t=>{
  const db=await prep(t);
  const r=await signed(db,period());await assert.rejects(r.apply(),/CONSUMPTION/);
@@ -108,6 +108,9 @@ test('290880 simulated originals, separate signatures, phase 2 cards and invite 
  assert.equal(metrics.count,290880);assert.equal(metrics.dual,true);assert.equal(metrics.allPass,false);
  const both=period();both.period.basis='SIX_AND_DUAL';
  await assert.rejects((await signed(db,both)).apply(),/CONSUMPTION/);
+ const obsolete=period();obsolete.period.basis='TRADABLE_DUAL';
+ await assert.rejects((await signed(db,obsolete)).apply(),/GOVERNANCE|PERIOD_DOCUMENT/);
+ seedNewcomers(db);
  const approval=await signed(db,period());await approval.apply();assert.equal(await approval.apply(),false);
  assert.deepEqual(await cardOffers(db,200100),[]);
  await round(db,11);
@@ -222,10 +225,10 @@ test('legacy counters cannot overwrite rare commitments after a sale; the last p
  await audit(db);
 });
 test('pure-card orders and old counters draw on the same rare capacity in either order',async t=>{
- const db=await prep(t,false);seedHistory(db);
+ const db=await prep(t,false);seedHistory(db);seedNewcomers(db);
  const doc=issue('batch_rare',[0,0,0,0,10],{buyer:{T1:0,T2:0,T3:0,T4:0,T5:10},
   referral:{T1:0,T2:0,T3:0,T4:0,T5:0},first:11,last:15,ends:null,
-  period:{number:2,basis:'TRADABLE_DUAL',offers:[{sku:packs[0].tier,price,units:10,cards:{T5:1}}]}});
+  period:{number:2,basis:'SIX_AND_DUAL',offers:[{sku:packs[0].tier,price,units:10,cards:{T5:1}}]}});
  await (await signed(db,doc)).apply();await round(db,11);
  db.exec("INSERT INTO round_card_supply_caps VALUES(11,'T5',8,1,1)");
  const [offer]=await cardOffers(db,200101);
