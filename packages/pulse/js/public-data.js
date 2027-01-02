@@ -112,8 +112,18 @@ function readShop(config) {
   const retired = mall.legacySkus;
   let legacySkus = [];
   try { legacySkus = catalog(retired); } catch { /* no trusted receipt metadata */ }
-  const legacy = legacySkus.length ? retired : [];
-  const {realmSkus, ...fields} = mall;
+  let legacy = legacySkus.length ? retired : [];
+  const {realmSkus, s53Receipts, ...fields} = mall;
+  // Reject malformed extensions independently of the original receipt list.
+  if (legacy.length && Array.isArray(realmSkus) && Array.isArray(s53Receipts) && s53Receipts.length===REALM_S53_SKUS.length &&
+      REALM_S53_SKUS.every((id,i)=>s53Receipts[i]?.skuId===id &&
+        !legacy.some(s=>s.skuId===id) && !realmSkus.some(s=>s?.skuId===id))) {
+    try {
+      const extra = catalog(s53Receipts);
+      legacySkus = [...legacySkus, ...extra];
+      legacy = [...legacy, ...s53Receipts];
+    } catch { /* keep original receipts */ }
+  }
   try {
     const versioned = Object.hasOwn(mall,'realmSkus');
     const active = versioned ? realmSkus : mall.skus;

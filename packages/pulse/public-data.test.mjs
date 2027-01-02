@@ -225,7 +225,15 @@ test('new and cached clients see only their catalog, invalid realms cannot mask 
   const valid=await loadPublicData();
   assert.equal(valid.roundId,2);
   assert.equal(valid.skus.length,4);
+  assert.equal(mall.legacySkus.length,10);
   assert.equal(valid.legacySkus.length,14);
+  assert.equal(valid.config.chestMall.legacySkus.length,14);
+  config.chestMall=structuredClone(mall);
+  config.chestMall.s53Receipts[0].priceNano='1';
+  const cached=await loadPublicData();
+  assert.equal(cached.legacySkus.length,10);
+  assert.equal(cached.skus.length,4);
+  config.chestMall=mall;
   assert.equal(valid.legacySkus.filter(s=>!s.skuId.endsWith('2')).length,10);
   assert.deepEqual(valid.config.chestMall.skus, mall.realmSkus);
   assert.deepEqual(valid.skus.map(s=>s.zh),['脉冲秘境','共振秘境','跃迁秘境','奇点秘境']);
@@ -244,7 +252,7 @@ test('new and cached clients see only their catalog, invalid realms cannot mask 
     assert.equal(read.roundId,2);
     assert.deepEqual(read.skus,[]);
     assert.deepEqual(read.config.chestMall.skus,[]);
-    assert.equal(read.legacySkus.length,config.chestMall.legacySkus?.length ?? 0);
+    assert.equal(read.legacySkus.length,config.chestMall.legacySkus?.length ? 14 : 0);
   }
   config.chestMall=structuredClone(mall);
   config.chestMall.legacySkus[0].skuId='unknown';

@@ -984,6 +984,11 @@ export function createApiRouter({
         }
         const activeSkus = Object.values(activeCatalog).map(s=>finite?{...s,pool:live?.[s.skuId]??null}:s);
         const blind = Boolean(activeSkus[0].blindRewards);
+        // Cached V10 clients reject the entire receipt list on one unknown SKU.
+        // Keep the recovery extension separate and never add it to checkout.
+        const splitHistory = blind && BLIND_CHEST_TIERS.some(s=>s.skuId===activeSkus[0].skuId);
+        const retired = Object.values(BLIND_CHEST_ARCHIVE).filter(old=>
+          !POOL_SKUS.includes(old.skuId) && !activeSkus.some(s=>s.skuId===old.skuId));
         const allowedSkus = bronzeLaunchOnly ? [activeSkus[0].skuId] : Object.keys(activeCatalog);
         if (env.A9_PROTOCOL_VERSION === 'v17.5') base.checkoutChannels = checkoutPolicy(env);
         base.presaleHotWallet = presaleEngine
@@ -1065,7 +1070,9 @@ export function createApiRouter({
           ...(cardEditions.length?{cardEditions}:{}),
           // Retired products are for receipts and recovery only, even after a rollback.
           ...(blind ? { maxQuantity:10, feePerOrder:true, storeInVault:true,
-            chestRewardVersion: activeSkus[0].chestRewardVersion, legacySkus: [...CHEST_MALL_CATALOG_LIST, ...Object.values(BLIND_CHEST_ARCHIVE).filter(old=>!POOL_SKUS.includes(old.skuId)&&!activeSkus.some(s=>s.skuId===old.skuId))] }
+            chestRewardVersion: activeSkus[0].chestRewardVersion,
+            legacySkus: [...CHEST_MALL_CATALOG_LIST, ...retired.filter(old=>!splitHistory || !REALM_S53_SKUS.includes(old.skuId))],
+            ...(splitHistory ? {s53Receipts:retired.filter(old=>REALM_S53_SKUS.includes(old.skuId))} : {}) }
             : env.A9_CHEST_REWARD_VERSION ? { legacySkus: Object.values(BLIND_CHEST_ARCHIVE).filter(s=>!POOL_SKUS.includes(s.skuId)) } : {}),
           deliveryFeeGram: nanoToGramText(configDeliveryFeeNano) ?? CHEST_DELIVERY_GAS_GRAM,
           deliveryFeeNano: configDeliveryFeeNano,

@@ -54,8 +54,9 @@ test('V3 config only sells four explicit SKUs and keeps six fixed receipts and a
   assert.equal(chestMall.maxQuantity,10);
   assert.equal(chestMall.feePerOrder,true);
   assert.equal(chestMall.storeInVault,true);
-  assert.equal(chestMall.legacySkus.filter(s=>!REALM_S53_SKUS.includes(s.skuId)).length,10);
-  assert.deepEqual(chestMall.legacySkus.slice(10).map(s=>s.skuId),REALM_S53_SKUS);
+  assert.equal(chestMall.legacySkus.length,10);
+  assert.ok(chestMall.legacySkus.every(s=>!REALM_S53_SKUS.includes(s.skuId)));
+  assert.deepEqual(chestMall.s53Receipts.map(s=>s.skuId),REALM_S53_SKUS);
   assert.deepEqual(Object.keys(questCards.chestDrops), presaleHotWallet.allowedSkus);
   assert.deepEqual(Object.keys(questCards.chestReferralDrops), presaleHotWallet.allowedSkus);
   assert.equal(buildReserveSuggestionTable({ env }).tiers.length, 4);
