@@ -1,3 +1,4 @@
+import {protectedProbe,paymentPage,blockedQuote} from './continuity.mjs';
 import {poolRead,poolOrder,sampleLots} from './finite-pool.mjs';
 import {extra as poolDDL,changed} from './v175/pool-schema.mjs';
 const poolGuards=JSON.stringify(Object.fromEntries(Object.entries({...poolDDL,...changed}).filter(([name,sql])=>name!=='direct_blind_rewards'&&/^CREATE (TRIGGER|VIEW)/.test(sql))));
@@ -536,7 +537,8 @@ export class D1PresaleRepo {
 
   async listOrdersByStatus(status, { limit = 100 } = {}) {
     const safeLimit = limit === null || limit === undefined ? null : Math.max(1, Math.min(Number(limit) || 100, 1000));
-    const res = safeLimit
+    const cohort=status==='PAYMENT_CONFIRMED' && safeLimit && await this.db.prepare(protectedProbe).first();
+    const res = cohort ? await this.db.prepare(paymentPage).bind(safeLimit).all() : safeLimit
       ? await this.db.prepare('SELECT * FROM presale_orders WHERE status = ? ORDER BY created_at ASC LIMIT ?').bind(status, safeLimit).all()
       : await bindSql(this.db, 'SELECT * FROM presale_orders WHERE status = ? ORDER BY created_at ASC', status).all();
     return (res?.results || []).map(rowToOrder);
@@ -1971,6 +1973,8 @@ export class D1PresaleRepo {
         return { ok: true };
       } catch (e) {
         if (/POOL_CHANGED/.test(String(e)))return stale;
+        if (/INVITE_FLOOR|RARE_ROUND_FULL|REWARD_BUDGET|SCOPE_REQUIRED/.test(String(e)))
+          return {ok:false,code:'CARD_SUPPLY_EXHAUSTED',message:'本轮可售余量不足，请减少数量或稍后再试。已有订单不受影响。'};
         if (/SEASON_CHANGED/.test(String(e))) continue;
         if(allocated&&/INVENTORY_PENDING/.test(String(e)))return {ok:false,code:'PENDING_ORDER_LIMIT',message:'已有待确认订单，请先查看原订单'};
         if(allocated&&/INVENTORY_SHORT|CHECK constraint failed: v=1/.test(String(e)))
@@ -2072,6 +2076,8 @@ export class D1PresaleRepo {
     if(!await hasAllocatedOrder(this.db,id))return generator();
     const get=()=>this.db.prepare(readDraw).bind(id,sku).first();
     let sealed=await get();
+    if(!sealed&&POOL_SKUS.includes(sku)&&await this.db.prepare(protectedProbe).first()&&
+       await this.db.prepare(blockedQuote).bind(id).first())throw Error('COHORT_WAIT');
     for(let i=0;!sealed&&i<5;i++){
       const pool=POOL_SKUS.includes(sku)?(await this.db.prepare(poolRead).bind(sku).all()).results:null;
       if(pool && pool.reduce((a,r)=>a+r.remaining,0)<qty){sealed=await get();break}

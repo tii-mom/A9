@@ -60,7 +60,7 @@ function verifiedPool(item){
   const spec=BLIND_CHEST_HISTORY.find(p=>p.skuId===item.skuId);
   const p=item.pool;
   if(!p)return null;
-  requireField(p.total===spec.lots&&Number.isInteger(p.remaining)&&p.remaining>=0&&p.revision===p.total-p.remaining&&
+  requireField((p.maxQuantity===undefined||Number.isInteger(p.maxQuantity)&&p.maxQuantity>=0&&p.maxQuantity<=Math.min(10,p.available))&&p.total===spec.lots&&Number.isInteger(p.remaining)&&p.remaining>=0&&p.revision===p.total-p.remaining&&
     Number.isInteger(p.pending)&&p.pending>=0&&p.pending<=p.remaining&&p.available===p.remaining-p.pending&&
     typeof p.active==='boolean'&&Array.isArray(p.counts)&&p.counts.length===spec.blindRewards.length&&
     p.counts.every((n,i)=>Number.isSafeInteger(n)&&n>=0&&n<=p.total*spec.blindRewards[i].weightBps/10000)&&

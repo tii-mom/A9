@@ -1,3 +1,4 @@
+import {protectedProbe,paymentPage,blockedQuote} from '../../backend/src/continuity.mjs';
 import {poolRead} from '../../backend/src/finite-pool.mjs';
 import {POOL_SKUS} from '../../backend/src/paid-chest-rewards.mjs';
 import {directPromos,selectPromoLot} from '../../backend/src/inventory-promo.mjs';
@@ -54,6 +55,9 @@ function allowed({sql,params}, mode, network, items, index) {
   if (mode !== 'live') return false;
   if(sql===selectPromoLot)return params.length===4&&(params[0]==null||Number.isSafeInteger(params[0]))&&
     Number.isSafeInteger(params[1])&&directPromos.includes(params[2])&&typeof params[3]==='string';
+  if(sql===protectedProbe)return params.length===0;
+  if(sql===paymentPage)return params.length===1&&Number.isInteger(params[0])&&params[0]>=1&&params[0]<=1000;
+  if(sql===blockedQuote)return params.length===1&&typeof params[0]==='string';
   if(sql===poolRead)return params.length===1&&POOL_SKUS.includes(params[0]);
   if(sql===readDraw)return params.length===2&&params.every(x=>typeof x==='string');
   if(sql===pinPoolDraw)return params.length===4&&params.slice(0,3).every(x=>typeof x==='string')&&params[0].length<=2048&&

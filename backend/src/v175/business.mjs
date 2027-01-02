@@ -1,3 +1,4 @@
+import {continuityPrefix} from './continuity-schema.mjs';
 import {poolPrefix,auditPool} from './pool-schema.mjs';
 import {inventoryPrefix} from './inventory-schema.mjs';
 import {realmDDL,priorCatalog} from './realm-revision.mjs';
@@ -15,13 +16,15 @@ export async function checkBusiness(db,network,requireV11=false){
     ddl(r)==='CREATE TABLE _cf_KV ( key TEXT PRIMARY KEY, value BLOB ) WITHOUT ROWID')).map(r=>
     r.type==='table'&&r.name==='d1_migrations'&&ddl(r)==='CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)'
      ?{...r,sql:'CREATE TABLE d1_migrations (id INTEGER PRIMARY KEY, name TEXT UNIQUE)'}:r),{jointCandidate:true});
-  const pool=poolPrefix(catalog);
+  const protectedSchema=continuityPrefix(catalog);
+  const pool=protectedSchema&&poolPrefix(protectedSchema);
   const prefix=pool&&inventoryPrefix(pool);
   const prior=prefix&&priorCatalog(prefix,requireV11);
   if(!prior || await catalogDigest(realmDDL)!=='775c226ec24ab197fdbc3901f5d5081da52172dbabbb6befb2489232fdcaec01' ||
      !profiles[network]?.catalogs.includes(await catalogDigest(prior)))return ['BUSINESS_SCHEMA'];
   const issues=await checkStandaloneSeeds(db);
-  if(pool!==catalog&&!await auditPool(db))issues.push('POOL_LEDGER');
+  if(protectedSchema!==catalog&&await db.prepare('SELECT issue FROM c17_audit UNION ALL SELECT issue FROM c17_period_audit LIMIT 1').first())issues.push('CONTINUITY_LEDGER');
+  if(pool!==protectedSchema&&!await auditPool(db))issues.push('POOL_LEDGER');
   if(prefix!==catalog){
     if(await db.prepare('SELECT issue FROM inv_audit LIMIT 1').first())issues.push('INVENTORY_LEDGER');
     const {results:records}=await db.prepare('SELECT digest,body FROM inv_receipts ORDER BY seq').all();

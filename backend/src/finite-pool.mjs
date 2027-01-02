@@ -37,11 +37,16 @@ export function sampleLots(sku,rows,q,testRandom){
 // A single snapshot. Only row counts are public, never customer or pending order IDs.
 export async function poolSummary(db){
   const {results}=await db.prepare(`SELECT s.sku,s.id,s.remaining,h.pending,
-   p.accepting AND EXISTS(SELECT 1 FROM inv_policy WHERE json_extract(body,'$.pool')=?
+   (SELECT rare FROM c17_scope) rare,cap.t4,cap.t5,
+   p.accepting AND EXISTS(SELECT 1 FROM c17_scope WHERE seq=(SELECT seq FROM inv_policy))
+   AND NOT EXISTS(SELECT 1 FROM c17_wait w WHERE w.sku=s.sku AND (w.inbound_tx_hash IS NOT NULL
+     OR w.revision<>(SELECT sum(original-remaining) FROM f40_stock WHERE sku=s.sku)))
+   AND EXISTS(SELECT 1 FROM inv_policy WHERE json_extract(body,'$.pool')=?
    AND json_extract(body,'$.base')=370000000 AND json_extract(body,'$.bonus')=90000000)
    AND EXISTS(SELECT 1 FROM promo_budget_ledger WHERE bucket_key='presale_promo' AND cap_raw='90000000000000000')
    AND (SELECT max(round_id) FROM rounds_cache WHERE stake_open_at>0 AND stake_open_at<=unixepoch()) BETWEEN 1 AND 10 active
-   FROM f40_stock s JOIN f40_shelf h USING(sku) CROSS JOIN p0_season p WHERE p.id=1 ORDER BY s.id`).bind(await catalogDigest(poolPlans)).all();
+   FROM f40_stock s JOIN f40_shelf h USING(sku) CROSS JOIN p0_season p
+   LEFT JOIN c17_limits cap ON cap.round=(SELECT max(round_id) FROM rounds_cache WHERE stake_open_at>0 AND stake_open_at<=unixepoch()) WHERE p.id=1 ORDER BY s.id`).bind(await catalogDigest(poolPlans)).all();
   return Object.fromEntries(POOL_SKUS.map(sku=>{
     const plan=poolPlans.find(p=>p.sku===sku);
     const rows=results.filter(x=>x.sku===sku);
@@ -49,7 +54,15 @@ export async function poolSummary(db){
     const counts=validateLots(sku,rows);
     const remaining=counts.reduce((a,b)=>a+b,0);
     if(!Number.isInteger(rows[0].pending)||rows[0].pending<0||rows[0].pending>remaining)throw Error('POOL_LEDGER');
-    return [sku,{total:plan.total,remaining,counts,revision:plan.total-remaining,
+    const available=remaining-rows[0].pending;
+    let maxQuantity=Math.min(10,available);
+    if(rows[0].rare==='ORDER_ROUND'){
+      const n=(k,x)=>counts.reduce((sum,count,i)=>sum+(plan.rows[i].cards[k]>=x?count:0),0);
+      const one=n(3,1),two=n(3,2),five=n(4,1);
+      while(maxQuantity>0&&(Math.min(maxQuantity,one)+Math.min(maxQuantity,two)>rows[0].t4||
+        Math.min(maxQuantity,five)>rows[0].t5))maxQuantity--;
+    }
+    return [sku,{maxQuantity,total:plan.total,remaining,counts,revision:plan.total-remaining,
       pending:rows[0].pending,available:remaining-rows[0].pending,active:!!rows[0].active}];
   }));
 }
@@ -57,7 +70,6 @@ export async function poolOrder(db,order,qty){
   const quote=JSON.parse(order.checkoutQuoteJson);
   const shelf=(await poolSummary(db))[order.skuId];
   if(!shelf?.active||shelf.available<qty||shelf.revision!==quote.poolRevision)return null;
-  // Pending orders reserve quantities against the escrow, never particular
-  // prizes. The draw transaction transfers actual cards out of that escrow.
+  // A cohort freezes the public row counts. No ticket is drawn before payment.
   return [0,0,0,0,0,0];
 }

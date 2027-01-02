@@ -1,4 +1,5 @@
 // Privileged, read-only projections. Never include in a public API response.
+import {progress,operations,protectedProbe} from './continuity.mjs';
 import {poolSummary} from './finite-pool.mjs';
 import {checkBusiness} from './v175/business.mjs';
 export async function inventorySnapshot(db,network,now,round){
@@ -48,7 +49,12 @@ export async function inventorySnapshot(db,network,now,round){
   }
  }
  const errors=await checkBusiness(db,network,true);
+ const continuity=await db.prepare(protectedProbe).first()?await operations(db):null;
+ if(continuity){
+  Object.assign(used,continuity.usage);
+  for(const entry of [...history,...pools])if(entry.batch_id==='batch_1'&&entry.tradable!==0)entry.last_round=10;
+ }
  const budget={base:(policy?.pool?policy.base:200000000)-used.principal,bonus:(policy?.pool?policy.bonus:48000000)-used.bonus,approvedBase:(policy?.base??0)-used.principal,
   approvedBonus:(policy?.bonus??0)-used.bonus,ledger};
- return {...(policy?.pool?{realms:await poolSummary(db)}:{}),now,round,history,pools,holds,quotas,sealed:sealed.n,delivering:delivering.n,budget,policy,errors,audit,rates,moves};
+ return {continuity,progress:progress(pools),...(policy?.pool&&continuity?{realms:await poolSummary(db)}:{}),now,round,history,pools,holds,quotas,sealed:sealed.n,delivering:delivering.n,budget,policy,errors,audit,rates,moves};
 }

@@ -102,15 +102,20 @@ export async function readTransparency(engine, roundId, { persistCache = true, p
       if (stateRow) {
         dynamic=!!stateRow.dynamic;
         if(dynamic&&publicRead){
-          const [totals,evidence]=await engine.db.batch([
+          const [totals,evidence,issues]=await engine.db.batch([
             engine.db.prepare(`SELECT tier,sum(max_supply) issued,sum(minted_count) minted
               FROM quest_card_batch_caps JOIN inv_issues USING(batch_id) WHERE tradable=1 GROUP BY tier ORDER BY tier`),
             engine.db.prepare(`SELECT batch_id AS batchId,anchor_kind AS anchorKind,snapshot_seq AS snapshotSeq,round_id AS roundId,
               payload_sha256 AS payloadSha256,merkle_root AS merkleRoot,chain_tx_hash AS chainTxHash,anchor_address AS anchorAddress,
-              anchored_at AS anchoredAt FROM quest_card_supply_anchors WHERE batch_id='batch_1' AND chain_tx_hash IS NOT NULL
-              ORDER BY (snapshot_seq=0) DESC,created_at DESC,snapshot_seq DESC LIMIT 20`)
+              anchored_at AS anchoredAt FROM quest_card_supply_anchors WHERE chain_tx_hash IS NOT NULL
+              ORDER BY (snapshot_seq=0) DESC,created_at DESC,snapshot_seq DESC LIMIT 20`),
+            engine.db.prepare(`SELECT i.batch_id AS batchId,i.first_round AS firstRound,i.last_round AS lastRound,
+             i.effective,i.ends,r.digest AS approvalDigest,json_extract(r.body,'$.counts') AS counts,
+             json_extract(r.body,'$.period.basis') AS basis,json_extract(r.body,'$.announced') AS announced,
+             CASE WHEN json_valid(r.proof) THEN json_extract(r.proof,'$.receipt.anchor') END AS anchor
+             FROM inv_issues i JOIN inv_receipts r USING(seq) WHERE i.seq>1 ORDER BY i.seq`)
           ]);
-          return {batch,issued:totals.results,anchors:evidence.results,migrationRequired:false};
+          return {batch,issues:issues.results,issued:totals.results,anchors:evidence.results,migrationRequired:false};
         }
         cacheTableAvailable = true;
         if (stateRow.cached_json && Number(stateRow.cached_seq) === Number(stateRow.ledger_seq)) {

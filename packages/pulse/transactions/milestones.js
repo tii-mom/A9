@@ -63,7 +63,7 @@ export function receiptSku(o,wallet,data) {
 }
 export function shareableSku(o,wallet,data) {
   const sku=receiptSku(o,wallet,data);
-  return sku && (sku.pool===undefined||sku.pool?.active&&sku.pool.available>0) && data.skus.includes(sku) && data.config.presaleHotWallet.allowedSkus.includes(sku.skuId) ? sku : null;
+  return sku && (sku.pool===undefined||sku.pool?.active&&sku.pool.available>0&&sku.pool.maxQuantity!==0) && data.skus.includes(sku) && data.config.presaleHotWallet.allowedSkus.includes(sku.skuId) ? sku : null;
 }
 export function receiptTracker() {
   const pending = new Map(), shown = new Set();

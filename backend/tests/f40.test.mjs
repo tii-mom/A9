@@ -1,10 +1,11 @@
+import {signed} from './helpers/continuity.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {network,ready,setup,current,old,policy,proposal,trust,enact,round,checkBusiness,upgradeRealm,buyer,seller} from './inventory-fixture.mjs';
 import {upgradeOperating} from '../db/business/operating.mjs';
 import {upgradeInventory} from '../db/business/inventory-upgrade.mjs';
 import {importDecision} from '../db/business/inventory-governance.mjs';
-import {upgradePool} from '../db/business/pool-upgrade.mjs';
+import {upgradeProtectedPool as upgradePool} from '../db/business/continuity-upgrade.mjs';
 import {poolPolicy} from '../db/business/pool-policy.mjs';
 import {POOL_TIERS as packs} from '../src/paid-chest-rewards.mjs';
 import {poolPlans,sampleLots,poolSummary} from '../src/finite-pool.mjs';
@@ -21,7 +22,7 @@ for (const channel of ['direct','web','mini'])test('F40 Worker and isolated sign
  await upgradeInventory(DB,network);
  await upgradePool(DB,network);
  await DB.prepare("INSERT OR IGNORE INTO rounds_cache(round_id,status,target_price_usd_e8,twap_24h_usd_e8,stake_open_at,stake_close_at,updated_at) VALUES(1,'OPEN','1','1',1,5000,1)").run();
- await importDecision(DB,await proposal(DB,{...policy,...await poolPolicy()}),'isolated-policy',{...trust,verify:async a=>({...await trust.verify(a),synthetic:false,governanceScopeConfirmed:true})});
+ await (await signed(DB,{...policy,...await poolPolicy()})).apply();
  await DB.prepare('UPDATE direct_control SET enabled=1').run();
  await DB.prepare('UPDATE p0_season SET accepting=1').run();
  await DB.prepare('UPDATE runner_leases SET lease_until=unixepoch()+600').run();
@@ -61,7 +62,7 @@ const id=i=>'0:'+i.toString(16).padStart(2,'0').repeat(32);
 const init=async(db)=>{
  db.exec('UPDATE p0_season SET accepting=0');
  await upgradePool(db,network);
- await enact(db,{...policy,...await poolPolicy()});
+ await enact(db,{...policy,...await poolPolicy('LEGACY_ONLY')});
  db.exec('UPDATE p0_season SET accepting=1');
  await audit(db);
  return db;
@@ -203,8 +204,11 @@ test('same tier concurrent orders, last ten, verified cancellation and end of st
  await u.sales.cancelUnpaidOrder(o.walletAddress,o.orderId,200110);
  const scan=scanThroughSec=>u.runner.releaseExpiredOrRefundedReservations(deadline+4000,{scanThroughSec});
  await scan(0);await scan(deadline+3600);assert.equal((await read()).available,0);
- for(const [i,a] of accepted.entries())await users[i].pay(a,(i+10).toString(16).padStart(2,'0'));
+ for(const [i,a] of accepted.entries())await users[i].runner.ingestInbound({
+  txHash:(i+10).toString(16).padStart(2,'0').repeat(32),finality:'finalized',from:id(i+100),to:seller,valueNano:a.payTonNano,memo:a.memo},200101);
+ assert.equal(await users[0].runner.queueConfirmedPayouts(200102),0);
  await scan(deadline+3601);await scan(deadline+3601);
+ assert.equal(await users[0].runner.queueConfirmedPayouts(200103),19);
  assert.equal((await read()).available,10);
  const opts={poolRevision:190};
  const last=await users[0].buy(p.skuId,10,'last-cleared',opts);
@@ -246,6 +250,9 @@ test('two payment workers race for the last rare lot at equal A9, no double draw
  const orders=[];
  for(const [i,u] of users.entries()){
   const o=await u.buy(p.skuId,1,'parallel-draw-'+i,quote);orders.push(o);
+ }
+ for(const [i,u] of users.entries()){
+  const o=orders[i];
   await u.runner.ingestInbound({txHash:['5e','5f'][i].repeat(32),finality:'finalized',from:id(i+71),to:seller,valueNano:o.payTonNano,memo:o.memo},200101);
  }
  const draw=(i)=>users[i].runner.repo.sealOnce(orders[i].orderId,p.skuId,()=>assert.fail(),1,()=>.99999999);
@@ -262,8 +269,7 @@ test('workerd D1 full ten-pack settlement and 60 T3 from one referral, verified 
  await upgradeOperating(db);await upgradeRealm(db,network);await upgradeInventory(db,network);
  await upgradePool(db,network);
  await db.prepare("INSERT OR IGNORE INTO rounds_cache(round_id,status,target_price_usd_e8,twap_24h_usd_e8,stake_open_at,stake_close_at,updated_at) VALUES(1,'OPEN','1','1',1,5000,1)").run();
- await importDecision(db,await proposal(db,{...policy,...await poolPolicy()}),'offline-fixture',
-  {...trust,verify:async a=>({...await trust.verify(a),synthetic:false,governanceScopeConfirmed:true})});
+ await (await signed(db,{...policy,...await poolPolicy('LEGACY_ONLY')})).apply();
  await db.prepare('UPDATE p0_season SET accepting=1').run();
  const u=setup(db,()=>.99999,'f40'),p=packs[3],referrerId=id(110);
  const o=await u.buy(p.skuId,10,'workerd-ten',{...quote,referrerId});

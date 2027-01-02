@@ -46,6 +46,28 @@ function chestCard(sku, t) {
   </button>`;
 }
 
+// A later offer must never inherit a first-edition payment button or Jetton promise.
+export function periodOverview(skus,offers,t){
+  const valid=Array.isArray(offers)&&offers.length>0&&offers.length<=4&&offers.every(f=>
+    f?.kind==='CARDS_ONLY'&&f.a9===0&&Number.isSafeInteger(f.number)&&f.number>=2&&f.number===offers[0].number&&
+    Number.isSafeInteger(f.price)&&f.price>0&&Number.isSafeInteger(f.available)&&f.available>=0&&f.available<=f.units&&
+    f.feeNano===60000000&&/^[a-f0-9]{64}$/.test(f.digest)&&f.digest===offers[0].digest&&
+    skus.some(s=>s.tier===f.sku)&&f.cards&&Object.keys(f.cards).length&&Object.entries(f.cards).every(([k,v])=>
+      /^T[1-5]$/.test(k)&&Number.isSafeInteger(v)&&v>0&&v<=33));
+  if(!valid)return readOnly(t('本期奖表待核验，旧单仍可查看。','Edition under review. Previous orders remain available.'),t,false);
+  const n=offers[0].number;
+  return `<div class="m-caption" data-card-edition="${n}"><p>${t('第 '+n+' 期 · 仅含冲关卡，不含 A9','Edition '+n+' · Cards only, no A9')}</p>
+    <p>${t('首期已购奖励保留。本期付款入口尚未开放。','Earlier purchases keep their rewards. Checkout is not open yet.')}</p></div>
+   <div class="m-grid blind-grid">${offers.map(f=>{
+    const s=skus.find(x=>x.tier===f.sku);
+    return `<article class="m-sku" data-metal="${html(s.tier)}"><strong class="m-title">${html(t(s.zh,s.en))}</strong>
+     <span class="m-plinth">${chestArt(s)}</span>
+     <span class="m-sku-info"><b>${Object.entries(f.cards).map(([k,v])=>k+' × '+v).join(' · ')}</b>
+     <span>${t('余 ','Remaining ')}${f.available}</span></span>
+     <span class="m-foot"><b>${gram(String(f.price))}</b></span></article>`;
+   }).join('')}</div>`;
+}
+
 function chests(skus, t) {
   if (!skus.length) return readOnly(t('暂时无法获取秘境和价格。', 'Realms and prices are unavailable.'), t, false);
   const blind=skus.some(isBlind);
@@ -97,7 +119,8 @@ export function market(data, t, query = {}, experience = null) {
       ${__A9_TRANSACTION_UI__ ? experience.marketTools(t) : ''}
       ${!__A9_TRANSACTION_UI__ && tab === 'chests' ? `<div class="m-wallet">${icon('eye',18)} ${t('暂不能下单','Ordering unavailable')}</div>` : ''}
     </div>
-    ${tab === 'chests' ? chests(data.skus,t) : tab === 'trade' ? trade(query.view,t) : __A9_TRANSACTION_UI__ ? '' :
+    ${tab === 'chests' ? (data.config?.chestMall?.cardEditions
+      ? periodOverview(data.skus,data.config.chestMall.cardEditions,t) : chests(data.skus,t)) : tab === 'trade' ? trade(query.view,t) : __A9_TRANSACTION_UI__ ? '' :
       readOnly(t('暂不能合成冲关卡。','Card fusion is unavailable.'),t)}
   </section>`;
 }

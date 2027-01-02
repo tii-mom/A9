@@ -33,7 +33,7 @@ export function outcomes(sku,t,legacySkus) {
   const tiers=[...new Set(rows.flatMap(r=>r.cards.map(c=>c.tier)))].sort().reverse();
   const previous=fixedComparison(sku,legacySkus);
   return `<section class="blind-odds">
-    <p>${p?t('未抽 '+p.remaining+' / '+p.total+' 份。下表为下一抽概率。连购逐个抽，抽中后不放回。','Undrawn '+p.remaining+' / '+p.total+'. Next-draw odds. Bundles draw one at a time without replacement.'):sku.pool===null?t('暂时无法核对余量。以下为期初占比。','Stock unavailable. Initial shares below.'):t('每个秘境独立抽取一行奖励。','One independent draw per realm.')}</p>
+    <p>${p?t('未抽 '+p.remaining+' / '+p.total+' 份。下单锁定下表概率。同档同批付款核清后逐盒随机抽取，不放回。','Undrawn '+p.remaining+' / '+p.total+'. Odds lock at checkout. Each group draws without replacement once payments clear.'):sku.pool===null?t('暂时无法核对余量。以下为期初占比。','Stock unavailable. Initial shares below.'):t('每个秘境独立抽取一行奖励。','One independent draw per realm.')}</p>
     <table aria-label="${t('单个秘境的奖励概率','Odds per realm')}">
       <thead><tr><th scope="col">${t('概率','Odds')}</th><th scope="col" class="realm-currency">${t('实收 A9','Total A9')}</th>
         ${tiers.map(tier=>`<th scope="col" aria-label="${tier} ${t('冲关卡张数','card count')}">${tierBadge(tier)}</th>`).join('')}</tr></thead>
@@ -127,7 +127,7 @@ export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',
   const tabs=[['buy',t('概览','Overview')],['odds',t('概率','Odds')],['rules',t('规则','Rules')]];
   if (billing) tabs.push(['bill',t('付款','Payment')]);
   const p=sku.pool;
-  const stock=p?(p.active?p.available?t('可订 '+p.available+' / '+p.total,'Available '+p.available+' / '+p.total):p.remaining?t('待付款占满','Fully reserved'):t('已售罄','Sold out'):t('暂停销售','Paused')):t('暂未开放','Unavailable');
+  const stock=p?(p.active?p.available&&p.maxQuantity===0?t('本轮稀有卡名额已用完','Rare card limit reached this round'):p.available?t('可订 '+p.available+' / '+p.total+(p.maxQuantity<p.available&&p.maxQuantity<10?' · 本单最多 '+p.maxQuantity:''),'Available '+p.available+' / '+p.total+(p.maxQuantity<p.available&&p.maxQuantity<10?' · Up to '+p.maxQuantity:'')):p.remaining?t('待付款占满','Fully reserved'):t('已售罄','Sold out'):t('暂停销售','Paused')):t('暂未开放','Unavailable');
   const main=`${alert}<div class="bo-hero buy-total" data-metal="${sku.tier}">
       <div class="bo-range">
         <span>${t('单个奖励范围','Rewards per realm')}</span>
@@ -143,7 +143,7 @@ export function boxOffer(sku,t,tiers,{demo=false,notice='',action='',billing='',
         ${recipient}
       </div>
       <div class="bo-note">${icon('vault',16)}<span>${demo?t('存入金库，每次免费开 1 个。模拟免网络费。','Sent to your Vault. Open one at a time for free. No demo network fee.'):t('收款后入库，逐个免费开。付款不可撤销。','Stored on payment. Free to open one by one. Sales are final.')}</span></div>
-      ${sku.pool!==undefined?`<div class="bo-note"><span>${stock} · ${t('首期含 A9 和冲关卡，第二期起仅含冲关卡。确认收款后随机抽取，结算前概率可能变化。','First edition includes A9 and cards. Later editions contain cards only. Drawn on verified payment. Odds can change before settlement.')}</span></div>`:''}
+      ${sku.pool!==undefined?`<div class="bo-note"><span>${stock} · ${t('首期含 A9 和冲关卡，第二期起仅含冲关卡。下单锁定概率，同批付款核清后抽取，可能需等候。','First edition includes A9 and cards. Later editions contain cards only. Odds lock at checkout. Draws may wait for group payments to clear.')}</span></div>`:''}
       ${notice}
       ${action}
     </div>`;

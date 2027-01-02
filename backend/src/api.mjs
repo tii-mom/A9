@@ -1,3 +1,4 @@
+import {cardOffers} from './card-period.mjs';
 import {poolSummary} from './finite-pool.mjs';
 import {POOL_SKUS} from './paid-chest-rewards.mjs';
 import {approveT9,t9Entry,myStarter} from './t9-consent.mjs';
@@ -947,9 +948,12 @@ export function createApiRouter({
         const bronzeLaunchOnly = env.A9_BRONZE_LAUNCH_ONLY === '1' || presaleEngine?.bronzeLaunchOnly === true;
         const activeCatalog = presaleEngine?.catalog ?? getChestCatalog(env.A9_CHEST_REWARD_VERSION,env.A9_REALM_EDITION);
         const finite=POOL_SKUS.includes(Object.keys(activeCatalog)[0]);
-        let live;
+        let live,cardEditions=[];
         if(finite&&dbHandle){
-          try{live=await poolSummary(dbHandle)}catch{ /* unavailable inventory must not disrupt old receipt lookup */ }
+          try{
+            live=await poolSummary(dbHandle);
+            if(!Object.values(live).some(x=>x?.active))cardEditions=await cardOffers(dbHandle,Math.floor(Date.now()/1000));
+          }catch{ /* unavailable inventory must not disrupt old receipt lookup */ }
         }
         const activeSkus = Object.values(activeCatalog).map(s=>finite?{...s,pool:live?.[s.skuId]??null}:s);
         const blind = Boolean(activeSkus[0].blindRewards);
@@ -1031,6 +1035,7 @@ export function createApiRouter({
           // when it sees an unfamiliar realm. Never re-offer retired items.
           skus: blind ? [] : configSkus,
           ...(blind ? { realmSkus: configSkus } : {}),
+          ...(cardEditions.length?{cardEditions}:{}),
           // Retired products are for receipts and recovery only, even after a rollback.
           ...(blind ? { maxQuantity:10, feePerOrder:true, storeInVault:true,
             chestRewardVersion: activeSkus[0].chestRewardVersion, legacySkus: [...CHEST_MALL_CATALOG_LIST, ...Object.values(BLIND_CHEST_ARCHIVE).filter(old=>!POOL_SKUS.includes(old.skuId)&&!activeSkus.some(s=>s.skuId===old.skuId))] }

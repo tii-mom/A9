@@ -1,5 +1,6 @@
 // Offline import only. No HTTP route or signing keys. The host must authenticate
 // the canonical document AND its independent anchor against trusted governance.
+import {authorizePeriod} from './period-approval.mjs';
 import {preparePool} from './pool-policy.mjs';
 import {directPromos} from '../../src/inventory-promo.mjs';
 import {tiers,vector} from './inventory-upgrade.mjs';
@@ -36,7 +37,10 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
  const common=['kind','seq','previous','issued','announced','effective'];
  if(kind==='issue'){
   const {batch,counts,buyer,referral,first,last,ends,face}=doc;
-  guard(exact(doc,[...common,'batch','counts','buyer','referral','first','last','ends','face',...(doc.grants?['grants']:[])]));
+  const protectedSchema=await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='c17_period'").first();
+  if(protectedSchema)guard(doc.period,'GOVERNANCE_REQUIRED');
+  else guard(db.localInventoryLab===true&&att.synthetic===true,'GOVERNANCE_REQUIRED');
+  guard(exact(doc,[...common,'batch','counts','buyer','referral','first','last','ends','face',...(protectedSchema?['period','scopeEvidence']:[]),...(doc.grants?['grants']:[])]));
   guard(/^batch_[a-zA-Z0-9_-]{1,48}$/.test(batch)&&batch!=='batch_1'&&
     integer(first,53)&&first>=1&&integer(last,53)&&last>=first&&(ends===null||integer(ends)&&ends>now));
   guard([counts,buyer,referral,face].every(v=>exact(v,tiers))&&tiers.some(t=>counts[t]>0)&&tiers.every(t=>
@@ -47,24 +51,16 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
     .bind(channel,tier).first(),'INVALID_CHANNEL');
   }
   guard(tiers.every(t=>face[t]===issueFace(counts)[t]),'FACE_MISMATCH');
-  const {used,total,round}=await db.prepare(`SELECT sum(minted_count) used,sum(max_supply) total,
-   coalesce((SELECT max(round_id) FROM rounds_cache WHERE stake_open_at>0 AND stake_open_at<=?),1) round
-   FROM quest_card_batch_caps WHERE batch_id='batch_1' AND tradable=1`).bind(now).first();
-  // Until governance clarifies how the genesis commitment is superseded, early
-  // replenishment can be exercised ONLY in an isolated brand-marked SQLite lab.
-  if(!(db.localInventoryLab===true&&att.synthetic===true)){
-   guard(!att.synthetic&&used*10000>total*rule.consumptionThresholdBpsExclusive&&round<rule.beforeRound&&
-    att.governanceScopeConfirmed===true,'GOVERNANCE_REQUIRED');
-   stmts.push(db.prepare(`INSERT INTO p3_guard SELECT coalesce(max(round_id),1)<? FROM rounds_cache
-    WHERE stake_open_at>0 AND stake_open_at<=?`).bind(rule.beforeRound,now));
-  }
+  // Older, unscoped schemas are limited to the existing local simulator.
+  // 0017 verifies the signed manifest and both actual thresholds below before any batch executes.
   stmts.push(db.prepare('INSERT INTO inv_issues VALUES(?,?,?,?,?,?)').bind(batch,seq,effective,ends,first,last));
   for(const tier of tiers)if(counts[tier])stmts.push(
    db.prepare('INSERT INTO quest_card_batch_caps VALUES(?,?,?,1,?,0,?,?,?)').bind(batch,tier+'_TRADABLE',tier,counts[tier],first,last,now),
    db.prepare("INSERT INTO inv_moves(batch_id,pool_key,kind,ref,delta,at) VALUES(?,?,'ISSUE',?,?,?)").bind(batch,tier+'_TRADABLE',digest,counts[tier],now));
+  if(protectedSchema)await authorizePeriod(db,doc,att,now,stmts);
  }else if(kind==='policy'){
   const pool=Object.hasOwn(doc,'pool');
-  guard(exact(doc,[...common,'base','bonus','firstBase','firstBonus','quotas',...(pool?['pool']:[])]));
+  guard(exact(doc,[...common,'base','bonus','firstBase','firstBonus','quotas',...(pool?['pool','rare','odds','scopeEvidence']:[])]));
   guard(!await db.prepare("SELECT 1 FROM inv_policy WHERE json_extract(body,'$.pool') IS NOT NULL").first(),'POOL_ALREADY_ACTIVE');
   if(pool)stmts.push(...await preparePool(db,doc,att,now));
   guard(integer(doc.base,pool?370000000:200000000)&&integer(doc.bonus,pool?90000000:48000000)&&integer(doc.firstBase,doc.base)&&
@@ -84,6 +80,7 @@ export async function importDecision(db,document,proof,{verify,now,network}={}){
     db.prepare('INSERT INTO p3_guard SELECT changes()=1'));
   }
  }else throw Error('UNKNOWN_DECISION');
+ if(doc.pool)stmts.push(db.prepare("INSERT INTO p3_guard SELECT (SELECT count(*) FROM c17_channels)=3 AND NOT EXISTS(SELECT 1 FROM c17_audit)"));
  guard(!att.synthetic||db.localInventoryLab===true,'NOT_AUTHORIZED');
  stmts.push(db.prepare('UPDATE p0_season SET rev=rev+1 WHERE id=1'),
  db.prepare("UPDATE quest_card_transparency_state SET ledger_seq=ledger_seq+1 WHERE batch_id='batch_1'"),

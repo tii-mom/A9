@@ -48,7 +48,7 @@ for(const surface of ['web','mini'])test('F40 '+surface+' 34 rows, fees, old rec
    for(const [j,r] of s.blindRewards.entries())assert.deepEqual(await rows.nth(j).locator('td').allTextContents(),
      [r.weightBps/100+'%'+s.pool.counts[j]+(surface==='mini'?' left':' 份'),raw(r.a9Raw),...tiers.map(tier=>String(r.cards.find(c=>c.tier===tier)?.count??'–'))]);
    assert(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
-   if(process.env.A9_REALM_PROOF && i===2)await page.screenshot({path:process.env.A9_REALM_PROOF+'/'+surface+'.png'});
+   if(process.env.A9_REALM_PROOF && i===2)await page.screenshot({path:process.env.A9_REALM_PROOF+'/f40-'+surface+'.png'});
    await page.keyboard.press('Escape');
  }
  assert.deepEqual(errors,[]);
@@ -69,6 +69,7 @@ test('F40 remaining odds, quantity ceiling, sold-out and temporary unavailabilit
  const modal=page.locator('#modal[open]');
  await page.locator('[data-chest]').nth(0).click();
  assert.match(await modal.innerText(),/可订 2 \/ 20200/);
+ assert.match(await modal.innerText(),/下单锁定概率/);
  assert.ok(await modal.locator('.box-pick').getByRole('button',{name:'10',exact:true}).isDisabled());
  await modal.locator('#bo-tab-odds').click();
  assert.match(await modal.innerText(),/33.3333%/);assert.match(await modal.innerText(),/66.6667%/);
@@ -79,5 +80,37 @@ test('F40 remaining odds, quantity ceiling, sold-out and temporary unavailabilit
   assert.equal(await modal.locator('.box-pick').count(),0);
   await page.keyboard.press('Escape');
  }
+ assert.deepEqual(errors,[]);
+});
+
+test('card-only approved edition never exposes the prior payment action',async()=>{
+ const {periodOverview}=await import('./js/live-market.js');
+ const offer={number:2,kind:'CARDS_ONLY',a9:0,digest:'d'.repeat(64),price:1990000000,available:2,units:3,
+   feeNano:60000000,sku:skus[0].tier,cards:{T1:2}};
+ const render=(x,lang=0)=>periodOverview(skus,[x],(...v)=>v[lang]);
+ assert.match(render(offer),/仅含冲关卡，不含 A9/);
+ assert.match(render(offer,1),/Cards only, no A9/);
+ assert.match(render(offer),/T1 × 2/);
+ assert.doesNotMatch(render(offer),/data-chest=|data-buy/);
+ assert.match(render({...offer,a9:500}),/待核验/);
+});
+test('strict round cap on phone keeps the full prize table visible, switches off ten-pack',async t=>{
+ const {page,state,origin,login,errors}=await openCandidate(t,'web',{
+  viewport:{width:375,height:760},deferNavigation:true,channels:{web:true}});
+ const {config}=state,items=structuredClone(skus);
+ items[3].pool.maxQuantity=8;
+ config.chestMall={enabled:true,skus:[],realmSkus:items,legacySkus:[],chestRewardVersion:'blind-box-v3',storeInVault:true,feePerOrder:true,maxQuantity:10};
+ config.presaleHotWallet.allowedSkus=items.map(s=>s.skuId);
+ config.questCards.chestReferralDrops=CHEST_REFERRAL_CARD_REWARDS;
+ await page.goto(origin+'/?lang=zh&theme=dark#/market');await login();
+ await page.locator('[data-chest]').nth(3).click();
+ const modal=page.locator('#modal[open]');
+ assert.match(await modal.innerText(),/本单最多 8/);
+ assert.ok(await modal.locator('.box-pick').getByRole('button',{name:'10',exact:true}).isDisabled());
+ if(process.env.A9_REALM_PROOF)await page.screenshot({path:process.env.A9_REALM_PROOF+'/limit.png'});
+ await modal.locator('#bo-tab-odds').click();
+ assert.equal(await modal.locator('.blind-odds tbody tr').count(),8);
+ assert.match(await modal.innerText(),/下单锁定下表概率/);
+ if(process.env.A9_REALM_PROOF)await page.screenshot({path:process.env.A9_REALM_PROOF+'/odds.png'});
  assert.deepEqual(errors,[]);
 });

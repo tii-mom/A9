@@ -1,3 +1,5 @@
+import {cardPeriod} from '../card-period.mjs';
+import {protectedProbe} from '../continuity.mjs';
 import {POOL_SKUS} from '../paid-chest-rewards.mjs';
 import { checkoutPolicy } from '../v175/checkout.mjs';
 import { REALM_S53_SKUS, hasRewardIds, SINGULARITY_SKU } from '../paid-chest-rewards.mjs';
@@ -85,7 +87,29 @@ export async function handleChestPresaleRoutes(ctx) {
     if (!network || network !== presaleEngine.network || !identity.accountId || !identity.walletKey)
       return err('BOX_WALLET_REQUIRED','请连接购买秘境的钱包',403);
     const owner = {network, accountId:String(identity.accountId), walletKey:identity.walletKey};
-    if (!openBoxes) return ok({boxes:await listVault(presaleEngine.repo, owner)});
+    // Read or redeem a previously verified entitlement only. Never trust a client payment, inviter or card list.
+    const db=presaleEngine.repo.db;
+    const hasPeriods=env.A9_REALM_EDITION==='f40'&&db&&await db.prepare(protectedProbe).first();
+    const periods=hasPeriods&&cardPeriod(db,{network,now:()=>nowSec,
+      identify:async()=>({owner:owner.accountId,wallet:owner.walletKey.toLowerCase()})});
+    if (!openBoxes) {
+      const boxes=await listVault(presaleEngine.repo,owner);
+      if(!periods)return ok({boxes});
+      try{
+        const [cardOrders,cardInvites]=await Promise.all([periods.list(owner),periods.invitations(owner)]);
+        return ok({boxes,cardOrders,cardInvites});
+      }catch{return ok({boxes,periodReview:true})}
+    }
+    if (Object.hasOwn(body??{},'periodOrder')) {
+      if(!periods||env.A9_PUBLIC_READ_ONLY==='1'||typeof body.periodOrder!=='string'||!Number.isInteger(body.number)||
+        Object.keys(body).some(k=>!['walletAddress','periodOrder','number'].includes(k)))
+        return err('INVALID_BOX_SELECTION','请重新核对纯卡秘境',400);
+      try{
+        const grants=await periods.open(owner,body.periodOrder,body.number);
+        return ok({id:body.periodOrder,number:body.number,kind:'CARDS_ONLY',
+          cards:grants.filter(g=>g.channel==='PERIOD_BUYER').map(g=>g.tier)});
+      }catch{return err('PERIOD_REVIEW','请刷新金库核对原记录',409)}
+    }
     if (!body || Object.keys(body).some(k=>!['walletAddress','items'].includes(k)))
       return err('INVALID_BOX_SELECTION','请重新选择秘境',400);
     return ok(await openVault(presaleEngine, owner, body.items, extractHeader(headers,'x-idempotency-key'), nowSec));

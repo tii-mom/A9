@@ -2132,6 +2132,43 @@ function personal(host,wallet,query,team,config,hasDraft) {
   // A new reveal aborts the previous dialog. Read the full private feeds
   // once on returning to the Vault, not between manual Next actions.
   let holdingsTimer, shelfVersion=0, shelfSnapshot;
+  let cardHistory;
+  function paintPeriods(){
+    if(!cardHistory)return;
+    const {cardOrders,cardInvites,periodReview}=cardHistory;
+    if(periodReview)boxes.append(el('p','',t('纯卡记录待核对','Card-only records pending review')));
+    for(const item of (Array.isArray(cardOrders)?cardOrders:[])){
+      if(!item||item.a9!==0||item.kind!=='PAID'||!Number.isInteger(item.number)||item.number<2||
+        !Number.isInteger(item.qty)||item.qty<1||item.qty>10||!Array.isArray(item.opened))continue;
+      const label=t('第 '+item.number+' 期 · 仅含冲关卡，不含 A9','Edition '+item.number+' · Cards only, no A9');
+      const row=el('div','box-actions');
+      row.append(el('p','',label+' · '+item.opened.length+' / '+item.qty));
+      const number=Array.from({length:item.qty},(_,i)=>i+1).find(n=>!item.opened.includes(n));
+      if(number){
+        const button=el('button','btn',t('开启第 '+number+' 个','Open #'+number));
+        button.type='button';
+        button.onclick=async()=>{
+          if(!current()||button.disabled)return;
+          button.disabled=true;
+          try{
+            const receipt=await verifiedPost(wallet,'/api/presale/boxes/open',
+              {walletAddress:wallet,periodOrder:item.id,number},current);
+            if(!current()||!row.isConnected)return;
+            if(receipt?.kind!=='CARDS_ONLY'||receipt.id!==item.id||receipt.number!==number||
+              !Array.isArray(receipt.cards)||!receipt.cards.length||!receipt.cards.every(x=>/^T[1-5]$/.test(x)))throw Error('REVIEW');
+            row.append(el('p','',t('已发放 ','Delivered ')+receipt.cards.join(' · ')));
+            reloadVault(false);
+          }catch{if(current())button.textContent=t('请刷新金库核对','Refresh Vault to verify')}
+        };
+        row.append(button);
+      }
+      boxes.append(row);
+    }
+    for(const gift of (Array.isArray(cardInvites)?cardInvites:[])){
+      if(/^T[123]$/.test(gift.tier)&&Number.isInteger(gift.delivered)&&Number.isInteger(gift.gift)&&Number.isInteger(gift.qty))
+        boxes.append(el('p','',t('纯卡秘境邀请 · 已发 ','Card-only referral · Issued ')+gift.delivered+' / '+gift.gift*gift.qty+' '+gift.tier));
+    }
+  }
   let shelf;
   const mountShelf=views=>liveBoxes(views,wallet,current,()=>{if(current())refresh.click();},(opened,receipt,signal)=>{
     if (!current()) return;
@@ -2145,7 +2182,7 @@ function personal(host,wallet,query,team,config,hasDraft) {
       x.number===opened.number && x.status==='SEALED' && x.skuId===opened.skuId && x.quantity===opened.quantity);
     if (item && receipt?.open && !signal.aborted) {
       shelfSnapshot=shelfSnapshot.map(x=>x===item?opened:x);
-      shelf.paint(boxes,shelfSnapshot);
+      shelf.paint(boxes,shelfSnapshot);paintPeriods();
       receipt.addEventListener('close',reconcile,{once:true,signal});
     } else {
       // Never infer success on an interrupted or ambiguous opening.
@@ -2172,9 +2209,9 @@ function personal(host,wallet,query,team,config,hasDraft) {
       const [list,views]=await Promise.all([request,feed.views()]);
       if (!valid()) return;
       verifySession(wallet);
-      shelfSnapshot=views.checkedBoxes(list);
+      shelfSnapshot=views.checkedBoxes(list);cardHistory=list;
       shelf??=mountShelf(views);
-      shelf.paint(boxes,shelfSnapshot);
+      shelf.paint(boxes,shelfSnapshot);paintPeriods();
       if (focus) requestAnimationFrame(align);
     } catch (error) {
       if (!valid()) return;
@@ -2748,7 +2785,7 @@ function mount({app,match,data,render:paint,restore,openChest,reuseTrade}) {
   load();
 }
 function available(sku,config) {
-  if(sku.pool!==undefined&&(!sku.pool?.active||!sku.pool.available))return false;
+  if(sku.pool!==undefined&&(!sku.pool?.active||!sku.pool.available||sku.pool.maxQuantity===0))return false;
   const hot=config.presaleHotWallet;
   if (!canPay(config) || hot?.enabled!==true || hot.open!==true || !Array.isArray(hot.allowedSkus) ||
       !hot.allowedSkus.includes(sku.skuId) || !isBlind(sku) && sku.chestRewardVersion!=='fixed-2x-v1') return false;
@@ -3021,7 +3058,7 @@ function showChest({sku,modal,data:{config},render,quantity}) {
 // attributes are never read back to determine what gets paid.
 function quantityControl(modal,sku,pricing,onChange=()=>{},initial=1) {
   if (!isBlind(sku)) return {};
-  return bindBoxQuote(modal,t,{...pricing,available:sku.pool?.available},initial,onChange);
+  return bindBoxQuote(modal,t,{...pricing,available:sku.pool?.maxQuantity??sku.pool?.available},initial,onChange);
 }
 // The invitation contains only the selected SKU and the signed-in user's public code.
 // Opening either link previews the offer. A purchase still needs its own confirmation.
