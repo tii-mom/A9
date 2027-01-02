@@ -7,6 +7,7 @@ import {
 import { failureKind, publicReadTrace, warnPublicRead } from './chain-read-diagnostics.mjs';
 import { oracleApplies, runRoundOracle } from './v175/round-oracle.mjs';
 import { verifiedSettlementTxHash } from './v175/settlement-receipt.mjs';
+import { poolAuthorityReady } from './realm-admin.mjs';
 import { newCheckout } from './v175/checkout.mjs';
 import { validateLaunchStageEnv } from './live-funds.mjs';
 import { resolveProtocolVersion, isV174Protocol, isV175Protocol, usesPoolSchedule } from './v15-indexer.mjs';
@@ -1835,8 +1836,7 @@ export default {
           } else if (isV175Protocol(env.A9_PROTOCOL_VERSION)) {
             missingMigrations.push(...await checkStandaloneD1(env.DB, {jointCandidate: env.A9_D1_JOINT_REHEARSAL === '1',businessNetwork:businessNetwork(env),requireV11:['v11','f40'].includes(env.A9_REALM_EDITION)}));
             if(env.A9_REALM_EDITION==='f40' && (!businessNetwork(env) ||
-              !(await env.DB.prepare("SELECT 1 FROM d1_migrations WHERE name='0016_f40.sql'").first()) ||
-              !(await env.DB.prepare("SELECT 1 FROM inv_policy WHERE json_extract(body,'$.pool') IS NOT NULL").first())))
+              !await poolAuthorityReady(env.DB)))
               missingMigrations.push('POOL_NOT_APPROVED');
           } else {
             const migrationRecords = [

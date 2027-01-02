@@ -1,4 +1,5 @@
 import { healthSummary } from '../health-summary.mjs';
+import { adminRealms,adminRealmsText } from '../realm-admin.mjs';
 import { readOpsDashboard } from '../ops-dashboard.mjs';
 import { parseOpsAssumptions } from '../ops-funds.mjs';
 import { formatOpsReport, formatOpsView } from '../ops-report.mjs';
@@ -164,7 +165,9 @@ export async function handleAdminRoutes(ctx) {
     catch { return err('BAD_REQUEST', 'invalid manual rate', 400); }
     try {
       const dashboard = await readOpsDashboard({ db, env, nowSec, previous: period === 'yesterday', gramUsd });
-      return ok({ ...dashboard, dryRun: true, reportText: formatOpsReport(dashboard), viewText: formatOpsView(dashboard) });
+      const realms=env.A9_REALM_EDITION==='f40'?await adminRealms(db,nowSec):null;
+      const viewText=formatOpsView(dashboard)+(realms?'\n\n'+adminRealmsText(realms):'');
+      return ok({ ...dashboard, ...(realms?{realms}:{}), dryRun:true, reportText:formatOpsReport(dashboard), viewText });
     } catch {
       return err('OPS_UNAVAILABLE', 'dashboard snapshot unavailable', 503);
     }

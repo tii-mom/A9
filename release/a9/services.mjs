@@ -12,9 +12,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const baseline = {
-  api: 'dfd60ced040c97abbbcc3f72200d0702be322e2bbd04d19b69cbcbe6204c0ce1',
-  runner: '85de6b8edb68b12f96fee89f7ebe59654bcd3e87513f200057181be9a26ad584',
-  context: '9ccd9eee5dbe443dfafb509276d00dec09e5cd116e4eb3e81d1784d027d846c7',
+  api: '654f9593ec39787394461adc1e6ecbf09ed6dcf8f7323942980d72c29445bb4b',
+  runner: '233c17341f72b4fa4e44f5a7bba0b2573756b39f529fa34ddc4d87509d0f19a0',
+  context: 'ddc38d079020f02af3029c6ab445e8582dda7a02393a5c454a94e67efe2b6b3b',
 };
 const entries = [
   ['api', 'backend/src/production-entry.mjs', ['FundingAlert', 'T9Authority', 'default']],
