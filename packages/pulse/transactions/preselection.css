@@ -35,7 +35,7 @@
 .plan-more{margin:auto;min-height:44px;font-size:13px;color:var(--muted)}
 .plan-feedback:not(:empty),.plan-fault:not(:empty),.plan-storage-note{display:block;color:var(--risk);font-size:13px;text-align:center;margin-block:8px;scroll-margin-block:90px}
 .plan-feedback button,[data-plan-clear]{display:inline-flex;align-items:center;min-height:40px;color:var(--accent);font-size:13px;padding-inline:10px}
-.plan-bill,.plan-saved .plan-clock{border-radius:20px;border:1px solid var(--plan-edge);background:linear-gradient(142deg,color-mix(in srgb,var(--panel) 96%,#79ffd3),color-mix(in srgb,var(--panel) 64%,var(--bg)))}
+.plan-bill,.plan-saved .plan-clock{border-radius:20px;border:1px solid var(--plan-edge);background:linear-gradient(142deg,color-mix(in srgb,var(--panel) 96%,var(--a9-tone-plan-tint)),color-mix(in srgb,var(--panel) 64%,var(--bg)))}
 .plan-bill{padding:calc(16px - var(--plan-trim)) 16px}
 .plan-bill .between{color:var(--muted);font-size:13px}
 .plan-bill .between:first-child{font-size:14px}
@@ -62,7 +62,7 @@
 .plan-art.tx-quest .quest-stage{height:100%;position:relative;overflow:clip}
 .plan-art.tx-quest .quest-stage .rig{width:90%;height:100%;inset:0 5%;translate:none}
 .plan-cards{position:absolute;inset:0 0 7%;display:flex;align-items:center;justify-content:center;gap:1.8%;z-index:1}
-.plan-cards button{width:min(44%,54cqh);rotate:-5deg;border-radius:8%;box-shadow:0 0 26px #bbfff632,0 0 0 2px #67ffca4d,0 14px 24px #0006}
+.plan-cards button{width:min(44%,54cqh);rotate:-5deg;border-radius:8%;box-shadow:0 0 26px var(--a9-tone-plan-glow),0 0 0 2px var(--a9-tone-plan-ring),0 14px 24px #0006}
 .plan-cards[data-count="2"] button{width:min(39%,50cqh)}
 .plan-cards[data-count="3"] button{width:min(30%,49cqh)}
 .plan-cards[data-count="3"] button:nth-child(2){rotate:0deg;translate:0 -9%}

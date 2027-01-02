@@ -34,8 +34,8 @@
 .starter-status a,.starter-return{display:inline-flex;align-items:center;min-height:44px}
 .starter-return{font-size:13px;gap:3px}
 .newbie-result .moment-label{justify-content:center;padding-inline:36px}
-.newbie-result .starter-explain{margin:10px 0 0;color:#cbd5d4;font-size:14px}
-.newbie-result .starter-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px 0;padding:14px 8px;border:1px solid #a5ffec33;border-radius:18px;background:#75e4d00c;margin:24px 0 18px;font-size:12px;color:#c3cdcf}
+.newbie-result .starter-explain{margin:10px 0 0;color:var(--a9-tone-starter-ink);font-size:14px}
+.newbie-result .starter-summary{display:grid;grid-template-columns:1fr 1fr;gap:12px 0;padding:14px 8px;border:1px solid var(--a9-tone-starter-line);border-radius:18px;background:var(--a9-tone-starter-wash);margin:24px 0 18px;font-size:12px;color:#c3cdcf}
 .starter-summary b{display:block;margin-top:4px;font-size:18px;color:white}
 .starter-summary>span+span{border-left:1px solid #ffffff24}
 .starter-summary p{grid-column:1/-1}

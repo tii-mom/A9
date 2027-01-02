@@ -136,7 +136,9 @@ export function registerCheckoutSuite({checkout, directSuite,blind=false}) {
           // During virtual time only, replay this page's isolated read responses.
           // Advancing a minute in milliseconds must not hit the worker's real-time rate limits.
           const read=req.method()==='GET', urlKey=url.href;
-          if (directSuite) headers['cf-connecting-ip']=web?'192.0.2.21':'192.0.2.22';
+          // Two separate devices share the buyer and ledger, not a single
+          // public-read rate bucket during compressed browser-clock replay.
+          headers['cf-connecting-ip']=web?'192.0.2.21':'192.0.2.22';
           const res=phase!==undefined && read && captured.has(urlKey) ? captured.get(urlKey).clone() :
             await api.http('https://api.a9.lat'+path+url.search,{method:req.method(),headers,body:req.postData()??undefined});
           if(phase===undefined && read && res.ok) captured.set(urlKey,res.clone());

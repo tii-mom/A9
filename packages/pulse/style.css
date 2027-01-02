@@ -1,6 +1,8 @@
 /* Shell, shared surfaces, responsive quest layout and sheets. */
 @font-face{font-family:Rubik;src:url('./fonts/rubik-ui.woff2') format('woff2');font-weight:300 900;font-display:swap;unicode-range:U+20-7E,U+A0,U+B7,U+D7,U+2013-2014,U+2018-2019,U+2026,U+2212}
 :root{--bg:#03090c;--panel:#161b1f;--tile:#272c30;--green:#31f92e;--on-green:#04090c;--risk:#ffbb8c;--accent:var(--green);--ink:#fbfbfc;--muted:#afb7bd;--line:#34383b;--edge:#4b5053;--limebg:#112c1a;--round:30px;--space:20px;--pad:30px;--width:1160px;color-scheme:dark}
+/* Secondary teal palette shared by the card, plan and welcome surfaces. */
+:root{--a9-tone-trade-teal:#168985;--a9-tone-starter-ink:#cbd5d4;--a9-tone-starter-line:#a5ffec33;--a9-tone-starter-wash:#75e4d00c;--a9-tone-plan-tint:#79ffd3;--a9-tone-plan-glow:#bbfff632;--a9-tone-plan-ring:#67ffca4d;}
 :root[data-theme=light]{--bg:#f4f7f4;--panel:#fff;--tile:#e1e7e2;--accent:#08702d;--risk:#9e410d;--ink:#101613;--muted:#58615d;--line:#dce1dc;--edge:#bbc2bc;--limebg:#d5fbd4;color-scheme:light}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 15px/1.5 Rubik,"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
